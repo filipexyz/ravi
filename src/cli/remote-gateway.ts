@@ -311,6 +311,26 @@ export function gatewayRequiredError(op: string, installedOperator = false): Con
 }
 
 /**
+ * The gateway request threw. That covers a refused connect, but also a
+ * response timeout, an abort or a reset after the request was sent, when the
+ * daemon may already have run the command. The catch cannot tell them apart,
+ * so the outcome is unknown: transient, but never "nothing was run", and a
+ * command that changes state is checked before it is repeated.
+ */
+export function gatewayTransportFailureError(op: string, caughtError: unknown): ContractError {
+  return new ContractError(op, "SERVER_UNAVAILABLE", "Remote gateway request failed.", 1, {
+    ...errorDiagnostic(caughtError, { operation: op }),
+    ...{
+      retryable: true,
+      transient: true,
+      mayHaveRun: true,
+      suggestedAction:
+        "The command may have run. Retry only a read-only command; for one that changes state, check the state first.",
+    },
+  });
+}
+
+/**
  * A `@CliOnly()` command inside a runtime session. It is excluded from the
  * gateway route table by design, so the dispatch could only ever answer 404; the
  * real reason is that the command belongs to the operator's terminal.

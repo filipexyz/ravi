@@ -52,6 +52,11 @@ export interface ContractErrorDetails {
    * must not describe it as a permission, read-only mode or missing service.
    */
   transient?: boolean;
+  /**
+   * The failure may have happened after the request reached the daemon, so
+   * the command may have run. Only meaningful with `transient`.
+   */
+  mayHaveRun?: boolean;
   suggestedAction?: string;
   suggestions?: string[];
   acceptedFlags?: string[];
@@ -85,6 +90,7 @@ export interface ContractErrorEnvelope {
 const CONTROL_FIELDS = [
   "retryable",
   "transient",
+  "mayHaveRun",
   "suggestedAction",
   "suggestions",
   "acceptedFlags",
@@ -732,8 +738,11 @@ export function wasContractErrorRendered(error: ContractError): boolean {
  * message, so without it an agent never sees the code nor that a retry is the
  * answer, and fills the gap with an invented restriction.
  */
-export function transientFailureNotice(code: string): string {
-  return `${code}: transient Ravi failure. Retry the command; if it keeps failing, report this code as is. It is not a permission, read-only mode or unavailable service.`;
+export function transientFailureNotice(code: string, mayHaveRun = false): string {
+  const next = mayHaveRun
+    ? "The command may have run: retry only a read-only command; for one that changes state, check the state before repeating it."
+    : "Nothing was run: retry the command.";
+  return `${code}: transient Ravi failure. ${next} If it keeps failing, report this code as is. It is not a permission, read-only mode or unavailable service.`;
 }
 
 export function renderContractError(error: ContractError, asJson: boolean | undefined): void {
@@ -745,7 +754,9 @@ export function renderContractError(error: ContractError, asJson: boolean | unde
     return;
   }
   console.error(envelope.error.message);
-  if (envelope.error.transient === true) console.error(transientFailureNotice(envelope.error.code));
+  if (envelope.error.transient === true) {
+    console.error(transientFailureNotice(envelope.error.code, envelope.error.mayHaveRun === true));
+  }
   if (typeof envelope.error.cause === "string" && envelope.error.cause !== envelope.error.message) {
     console.error(`Cause: ${envelope.error.cause}`);
   }

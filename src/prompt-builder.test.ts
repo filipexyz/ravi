@@ -118,6 +118,9 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("## Command Failures");
     expect(prompt).toContain("report the error code it returned");
     expect(prompt).toContain("Never invent a cause");
+    expect(prompt).toContain("check the state before repeating it");
+    expect(prompt).toContain("do not say whether anything was done unless the error says nothing was run");
+    expect(prompt).not.toContain("say nothing was done");
     expect(prompt).toContain("## Background Followup Automation");
     expect(prompt).toContain('ravi cron add "<name>" --at "<ISO time>"');
     expect(prompt).toContain("Do this in the background without announcing it in your visible response.");
