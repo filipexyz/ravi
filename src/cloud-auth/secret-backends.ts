@@ -100,9 +100,16 @@ export function writeUserOnlyFile(path: string, contents: string): void {
   mkdirSync(dir, { recursive: true, mode: STORE_DIR_MODE });
   chmodSync(dir, STORE_DIR_MODE);
   const tmpPath = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpPath, contents, { mode: CREDENTIALS_FILE_MODE });
-  chmodSync(tmpPath, CREDENTIALS_FILE_MODE);
-  renameSync(tmpPath, path);
+  try {
+    writeFileSync(tmpPath, contents, { mode: CREDENTIALS_FILE_MODE });
+    chmodSync(tmpPath, CREDENTIALS_FILE_MODE);
+    renameSync(tmpPath, path);
+  } catch (error) {
+    // A failed write (a full disk, a directory in the way) leaves no temporary file behind: callers that retry on
+    // every read would otherwise pile them up.
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
   chmodSync(path, CREDENTIALS_FILE_MODE);
 }
 

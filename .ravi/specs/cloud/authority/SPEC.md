@@ -78,8 +78,9 @@ after the parity report is accepted and after `ravi link` points at the installa
    the last attempt and the last good read, the failures in a row and the last error. A failed write is logged once and
    never fails the read. `ravi authority status [--json]` reads that file and reports `current`, `expiring` (20
    minutes or less left: the Console re-signs well before, so reads are failing), `no_document`, `no_login` or
-   `not_reading` (no file, or none written for six minutes: the daemon is down or predates the reader). It decides
-   nothing.
+   `not_reading` (no file; none written for ten minutes, which covers the longest backoff and one slow read; or one
+   written more than five minutes ahead of this clock: the daemon is down or predates the reader). It decides nothing.
+   A failed write of the status or of the copy leaves no temporary file behind.
 
 ## Boundaries
 

@@ -46,6 +46,7 @@ owners:
 
 - After every read, a failed one included, the reader writes the status file.
 - `current`, `expiring` (20 minutes or less), `no_document` (none, or expired since the file was written), `no_login`
-  and `not_reading` (no file, a file older than six minutes, or one that is not a status) are told apart.
+  and `not_reading` (no file, a file older than ten minutes or more than five minutes ahead, or one that is not a
+  status) are told apart. A failed write leaves no temporary file behind.
 - `ravi authority status` prints the version, expiry, counts and last reads of a current document, and the last error
   when there is no document.
