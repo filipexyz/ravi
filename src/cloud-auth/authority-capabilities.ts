@@ -34,6 +34,22 @@ export function isRaviAction(value: string): value is RaviAction {
 /** Groups gated by name that are root commands rather than registry groups. */
 export const ROOT_COMMAND_GROUPS: readonly string[] = ["doctor"];
 
+/**
+ * Commands (as `<group>_<command>`) whose access asks for the concrete resource they act on (an agent, a chat, a chat
+ * list: `requireConcreteResource`), so no group or action capability opens them. They sit in groups an action opens,
+ * keep working only by an explicit grant on that resource, and a test holds this list to the registry.
+ */
+export const CONCRETE_ONLY_COMMANDS: readonly string[] = [
+  "channels_backend_ingress",
+  "channels_backend_runtime_interrupt",
+  "channels_backend_runtime_readback",
+  "chats_ensure",
+  "chats_lists_preview",
+  "chats_lists_recompute",
+  "chats_lists_show",
+  "chats_messages_create",
+];
+
 /** The command groups each action opens (by the gate's name). `ravi.admin` opens every group through system admin. */
 export const RAVI_ACTION_GROUPS: Readonly<Record<Exclude<RaviAction, "ravi.admin">, readonly string[]>> = {
   // Work through the agent: its own content and tools.
@@ -51,12 +67,9 @@ export const RAVI_ACTION_GROUPS: Readonly<Record<Exclude<RaviAction, "ravi.admin
     "bug",
     "calendars",
     "calendars_events",
-    "cloud_agents",
     "cloud_catalog",
     "cloud_catalog_packs",
     "cloud_projects",
-    "cloud_runs",
-    "devin_sessions",
     "doctor",
     "feedback",
     "gmail",
@@ -68,13 +81,10 @@ export const RAVI_ACTION_GROUPS: Readonly<Record<Exclude<RaviAction, "ravi.admin
     "knowledge",
     "mail",
     "mail_messages",
-    "mail_outbox",
     "mail_threads",
-    "media",
     "meetings",
     "pages",
     "pages_chat",
-    "pages_password",
     "pr",
     "projects",
     "react",
@@ -113,10 +123,14 @@ export const RAVI_ACTION_GROUPS: Readonly<Record<Exclude<RaviAction, "ravi.admin
     "workflows_runs",
     "workflows_specs",
   ],
+  // Agents and their configuration, and running agents that cost money (cloud agents, Devin).
   "ravi.agents.manage": [
     "agents",
     "agents_requests",
+    "cloud_agents",
+    "cloud_runs",
     "commands",
+    "devin_sessions",
     "eval",
     "meetings_profiles",
     "prox_calls_profiles",
@@ -135,7 +149,8 @@ export const RAVI_ACTION_GROUPS: Readonly<Record<Exclude<RaviAction, "ravi.admin
     "voice_targets",
     "voice_voices",
   ],
-  // The installation's channels and the people on them, and talking to people outside a turn (calls, direct messages).
+  // The installation's channels and the people on them, and reaching people outside a turn: calls, direct messages,
+  // mail sent from the outbox, media sent to a chat, a password that opens a page to outsiders.
   "ravi.channels.manage": [
     "adapters",
     "channels",
@@ -159,6 +174,9 @@ export const RAVI_ACTION_GROUPS: Readonly<Record<Exclude<RaviAction, "ravi.admin
     "instances",
     "instances_pending",
     "instances_routes",
+    "mail_outbox",
+    "media",
+    "pages_password",
     "prox_calls",
     "routes",
     "slack",
@@ -244,6 +262,8 @@ const ACTION_EXTRAS: Readonly<Record<RaviAction, readonly ContextCapability[]>> 
     capability("use", "skill", "*"),
     capability("view", "agent", "*"),
     ...BASELINE_BASES_READ_ACTIONS.map(([resource, action]) => capability("read", resource, action)),
+    // `ravi projects list|create` retired their group grant (`retiredLegacyGroups`): they ask for the resource.
+    ...readAndMutate("cloud.projects"),
   ],
   "ravi.sessions.manage": readAndMutate("sessions.conversations"),
   "ravi.automation.manage": [...readAndMutate("cron"), ...readAndMutate("triggers")],

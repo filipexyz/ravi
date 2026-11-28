@@ -126,6 +126,9 @@ export function parityLines(report: ParityReport): string[] {
     `Authority parity, last ${report.days} days: ${document}`,
     `  ${summary.people} people on ${summary.rows} agent and chat pairs; ${summary.linkedPeople} linked`,
     `  pairs that would gain power: ${summary.rowsWithGains}; pairs that would lose power: ${summary.rowsWithLosses}`,
+    ...(summary.rowsWithGains > 0
+      ? ["  each gain stays out of the cut until Luís accepts it in writing, row by row; nobody else can accept it"]
+      : []),
     `  jobs that stop running after the cut: ${summary.jobsStopping}`,
   ];
   if (report.sessionsWithoutChat > 0) {
