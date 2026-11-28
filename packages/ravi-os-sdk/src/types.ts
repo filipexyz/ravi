@@ -2828,6 +2828,44 @@ export type AudioVoicesReturn = {
   }>;
 };
 
+/** Input shape for `authority.status`. */
+export type AuthorityStatusInput = Record<string, never>;
+
+/** Return shape for `authority.status`. */
+export type AuthorityStatusReturn = {
+  expiresInSeconds: number | null;
+  record: ({
+    consecutiveFailures: number;
+    document: ({
+      agents: number;
+      epoch: number;
+      expiresAt: number;
+      issuedAt: number;
+      kid: string;
+      organizationId: string;
+      people: number;
+      surfaces: number;
+      version: number;
+    }) | null;
+    held: ({
+      epoch: number;
+      expiresAt: number;
+      version: number;
+    }) | null;
+    installationId: string | null;
+    lastAttemptAt: number | null;
+    lastError: ({
+      code: string;
+      message: string;
+      reason?: string;
+    }) | null;
+    lastSuccessAt: number | null;
+    v: 1;
+    writtenAt: number;
+  }) | null;
+  state: "current" | "expiring" | "no_document" | "no_login" | "not_reading";
+};
+
 /** Input shape for `bases.aggregate`. */
 export type BasesAggregateInput = {
   agg?: string[];

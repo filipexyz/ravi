@@ -12,6 +12,8 @@ tags:
 applies_to:
   - src/cloud-auth/authority-document.ts
   - src/cloud-auth/authority-reader.ts
+  - src/cloud-auth/authority-status.ts
+  - src/cli/commands/authority.ts
   - src/cloud-auth/client.ts
   - src/daemon.ts
 owners:
@@ -70,6 +72,13 @@ after the parity report is accepted and after `ravi link` points at the installa
    failure changes, not on every read. Each Console request gives up after 10 seconds, and stopping waits at most 2
    seconds for a read in flight, so the daemon's shutdown never waits on the Console. Without a `ravi login` there is no request to
    make: the reader looks again every 30 seconds, so a new login is read within 30 seconds.
+9. After every read, whatever its result, the reader writes `<state>/cloud-auth/authority/status.json`: the
+   installation, the version, epoch, validity, key id and counts of the document held (never its people or content),
+   the last attempt and the last good read, the failures in a row and the last error. A failed write is logged once and
+   never fails the read. `ravi authority status [--json]` reads that file and reports `current`, `expiring` (20
+   minutes or less left: the Console re-signs well before, so reads are failing), `no_document`, `no_login` or
+   `not_reading` (no file, or none written for six minutes: the daemon is down or predates the reader). It decides
+   nothing.
 
 ## Boundaries
 

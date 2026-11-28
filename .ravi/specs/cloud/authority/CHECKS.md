@@ -38,3 +38,11 @@ owners:
 - After a restart the copy on disk counts for nothing until the Console's keys are fetched; then it is adopted.
 - Without a `ravi login` the reader looks again every 30 seconds and makes no request.
 - A write still pending is tried again before the login moves to another installation.
+
+## Status (`authority-status.test.ts`, `authority.test.ts`)
+
+- After every read, a failed one included, the reader writes the status file.
+- `current`, `expiring` (20 minutes or less), `no_document` (none, or expired since the file was written), `no_login`
+  and `not_reading` (no file, a file older than six minutes, or one that is not a status) are told apart.
+- `ravi authority status` prints the version, expiry, counts and last reads of a current document, and the last error
+  when there is no document.

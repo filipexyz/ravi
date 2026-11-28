@@ -17,6 +17,7 @@ import {
   TEST_INSTALLATION,
   type TestSigner,
 } from "./authority-test-helpers.js";
+import { readAuthorityStatus } from "./authority-status.js";
 import type { CloudCredentials } from "./types.js";
 
 const START = Date.parse("2026-11-28T15:00:00Z");
@@ -404,5 +405,24 @@ describe("AuthorityDocumentReader", () => {
     const started = performance.now();
     await subject.stop();
     expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  test("after every read the status for `ravi authority status` is written, a failed read included", async () => {
+    const subject = reader();
+    const env = { RAVI_STATE_DIR: stateDir };
+    await fakeConsole.serve(await sign({ version: 4 }), '"4.a"');
+    await subject.tick();
+    expect(readAuthorityStatus(env, clock)).toMatchObject({
+      state: "current",
+      record: { document: { version: 4, people: 1 }, consecutiveFailures: 0, lastSuccessAt: clock },
+    });
+
+    fakeConsole.document = { status: 503, body: { error: { code: "SERVER_UNAVAILABLE", message: "down" } } };
+    clock += 30_000;
+    await subject.tick();
+    expect(readAuthorityStatus(env, clock)).toMatchObject({
+      state: "current",
+      record: { consecutiveFailures: 1, lastError: { code: "SERVER_UNAVAILABLE" }, writtenAt: clock },
+    });
   });
 });

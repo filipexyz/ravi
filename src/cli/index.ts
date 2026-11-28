@@ -87,6 +87,7 @@ const AGENT_CONTRACT_DOMAINS = [
   "agents",
   "artifacts",
   "audio",
+  "authority",
   "bridges",
   "bridge",
   "bug",

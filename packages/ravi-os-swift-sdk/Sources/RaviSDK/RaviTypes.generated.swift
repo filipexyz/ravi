@@ -3577,6 +3577,24 @@ public struct AudioVoicesReturn: Codable, Sendable {
   }
 }
 
+public struct AuthorityStatusReturn: Codable, Sendable {
+  public var expiresInSeconds: RaviJSON
+  public var record: RaviJSON
+  public var state: String
+
+  public init(expiresInSeconds: RaviJSON, record: RaviJSON, state: String) {
+    self.expiresInSeconds = expiresInSeconds
+    self.record = record
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case expiresInSeconds = "expiresInSeconds"
+    case record = "record"
+    case state = "state"
+  }
+}
+
 public struct BasesAggregateOptions: Codable, Sendable {
   public var agg: [String]?
   public var console: String?

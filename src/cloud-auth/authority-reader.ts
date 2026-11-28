@@ -20,6 +20,7 @@ import {
   verifyAuthorityDocument,
   type AuthorityDocument,
 } from "./authority-document.js";
+import { writeAuthorityStatus } from "./authority-status.js";
 import { ConsoleApiClient, refreshCredentialsForStore } from "./client.js";
 import { isCloudAuthError } from "./errors.js";
 import { writeUserOnlyFile } from "./secret-backends.js";
@@ -90,6 +91,7 @@ export class AuthorityDocumentReader {
   private running = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private tickInFlight: Promise<void> | null = null;
+  private statusWriteFailed = false;
 
   constructor(private readonly deps: AuthorityReaderDeps = {}) {
     this.env = deps.env ?? process.env;
@@ -135,27 +137,45 @@ export class AuthorityDocumentReader {
 
   /** One read. Returns the delay until the next one. */
   async tick(): Promise<number> {
-    const now = this.now();
-    this.lastAttemptAt = now;
     try {
-      const credentials = (this.deps.readCredentials ?? readCloudCredentials)(this.env);
-      if (!credentials?.installationId) {
-        this.switchInstallation(null);
-        this.failed({ code: "AUTH_REQUIRED", message: "No ravi login session on this machine." });
-        // Looking again costs no request: keep the normal interval, so a new `ravi login` is read within 30 seconds.
-        return AUTHORITY_POLL_INTERVAL_MS;
+      const now = this.now();
+      this.lastAttemptAt = now;
+      try {
+        const credentials = (this.deps.readCredentials ?? readCloudCredentials)(this.env);
+        if (!credentials?.installationId) {
+          this.switchInstallation(null);
+          this.failed({ code: "AUTH_REQUIRED", message: "No ravi login session on this machine." });
+          // Looking again costs no request: keep the normal interval, so a new `ravi login` is read within 30 seconds.
+          return AUTHORITY_POLL_INTERVAL_MS;
+        }
+        this.switchInstallation(credentials.installationId);
+        await this.read(credentials, credentials.installationId, now);
+      } catch (error) {
+        return this.failed(describeFailure(error));
       }
-      this.switchInstallation(credentials.installationId);
-      await this.read(credentials, credentials.installationId, now);
-    } catch (error) {
-      return this.failed(describeFailure(error));
+      if (this.consecutiveFailures > 0)
+        log.info("Authority document read recovered", { after: this.consecutiveFailures });
+      this.consecutiveFailures = 0;
+      this.lastError = null;
+      this.lastSuccessAt = now;
+      return AUTHORITY_POLL_INTERVAL_MS;
+    } finally {
+      // After every read, whatever its result: `ravi authority status` runs outside the daemon and reads this file.
+      this.writeStatus();
     }
-    if (this.consecutiveFailures > 0)
-      log.info("Authority document read recovered", { after: this.consecutiveFailures });
-    this.consecutiveFailures = 0;
-    this.lastError = null;
-    this.lastSuccessAt = now;
-    return AUTHORITY_POLL_INTERVAL_MS;
+  }
+
+  /** Informational: a failed write is logged once and never fails the read. */
+  private writeStatus(): void {
+    try {
+      writeAuthorityStatus(this.env, this.status(), this.now());
+    } catch (error) {
+      // no-cause: the status file only informs `ravi authority status`; the reader goes on, and the failure is logged once.
+      if (!this.statusWriteFailed) log.warn("Authority status could not be written", { error: errorMessage(error) });
+      this.statusWriteFailed = true;
+      return;
+    }
+    this.statusWriteFailed = false;
   }
 
   private async read(credentials: CloudCredentials, installationId: string, now: number): Promise<void> {
