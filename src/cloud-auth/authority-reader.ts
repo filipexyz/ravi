@@ -1,0 +1,351 @@
+// Reads the installation's authority document from the Console (spec cloud/authority) and keeps the newest valid copy,
+// in memory and on disk. It decides nothing: the commands and turns of this daemon do not read it yet.
+//
+// - every 30 seconds, with `If-None-Match`, on the operator's `ravi login` session (its role needs `ravi.admin` for the
+//   Console to answer with the installation's whole document);
+// - verified against the keys the Console publishes, fetched again when a document names a key not cached;
+// - a document is kept only when it is not older than the one held (`compareWithHeld`), also across restarts: the copy
+//   on disk keeps the version floor even after it expires;
+// - on failure the reader keeps what it holds and backs off up to five minutes.
+
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { JWK } from "jose";
+import { logger } from "../utils/logger.js";
+import {
+  AuthorityDocumentRefused,
+  compareWithHeld,
+  keyOf,
+  publicVerificationKeys,
+  verifyAuthorityDocument,
+  type AuthorityDocument,
+} from "./authority-document.js";
+import { ConsoleApiClient, refreshCredentialsForStore } from "./client.js";
+import { isCloudAuthError } from "./errors.js";
+import { writeUserOnlyFile } from "./secret-backends.js";
+import { deleteCloudCredentials, getCloudAuthDir, readCloudCredentials, writeCloudCredentials } from "./storage.js";
+import type { CloudCredentials } from "./types.js";
+
+const log = logger.child("cloud-auth:authority");
+
+export const AUTHORITY_POLL_INTERVAL_MS = 30_000;
+export const AUTHORITY_MAX_BACKOFF_MS = 5 * 60_000;
+/** The Console lets its keys be cached for five minutes. */
+export const AUTHORITY_KEYS_MAX_AGE_MS = 5 * 60_000;
+const FIRST_READ_DELAY_MS = 5_000;
+const STORED_FORMAT = 1;
+
+type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+export type AuthorityReaderDeps = {
+  env?: NodeJS.ProcessEnv;
+  now?: () => number;
+  fetch?: FetchLike;
+  readCredentials?: (env: NodeJS.ProcessEnv) => CloudCredentials | null;
+  writeCredentials?: (credentials: CloudCredentials, env: NodeJS.ProcessEnv) => void;
+  deleteCredentials?: (env: NodeJS.ProcessEnv) => void;
+};
+
+export type AuthorityReadFailure = { code: string; reason?: string; message: string };
+
+export type AuthorityReaderStatus = {
+  installationId: string | null;
+  /** The newest valid document, while it has not expired. */
+  document: AuthorityDocument | null;
+  /** The newest document held, expired or not: a new one is never older than it. */
+  held: { version: number; epoch: number; expiresAt: number } | null;
+  lastAttemptAt: number | null;
+  /** The last read the Console answered with a valid document, or with 304 for the one held. */
+  lastSuccessAt: number | null;
+  consecutiveFailures: number;
+  lastError: AuthorityReadFailure | null;
+};
+
+type Held = { document: AuthorityDocument; etag: string | null; key: JWK };
+
+export class AuthorityDocumentReader {
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly now: () => number;
+  private held: Held | null = null;
+  private keys: { keys: JWK[]; fetchedAt: number; consoleUrl: string } | null = null;
+  private installationId: string | null = null;
+  private lastAttemptAt: number | null = null;
+  private lastSuccessAt: number | null = null;
+  private consecutiveFailures = 0;
+  private lastError: AuthorityReadFailure | null = null;
+  private running = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private tickInFlight: Promise<void> | null = null;
+
+  constructor(private readonly deps: AuthorityReaderDeps = {}) {
+    this.env = deps.env ?? process.env;
+    this.now = deps.now ?? Date.now;
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.schedule(FIRST_READ_DELAY_MS);
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    await this.tickInFlight;
+  }
+
+  status(): AuthorityReaderStatus {
+    const document = this.held?.document ?? null;
+    return {
+      installationId: this.installationId,
+      document: document && Math.floor(this.now() / 1000) < document.expiresAt ? document : null,
+      held: document ? { version: document.version, epoch: document.epoch, expiresAt: document.expiresAt } : null,
+      lastAttemptAt: this.lastAttemptAt,
+      lastSuccessAt: this.lastSuccessAt,
+      consecutiveFailures: this.consecutiveFailures,
+      lastError: this.lastError,
+    };
+  }
+
+  /** One read. Returns the delay until the next one. */
+  async tick(): Promise<number> {
+    const now = this.now();
+    this.lastAttemptAt = now;
+    try {
+      const credentials = (this.deps.readCredentials ?? readCloudCredentials)(this.env);
+      if (!credentials?.installationId) {
+        await this.switchInstallation(null, now);
+        return this.failed({ code: "AUTH_REQUIRED", message: "No ravi login session on this machine." });
+      }
+      await this.switchInstallation(credentials.installationId, now);
+      await this.read(credentials, credentials.installationId, now);
+    } catch (error) {
+      return this.failed(describeFailure(error));
+    }
+    if (this.consecutiveFailures > 0)
+      log.info("Authority document read recovered", { after: this.consecutiveFailures });
+    this.consecutiveFailures = 0;
+    this.lastError = null;
+    this.lastSuccessAt = now;
+    return AUTHORITY_POLL_INTERVAL_MS;
+  }
+
+  private async read(credentials: CloudCredentials, installationId: string, now: number): Promise<void> {
+    const client = new ConsoleApiClient({
+      consoleUrl: credentials.consoleUrl,
+      ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
+      actorContact: () => null,
+    });
+    const served = await this.withRefresh(client, credentials, (token) =>
+      client.getAuthorityDocument(token, this.held?.etag ?? null),
+    );
+    // 304: the Console still serves the very bytes held (the ETag covers the signed copy).
+    if (served === null) return;
+
+    const { document, key } = await this.verify(client, served.jws, installationId, now);
+    const decision = compareWithHeld(this.held?.document ?? null, document);
+    if (decision === "older_version" || decision === "version_reused") {
+      throw new AuthorityDocumentRefused(
+        decision,
+        `The Console served version ${document.version} (epoch ${document.epoch}); this daemon holds version ${this.held?.document.version} (epoch ${this.held?.document.epoch}).`,
+      );
+    }
+    if (decision === "keep") return;
+    const previous = this.held?.document;
+    this.held = { document, etag: served.etag, key };
+    writeStoredDocument(this.env, this.held);
+    if (previous?.version !== document.version || previous?.epoch !== document.epoch) {
+      log.info("Authority document updated", {
+        installationId,
+        version: document.version,
+        epoch: document.epoch,
+        people: document.content.people.length,
+      });
+    }
+  }
+
+  private async verify(
+    client: ConsoleApiClient,
+    jws: string,
+    installationId: string,
+    now: number,
+  ): Promise<{ document: AuthorityDocument; key: JWK }> {
+    for (const refetch of [false, true]) {
+      const keys = await this.currentKeys(client, now, refetch);
+      try {
+        const document = await verifyAuthorityDocument({ jws, keys, installationId, now });
+        const key = keyOf(document, keys);
+        if (key) return { document, key };
+      } catch (error) {
+        // A key the cached set lacks may be a rotation the cache has not seen: fetch the keys once more.
+        if (!(error instanceof AuthorityDocumentRefused && error.reason === "unknown_key" && !refetch)) throw error;
+      }
+    }
+    throw new AuthorityDocumentRefused("unknown_key", "The document was signed by a key the Console does not publish.");
+  }
+
+  private async currentKeys(client: ConsoleApiClient, now: number, refetch: boolean): Promise<JWK[]> {
+    const cached = this.keys;
+    if (
+      !refetch &&
+      cached &&
+      cached.consoleUrl === client.consoleUrl &&
+      now - cached.fetchedAt < AUTHORITY_KEYS_MAX_AGE_MS
+    ) {
+      return cached.keys;
+    }
+    const keys = publicVerificationKeys(await client.getAuthorityKeys());
+    this.keys = { keys, fetchedAt: now, consoleUrl: client.consoleUrl };
+    return keys;
+  }
+
+  /**
+   * Call with the session's token; on `AUTH_EXPIRED`, refresh once and call again. The refreshed session is written
+   * only while it is still the active one, so a `ravi login` to another account in between is never undone.
+   */
+  private async withRefresh<T>(
+    client: ConsoleApiClient,
+    credentials: CloudCredentials,
+    call: (token: string) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await call(credentials.accessToken);
+    } catch (error) {
+      if (!isCloudAuthError(error) || error.code !== "AUTH_EXPIRED") throw error;
+    }
+    const read = this.deps.readCredentials ?? readCloudCredentials;
+    const stillActive = () => read(this.env)?.refreshToken === credentials.refreshToken;
+    const refreshed = await refreshCredentialsForStore({
+      client,
+      credentials,
+      write: (next) => {
+        if (stillActive()) (this.deps.writeCredentials ?? writeCloudCredentials)(next, this.env);
+      },
+      delete: () => {
+        if (stillActive()) (this.deps.deleteCredentials ?? deleteCloudCredentials)(this.env);
+      },
+    });
+    return call(refreshed.accessToken);
+  }
+
+  /** The login moved to another installation (or away): what is held belongs to the old one. */
+  private async switchInstallation(installationId: string | null, now: number): Promise<void> {
+    if (installationId === this.installationId) return;
+    this.installationId = installationId;
+    this.held = null;
+    this.keys = null;
+    if (installationId) this.held = await readStoredDocument(this.env, installationId, now);
+  }
+
+  private failed(failure: AuthorityReadFailure): number {
+    const changed = this.lastError?.code !== failure.code || this.lastError?.reason !== failure.reason;
+    this.consecutiveFailures += 1;
+    this.lastError = failure;
+    if (changed) {
+      log.warn("Authority document read failed", {
+        code: failure.code,
+        ...(failure.reason ? { reason: failure.reason } : {}),
+        error: failure.message,
+        consecutive: this.consecutiveFailures,
+      });
+    }
+    return Math.min(AUTHORITY_POLL_INTERVAL_MS * 2 ** (this.consecutiveFailures - 1), AUTHORITY_MAX_BACKOFF_MS);
+  }
+
+  private schedule(delay: number): void {
+    if (!this.running) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.tickInFlight = this.tick()
+        .then((next) => this.schedule(next))
+        .catch((error) => {
+          log.error("Authority document reader tick failed", { error: errorMessage(error) });
+          this.schedule(AUTHORITY_MAX_BACKOFF_MS);
+        })
+        .finally(() => {
+          this.tickInFlight = null;
+        });
+    }, delay);
+  }
+}
+
+function describeFailure(error: unknown): AuthorityReadFailure {
+  if (error instanceof AuthorityDocumentRefused) {
+    return { code: "AUTHORITY_DOCUMENT_REFUSED", reason: error.reason, message: error.message };
+  }
+  if (isCloudAuthError(error)) {
+    const reason = typeof error.details?.reason === "string" ? error.details.reason : undefined;
+    return { code: error.code, ...(reason ? { reason } : {}), message: error.message };
+  }
+  return { code: "UNEXPECTED", message: errorMessage(error) };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Where the newest document of an installation is kept: next to the `ravi login` credentials, user-only. */
+export function storedDocumentPath(env: NodeJS.ProcessEnv, installationId: string): string | null {
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(installationId)) return null;
+  return join(getCloudAuthDir(env), "authority", `${installationId}.json`);
+}
+
+function writeStoredDocument(env: NodeJS.ProcessEnv, held: Held): void {
+  const path = storedDocumentPath(env, held.document.installationId);
+  if (!path) return;
+  writeUserOnlyFile(
+    path,
+    `${JSON.stringify({ v: STORED_FORMAT, jws: held.document.jws, etag: held.etag, key: held.key }, null, 2)}\n`,
+  );
+}
+
+/**
+ * The copy kept on disk, verified again with the key that verified it. An expired copy is still returned: it is never
+ * used to decide, and it keeps the version floor across restarts. Anything that does not verify is ignored.
+ */
+async function readStoredDocument(env: NodeJS.ProcessEnv, installationId: string, now: number): Promise<Held | null> {
+  const path = storedDocumentPath(env, installationId);
+  if (!path || !existsSync(path)) return null;
+  try {
+    const stored = JSON.parse(readFileSync(path, "utf8")) as {
+      v?: unknown;
+      jws?: unknown;
+      etag?: unknown;
+      key?: unknown;
+    };
+    if (stored.v !== STORED_FORMAT || typeof stored.jws !== "string") return null;
+    const [key] = publicVerificationKeys({ keys: [stored.key] });
+    if (!key) return null;
+    const document = await verifyAuthorityDocument({
+      jws: stored.jws,
+      keys: [key],
+      installationId,
+      now,
+      allowExpired: true,
+    });
+    return { document, etag: typeof stored.etag === "string" ? stored.etag : null, key };
+  } catch (error) {
+    // no-cause: a copy that does not verify is not a copy; the next read from the Console replaces it.
+    log.warn("Stored authority document ignored", { installationId, error: errorMessage(error) });
+    return null;
+  }
+}
+
+let singleton: AuthorityDocumentReader | null = null;
+
+export async function startAuthorityDocumentReader(): Promise<void> {
+  singleton ??= new AuthorityDocumentReader();
+  await singleton.start();
+}
+
+export async function stopAuthorityDocumentReader(): Promise<void> {
+  if (!singleton) return;
+  await singleton.stop();
+  singleton = null;
+}
+
+/** What the daemon's reader holds and how its last reads went; `null` outside the daemon. */
+export function authorityDocumentReaderStatus(): AuthorityReaderStatus | null {
+  return singleton?.status() ?? null;
+}

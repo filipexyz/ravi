@@ -1,0 +1,287 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  AUTHORITY_MAX_BACKOFF_MS,
+  AUTHORITY_POLL_INTERVAL_MS,
+  AuthorityDocumentReader,
+  storedDocumentPath,
+} from "./authority-reader.js";
+import {
+  seconds,
+  signTestDocument,
+  testContent,
+  testSigner,
+  TEST_INSTALLATION,
+  type TestSigner,
+} from "./authority-test-helpers.js";
+import type { CloudCredentials } from "./types.js";
+
+const START = Date.parse("2026-11-28T15:00:00Z");
+const CONSOLE = "https://console.test";
+
+let signer: TestSigner;
+let rotated: TestSigner;
+
+beforeAll(async () => {
+  signer = await testSigner("key-1");
+  rotated = await testSigner("key-2");
+});
+
+type Served = { status: number; body?: unknown; etag?: string };
+
+/** A Console that serves one document (or an error) and its keys, and records what the daemon sent. */
+class FakeConsole {
+  document: Served = { status: 503, body: { error: { code: "SERVER_UNAVAILABLE" } } };
+  keys: Array<{ keys: unknown[] }> = [];
+  keyReads = 0;
+  documentRequests: Array<{ authorization: string | null; ifNoneMatch: string | null; actor: string | null }> = [];
+  refreshes = 0;
+  expireToken: string | null = null;
+
+  async serve(jws: string, etag: string) {
+    this.document = { status: 200, body: { document: jws, version: 1, epoch: 1 }, etag };
+  }
+
+  fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+    const path = new URL(url).pathname;
+    const headers = new Headers(init?.headers);
+    if (path === "/api/cli/authority/jwks") {
+      const keys = this.keys[Math.min(this.keyReads, this.keys.length - 1)] ?? { keys: [] };
+      this.keyReads += 1;
+      return Response.json(keys);
+    }
+    if (path === "/api/cli/auth/refresh") {
+      this.refreshes += 1;
+      return Response.json({ accessToken: "token-2", refreshToken: "refresh-2", accessTokenExpiresAt: null });
+    }
+    if (path === "/api/cli/authority/document") {
+      const authorization = headers.get("authorization");
+      this.documentRequests.push({
+        authorization,
+        ifNoneMatch: headers.get("if-none-match"),
+        actor: headers.get("x-ravi-actor-contact"),
+      });
+      if (this.expireToken && authorization === `Bearer ${this.expireToken}`) {
+        return Response.json({ error: { code: "AUTH_EXPIRED", message: "expired" } }, { status: 401 });
+      }
+      const served = this.document;
+      if (served.etag && headers.get("if-none-match") === served.etag) return new Response(null, { status: 304 });
+      return Response.json(served.body, { status: served.status, headers: served.etag ? { ETag: served.etag } : {} });
+    }
+    return new Response("not found", { status: 404 });
+  };
+}
+
+let stateDir: string;
+let clock: number;
+let fakeConsole: FakeConsole;
+let credentials: CloudCredentials | null;
+let written: CloudCredentials[];
+
+function credentialsFor(installationId: string): CloudCredentials {
+  return {
+    version: 1,
+    consoleUrl: CONSOLE,
+    installationId,
+    accessToken: "token-1",
+    refreshToken: "refresh-1",
+    accessTokenExpiresAt: null,
+    scopes: [],
+    createdAt: "2026-11-28T00:00:00Z",
+    updatedAt: "2026-11-28T00:00:00Z",
+  };
+}
+
+function reader(): AuthorityDocumentReader {
+  return new AuthorityDocumentReader({
+    env: { RAVI_STATE_DIR: stateDir },
+    now: () => clock,
+    fetch: fakeConsole.fetch,
+    readCredentials: () => credentials,
+    writeCredentials: (next) => {
+      written.push(next);
+    },
+    deleteCredentials: () => {
+      credentials = null;
+    },
+  });
+}
+
+function sign(input: { version: number; epoch?: number; with?: TestSigner; content?: Record<string, unknown> }) {
+  return signTestDocument(input.with ?? signer, {
+    version: input.version,
+    epoch: input.epoch,
+    issuedAt: seconds(clock),
+    content: input.content,
+  });
+}
+
+beforeEach(() => {
+  stateDir = mkdtempSync(join(tmpdir(), "ravi-authority-reader-"));
+  clock = START;
+  fakeConsole = new FakeConsole();
+  fakeConsole.keys = [{ keys: [signer.jwk] }];
+  credentials = credentialsFor(TEST_INSTALLATION);
+  written = [];
+});
+
+afterEach(() => {
+  rmSync(stateDir, { recursive: true, force: true });
+});
+
+describe("AuthorityDocumentReader", () => {
+  test("keeps a verified document, on disk too, and re-reads it with If-None-Match", async () => {
+    const subject = reader();
+    await fakeConsole.serve(await sign({ version: 3 }), '"3.a"');
+    expect(await subject.tick()).toBe(AUTHORITY_POLL_INTERVAL_MS);
+    expect(subject.status().document?.version).toBe(3);
+    const path = storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!;
+    expect(JSON.parse(readFileSync(path, "utf8")).etag).toBe('"3.a"');
+
+    clock += AUTHORITY_POLL_INTERVAL_MS;
+    expect(await subject.tick()).toBe(AUTHORITY_POLL_INTERVAL_MS);
+    expect(fakeConsole.documentRequests.map((request) => request.ifNoneMatch)).toEqual([null, '"3.a"']);
+    expect(subject.status()).toMatchObject({ lastSuccessAt: clock, consecutiveFailures: 0 });
+  });
+
+  test("reads for the installation: the session's token, never a turn's author", async () => {
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    await reader().tick();
+    expect(fakeConsole.documentRequests).toEqual([{ authorization: "Bearer token-1", ifNoneMatch: null, actor: null }]);
+  });
+
+  test("an older version after a newer one is refused and the newer one stays", async () => {
+    const subject = reader();
+    await fakeConsole.serve(await sign({ version: 5 }), '"5.a"');
+    await subject.tick();
+    await fakeConsole.serve(await sign({ version: 4 }), '"4.a"');
+    expect(await subject.tick()).toBe(AUTHORITY_POLL_INTERVAL_MS);
+    expect(subject.status()).toMatchObject({
+      document: { version: 5 },
+      consecutiveFailures: 1,
+      lastError: { code: "AUTHORITY_DOCUMENT_REFUSED", reason: "older_version" },
+    });
+  });
+
+  test("a per-person document is refused and nothing is kept", async () => {
+    const subject = reader();
+    await fakeConsole.serve(await sign({ version: 2, content: testContent({ subject: "user-1" }) }), '"2.a"');
+    await subject.tick();
+    expect(subject.status()).toMatchObject({ document: null, lastError: { reason: "subject_document" } });
+    expect(existsSync(storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!)).toBe(false);
+  });
+
+  test("after a restart, the copy on disk keeps the version floor even once it has expired", async () => {
+    await fakeConsole.serve(await sign({ version: 8 }), '"8.a"');
+    await reader().tick();
+
+    clock += 2 * 60 * 60 * 1000;
+    const restarted = reader();
+    await fakeConsole.serve(await sign({ version: 6 }), '"6.a"');
+    await restarted.tick();
+    expect(restarted.status()).toMatchObject({
+      document: null,
+      held: { version: 8 },
+      lastError: { reason: "older_version" },
+    });
+
+    await fakeConsole.serve(await sign({ version: 2, epoch: 2 }), '"2.b"');
+    await restarted.tick();
+    expect(restarted.status().document).toMatchObject({ version: 2, epoch: 2 });
+  });
+
+  test("a copy on disk that does not verify is ignored", async () => {
+    await fakeConsole.serve(await sign({ version: 8 }), '"8.a"');
+    await reader().tick();
+    const path = storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!;
+    const stored = JSON.parse(readFileSync(path, "utf8"));
+    const forged = await sign({ version: 99, with: rotated });
+    writeFileSync(path, JSON.stringify({ ...stored, jws: forged }));
+
+    const restarted = reader();
+    await fakeConsole.serve(await sign({ version: 9 }), '"9.a"');
+    await restarted.tick();
+    expect(restarted.status().document?.version).toBe(9);
+  });
+
+  test("an expired token is refreshed once; the refreshed session is written only while it is still active", async () => {
+    fakeConsole.expireToken = "token-1";
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    const subject = reader();
+    await subject.tick();
+    expect(subject.status().document?.version).toBe(1);
+    expect(fakeConsole.documentRequests.map((request) => request.authorization)).toEqual([
+      "Bearer token-1",
+      "Bearer token-2",
+    ]);
+    expect(written.map((next) => next.accessToken)).toEqual(["token-2"]);
+  });
+
+  test("a ravi login to another account during the refresh is never overwritten", async () => {
+    fakeConsole.expireToken = "token-1";
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    const serve = fakeConsole.fetch;
+    fakeConsole.fetch = async (url, init) => {
+      if (new URL(url).pathname === "/api/cli/auth/refresh") {
+        credentials = { ...credentialsFor(TEST_INSTALLATION), refreshToken: "someone-else" };
+      }
+      return serve(url, init);
+    };
+    await reader().tick();
+    expect(fakeConsole.refreshes).toBe(1);
+    expect(written).toEqual([]);
+  });
+
+  test("a rotated key is fetched again once", async () => {
+    fakeConsole.keys = [{ keys: [signer.jwk] }, { keys: [signer.jwk, rotated.jwk] }];
+    const subject = reader();
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    await subject.tick();
+    await fakeConsole.serve(await sign({ version: 2, with: rotated }), '"2.a"');
+    await subject.tick();
+    expect(subject.status().document).toMatchObject({ version: 2, kid: "key-2" });
+    expect(fakeConsole.keyReads).toBe(2);
+  });
+
+  test("failures keep what is held and back off up to five minutes", async () => {
+    const subject = reader();
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    await subject.tick();
+    fakeConsole.document = {
+      status: 503,
+      body: {
+        error: { code: "SERVER_UNAVAILABLE", message: "no key", details: { reason: "authority_not_configured" } },
+      },
+    };
+    const delays: number[] = [];
+    for (let i = 0; i < 6; i += 1) delays.push(await subject.tick());
+    expect(delays).toEqual([30_000, 60_000, 120_000, 240_000, AUTHORITY_MAX_BACKOFF_MS, AUTHORITY_MAX_BACKOFF_MS]);
+    expect(subject.status()).toMatchObject({
+      document: { version: 1 },
+      consecutiveFailures: 6,
+      lastError: { code: "SERVER_UNAVAILABLE", reason: "authority_not_configured" },
+    });
+  });
+
+  test("without a ravi login there is nothing to read; a login to another installation drops what was held", async () => {
+    const subject = reader();
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    await subject.tick();
+
+    credentials = credentialsFor("44444444-4444-4444-8444-444444444444");
+    await subject.tick();
+    expect(subject.status()).toMatchObject({
+      installationId: "44444444-4444-4444-8444-444444444444",
+      document: null,
+      held: null,
+      lastError: { reason: "wrong_installation" },
+    });
+
+    credentials = null;
+    await subject.tick();
+    expect(subject.status()).toMatchObject({ installationId: null, lastError: { code: "AUTH_REQUIRED" } });
+  });
+});

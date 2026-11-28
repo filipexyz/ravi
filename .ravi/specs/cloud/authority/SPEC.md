@@ -1,0 +1,71 @@
+---
+id: cloud/authority
+title: Console Authority Document
+kind: capability
+domain: cloud
+capability: authority
+tags:
+  - cloud
+  - console
+  - authorization
+  - ravi-link
+applies_to:
+  - src/cloud-auth/authority-document.ts
+  - src/cloud-auth/authority-reader.ts
+  - src/cloud-auth/client.ts
+  - src/daemon.ts
+owners:
+  - ravi-dev
+status: draft
+normative: true
+---
+
+# Console Authority Document
+
+## Intent
+
+Only a person who linked their channel identity to their Console account (`ravi link`) may make this installation
+act, and what they may do is what their organization role says. The Console is the only source of identity and roles:
+it signs one document per installation (spec `console/authority` in ravi-console) and the daemon verifies it and keeps
+the newest valid copy. No command or turn calls the Console to decide.
+
+This capability is the reader. Nothing decides from the document yet: the decision moves to it in a later change,
+after the parity report is accepted and after `ravi link` points at the installation credential.
+
+## Rules
+
+1. The daemon reads `GET /api/cli/authority/document` every 30 seconds with `If-None-Match`, on the operator's
+   `ravi login` session. It never sends `x-ravi-actor-contact` on this route: the read is for the installation, not
+   for a turn's author.
+2. A document is used only when all of this holds; otherwise it is refused and the copy held stays:
+   - the JWS verifies with EdDSA against a key from `GET /api/cli/authority/jwks` (Ed25519 public keys with a key id;
+     anything else is ignored), with header `typ` `ravi-authority+jws`;
+   - `iss` is `ravi-console`, and `aud` and `doc.installationId` are the installation of the `ravi login` session;
+   - `iat` and `exp` are integers, `exp` is in the future and at most one hour after `iat`;
+   - `ver` and `epoch` are positive integers;
+   - `doc` has no `subject`: a document issued to one person's `ravi login` session holds only that person's entries
+     and is never the installation's (the Console answers with the whole document only when the session's role holds
+     `ravi.admin`);
+   - `doc` is format 1 with no field the daemon does not know. A field it does not understand could be one that takes
+     power away.
+3. A document replaces the one held only when it is newer: a higher `epoch`, or the same `epoch` and a higher `ver`.
+   The same `ver` with different content is refused (`version_reused`); the same `ver` and content replaces only with
+   a later `exp`. A restore of the Console from backup raises `epoch`, which is the only way a lower `ver` is accepted.
+4. The newest document is kept on disk, user-only, next to the `ravi login` credentials
+   (`<state>/cloud-auth/authority/<installation>.json`, with the key that verified it). After a restart it is verified
+   again with that key; an expired copy is never used, but it keeps the version floor of rule 3.
+5. When the login moves to another installation, what was held for the previous one is dropped.
+6. Keys are cached for five minutes; a document signed by a key not in the cache fetches the keys once more (a
+   rotation).
+7. An expired access token is refreshed once. The refreshed session is written, or a dead one deleted, only while it is
+   still the active session, so a `ravi login` to another account in between is never undone.
+8. On failure the reader keeps what it holds and backs off: 30 seconds, doubling, up to five minutes. It logs when the
+   failure changes, not on every read.
+
+## Boundaries
+
+- The copy on disk is as trustworthy as the state directory, which already holds the `ravi login` credentials: the
+  signature binds it to the installation and to an expiry and keeps a transport or a cache from changing it, but a
+  process that can write the state directory can replace both the copy and the key kept with it.
+- An installation whose `ravi login` session lacks `ravi.admin` gets only per-person documents, which are refused: its
+  reader holds nothing.
