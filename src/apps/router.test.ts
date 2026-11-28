@@ -16,6 +16,7 @@ import {
 
 import {
   dbCreateAgent,
+  dbCreateContext,
   dbGetContext,
   dbUpdateAgent,
   type ContextCapability,
@@ -551,6 +552,30 @@ describe("Ravi app router", () => {
     // The same held turn runs it when the app's code is outside the workspace.
     dbUpdateAgent("app-agent", { cwd: join(root, "elsewhere") });
     expect((await run()).ok).toBe(true);
+  });
+
+  it("refuses the workspace app for a child context of a held turn (composition)", async () => {
+    const root = makeRepo();
+    writeManifest(root, "khal-tasks", manifest("khal-tasks"));
+    dbCreateAgent({ id: "app-agent", cwd: root });
+    dbCreateContext({
+      contextId: "ctx_held_parent",
+      contextKey: "ctx_key_held_parent",
+      kind: "turn-runtime",
+      agentId: "app-agent",
+      capabilities: [{ permission: "deny_execute", objectType: "executable", objectId: "*" }],
+      metadata: { actorAuthorizationMode: "user-overlay", userOverlay: "active" },
+      createdAt: Date.now(),
+    });
+    const child: ContextRecord = {
+      ...appToolContext([appCapability("use"), appCapability("execute")]).context,
+      metadata: { parentContextId: "ctx_held_parent" },
+    };
+    const result = await runWithContext({ agentId: "app-agent", context: child }, () =>
+      runAppOperation({ appId: "khal-tasks", operation: "check", json: true }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.errorCode).toBe("APP_IN_HELD_WORKSPACE");
   });
 
   it("runs builtin app operations through the canonical app route", async () => {

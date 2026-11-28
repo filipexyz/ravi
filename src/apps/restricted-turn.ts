@@ -1,7 +1,8 @@
 import { resolveCanonicalRaviCliPath } from "../runtime/ravi-cli-path.js";
 /** One literal app invocation may cross a held turn's sandbox; this never grants shell authority. */
-import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parse as parseShell } from "shell-quote";
 import { checkExecutablePath } from "../bash/executable-path.js";
 import { parseBashCommand } from "../bash/parser.js";
@@ -84,22 +85,84 @@ function realDir(path: string): string | null {
   }
 }
 
+function expandUserPath(path: string): string {
+  const home = process.env.HOME?.trim() || homedir();
+  if (path === "~") return home;
+  return path.startsWith("~/") ? join(home, path.slice(2)) : path;
+}
+
+function isInside(path: string, root: string): boolean {
+  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+/** Literal import, export-from, dynamic import and require specifiers of a source file. */
+const IMPORT_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["'`]([^"'`]+)["'`]/g;
+const APP_SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx"];
+const APP_SCAN_FILE_LIMIT = 500;
+
 /**
- * True when the app's code lives inside the workspace a held turn can write (its
- * agent's cwd, the Codex `workspace-write` root). Such an app never counts as
- * trusted for a held turn and never runs from one: the person could edit its code
- * and have the daemon run it outside the sandbox (security review of #1089, B2).
+ * True when a relative or absolute import in the app's own source files resolves
+ * inside one of `roots`. An app outside the workspace whose `cli.ts` imports
+ * `../../workspace/x.ts` would otherwise run code the held person can edit. A scan
+ * that cannot finish (too many files, unreadable tree) counts as reaching the roots.
+ */
+function appImportsReachRoots(appDir: string, roots: string[]): boolean {
+  const stack = [appDir];
+  let files = 0;
+  try {
+    while (stack.length > 0) {
+      const dir = stack.pop()!;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+          continue;
+        }
+        if (!APP_SOURCE_EXTENSIONS.some((ext) => entry.name.endsWith(ext))) continue;
+        if (++files > APP_SCAN_FILE_LIMIT) return true;
+        const source = readFileSync(full, "utf8");
+        for (const match of source.matchAll(IMPORT_SPECIFIER)) {
+          const spec = match[1]!;
+          if (!spec.startsWith(".") && !isAbsolute(spec)) continue;
+          const target = resolve(dirname(full), spec);
+          const real = realDir(target) ?? realDir(dirname(target)) ?? target;
+          if (roots.some((root) => isInside(real, root))) return true;
+        }
+      }
+    }
+  } catch {
+    // no-cause: a tree we cannot read is not proven safe.
+    return true;
+  }
+  return false;
+}
+
+/**
+ * True when the app's code is, or may be, inside a workspace a held turn can write:
+ * the agent's cwd and the turn's own cwd (the Codex `workspace-write` roots). Such an
+ * app never counts as trusted for a held turn and never runs from one: the person
+ * could edit its code and have it run outside the sandbox (security review of #1089,
+ * B2). Fails closed: a workspace or app folder that does not resolve counts as inside.
  */
 export function appLivesInHeldWorkspace(
   record: Pick<RaviAppManifestRecord, "path">,
   context: Pick<ContextRecord, "agentId"> | null | undefined,
+  options: { cwd?: string } = {},
 ): boolean {
-  const cwd = context?.agentId ? dbGetAgent(context.agentId)?.cwd : undefined;
-  if (!cwd) return false;
-  const workspace = realDir(cwd);
+  const agentCwd = context?.agentId ? dbGetAgent(context.agentId)?.cwd : undefined;
+  const candidates = [agentCwd, options.cwd].filter((value): value is string => !!value?.trim());
+  if (candidates.length === 0) return true;
+  const roots: string[] = [];
+  for (const candidate of candidates) {
+    const root = realDir(expandUserPath(candidate.trim()));
+    if (!root) return true;
+    roots.push(root);
+  }
   const appDir = realDir(dirname(record.path));
-  if (!workspace || !appDir) return false;
-  return appDir === workspace || appDir.startsWith(workspace.endsWith(sep) ? workspace : workspace + sep);
+  if (!appDir) return true;
+  if (roots.some((root) => isInside(appDir, root))) return true;
+  return appImportsReachRoots(appDir, roots);
 }
 
 function callable(record: RaviAppManifestRecord, context: ContextRecord, options: RestrictedAppOptions): boolean {
@@ -107,7 +170,7 @@ function callable(record: RaviAppManifestRecord, context: ContextRecord, options
   return (
     !!id &&
     record.manifest?.sandbox?.callableFromRestrictedTurns === true &&
-    !appLivesInHeldWorkspace(record, context) &&
+    !appLivesInHeldWorkspace(record, context, { cwd: options.cwd }) &&
     isAppTrusted(record, options.env) &&
     storeExposureFor(id, context.agentId ?? "", options.env) !== "hidden" &&
     canWithCapabilityContext(context, "use", "app", id)

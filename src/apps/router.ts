@@ -107,7 +107,11 @@ export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviA
       throw new Error(`App manifest is missing for ${app.id}`);
     }
     assertStoreAppRunnable(app, options.env);
-    if (callerContext && isTurnHeldBelowAgent(callerContext) && appLivesInHeldWorkspace(app, callerContext)) {
+    if (
+      callerContext &&
+      heldInLineage(callerContext) &&
+      appLivesInHeldWorkspace(app, callerContext, { cwd: options.cwd })
+    ) {
       throw new AppStoreError(
         "APP_IN_HELD_WORKSPACE",
         `App ${app.id} lives inside the agent's workspace, which this turn can edit, so it does not run from this turn. Keep the app's code outside the workspace (for example in the Ravi state apps directory) or run it from a turn that is not held.`,
@@ -1093,6 +1097,23 @@ function isRecursiveCliCommand(appId: string, command: string, staticRootCommand
 
   const appSegments = appId.split("/");
   return appSegments.every((segment, index) => tokens[index + 1] === segment);
+}
+
+/**
+ * True when the context or any context it was issued from is held below its agent.
+ * An app composed by another app runs under a child context; the held mark of the
+ * turn that started the chain still applies (security review of #1089, B2c).
+ */
+function heldInLineage(context: ContextRecord): boolean {
+  let current: ContextRecord | null = context;
+  for (let depth = 0; current && depth < 32; depth++) {
+    if (isTurnHeldBelowAgent(current)) return true;
+    const parentId: unknown = current.metadata?.parentContextId;
+    if (typeof parentId !== "string" || !parentId) return false;
+    current = dbGetContext(parentId);
+  }
+  // A chain deeper than any real composition is not proven unheld.
+  return current !== null;
 }
 
 function resolveCallerContext(env?: NodeJS.ProcessEnv): ContextRecord | undefined {

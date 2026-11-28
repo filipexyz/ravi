@@ -32,7 +32,7 @@ function record() {
   return getAppManifest("sample", { cwd: dir, env });
 }
 function call(command = "ravi apps run sample read --json") {
-  return authorizeRestrictedAppCommand(command, context, { cwd: dir, env, raviBin });
+  return authorizeRestrictedAppCommand(command, context, { cwd: join(dir, "workspace"), env, raviBin });
 }
 
 beforeEach(async () => {
@@ -40,9 +40,11 @@ beforeEach(async () => {
   dir = await createIsolatedRaviState("ravi-restricted-app-");
   process.chdir(dir);
   dir = process.cwd();
+  // The app now lives in the state dir: one spelling of it for discovery and trust.
+  process.env.RAVI_STATE_DIR = dir;
   for (const name of ["RAVI_CONTEXT_KEY", "RAVI_AGENT_ID", "RAVI_SESSION_NAME", "RAVI_SESSION_KEY", "RAVI_BIN"])
     delete process.env[name];
-  mkdirSync(join(dir, "src/apps/sample"), { recursive: true });
+  mkdirSync(join(dir, "apps/sample"), { recursive: true });
   mkdirSync(join(dir, "bin"));
   mkdirSync(join(dir, "dist/bundle"), { recursive: true });
   writeFileSync(join(dir, "package.json"), '{"name":"fixture"}');
@@ -51,7 +53,7 @@ beforeEach(async () => {
   chmodSync(raviBin, 0o700);
   process.argv[1] = join(dir, "src/cli/index.ts");
   env = { ...process.env, HOME: dir, PATH: join(dir, "bin"), RAVI_STATE_DIR: dir, RAVI_CONTEXT_KEY: key };
-  manifestPath = join(dir, "src/apps/sample/ravi.app.json");
+  manifestPath = join(dir, "apps/sample/ravi.app.json");
   writeFileSync(
     manifestPath,
     JSON.stringify({
@@ -106,14 +108,14 @@ describe("restricted app sandbox exception", () => {
       authorizeRestrictedAppCommand(
         "ravi apps show sample",
         { ...context, capabilities: [caps[1]!] },
-        { cwd: dir, env, raviBin },
+        { cwd: join(dir, "workspace"), env, raviBin },
       ).approved,
     ).toBe(false);
     expect(
       authorizeRestrictedAppCommand(
         "ravi apps show sample",
         { ...context, capabilities: [caps[0]!] },
-        { cwd: dir, env, raviBin },
+        { cwd: join(dir, "workspace"), env, raviBin },
       ).approved,
     ).toBe(false);
   });
@@ -182,7 +184,10 @@ describe("restricted app sandbox exception", () => {
     const launcher = join(dir, "launcher/ravi");
     writeFileSync(launcher, "#!/bin/sh\nexit 0\n");
     chmodSync(launcher, 0o700);
-    const invocation = { cwd: dir, env: { ...env, PATH: join(dir, "launcher"), RAVI_BIN: launcher } };
+    const invocation = {
+      cwd: join(dir, "workspace"),
+      env: { ...env, PATH: join(dir, "launcher"), RAVI_BIN: launcher },
+    };
     expect(authorizeRestrictedAppCommand("ravi apps show sample", context, invocation).approved).toBe(false);
     process.env.RAVI_BIN = launcher;
     expect(authorizeRestrictedAppCommand("ravi apps show sample", context, invocation).approved).toBe(true);
@@ -283,15 +288,50 @@ describe("app inside the held turn's writable workspace (#1089 B2)", () => {
     expect(result.errorCode).toBe("APP_IN_HELD_WORKSPACE");
   });
 
+  it("fails closed when the workspace cannot be resolved, and expands ~", () => {
+    dbUpdateAgent("held-app", { cwd: join(dir, "does-not-exist") });
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+    const home = process.env.HOME;
+    process.env.HOME = dir;
+    try {
+      dbUpdateAgent("held-app", { cwd: "~" });
+      expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+      dbUpdateAgent("held-app", { cwd: "~/workspace" });
+      expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+      // A bare ~ is expanded too, not treated as an unresolved path.
+      process.env.HOME = join(dir, "workspace");
+      dbUpdateAgent("held-app", { cwd: "~" });
+      expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+    } finally {
+      process.env.HOME = home;
+    }
+  });
+
+  it("also looks at the turn's own cwd", () => {
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+    expect(appLivesInHeldWorkspace(record(), context, { cwd: dir })).toBe(true);
+  });
+
+  it("refuses an app that imports code from inside the workspace", () => {
+    writeFileSync(join(dir, "workspace", "tool.ts"), "export const x = 1;\n");
+    const appDir = join(dir, "apps/sample");
+    writeFileSync(join(appDir, "cli.ts"), 'import { x } from "../../workspace/tool.ts";\nconsole.log(x);\n');
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+    writeFileSync(join(appDir, "cli.ts"), 'import { y } from "./local.ts";\nconsole.log(y);\n');
+    writeFileSync(join(appDir, "local.ts"), "export const y = 1;\n");
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+  });
+
   it("names only the agent's own workspace", () => {
     expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
-    expect(appLivesInHeldWorkspace(record(), null)).toBe(false);
-    dbUpdateAgent("held-app", { cwd: join(dir, "src") });
+    // Fails closed: no workspace to compare against counts as inside.
+    expect(appLivesInHeldWorkspace(record(), null)).toBe(true);
+    dbUpdateAgent("held-app", { cwd: join(dir, "apps") });
     expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
     // A folder whose path is only a string prefix of the app's folder is not its parent:
-    // the app lives in src/apps/sample, the workspace is src/app.
-    mkdirSync(join(dir, "src/app"));
-    dbUpdateAgent("held-app", { cwd: join(dir, "src/app") });
+    // the app lives in apps/sample, the workspace is apps/sampl.
+    mkdirSync(join(dir, "apps/sampl"));
+    dbUpdateAgent("held-app", { cwd: join(dir, "apps/sampl") });
     expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
   });
 });
@@ -307,7 +347,7 @@ it("Bash hook makes only the exact trusted call usable without granting Bash", a
   const bash = createBashPermissionHook({ getAgentId: () => "held-app" }).hooks[0]!;
   const check = (command: string, tool_name = "Bash") =>
     runWithContext({ agentId: "held-app", context }, async () => {
-      const input = { hook_event_name: "PreToolUse", tool_name, tool_input: { command }, cwd: dir };
+      const input = { hook_event_name: "PreToolUse", tool_name, tool_input: { command }, cwd: join(dir, "workspace") };
       const tool = await hook(input, null, { signal: new AbortController().signal });
       const shell = await bash(input, null, { signal: new AbortController().signal });
       return [tool, shell];
