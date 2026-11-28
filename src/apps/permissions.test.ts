@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { runWithContext, type ToolContext } from "../cli/context.js";
+import { createRuntimeContext, issueRuntimeContext } from "../runtime/context-registry.js";
 import type { ContextCapability, ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -81,6 +82,54 @@ describe("app permission gate", () => {
       expect(canUseApp("apps")).toBe(false);
       expect(canExecuteApp("apps")).toBe(false);
       expect(() => assertCanUseApp("apps")).toThrow("App not found: apps");
+    });
+  });
+
+  it("lets the apps app list what its caller can see, not what its own credential holds", () => {
+    // `apps.list` runs `ravi apps list` under a child credential that carries only the app's own `context.allow`
+    // (`execute:group:apps`), so a per-app `use:app:<id>` check against the child hid every app.
+    const parent = createRuntimeContext({
+      kind: "test-runtime",
+      agentId: "main",
+      capabilities: [
+        appCapability("use", "alpha"),
+        appCapability("use", "apps"),
+        { permission: "execute", objectType: "group", objectId: "apps" },
+      ],
+    });
+    const child = issueRuntimeContext({
+      parent,
+      cliName: "app:apps",
+      kind: "app-runtime",
+      capabilities: [{ permission: "execute", objectType: "group", objectId: "apps" }],
+      inheritCapabilities: false,
+      metadata: { appId: "apps", operationId: "apps.list", source: "app-router" },
+    });
+    runWithContext({ agentId: "main", context: child }, () => {
+      expect(canUseApp("alpha")).toBe(true);
+      expect(canUseApp("apps")).toBe(true);
+      // The caller's own limits still apply: no grant on `beta`, no visibility for the child either.
+      expect(canUseApp("beta")).toBe(false);
+      expect(canExecuteApp("alpha")).toBe(false);
+    });
+  });
+
+  it("does not widen another app's child credential through the apps rule", () => {
+    const parent = createRuntimeContext({
+      kind: "test-runtime",
+      agentId: "main",
+      capabilities: [appCapability("use", "alpha")],
+    });
+    const child = issueRuntimeContext({
+      parent,
+      cliName: "app:other",
+      kind: "app-runtime",
+      capabilities: [appCapability("use", "alpha")],
+      inheritCapabilities: false,
+      metadata: { appId: "other", operationId: "other.run", source: "app-router" },
+    });
+    runWithContext({ agentId: "main", context: child }, () => {
+      expect(canUseApp("alpha")).toBe(true);
     });
   });
 

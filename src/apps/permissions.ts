@@ -1,6 +1,8 @@
 import { getContext } from "../cli/context.js";
 import { buildAuditContextProvenance } from "../permissions/audit-provenance.js";
 import { recordAndEmitPermissionDenial } from "../permissions/denials.js";
+import { dbGetContext, type ContextRecord } from "../router/router-db.js";
+import { isRuntimeContextLive } from "../runtime/context-liveness.js";
 import { agentCan, canWithCapabilityContext, localOperatorCan } from "../permissions/provider-runtime.js";
 import { normalizeAppId } from "./service.js";
 import { storeExposureFor } from "./store/gate.js";
@@ -28,14 +30,28 @@ export function canAccessApp(appId: string, relation: "use" | "execute"): boolea
   // A store app needs the operator's `ravi apps allow` on top of the agent's own grants (spec apps/store).
   if (storeExposureFor(normalizedAppId, ctx.context?.agentId ?? ctx.agentId) === "hidden") return false;
 
-  return ctx.context
+  const context = relation === "use" ? visibilityContext(ctx.context) : ctx.context;
+  return context
     ? canWithCapabilityContext(
-        { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId },
+        { ...context, agentId: context.agentId ?? ctx.agentId },
         relation,
         "app",
         normalizedAppId,
       )
     : agentCan(ctx.agentId, relation, "app", normalizedAppId);
+}
+
+/**
+ * The `apps` app answers "which apps exist" by running `ravi apps list` under a child credential that holds only its
+ * own `context.allow` (`execute:group:apps`). Judged by that credential, no app passes `use:app:<id>` and the listing
+ * is empty. Discovery is therefore judged by the caller that asked: the live parent context. The child never holds
+ * more than its parent (issue refuses that), so this widens nothing; a gone or revoked parent falls back to the child.
+ */
+function visibilityContext(context: ContextRecord | undefined): ContextRecord | undefined {
+  if (!context || context.kind !== "app-runtime" || context.metadata?.appId !== "apps") return context;
+  const parentId = context.metadata?.parentContextId;
+  const parent = typeof parentId === "string" ? dbGetContext(parentId) : null;
+  return parent && isRuntimeContextLive(parent) ? parent : context;
 }
 
 export function filterVisibleAppManifests<T extends RaviAppManifestRecord>(records: T[]): T[] {
