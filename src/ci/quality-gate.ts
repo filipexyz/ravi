@@ -376,6 +376,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/delivery-queue-pending-approval.test.ts",
   ],
   "src/apps/": [
+    "src/apps/permissions.test.ts",
     "src/apps/restricted-turn.test.ts",
     "src/apps/router.test.ts",
     "src/apps/youtube/client.test.ts",
