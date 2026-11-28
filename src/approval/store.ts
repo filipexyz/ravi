@@ -308,6 +308,23 @@ export function isApprovalRequestOpen(record: ApprovalRequestRecord, now: number
   return record.status === "pending" && record.expiresAt > now;
 }
 
+/**
+ * Whether a turn's credential still has a request waiting for a person. A new
+ * message must not supersede that turn: revoking its credential would expire
+ * the request under the person's finger (see `approval_caller_revoked`).
+ */
+export function hasOpenApprovalRequestForCaller(callerContextId: string, now: number): boolean {
+  ensureApprovalRequestTable();
+  const row = getDb()
+    .prepare(
+      `SELECT 1 FROM approval_requests
+        WHERE caller_context_id = ? AND status = 'pending' AND expires_at > ?
+        LIMIT 1`,
+    )
+    .get(callerContextId, now);
+  return row !== null && row !== undefined;
+}
+
 /** Pending permission requests on one chat, newest first. Used for card dedupe. */
 export function listPendingApprovalRequestsForChat(chatId: string, now: number): ApprovalRequestRecord[] {
   ensureApprovalRequestTable();
