@@ -974,6 +974,17 @@ class AuthorityNamespace {
 
   final RaviTransport _transport;
 
+  Future<AuthorityParityReturn> parity([AuthorityParityOptions options = const AuthorityParityOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["authority"],
+      command: "parity",
+      body: requestBody,
+      decode: authorityParityReturnFromJson,
+    );
+  }
+
   Future<AuthorityStatusReturn> status() async {
     final requestBody = <String, RaviJson>{};
     return _transport.callJson(

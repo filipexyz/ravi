@@ -51,6 +51,7 @@ import {
 import { pickRuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import {
   buildRuntimeRequestContext,
+  contactTurnAuthority,
   refreshRuntimeRequestContextForTurn,
   turnRunsBelowAgentExecution,
   startActiveRuntimeRequestContextLease,
@@ -1082,6 +1083,40 @@ describe("runtime request context authority", () => {
     // (`permissions/owner-authority`), the agent's ceiling still holds.
     expect(runtimeContext.metadata?.ownerAuthority).toBeUndefined();
     expect(canWithCapabilities(runtimeContext.capabilities, "admin", "system", "*")).toBe(false);
+  });
+
+  it("computes, for the authority parity report, the same turn capabilities a live turn of that contact gets", () => {
+    dbCreateAgent({ id: agent.id, cwd: agent.cwd });
+    dbUpdateAgent(agent.id, {
+      defaults: { runtimePermissions: { capabilities: ["execute:group:pages", "execute:group:sessions_trace"] } },
+    });
+    getOrCreateSession(sessionKey, agent.id, agent.cwd, { name: sessionName });
+    const contact = createContact({ phone: "5511977776666", name: "Ana", status: "allowed" });
+    const prompt = promptForContact(contact.id, "hello");
+    const { runtimeContext } = buildRuntimeRequestContext({
+      dbSessionKey: sessionKey,
+      sessionName,
+      sessionCwd: "/tmp/provider-agent",
+      agent,
+      prompt,
+      runtimeProviderId: "codex",
+      model: "gpt-5",
+      runtimeResolution,
+      resolvedSource: prompt.source,
+    });
+
+    const parity = contactTurnAuthority({
+      agentId: agent.id,
+      contactId: contact.id,
+      chatId: "chat_group_1",
+      channel: "whatsapp",
+      accountId: "main",
+    });
+    const keys = (capabilities: { permission: string; objectType: string; objectId: string }[]) =>
+      capabilities.map((entry) => `${entry.permission}:${entry.objectType}:${entry.objectId}`).sort();
+    expect(keys(parity.today)).toEqual(keys(runtimeContext.capabilities));
+    expect(canWithCapabilities(parity.ceiling, "execute", "group", "pages")).toBe(true);
+    expect(canWithCapabilities(parity.ceiling, "execute", "group", "cron")).toBe(false);
   });
 
   it("materializes image authority from the agent identity instead of the contact tag", () => {

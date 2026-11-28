@@ -2828,6 +2828,58 @@ export type AudioVoicesReturn = {
   }>;
 };
 
+/** Input shape for `authority.parity`. */
+export type AuthorityParityInput = {
+  days?: string;
+};
+
+/** Return shape for `authority.parity`. */
+export type AuthorityParityReturn = {
+  days: number;
+  document: ({
+    epoch: number;
+    installationId: string;
+    people: number;
+    version: number;
+  }) | null;
+  documentError: string | null;
+  generatedAt: number;
+  jobs: Array<{
+    enabled: boolean;
+    id: string;
+    kind: "cron" | "trigger";
+    name: string;
+    owner: string | null;
+    reason: "linked_owner" | "operator" | "owner_not_linked" | "no_owner" | "owner_not_a_person";
+    runsAfterCut: boolean;
+  }>;
+  rows: Array<{
+    actions: string[];
+    agentId: string;
+    chatId: string;
+    consoleUserId: string | null;
+    contactId: string;
+    contactName: string | null;
+    gains: string[];
+    lastSeenAt: number;
+    linked: boolean;
+    losses: string[];
+    mode: "vinculado";
+    next: string[];
+    today: string[];
+  }>;
+  sessionsWithoutChat: number;
+  summary: {
+    jobsStopping: number;
+    linkedPeople: number;
+    people: number;
+    rows: number;
+    rowsWithGains: number;
+    rowsWithLosses: number;
+    unlinkedPeople: string[];
+  };
+};
+
 /** Input shape for `authority.status`. */
 export type AuthorityStatusInput = Record<string, never>;
 

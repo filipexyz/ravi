@@ -427,6 +427,39 @@ function readStoredDocument(env: NodeJS.ProcessEnv, installationId: string): Sto
   }
 }
 
+/**
+ * The document the daemon keeps on disk, verified now against keys fetched from the Console, for a command that runs
+ * outside the daemon (the operator's terminal runs commands in its own process). Read-only: it writes nothing, and it
+ * returns a document only when it verifies and has not expired. Errors (no login, no copy, a refusal, the Console out
+ * of reach) are thrown with their reason.
+ */
+export async function readVerifiedStoredAuthorityDocument(
+  deps: Pick<AuthorityReaderDeps, "env" | "now" | "fetch" | "readCredentials"> = {},
+): Promise<AuthorityDocument> {
+  const env = deps.env ?? process.env;
+  const credentials = (deps.readCredentials ?? readCloudCredentials)(env);
+  if (!credentials?.installationId) {
+    throw new AuthorityDocumentRefused("wrong_installation", "No ravi login session on this machine.");
+  }
+  const stored = readStoredDocument(env, credentials.installationId);
+  if (!stored) {
+    throw new AuthorityDocumentRefused("malformed", "The daemon keeps no copy of the authority document yet.");
+  }
+  const client = new ConsoleApiClient({
+    consoleUrl: credentials.consoleUrl,
+    ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    timeoutMs: AUTHORITY_REQUEST_TIMEOUT_MS,
+    actorContact: () => null,
+  });
+  const keys = publicVerificationKeys(await client.getAuthorityKeys());
+  return verifyAuthorityDocument({
+    jws: stored.jws,
+    keys,
+    installationId: credentials.installationId,
+    now: (deps.now ?? Date.now)(),
+  });
+}
+
 let singleton: AuthorityDocumentReader | null = null;
 
 export async function startAuthorityDocumentReader(): Promise<void> {
