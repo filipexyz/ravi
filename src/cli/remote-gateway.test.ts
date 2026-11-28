@@ -37,6 +37,8 @@ import {
 } from "./media-send-auth.js";
 import {
   CALLER_CWD_HEADER,
+  cliOnlyCommandError,
+  gatewayTransportFailureError,
   dispatchRemote,
   gatewayRequiredError,
   remoteNextStepLine,
@@ -2421,7 +2423,94 @@ describe("gateway requirement for runtime context keys", () => {
     expect(error.code).toBe("GATEWAY_REQUIRED");
     expect(error.exitCode).toBe(1);
     expect(error.details.retryable).toBe(true);
+    expect(error.details.transient).toBe(true);
+    expect(error.details.suggestedAction).toStartWith("Retry the command; nothing was run.");
     expect(error.message).not.toContain("rctx_");
+  });
+
+  it("tells an agent reading text output that GATEWAY_REQUIRED is transient, not a restriction", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayRequiredError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    const text = lines.join("\n");
+    expect(text).toContain("GATEWAY_REQUIRED: transient Ravi failure. Nothing was run: retry the command.");
+    expect(text).toContain("It is not a permission, read-only mode or unavailable service.");
+  });
+
+  it("says nothing was run only for GATEWAY_REQUIRED, which fails before the request is sent", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayRequiredError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).toContain("Nothing was run: retry the command.");
+    expect(lines.join("\n")).not.toContain("may have run");
+  });
+
+  it("marks a gateway transport failure as possibly run: check the state before repeating a write", () => {
+    const error = gatewayTransportFailureError("pr publish", new Error("gateway response timed out after 30000ms"));
+    expect(error.code).toBe("SERVER_UNAVAILABLE");
+    expect(error.details.retryable).toBe(true);
+    expect(error.details.transient).toBe(true);
+    expect(error.details.mayHaveRun).toBe(true);
+    expect(error.details.suggestedAction).not.toContain("nothing was run");
+
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(error, false);
+    } finally {
+      console.error = original;
+    }
+    const text = lines.join("\n");
+    expect(text).toContain("SERVER_UNAVAILABLE: transient Ravi failure. The command may have run");
+    expect(text).toContain("check the state before repeating it");
+    expect(text).not.toContain("Nothing was run");
+  });
+
+  it("carries mayHaveRun into the JSON envelope", () => {
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayTransportFailureError("pr publish", new Error("socket reset")), true);
+    } finally {
+      console.log = original;
+    }
+    const envelope = JSON.parse(lines.join("\n"));
+    expect(envelope.error.transient).toBe(true);
+    expect(envelope.error.mayHaveRun).toBe(true);
+  });
+
+  it("does not print the transient notice for an error that is not transient", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(cliOnlyCommandError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).not.toContain("transient Ravi failure");
   });
 
   it("probes only the account home, never $HOME", async () => {

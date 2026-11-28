@@ -1043,7 +1043,7 @@ Baseline commit: `94682e274af4867dc240b81fc84b7ce76c97efa5`. The allowlist can o
 | cli | src/cli/redaction.ts | triaged-follow-up | catch-without-binding | src/cli/redaction.ts:628d9f11075d7c7c57b9b0eb |
 | cli | src/cli/redaction.ts | triaged-follow-up | catch-without-binding | src/cli/redaction.ts:efcd62ceb965fe74d5cf1697 |
 | cli | src/cli/redaction.ts | triaged-follow-up | catch-without-binding | src/cli/redaction.ts:f983db582e58186d2af52cef |
-| cli | src/cli/registry.ts | fixed | binding retained / no recognized error surface | src/cli/registry.ts:7b1c42218079b4b73c93330c |
+| cli | src/cli/registry.ts | fixed | binding retained / no recognized error surface | src/cli/registry.ts:433357c865d4f0c1135a2f29 |
 | cli | src/cli/registry.ts | fixed | binding retained / no recognized error surface | src/cli/registry.ts:93655d78883a03d1fbd85a5e |
 | cli | src/cli/registry.ts | fixed | binding retained / no recognized error surface | src/cli/registry.ts:e75dd981fe9367c1cbd9478b |
 | relay | src/cli/remote-gateway.ts | triaged-follow-up | catch-without-binding | src/cli/remote-gateway.ts:1607538d1a25b7ef5066f1ea |
@@ -2036,7 +2036,7 @@ Baseline commit: `94682e274af4867dc240b81fc84b7ce76c97efa5`. The allowlist can o
 | runtime-chat | src/runtime/daemon-restart-resume.ts | fixed | binding retained / no recognized error surface | src/runtime/daemon-restart-resume.ts:5aa3f4c09d77703124f07b8f |
 | runtime-chat | src/runtime/daemon-restart-resume.ts | fixed | binding retained / no recognized error surface | src/runtime/daemon-restart-resume.ts:5bd341dd1bb44fd731706f3f |
 | runtime-chat | src/runtime/delivery-queue.ts | fixed | binding retained / no recognized error surface | src/runtime/delivery-queue.ts:0df1261d59f9e3c16d31eff6 |
-| runtime-chat | src/runtime/delivery-queue.ts | fixed | binding retained / no recognized error surface | src/runtime/delivery-queue.ts:8a4b035b6ecd30f9ff397e85 |
+| runtime-chat | src/runtime/delivery-queue.ts | fixed | binding retained / no recognized error surface | src/runtime/delivery-queue.ts:8ea6399a48dc25405e00695a |
 | runtime-chat | src/runtime/delivery-queue.ts | fixed | binding retained / no recognized error surface | src/runtime/delivery-queue.ts:98b688efb0b84bff6adf0e68 |
 | runtime-chat | src/runtime/delivery-queue.ts | fixed | binding retained / no recognized error surface | src/runtime/delivery-queue.ts:a717aade523ae78f6d2748d7 |
 | runtime-chat | src/runtime/delivery-queue.ts | fixed | binding retained / no recognized error surface | src/runtime/delivery-queue.ts:bb2022bcefeb349c6e90cfe8 |
@@ -2245,6 +2245,7 @@ Baseline commit: `94682e274af4867dc240b81fc84b7ce76c97efa5`. The allowlist can o
 | sessions | src/runtime/session-dispatcher.ts | fixed | binding retained / no recognized error surface | src/runtime/session-dispatcher.ts:10629a4f9826288a518a68c0 |
 | sessions | src/runtime/session-dispatcher.ts | fixed | binding retained / no recognized error surface | src/runtime/session-dispatcher.ts:16acbd69b410038490ef207d |
 | sessions | src/runtime/session-dispatcher.ts | fixed | binding retained / no recognized error surface | src/runtime/session-dispatcher.ts:1b0ec88b5e9890b937d700e2 |
+| sessions | src/runtime/session-dispatcher.ts | fixed | binding retained / no recognized error surface | src/runtime/session-dispatcher.ts:29ae3edbf18faef82a0e9d39 |
 | sessions | src/runtime/session-dispatcher.ts | triaged-follow-up | rejection-without-binding | src/runtime/session-dispatcher.ts:3492c97db9af80a465fd92bf |
 | sessions | src/runtime/session-dispatcher.ts | fixed | binding retained / no recognized error surface | src/runtime/session-dispatcher.ts:3f040970fed01bb89639a3cc |
 | sessions | src/runtime/session-dispatcher.ts | fixed | binding retained / no recognized error surface | src/runtime/session-dispatcher.ts:4e182c47be33a9110d382f81 |

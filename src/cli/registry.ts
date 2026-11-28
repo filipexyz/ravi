@@ -54,6 +54,7 @@ import {
   resolveContextKeyForRemote,
   cliOnlyCommandError,
   gatewayRequiredError,
+  gatewayTransportFailureError,
   requiresRemoteGateway,
   type RemoteDispatchResult,
   type RemoteGatewayConfig,
@@ -481,13 +482,7 @@ async function dispatchRemoteCommand(input: DispatchRemoteCommandInput): Promise
       timeoutMs: input.timeoutMs,
     });
   } catch (caughtError) {
-    const error = new ContractError(op, "SERVER_UNAVAILABLE", "Remote gateway request failed.", 1, {
-      ...errorDiagnostic(caughtError, { operation: op }),
-      ...{
-        retryable: true,
-        suggestedAction: "Check gateway availability and retry",
-      },
-    });
+    const error = gatewayTransportFailureError(op, caughtError);
     renderContractError(error, input.input.json === true);
     process.exit(error.exitCode);
   }
