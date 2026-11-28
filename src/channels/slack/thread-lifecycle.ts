@@ -93,6 +93,17 @@ import {
   THREAD_RETURN_NUDGES_PER_TICK,
 } from "./thread-parent-return.js";
 import {
+  buildThreadStallNudgePrompt,
+  claimThreadStallNudge,
+  decideThreadStall,
+  getThreadStallWatch,
+  releaseThreadStallNudge,
+  reopenThreadStallWatch,
+  resolveThreadStallWatch,
+  threadHasLiveWaker,
+  THREAD_STALL_NUDGE_EVENT_PREFIX,
+} from "./thread-stall.js";
+import {
   claimThreadTurnNotice,
   finishThreadTurnNotice,
   getThreadTurnHealth,
@@ -364,6 +375,12 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         failures++;
         log.warn("Failed to reconcile Slack thread parent return rule", { requestId, error: errorMessage(error) });
       }
+      try {
+        await reconcileThreadStall(record, now, dependencies, returnBudget);
+      } catch (error) {
+        failures++;
+        log.warn("Failed to reconcile Slack thread stall rule", { requestId, error: errorMessage(error) });
+      }
       const health = getThreadTurnHealth(requestId)!;
       if (health.state !== "attention" || !health.turnId || !record.childSessionKey || !record.providerThreadId)
         continue;
@@ -429,6 +446,152 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
 }
 
 /**
+ * Stalled thread rule (thread-stall.ts): a progress report followed by silence, with no declared wait
+ * and nothing alive to wake the thread. Shares the per-tick follow-up budget with the return rule.
+ */
+async function reconcileThreadStall(
+  record: SlackThreadLifecycleRecord,
+  now: number,
+  dependencies: SlackThreadLifecycleDependencies,
+  budget: { nudges: number },
+): Promise<void> {
+  if (!record.childSessionKey || !record.providerThreadId) return;
+  // An automation run's thread ends by design and its outcome is the core's to return.
+  if (isChildRunSurfaceRef(record.requestId)) return;
+  const childSessionKey = record.childSessionKey;
+  const providerThreadId = record.providerThreadId;
+  const turn = getLatestSessionTurn(childSessionKey);
+  const watch = getThreadStallWatch(record.requestId);
+  if (!turn && watch?.stage !== "nudged") return;
+  const returnWatch = getThreadReturnWatch(record.requestId);
+  const action = decideThreadStall({
+    now,
+    threadOpen: record.status === "open",
+    turn,
+    turnOrigin: turn ? readThreadTurnOrigin(turn.turnId) : null,
+    watch,
+    reportedSince: (since) => threadReturnedSince(record.requestId, returnWatch, since),
+    openHandoff: threadHasOpenHandoff(childSessionKey),
+    openDecision: threadHasOpenDecision(record.requestId),
+    liveWaker: threadHasLiveWaker(childSessionKey, record.childSessionName, now),
+  });
+
+  if (action.kind === "none") return;
+  if (action.kind === "settle") {
+    resolveThreadStallWatch({
+      requestId: record.requestId,
+      turnId: action.turnId,
+      stage: "settled",
+      followupTurnId: action.followupTurnId,
+      now,
+    });
+    return;
+  }
+
+  if (action.kind === "nudge") {
+    if (budget.nudges <= 0 || !record.threadCanonicalChatId) return;
+    const child = getSession(childSessionKey);
+    const parent = getSession(record.parentSessionKey);
+    if (!child || !parent) return;
+    if (!claimThreadStallNudge(record.requestId, action.turnId, now)) return;
+    budget.nudges--;
+    const eventId = `${THREAD_STALL_NUDGE_EVENT_PREFIX}${record.requestId}:${action.turnId}`;
+    try {
+      await dependencies.publishPrompt(
+        child.name ?? child.sessionKey,
+        {
+          prompt: buildThreadStallNudgePrompt(parent.name ?? parent.sessionKey, action.idleMs),
+          source: buildSlackThreadChildSource(record, record.threadCanonicalChatId, child.agentId),
+          context: buildSlackThreadMessageContext(record, record.threadCanonicalChatId, child.agentId),
+          // Never interrupt: the thread is idle by definition; if a turn started meanwhile, wait for it.
+          deliveryBarrier: "after_response",
+          deliveryBarrierSource: "default",
+          _slackThreadLifecycle: {
+            eventId,
+            eventType: "thread.stall_nudge",
+            requestId: record.requestId,
+            parentSessionKey: record.parentSessionKey,
+            childSessionKey,
+            childSessionName: child.name ?? child.sessionKey,
+            providerThreadId,
+            turnId: action.turnId,
+          },
+          // Same authority as the parent's own `thread-send`, which started the stalled work.
+          _turnOrigin: buildSessionRelayTurnOrigin("execute", {
+            agentId: parent.agentId,
+            sessionKey: parent.sessionKey,
+            sessionName: parent.name,
+          }),
+        },
+        { messageId: eventId },
+      );
+    } catch (error) {
+      releaseThreadStallNudge(record.requestId, action.turnId);
+      throw error;
+    }
+    return;
+  }
+
+  // inform: claim the final stage first so two reconcilers cannot both tell the parent.
+  if (
+    !resolveThreadStallWatch({
+      requestId: record.requestId,
+      turnId: action.turnId,
+      stage: "informed",
+      followupTurnId: action.followupTurnId,
+      now,
+    })
+  ) {
+    return;
+  }
+  try {
+    const parent = getSession(record.parentSessionKey);
+    if (!parent) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
+    const minutes = Math.max(1, Math.round((now - action.idleSince) / 60_000));
+    const lastMessage =
+      (action.followupTurnId ? readThreadTurnReplyPreview(action.followupTurnId) : null) ??
+      readThreadTurnReplyPreview(action.turnId) ??
+      "(nenhum texto de resposta registrado)";
+    const headline =
+      action.reason === "nudge_unanswered"
+        ? `está parada: reportou progresso, ficou sem turno e sem espera declarada, e não respondeu à cobrança (${minutes} min).`
+        : `está parada: reportou progresso, foi cobrada uma vez e parou de novo sem espera declarada (${minutes} min).`;
+    const eventId = `slack-thread-stalled:${record.requestId}:${action.turnId}`;
+    await publishChannelSessionPrompt(
+      {
+        sessionName: parent.name ?? parent.sessionKey,
+        action: "session.return",
+        principal: resolveChannelLifecyclePrincipal("session.return", childSessionKey),
+        callerContextId: observedTurnCallerContextId(childSessionKey, action.followupTurnId ?? action.turnId),
+        payload: {
+          prompt: buildSlackThreadParentNotice(record, headline, "Última mensagem da thread", lastMessage),
+          source: buildSlackThreadParentSource(record, providerThreadId),
+          deliveryBarrier: "after_response",
+          deliveryBarrierSource: "default",
+          _slackThreadLifecycle: {
+            eventId,
+            eventType: "thread.stalled",
+            requestId: record.requestId,
+            parentSessionKey: record.parentSessionKey,
+            childSessionKey,
+            childSessionName: record.childSessionName,
+            providerThreadId,
+            turnId: action.turnId,
+            followupTurnId: action.followupTurnId,
+            reason: action.reason,
+          },
+        },
+        options: { messageId: eventId },
+      },
+      dependencies.publishPrompt,
+    );
+  } catch (error) {
+    reopenThreadStallWatch(record.requestId, action.turnId, now);
+    throw error;
+  }
+}
+
+/**
  * Thread → parent return rule (thread-parent-return.ts). Runs in the gateway
  * reconciliation, on Ravi's own turn records, for every provider runtime.
  */
@@ -446,6 +609,16 @@ async function reconcileThreadParentReturn(
   const turn = getLatestSessionTurn(childSessionKey);
   const watch = getThreadReturnWatch(record.requestId);
   if (!turn && watch?.stage !== "nudged") return;
+  // The answer to a stall continuation is the stall rule's to judge: never chase it twice.
+  const stall = getThreadStallWatch(record.requestId);
+  if (
+    turn &&
+    stall &&
+    watch?.stage !== "nudged" &&
+    (stall.followupTurnId === turn.turnId || (stall.stage === "nudged" && turn.startedAt >= stall.nudgedAt))
+  ) {
+    return;
+  }
   const action = decideThreadParentReturn({
     now,
     threadOpen: record.status === "open",
