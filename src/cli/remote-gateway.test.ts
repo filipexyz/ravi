@@ -226,6 +226,20 @@ describe("remote gateway configuration", () => {
     const blocked = gatewayRequiredError("pages published", false, sandboxed);
     expect(blocked.code).toBe("GATEWAY_REQUIRED");
     expect(blocked.message).toContain("provider sandbox blocked");
+    // Text mode (no --json) prints the message, not suggestedAction: the instruction must be in it.
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(blocked, false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).toContain("escalated permissions");
+    expect(lines.join("\n")).toContain("do not repeat");
+    expect(lines.join("\n")).not.toContain("retry the command");
     const details = blocked.details as Record<string, unknown>;
     expect(details.transient).toBe(false);
     expect(details.retryable).toBe(false);

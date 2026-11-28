@@ -311,7 +311,7 @@ export function gatewayRequiredError(
   const failure = getLastHostGatewayFailure();
   if (isProviderSandboxBlockingGateway(env)) {
     const message =
-      "The provider sandbox blocked this command from reaching the Ravi gateway; retrying inside the sandbox will not help.";
+      "The provider sandbox blocked this command from reaching the Ravi gateway; retrying inside the sandbox will not help. Ask once to run the same literal ravi command with escalated permissions; if that is refused, report the block and do not repeat it.";
     return new ContractError(op, "GATEWAY_REQUIRED", message, 1, {
       ...errorDiagnostic(message, { operation: op }),
       ...{
