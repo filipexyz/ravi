@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createApprovalRequest, expireApprovalRequest, getApprovalRequest } from "../approval/store.js";
 import { dbCreateContext } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { shouldInterruptRuntimeForIncoming } from "./delivery-queue.js";
+import {
+  PENDING_APPROVAL_HOLD_NOTICE,
+  pendingApprovalHoldNoticeTarget,
+  shouldInterruptRuntimeForIncoming,
+} from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeSessionHandle } from "./types.js";
 
@@ -40,7 +44,7 @@ function makeTurn(contextKey: string | undefined): RuntimeHostStreamingSession {
   };
 }
 
-function turnContext(id: string): string {
+function turnContext(id: string, parentContextId?: string): string {
   const key = `rctx-${id}`;
   dbCreateContext({
     contextId: id,
@@ -48,6 +52,7 @@ function turnContext(id: string): string {
     kind: "turn-runtime",
     sessionName: "main",
     capabilities: [],
+    ...(parentContextId ? { metadata: { parentContextId } } : {}),
     createdAt: Date.now(),
   });
   return key;
@@ -136,5 +141,86 @@ describe("a new message while the turn waits on a person's approval", () => {
       interrupt: true,
       reason: "response",
     });
+  });
+  it("holds the message even when a tool has run past the long-tool cut (the 28/11 case)", () => {
+    const key = turnContext("ctx_turn_long_tool");
+    pendingApproval("apr-long-tool", "ctx_turn_long_tool");
+    const turn = { ...makeTurn(key), toolRunning: true, toolStartTime: Date.now() - 60_000 };
+
+    expect(shouldInterruptRuntimeForIncoming("main", turn, "after_tool")).toEqual({
+      interrupt: false,
+      reason: "pending_approval",
+    });
+  });
+
+  it("holds the message when the card belongs to a context derived from the turn", () => {
+    const key = turnContext("ctx_turn_parent");
+    turnContext("ctx_child_relay", "ctx_turn_parent");
+    turnContext("ctx_grandchild", "ctx_child_relay");
+    pendingApproval("apr-derived", "ctx_grandchild");
+
+    expect(shouldInterruptRuntimeForIncoming("main", makeTurn(key), "after_tool")).toEqual({
+      interrupt: false,
+      reason: "pending_approval",
+    });
+  });
+});
+
+describe("telling the person why their message waits", () => {
+  const chatPrompt = { source: { channel: "slack", accountId: "ravi-slack", chatId: "D0C8BEV8QUR" } };
+  const target = { channel: "slack", chatId: "D0C8BEV8QUR" };
+
+  it("says it once per turn credential, in one line", () => {
+    expect(PENDING_APPROVAL_HOLD_NOTICE.split("\n")).toHaveLength(1);
+    expect(
+      pendingApprovalHoldNoticeTarget({
+        credential: "rctx-a",
+        noticedCredential: undefined,
+        prompt: chatPrompt as never,
+        resolveTarget: () => target,
+      }),
+    ).toEqual(target);
+    expect(
+      pendingApprovalHoldNoticeTarget({
+        credential: "rctx-a",
+        noticedCredential: "rctx-a",
+        prompt: chatPrompt as never,
+        resolveTarget: () => target,
+      }),
+    ).toBeNull();
+    expect(
+      pendingApprovalHoldNoticeTarget({
+        credential: "rctx-b",
+        noticedCredential: "rctx-a",
+        prompt: chatPrompt as never,
+        resolveTarget: () => target,
+      }),
+    ).toEqual(target);
+  });
+
+  it("stays quiet for prompts that did not come from a person in a chat", () => {
+    for (const prompt of [
+      { ...chatPrompt, _cliDestination: { kind: "cli" } },
+      { ...chatPrompt, _observation: { rule: "x" } },
+      { ...chatPrompt, _channelBackend: { kind: "x" } },
+      {},
+    ]) {
+      expect(
+        pendingApprovalHoldNoticeTarget({
+          credential: "rctx-a",
+          noticedCredential: undefined,
+          prompt: prompt as never,
+          resolveTarget: () => target,
+        }),
+      ).toBeNull();
+    }
+    expect(
+      pendingApprovalHoldNoticeTarget({
+        credential: undefined,
+        noticedCredential: undefined,
+        prompt: chatPrompt as never,
+        resolveTarget: () => target,
+      }),
+    ).toBeNull();
   });
 });
