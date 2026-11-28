@@ -1166,6 +1166,120 @@ describe("Gateway session trace instrumentation", () => {
     expect(clearActiveTarget).toHaveBeenCalledTimes(1);
   });
 
+  it("stops the queued message's indicator when the runtime never picks the prompt up", async () => {
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const replyTarget = { ...target };
+    delete replyTarget.sourceMessageId;
+    const queuedTarget = { ...target, sourceMessageId: "1783269584.402329" };
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+    (gateway as unknown as { queuedPromptGraceMs: number }).queuedPromptGraceMs = 30;
+
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: replyTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: queuedTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: replyTarget });
+    emitted.length = 0;
+
+    // The queued prompt is dropped: no prompt.received ever arrives for it.
+    await wait(120);
+
+    expect(emitted).toContainEqual([
+      "ravi.channel.presence.slack",
+      expect.objectContaining({
+        active: false,
+        target: expect.objectContaining({ sourceMessageId: "1783269584.402329" }),
+      }),
+    ]);
+  });
+
+  it("does not treat a late prompt.published as queued when the runtime already received it", async () => {
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+
+    // Idle session: the runtime receives the prompt before the publish event arrives.
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: target });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: target });
+    emitted.length = 0;
+
+    // A terminal event without the message id (the runtime's own end of this turn) still stops it.
+    const endTarget = { ...target };
+    delete endTarget.sourceMessageId;
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: endTarget });
+
+    expect(emitted).toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
+  });
+
+  it("keeps the queued message's indicator when the earlier turn ends naming another message", async () => {
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const earlierTarget = { ...target, sourceMessageId: "1783269000.000001" };
+    const queuedTarget = { ...target, sourceMessageId: "1783269584.402329" };
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: earlierTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: queuedTarget });
+    emitted.length = 0;
+
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: earlierTarget });
+
+    expect(emitted).not.toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
+  });
+
+  it("renews presence on the person's message after a chat action card is delivered", async () => {
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+      },
+    );
+
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: target });
+    await handleDeliveryObservation(gateway, sessionName, {
+      status: "delivered",
+      platformMessageId: "1783269000.555555",
+      responsePhase: "chat_action",
+      target,
+    });
+    // Runtime activity continues after the card (a long reasoning step emits a status event).
+    await handleRuntimePresence(gateway, sessionName, { type: "status", status: "thinking", _source: target });
+    emitted.length = 0;
+    await wait(1_200);
+
+    expect(emitted).toContainEqual([
+      "ravi.channel.presence.slack",
+      expect.objectContaining({
+        active: true,
+        reason: "native-chat-action-renew",
+        target: expect.objectContaining({ sourceMessageId: "1783268187.075159" }),
+      }),
+    ]);
+  });
+
   it("starts the next native Slack prompt on the new inbound message even when an outbound anchor is remembered", async () => {
     const { sessionName } = seedSession();
     const target = makeSlackTarget();
