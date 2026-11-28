@@ -14,7 +14,13 @@ import {
   resolveRuntimeContextById,
 } from "../runtime/context-registry.js";
 
-import { dbGetContext, type ContextCapability, type ContextRecord } from "../router/router-db.js";
+import {
+  dbCreateAgent,
+  dbGetContext,
+  dbUpdateAgent,
+  type ContextCapability,
+  type ContextRecord,
+} from "../router/router-db.js";
 import { cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { createSlackOmieConversationAuthority } from "../channels/slack/omie-conversation-authority.js";
 import { registerOmieConversationAuthority } from "./omie-orders/conversation-authority.js";
@@ -511,6 +517,40 @@ describe("Ravi app router", () => {
     expect(envelope.error).not.toHaveProperty("evidence");
     expect(JSON.stringify(envelope)).not.toContain("PRIVATE_APP_EVIDENCE_798");
     expect(JSON.stringify(envelope)).not.toContain("APP_TOKEN_798");
+  });
+
+  // Security review of #1089 (B2): a held turn can write its agent's workspace, so an
+  // app whose code lives there would run the person's edits outside the sandbox.
+  it("refuses an app inside the agent's workspace for a held turn, and only there", async () => {
+    const root = makeRepo();
+    writeManifest(root, "khal-tasks", manifest("khal-tasks"));
+    mkdirSync(join(root, "elsewhere"));
+    dbCreateAgent({ id: "app-agent", cwd: root });
+    const held: ContextRecord = {
+      ...appToolContext([
+        appCapability("use"),
+        appCapability("execute"),
+        { permission: "deny_execute", objectType: "executable", objectId: "*" },
+      ]).context,
+      metadata: {
+        authorityMode: "delegated",
+        actorResolution: "resolved",
+        actorAuthorizationMode: "user-overlay",
+        userOverlay: "active",
+      },
+    };
+    const run = () =>
+      runWithContext({ agentId: "app-agent", context: held }, () =>
+        runAppOperation({ appId: "khal-tasks", operation: "check", json: true }),
+      );
+
+    const refused = await run();
+    expect(refused.ok).toBe(false);
+    expect(refused.errorCode).toBe("APP_IN_HELD_WORKSPACE");
+
+    // The same held turn runs it when the app's code is outside the workspace.
+    dbUpdateAgent("app-agent", { cwd: join(root, "elsewhere") });
+    expect((await run()).ok).toBe(true);
   });
 
   it("runs builtin app operations through the canonical app route", async () => {
