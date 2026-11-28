@@ -79,6 +79,14 @@ import type {
   SessionRuntimeProvider,
 } from "./types.js";
 import { toCodexRuntimeEffort } from "./effort.js";
+import {
+  authorizeRestrictedAppCommand,
+  authorizeRestrictedRaviCommand,
+  canEscalateRestrictedRaviCli,
+  hasCallableRestrictedApp,
+  restrictedLiteralArgv,
+} from "../apps/restricted-turn.js";
+import { resolveRuntimeContext } from "./context-registry.js";
 import { RAVI_TURN_HELD_BELOW_AGENT_ENV, RAVI_TURN_OWNER_AUTHORITY_ENV } from "../permissions/actor-limit.js";
 import { createRuntimeTerminalEventTracker, type RuntimeFailedTerminalInput } from "./terminality.js";
 import { materializeRuntimeModelBroker } from "./model-broker-materializer.js";
@@ -246,10 +254,9 @@ export function isCodexRestrictedRuntimeProfile(config: AgentRuntimePermissionsC
  * grant in the chat, or a held relay) never gets `danger-full-access`: the
  * Ravi Bash hook gates `shell`, but `apply_patch` and the sandbox are Codex's,
  * so the sandbox is what bounds that person's writes. The held turn may edit
- * files inside its workspace (the turn's cwd only), nothing outside it, and
- * runs `ravi` directly against the gateway, with no escalation and no approval
- * (owner decision, 28/11: "precisamos conseguir editar", "deixar simples").
- * It never gets more than the agent: an agent already on the
+ * files inside its workspace (the turn's cwd only), with no network and
+ * nothing written outside it (owner decision, 28/11: "precisamos conseguir
+ * editar"). It never gets more than the agent: an agent already on the
  * read-only sandbox stays read-only. Pure.
  */
 export function resolveCodexTurnSandbox(
@@ -299,15 +306,15 @@ export type CodexSandboxPolicy =
   | {
       type: "workspaceWrite";
       writableRoots: string[];
-      networkAccess: true;
+      networkAccess: false;
       excludeTmpdirEnvVar: true;
       excludeSlashTmp: true;
     };
 
 /**
  * `workspace-write` writes only in the turn's cwd (no extra roots, and not the host's shared tmp,
- * where other sessions keep files). The network stays on: on Linux a network-less sandbox also
- * blocks the Ravi gateway socket, and the gateway, checking the held person's ceiling, is the gate.
+ * where other sessions keep files), with the network off: the Ravi CLI still leaves the sandbox
+ * only through the held turn's approval path.
  */
 export function toCodexSandboxPolicy(sandbox: CodexSandboxMode): CodexSandboxPolicy {
   if (sandbox === "read-only") return { type: "readOnly" };
@@ -315,7 +322,7 @@ export function toCodexSandboxPolicy(sandbox: CodexSandboxMode): CodexSandboxPol
     return {
       type: "workspaceWrite",
       writableRoots: [],
-      networkAccess: true,
+      networkAccess: false,
       excludeTmpdirEnvVar: true,
       excludeSlashTmp: true,
     };
@@ -1348,6 +1355,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     turnId?: string;
     threadId?: string;
     heldBelowAgent?: boolean;
+    heldEnv?: NodeJS.ProcessEnv;
     cwd?: string;
     approveRuntimeRequest?: RuntimeApprovalHandler;
     handleRuntimeToolCall?: RuntimeDynamicToolCallHandler;
@@ -1700,9 +1708,27 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
 
       let approvalResult: RuntimeApprovalResult;
       if (activeTurn?.heldBelowAgent) {
-        // A held turn runs with approval policy "never": nothing leaves its sandbox, and the
-        // agent's approval handler never decides for the held person. The gateway is the gate.
-        approvalResult = { approved: false, reason: "A held turn never leaves its sandbox." };
+        // Resolve the credential of THIS held turn anew for every approval. Never use the agent's ceiling.
+        const key = activeTurn.heldEnv?.RAVI_CONTEXT_KEY;
+        const context = key ? resolveRuntimeContext(key, { touch: false }) : null;
+        const command = restrictedCodexApprovalCommand(params.command);
+        const sameTurn = params.threadId === activeTurn.threadId && params.turnId === activeTurn.turnId;
+        const sameCwd = params.cwd === undefined || params.cwd === activeTurn.cwd;
+        const shell = restrictedCodexApprovalShell(params.command);
+        const options = { cwd: activeTurn.cwd, env: activeTurn.heldEnv, ...(shell ? { shell } : {}) };
+        const appResult =
+          sameTurn && sameCwd && request.kind === "command_execution" && command
+            ? authorizeRestrictedAppCommand(command, context, options)
+            : null;
+        // A literal Ravi CLI call is the other exception: the daemon still authorizes it as the held person.
+        approvalResult = !appResult
+          ? {
+              approved: false,
+              reason: "Only a trusted app command or a literal Ravi CLI call may leave a restricted turn's sandbox.",
+            }
+          : appResult.approved
+            ? appResult
+            : authorizeRestrictedRaviCommand(command!, context, options);
       } else if (!activeTurn?.approveRuntimeRequest) {
         approvalResult = {
           approved: false,
@@ -2439,7 +2465,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     currentSecurity = security;
     // A thread opened by a held turn never starts in full access, not even before turn/start.
     const threadSandbox = resolveCodexTurnSandbox(security, input.heldBelowAgent);
-    const approvalPolicy = "never";
+    const approvalPolicy = restrictedCodexApprovalPolicy(input.heldBelowAgent, input.env, input.cwd);
     // Codex's native web_search and view_image run outside its sandbox: a held turn gets the
     // restricted switches too. A change of the held mark respawns the app-server
     // (`RAVI_*` is in the env signature), so the thread reopens here with the turn's config.
@@ -2668,6 +2694,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         resolveResult,
         stderrOffset: getStderrLength(),
         heldBelowAgent: input.heldBelowAgent,
+        heldEnv: { ...input.env },
         cwd: input.cwd,
         approveRuntimeRequest: input.approveRuntimeRequest,
         handleRuntimeToolCall: input.handleRuntimeToolCall,
@@ -2793,7 +2820,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
                   },
                 ],
                 cwd: null,
-                approvalPolicy: "never",
+                approvalPolicy: restrictedCodexApprovalPolicy(input.heldBelowAgent, input.env, input.cwd),
                 sandboxPolicy: toCodexSandboxPolicy(resolveCodexTurnSandbox(input.security, input.heldBelowAgent)),
                 model: switchesModel ? turnModel : null,
                 effort: input.effort ?? null,
@@ -3057,9 +3084,8 @@ function buildExecArgs(
     // `-c` overrides apply to `exec` and `exec resume` alike.
     args.push("-c", `sandbox_mode=${JSON.stringify(security.sandbox)}`);
     if (security.sandbox === "workspace-write") {
-      // Same bounds as the app-server policy: cwd only (no shared tmp). The network stays on: on
-      // Linux a network-less sandbox also blocks the Ravi gateway socket, and the gateway is the gate.
-      args.push("-c", "sandbox_workspace_write.network_access=true");
+      // Same bounds as the app-server policy: cwd only (no shared tmp), network off.
+      args.push("-c", "sandbox_workspace_write.network_access=false");
       args.push("-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true");
       args.push("-c", "sandbox_workspace_write.exclude_slash_tmp=true");
     }
@@ -4439,4 +4465,41 @@ function normalizeCodexGoal(value: unknown): RuntimeGoal | null {
     createdAt: toNumber(goal.createdAt) * 1000,
     updatedAt: toNumber(goal.updatedAt) * 1000,
   };
+}
+
+const CODEX_APPROVAL_SHELLS = ["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh"];
+
+/** Accept only the native command string or an exact system-shell -c/-lc argv envelope. */
+export function restrictedCodexApprovalCommand(value: unknown): string | null {
+  const original = typeof value === "string" ? value : null;
+  if (original !== null) {
+    value = restrictedLiteralArgv(original);
+    if (!value) return null;
+    if (Array.isArray(value) && !String(value[0]).startsWith("/")) return original;
+    // Direct absolute Ravi invocations also pass through the shared executable check.
+    if (Array.isArray(value) && String(value[0]).split("/").pop() === "ravi") return original;
+  }
+  if (!Array.isArray(value) || value.length !== 3 || !value.every((v) => typeof v === "string")) return null;
+  if (!CODEX_APPROVAL_SHELLS.includes(value[0])) return null;
+  return ["-c", "-lc"].includes(value[1]) ? value[2] : null;
+}
+
+/** The shell an approval envelope names (`/bin/bash -lc '...'`), so a bare `ravi` is resolved where it will run. */
+export function restrictedCodexApprovalShell(value: unknown): { path: string; login: boolean } | undefined {
+  const argv = typeof value === "string" ? restrictedLiteralArgv(value) : value;
+  if (!Array.isArray(argv) || argv.length !== 3 || !argv.every((v) => typeof v === "string")) return undefined;
+  if (!CODEX_APPROVAL_SHELLS.includes(argv[0]) || !["-c", "-lc"].includes(argv[1])) return undefined;
+  return { path: argv[0], login: argv[1] === "-lc" };
+}
+
+export function restrictedCodexApprovalPolicy(
+  held: boolean | undefined,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): "never" | "on-request" {
+  if (!held || !env.RAVI_CONTEXT_KEY) return "never";
+  const context = resolveRuntimeContext(env.RAVI_CONTEXT_KEY, { touch: false });
+  return canEscalateRestrictedRaviCli(context, env) || hasCallableRestrictedApp(context, { env, cwd })
+    ? "on-request"
+    : "never";
 }
