@@ -1,15 +1,14 @@
 import { resolveCanonicalRaviCliPath } from "../runtime/ravi-cli-path.js";
 /** One literal app invocation may cross a held turn's sandbox; this never grants shell authority. */
-import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, sep } from "node:path";
+import { basename, dirname, sep } from "node:path";
 import { parse as parseShell } from "shell-quote";
 import { checkExecutablePath } from "../bash/executable-path.js";
 import { parseBashCommand } from "../bash/parser.js";
 import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
 import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
 import { dbGetAgent, type ContextRecord } from "../router/router-db.js";
-import { discoverAppManifests, getAppManifest } from "./service.js";
+import { getAppManifest } from "./service.js";
 import { storeExposureFor } from "./store/gate.js";
 import { isAppTrusted } from "./trust.js";
 import type { RaviAppManifestRecord } from "./types.js";
@@ -19,29 +18,6 @@ export interface RestrictedAppOptions {
   env?: NodeJS.ProcessEnv;
   /** Host-owned entrypoint, never read from the tool input. */
   raviBin?: string;
-  /** The shell Codex will run the approved command in (from its envelope); defaults to the turn's $SHELL as a login shell. */
-  shell?: { path: string; login: boolean };
-}
-
-/**
- * Where the shell Codex will use resolves a bare `ravi`. Codex runs an approved
- * command through that shell, often as a login shell whose profile may rebuild
- * PATH, so the turn's PATH alone does not say which executable will run.
- */
-export function resolveShellRaviPath(options: RestrictedAppOptions = {}): string | null {
-  const envShell = options.env?.SHELL?.trim();
-  const shell = options.shell ?? { path: envShell && isAbsolute(envShell) ? envShell : "/bin/sh", login: true };
-  if (!isAbsolute(shell.path)) return null;
-  const run = spawnSync(shell.path, [shell.login ? "-lc" : "-c", "command -v ravi"], {
-    cwd: options.cwd,
-    env: options.env,
-    encoding: "utf8",
-    timeout: 3000,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (run.status !== 0 || typeof run.stdout !== "string") return null;
-  const found = run.stdout.trim().split("\n").pop()?.trim();
-  return found && isAbsolute(found) ? found : null;
 }
 
 /** Decode literal argv only. shell-quote handles words; this guard excludes active expansion. */
@@ -99,77 +75,6 @@ export function restrictedAppArgv(command: string, options: RestrictedAppOptions
   }
 }
 
-/**
- * One literal call to the host's own Ravi CLI, any command except `apps`
- * (apps run code on the host and keep their own trust gate above). With
- * `RAVI_CONTEXT_KEY` the CLI never runs a command locally: it is a thin client
- * of the daemon's gateway, and the daemon authorizes the command as the held
- * person. Leaving the sandbox only lets that client reach the gateway socket,
- * which a provider sandbox (Codex read-only on Linux) blocks.
- */
-export function restrictedRaviCliArgv(command: string, options: RestrictedAppOptions = {}): string[] | null {
-  const argv = restrictedLiteralArgv(command);
-  if (!argv) return null;
-  try {
-    const parsed = parseBashCommand(command);
-    if (!parsed.success || parsed.commands?.length !== 1 || parsed.assignments?.length) return null;
-    const [word, group] = argv;
-    // An absolute path, or exactly `ravi`; never a relative path such as ./ravi.
-    if (!word || (word !== "ravi" && !isAbsolute(word)) || basename(word) !== "ravi") return null;
-    if (!group || group === "apps" || !/^[a-z][a-z0-9-]*$/.test(group)) return null;
-    // An installed app's alias (`ravi <app> <op>`) is rewritten to `apps run`:
-    // it must go through the trusted-app exception above, never this one.
-    const appIds = discoverAppManifests(options).map((record) => record.manifest?.id ?? record.id);
-    if (appIds.some((id) => typeof id === "string" && (id === group || id.startsWith(`${group}/`)))) return null;
-    const expected = options.raviBin ?? resolveCanonicalRaviCliPath();
-    if (!expected) return null;
-    const canonical = realpathSync(expected);
-    const checked = checkExecutablePath(word, { cwd: options.cwd, pathEnv: options.env?.PATH });
-    if (!checked.ok || !checked.realPath || checked.realPath !== canonical) return null;
-    // A bare `ravi` must also resolve to the host's CLI in the shell Codex will
-    // actually run it in (login profile included), not only in the turn's PATH.
-    if (word === "ravi") {
-      const viaShell = resolveShellRaviPath(options);
-      if (!viaShell || realpathSync(viaShell) !== canonical) return null;
-    }
-    return argv;
-  } catch {
-    // no-cause: unsupported syntax or an unresolved executable is never a sandbox exception.
-    return null;
-  }
-}
-
-/** A held turn with its own context key can ask to take a literal Ravi CLI call out of the sandbox. */
-export function canEscalateRestrictedRaviCli(
-  context: ContextRecord | null | undefined,
-  env: NodeJS.ProcessEnv | undefined,
-): boolean {
-  return (
-    !!context &&
-    isTurnHeldBelowAgent(context) &&
-    context.metadata?.bridgeTurnId === undefined &&
-    !!env?.RAVI_CONTEXT_KEY?.trim()
-  );
-}
-
-export function authorizeRestrictedRaviCommand(
-  command: string,
-  context: ContextRecord | null | undefined,
-  options: RestrictedAppOptions = {},
-): { approved: boolean; reason?: string } {
-  if (!canEscalateRestrictedRaviCli(context, options.env))
-    return {
-      approved: false,
-      reason: "Only a held turn with its own context key may take a Ravi CLI call out of its sandbox.",
-    };
-  return restrictedRaviCliArgv(command, options)
-    ? { approved: true }
-    : {
-        approved: false,
-        reason: "Restricted turns may escalate only one literal call to the host's Ravi CLI (not apps).",
-      };
-}
-
 function realDir(path: string): string | null {
   try {
     return existsSync(path) ? realpathSync(path) : null;
@@ -183,7 +88,7 @@ function realDir(path: string): string | null {
  * True when the app's code lives inside the workspace a held turn can write (its
  * agent's cwd, the Codex `workspace-write` root). Such an app never counts as
  * trusted for a held turn and never runs from one: the person could edit its code
- * and have it run outside the sandbox (security review of #1089, B2).
+ * and have the daemon run it outside the sandbox (security review of #1089, B2).
  */
 export function appLivesInHeldWorkspace(
   record: Pick<RaviAppManifestRecord, "path">,
@@ -207,14 +112,6 @@ function callable(record: RaviAppManifestRecord, context: ContextRecord, options
     storeExposureFor(id, context.agentId ?? "", options.env) !== "hidden" &&
     canWithCapabilityContext(context, "use", "app", id)
   );
-}
-
-export function hasCallableRestrictedApp(
-  context: ContextRecord | null | undefined,
-  options: RestrictedAppOptions = {},
-): boolean {
-  if (!context || !isTurnHeldBelowAgent(context) || context.metadata?.bridgeTurnId !== undefined) return false;
-  return discoverAppManifests(options).some((record) => callable(record, context, options));
 }
 
 export function authorizeRestrictedAppCommand(
