@@ -18,6 +18,7 @@ owners:
   an unpublished key, a wrong `typ` or issuer, an expired document and one valid for more than an hour are refused.
 - A document with `subject` is refused as `subject_document`.
 - Unknown fields in the content or in a person are refused; `ver` and `epoch` must be positive integers.
+- A document issued more than five minutes ahead of the daemon's clock is refused (`issued_in_future`).
 - `compareWithHeld`: a higher version or epoch replaces; a lower version only with a higher epoch; the same version
   with other content is `version_reused`; a re-signature replaces only with a later expiry.
 
@@ -33,3 +34,7 @@ owners:
   the document is kept.
 - A failed write to disk fails the read and is retried until it lands, also after a 304.
 - Stopping does not wait on a Console that does not answer.
+- A copy on disk signed by a key the Console does not publish is ignored, even with that key in the file (format 1).
+- After a restart the copy on disk counts for nothing until the Console's keys are fetched; then it is adopted.
+- Without a `ravi login` the reader looks again every 30 seconds and makes no request.
+- A write still pending is tried again before the login moves to another installation.

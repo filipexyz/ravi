@@ -15,6 +15,8 @@ export const AUTHORITY_JWS_TYPE = "ravi-authority+jws";
 export const AUTHORITY_ISSUER = "ravi-console";
 /** The Console signs for one hour; a document valid for longer is refused. */
 export const AUTHORITY_MAX_VALIDITY_SECONDS = 60 * 60;
+/** How far the Console's clock may be ahead of this daemon's. */
+export const AUTHORITY_CLOCK_SKEW_SECONDS = 5 * 60;
 
 const personSchema = z
   .object({
@@ -71,6 +73,8 @@ export type AuthorityRefusal =
   | "wrong_installation"
   | "expired"
   | "validity_too_long"
+  /** Issued more than the allowed clock skew ahead of this daemon's clock. */
+  | "issued_in_future"
   /** A document issued to one person's `ravi login` session: it holds only that person's entries. */
   | "subject_document"
   | "bad_content"
@@ -124,13 +128,20 @@ export async function verifyAuthorityDocument(input: {
     throw new AuthorityDocumentRefused("wrong_installation", "The document was issued for another installation.");
   }
   const issuedAt = positiveInteger(claims.iat, "iat");
+  const nowSeconds = Math.floor(input.now / 1000);
+  // Defence in depth against a Console clock gone wrong or a signing key out of its hands: a document is never issued
+  // ahead of this daemon's clock beyond the skew. With `exp` at most an hour after `iat` (below), no document is valid
+  // for more than an hour and the skew from now.
+  if (issuedAt > nowSeconds + AUTHORITY_CLOCK_SKEW_SECONDS) {
+    throw new AuthorityDocumentRefused("issued_in_future", "The document was issued in the future.");
+  }
   const expiresAt = positiveInteger(claims.exp, "exp");
   if (expiresAt <= issuedAt)
     throw new AuthorityDocumentRefused("malformed", "The document expires before it was issued.");
   if (expiresAt - issuedAt > AUTHORITY_MAX_VALIDITY_SECONDS) {
     throw new AuthorityDocumentRefused("validity_too_long", "The document is valid for more than one hour.");
   }
-  if (!input.allowExpired && Math.floor(input.now / 1000) >= expiresAt) {
+  if (!input.allowExpired && nowSeconds >= expiresAt) {
     throw new AuthorityDocumentRefused("expired", "The document has expired.");
   }
   const version = positiveInteger(claims.ver, "ver");
@@ -188,11 +199,6 @@ export function compareWithHeld(
   if (next.version !== held.version) return next.version > held.version ? "replace" : "older_version";
   if (next.contentHash !== held.contentHash) return "version_reused";
   return next.expiresAt > held.expiresAt ? "replace" : "keep";
-}
-
-/** The published key that verifies `document`, kept on disk with it. */
-export function keyOf(document: Pick<AuthorityDocument, "kid">, keys: readonly JWK[]): JWK | null {
-  return keys.find((key) => key.kid === document.kid) ?? null;
 }
 
 /** Only Ed25519 public keys with a key id; anything else the Console publishes is ignored. */
