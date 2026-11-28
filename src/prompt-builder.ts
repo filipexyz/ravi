@@ -3,6 +3,7 @@
  */
 
 import { BUG_REPORT_SESSION_PROMPT } from "./bug-report/prompt.js";
+import { COMMAND_FAILURES_PROMPT } from "./cli/command-failures-prompt.js";
 import type { ChannelContext } from "./runtime/message-types.js";
 import {
   renderChannelCapabilities,
@@ -508,6 +509,7 @@ export function buildSystemPromptSections(
   add("session.attach", "Session Attach", sessionAttachText(), 25);
   add("session.actions", "Session Actions", sessionActionsText(sessionName), 30);
   add("bug.report", "Bug Reports", BUG_REPORT_SESSION_PROMPT, 31);
+  add("command.failures", "Command Failures", COMMAND_FAILURES_PROMPT, 31);
   if (!isSentinel && opts?.pagesLinks === true) {
     add("pages.links", "Ravi Page Links", pagesLinksText(), 31);
   }

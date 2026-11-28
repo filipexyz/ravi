@@ -1043,7 +1043,7 @@ Baseline commit: `94682e274af4867dc240b81fc84b7ce76c97efa5`. The allowlist can o
 | cli | src/cli/redaction.ts | triaged-follow-up | catch-without-binding | src/cli/redaction.ts:628d9f11075d7c7c57b9b0eb |
 | cli | src/cli/redaction.ts | triaged-follow-up | catch-without-binding | src/cli/redaction.ts:efcd62ceb965fe74d5cf1697 |
 | cli | src/cli/redaction.ts | triaged-follow-up | catch-without-binding | src/cli/redaction.ts:f983db582e58186d2af52cef |
-| cli | src/cli/registry.ts | fixed | binding retained / no recognized error surface | src/cli/registry.ts:7b1c42218079b4b73c93330c |
+| cli | src/cli/registry.ts | fixed | binding retained / no recognized error surface | src/cli/registry.ts:433357c865d4f0c1135a2f29 |
 | cli | src/cli/registry.ts | fixed | binding retained / no recognized error surface | src/cli/registry.ts:93655d78883a03d1fbd85a5e |
 | cli | src/cli/registry.ts | fixed | binding retained / no recognized error surface | src/cli/registry.ts:e75dd981fe9367c1cbd9478b |
 | relay | src/cli/remote-gateway.ts | triaged-follow-up | catch-without-binding | src/cli/remote-gateway.ts:1607538d1a25b7ef5066f1ea |
