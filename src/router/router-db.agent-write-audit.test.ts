@@ -65,6 +65,26 @@ describe("agent write audit", () => {
     expect(actor).not.toContain("user=");
   });
 
+  it("refuses contactSandbox agent written by the sink from an agent turn, and writes nothing", () => {
+    dbCreateAgent({ id: "sink-cs", cwd: "/tmp/sink-cs" });
+    dbUpdateAgent("sink-cs", { defaults: { runtimePermissions: { profile: "full-access" } } });
+    let refusal: unknown;
+    try {
+      runWithContext({ contextId: "ctx_test_cs", agentId: "sink-cs", sessionName: "sink-cs" }, () =>
+        dbUpdateAgent("sink-cs", {
+          defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } },
+        }),
+      );
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toMatchObject({ code: "FULL_ACCESS_APPROVAL_REQUIRED" });
+    expect(JSON.stringify(dbGetAgent("sink-cs")?.defaults ?? {})).not.toContain("contactSandbox");
+    // The operator terminal (no context) writes it.
+    dbUpdateAgent("sink-cs", { defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } } });
+    expect(JSON.stringify(dbGetAgent("sink-cs")?.defaults ?? {})).toContain("contactSandbox");
+  });
+
   it("names the Console subject as the actor for a Console invocation", () => {
     dbCreateAgent({ id: "audit-console", cwd: "/tmp/audit-console" });
     const invocation = { grant: { sub: "user_console_1" } } as unknown as ConsoleInvocation;
