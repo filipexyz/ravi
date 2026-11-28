@@ -90,11 +90,16 @@ after the parity report is accepted and after `ravi link` points at the installa
 - With the Console down since the daemon started, the reader holds nothing, even with a valid copy on disk. Whether
   the cut may use that copy offline, and for how long, is decided in the design of the cut, not here.
 - A daemon whose clock is more than five minutes behind the Console refuses every document (`issued_in_future`,
-  whose message names the gap and asks to check the clock). The tolerance is decided with the offline policy, before
-  the cut.
-- A key rotation that stops publishing a key before the copies it signed expire drops those copies after a restart,
-  and their version floor with them. The rotation procedure of the Console's key keeps the retired key published for an
-  hour after the switch, the validity of a document, so only expired copies lose their floor. The rotation policy is
-  written down with the offline policy, before the cut.
+  whose message names the gap and asks to check the clock; `ravi authority status` shows it). The tolerance stays at
+  five minutes: a wider one would let a document dated ahead stay valid for longer, and a host that far off must fix
+  its clock (NTP), which the cut lists as a check on every installation.
+- Key rotation keeps the version floor in effect. The Console re-signs with the new key on the first read after the
+  switch (it reuses a signed copy only while its key is the current one), so a daemon that keeps reading holds a copy
+  signed by the new key within one read. The rotation procedure keeps the retired key published for an hour after the
+  switch, so a copy signed by a key the Console no longer publishes exists only on a daemon that read nothing for that
+  whole hour. Any document the daemon can still accept verifies with a published key, so it was signed after the
+  switch, and the Console's versions only grow: the dropped floor would not refuse any of them. Keeping a floor that no
+  published key verifies would let a writer of the state directory raise it and refuse every real document, which is
+  the local denial of service the review of #1079 removed.
 - An installation whose `ravi login` session lacks `ravi.admin` gets only per-person documents, which are refused: its
   reader holds nothing.
