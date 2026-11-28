@@ -179,6 +179,7 @@ export function callerIsAgentOrRemote(): boolean {
 interface AgentPermissionsConfigLike {
   profile?: string | null;
   capabilities?: ReadonlyArray<string | Partial<CapabilityLike>> | null;
+  contactSandbox?: string | null;
 }
 
 /** Break-glass an agent runtime config carries: the full-access profile or break-glass capabilities. */
@@ -194,6 +195,8 @@ export function agentConfigBreakGlassReasons(
   // What it stores still counts ("stored"): another profile change would wake it.
   if (profile === "chat-only" && mode === "effective") return [];
   const reasons = profile === "full-access" ? ["full-access"] : [];
+  // A contact turn in the agent's own sandbox hands that person the agent's disk.
+  if (config.contactSandbox === "agent") reasons.push("contact-sandbox-agent");
   const capabilities = (config.capabilities ?? []).flatMap((value): CapabilityLike[] => {
     if (typeof value === "string") {
       const [permission, objectType, ...rest] = value.split(":");

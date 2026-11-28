@@ -12,6 +12,7 @@ import {
   codexStderrTail,
   createCodexRuntimeProvider,
   isCodexRestrictedRuntimeProfile,
+  resolveCodexHeldBelowAgent,
   resolveCodexThreadSecurity,
   resolveCodexTurnSandbox,
   resolveCodexTurnSecurity,
@@ -4251,6 +4252,31 @@ describe("Codex thread security (Knowledge parity)", () => {
       config: {},
       restricted: false,
     });
+  });
+
+  it("keeps a contact turn in the contact sandbox unless the agent opts into contactSandbox agent", () => {
+    const held = { RAVI_TURN_HELD_BELOW_AGENT: "1" };
+    const optedIn = () => ({ defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } } });
+    const plain = () => ({ defaults: { runtimePermissions: { profile: "full-access" } } });
+    // Not a contact turn: never the contact sandbox.
+    expect(resolveCodexHeldBelowAgent({}, "cassia", optedIn)).toBe(false);
+    expect(resolveCodexHeldBelowAgent(undefined, "cassia", plain)).toBe(false);
+    // A contact turn of an agent that did not opt in (or with no agent row) stays held.
+    expect(resolveCodexHeldBelowAgent(held, "dev", plain)).toBe(true);
+    expect(resolveCodexHeldBelowAgent(held, "missing", () => null)).toBe(true);
+    expect(resolveCodexHeldBelowAgent(held, undefined, optedIn)).toBe(true);
+    expect(
+      resolveCodexHeldBelowAgent(held, "x", () => ({ defaults: { runtimePermissions: { contactSandbox: "yes" } } })),
+    ).toBe(true);
+    // The opted-in agent runs its contact turn in its own sandbox.
+    expect(resolveCodexHeldBelowAgent(held, "cassia", optedIn)).toBe(false);
+    expect(resolveCodexTurnSandbox(resolveCodexThreadSecurity("cassia", optedIn), false)).toBe("danger-full-access");
+    // A read that keeps failing keeps the contact sandbox.
+    expect(
+      resolveCodexHeldBelowAgent(held, "cassia", () => {
+        throw new Error("db locked");
+      }),
+    ).toBe(true);
   });
 
   it("reads the profile from the agent and fails closed when the read throws", () => {

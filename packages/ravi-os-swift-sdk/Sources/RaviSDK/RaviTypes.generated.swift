@@ -938,17 +938,20 @@ public struct AgentsModelBrokerReturn: Codable, Sendable {
 public struct AgentsPermissionsOptions: Codable, Sendable {
   public var capabilities: String?
   public var clearCapabilities: Bool?
+  public var contactSandbox: String?
   public var execute: Bool?
 
-  public init(capabilities: String? = nil, clearCapabilities: Bool? = nil, execute: Bool? = nil) {
+  public init(capabilities: String? = nil, clearCapabilities: Bool? = nil, contactSandbox: String? = nil, execute: Bool? = nil) {
     self.capabilities = capabilities
     self.clearCapabilities = clearCapabilities
+    self.contactSandbox = contactSandbox
     self.execute = execute
   }
 
   enum CodingKeys: String, CodingKey {
     case capabilities = "capabilities"
     case clearCapabilities = "clearCapabilities"
+    case contactSandbox = "contactSandbox"
     case execute = "execute"
   }
 
@@ -958,6 +961,9 @@ public struct AgentsPermissionsOptions: Codable, Sendable {
     }
     if let value = self.clearCapabilities {
       body["clearCapabilities"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.contactSandbox {
+      body["contactSandbox"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.execute {
       body["execute"] = try RaviJSON.fromEncodable(value)

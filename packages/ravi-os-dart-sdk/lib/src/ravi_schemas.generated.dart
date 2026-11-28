@@ -5517,6 +5517,10 @@ class RaviSchemas {
       "description": "Remove explicit capabilities while preserving profile",
       "type": "boolean"
     },
+    "contactSandbox": {
+      "description": "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: operator terminal only",
+      "type": "string"
+    },
     "execute": {
       "description": "Actually change the runtime permission profile; default is a dry-run that only shows the plan (exit 3)",
       "type": "boolean"

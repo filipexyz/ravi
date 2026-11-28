@@ -970,6 +970,7 @@ export type AgentsModelBrokerReturn = {
 export type AgentsPermissionsInput = {
   capabilities?: string;
   clearCapabilities?: boolean;
+  contactSandbox?: string;
   execute?: boolean;
   id: string;
   profile?: string;

@@ -190,6 +190,14 @@ describe("break-glass power", () => {
     ).toEqual([]);
   });
 
+  it("counts contactSandbox agent as break-glass on an agent config", () => {
+    expect(agentConfigBreakGlassReasons({ profile: "bootstrap", contactSandbox: "agent" })).toEqual([
+      "contact-sandbox-agent",
+    ]);
+    expect(agentConfigBreakGlassReasons({ profile: "bootstrap", contactSandbox: "restricted" })).toEqual([]);
+    expect(agentConfigBreakGlassReasons({ profile: "bootstrap" })).toEqual([]);
+  });
+
   it("reads a grant profile by the exact stored slug", () => {
     const rootDefinition = {
       slug: "permission-root",

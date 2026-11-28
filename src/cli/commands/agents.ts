@@ -435,6 +435,10 @@ function expandsRuntimePermissionAuthority(
   if (after?.profile === "chat-only") {
     return false;
   }
+  // A contact turn moving into the agent's own sandbox gains the agent's disk.
+  if (after?.contactSandbox === "agent" && before?.contactSandbox !== "agent") {
+    return true;
+  }
   if (before?.profile === "chat-only") {
     return true;
   }
@@ -471,6 +475,7 @@ function describeRuntimePermissionConfig(config: AgentRuntimePermissionsConfig |
   if (config.capabilities?.length) {
     parts.push(`${config.capabilities.length} explicit`);
   }
+  if (config.contactSandbox === "agent") parts.push("contact turns in the agent sandbox");
   return parts.join(" + ");
 }
 
@@ -1678,6 +1683,12 @@ SOURCES
         "Actually change the runtime permission profile; default is a dry-run that only shows the plan (exit 3)",
     })
     execute?: boolean,
+    @Option({
+      flags: "--contact-sandbox <mode>",
+      description:
+        "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: operator terminal only",
+    })
+    contactSandboxInput?: string,
   ) {
     const agent = getAgent(id);
     if (!agent) {
@@ -1690,7 +1701,16 @@ SOURCES
     }
     const explicitCapabilities = clearCapabilities ? [] : parseRuntimePermissionCapabilities(capabilitiesInput);
 
-    if (profile === undefined && explicitCapabilities === undefined) {
+    let contactSandbox: "agent" | "restricted" | undefined;
+    if (contactSandboxInput !== undefined) {
+      const mode = contactSandboxInput.trim().toLowerCase();
+      if (mode !== "agent" && mode !== "restricted") {
+        fail(`Invalid --contact-sandbox: ${contactSandboxInput}. Valid values: restricted, agent`);
+      }
+      contactSandbox = mode;
+    }
+
+    if (profile === undefined && explicitCapabilities === undefined && contactSandbox === undefined) {
       const payload = {
         action: "permissions" as const,
         changed: false as const,
@@ -1746,6 +1766,13 @@ SOURCES
         nextConfig.capabilities = explicitCapabilities;
       } else {
         delete nextConfig.capabilities;
+      }
+    }
+    if (nextConfig && contactSandbox !== undefined) {
+      if (contactSandbox === "agent") {
+        nextConfig.contactSandbox = "agent";
+      } else {
+        delete nextConfig.contactSandbox;
       }
     }
     const after: AgentRuntimePermissionsConfig | null =

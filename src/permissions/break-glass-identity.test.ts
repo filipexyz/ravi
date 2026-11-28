@@ -210,6 +210,28 @@ describe("an agent never raises another agent to break-glass", () => {
     expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).not.toContain("full-access");
   });
 
+  it("refuses contactSandbox agent for another agent; the operator terminal sets and clears it", () => {
+    dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
+    dbCreateAgent({ id: "cassia-like", cwd: "/tmp" });
+    const commands = new AgentsCommands();
+    runWithContext(ADMIN_AGENT, () => {
+      expectBreakGlassDenied(() =>
+        commands.permissions("cassia-like", undefined, undefined, true, undefined, true, "agent"),
+      );
+    });
+    expect(JSON.stringify(dbGetAgent("cassia-like")?.defaults ?? {})).not.toContain("contactSandbox");
+    commands.permissions("cassia-like", "full-access", undefined, true, undefined, true, "agent");
+    expect(dbGetAgent("cassia-like")?.defaults?.runtimePermissions).toEqual({
+      profile: "full-access",
+      contactSandbox: "agent",
+    });
+    // Back to restricted is narrowing: an agent may do it for another.
+    runWithContext(ADMIN_AGENT, () =>
+      commands.permissions("cassia-like", undefined, undefined, true, undefined, true, "restricted"),
+    );
+    expect(JSON.stringify(dbGetAgent("cassia-like")?.defaults ?? {})).not.toContain("contactSandbox");
+  });
+
   it("lets the operator terminal raise an agent and an agent narrow another", () => {
     dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
     dbCreateAgent({ id: "victim", cwd: "/tmp" });

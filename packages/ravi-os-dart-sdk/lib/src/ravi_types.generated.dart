@@ -832,10 +832,11 @@ class AgentsModelBrokerReturn {
 AgentsModelBrokerReturn agentsModelBrokerReturnFromJson(Object? json) => AgentsModelBrokerReturn.fromJsonValue(json);
 
 class AgentsPermissionsOptions {
-  const AgentsPermissionsOptions({this.capabilities, this.clearCapabilities, this.execute});
+  const AgentsPermissionsOptions({this.capabilities, this.clearCapabilities, this.contactSandbox, this.execute});
 
   final String? capabilities;
   final bool? clearCapabilities;
+  final String? contactSandbox;
   final bool? execute;
 
   void encodeBody(Map<String, RaviJson> into) {
@@ -844,6 +845,9 @@ class AgentsPermissionsOptions {
     }
     if (clearCapabilities != null) {
       into["clearCapabilities"] = RaviJson.from(clearCapabilities);
+    }
+    if (contactSandbox != null) {
+      into["contactSandbox"] = RaviJson.from(contactSandbox);
     }
     if (execute != null) {
       into["execute"] = RaviJson.from(execute);
