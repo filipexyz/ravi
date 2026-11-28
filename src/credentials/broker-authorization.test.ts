@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as approvalService from "../approval/service.js";
 import { getApprovalRequest, claimApprovalDecision } from "../approval/store.js";
@@ -37,7 +37,7 @@ import { createRuntimeContext, revokeRuntimeContext } from "../runtime/context-r
 import { writeCredentialsFile } from "../runtime/credentials-store.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import * as backends from "./backends.js";
-import { actorHoldsCredentialAction } from "./authorization.js";
+import { actorHoldsCredentialAction, deliversToTurnOrigin, mayDeclareDeliveryDestination } from "./authorization.js";
 import { execCredentialBroker, resolveCredentialSecret } from "./broker.js";
 import {
   closeCredentialsDb,
@@ -831,7 +831,13 @@ describe("credential approval for a delivery into the turn's own conversation", 
   const here = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" };
 
   function turn(extra: Partial<ContextRecord> = {}) {
-    const capabilities = [useCapability, upload, deleteMessage];
+    const capabilities = [
+      useCapability,
+      upload,
+      deleteMessage,
+      writeCapability,
+      { permission: "execute", objectType: "slack", objectId: "conversations.create" },
+    ];
     setLiveCapabilities(capabilities);
     return caller(capabilities, { source: origin, ...extra });
   }
@@ -893,6 +899,14 @@ describe("credential approval for a delivery into the turn's own conversation", 
     ["no declared destination", {}, undefined],
     ["a turn without an origin of its own", { source: undefined }, here],
     ["a relay that only borrowed its caller's origin", { metadata: { approvalSourceOnly: true } }, here],
+    [
+      "a relay that carries its caller's origin only as an approval hint",
+      {
+        source: undefined,
+        metadata: { approvalSource: { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" } },
+      },
+      here,
+    ],
   ];
   for (const [label, extra, destination] of elsewhere) {
     it(`still asks for an upload to ${label}`, async () => {
@@ -940,5 +954,96 @@ describe("credential approval for a delivery into the turn's own conversation", 
       "authorization_denied",
     );
     expect(approval).not.toHaveBeenCalled();
+  });
+});
+
+describe("who may declare a delivery destination", () => {
+  const origin = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" };
+  const here = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" };
+  const post = { permission: "execute", objectType: "slack", objectId: "chat.postMessage" };
+  const create = { permission: "execute", objectType: "slack", objectId: "conversations.create" };
+
+  // Only the Slack file upload is a delivery whose host code completes into the
+  // exact destination it declares. Any other action that names a destination
+  // keeps the card, so a future caller cannot reach the exception by naming a
+  // place it does not deliver into.
+  for (const action of ["chat.postMessage", "conversations.create"]) {
+    it(`still asks for ${action} even when it declares the turn's own chat`, async () => {
+      const capabilities = [useCapability, post, create];
+      setLiveCapabilities(capabilities);
+      const approval = spyOn(approvalService, "requestCascadingApproval").mockResolvedValue({
+        approved: false,
+        isDelegated: false,
+      } as never);
+      await denied(
+        asCaller(caller(capabilities, { source: { ...origin, instanceId: "ravi-slack" } }), () =>
+          resolveCredentialSecret({ provider: "slack", connection: "fixture", action, destination: here }),
+        ),
+        "approval_denied",
+      );
+      expect(approval).toHaveBeenCalledTimes(1);
+      expect(audits().some((row) => row.approval_status === "turn_origin_delivery")).toBe(false);
+    });
+  }
+
+  it("lists exactly one action, scoped to its provider", () => {
+    expect(mayDeclareDeliveryDestination("slack", "files.getUploadURLExternal")).toBe(true);
+    expect(mayDeclareDeliveryDestination("github", "files.getUploadURLExternal")).toBe(false);
+    for (const action of ["chat.postMessage", "chat.update", "chat.postEphemeral", "files.completeUploadExternal"]) {
+      expect(mayDeclareDeliveryDestination("slack", action)).toBe(false);
+    }
+  });
+
+  it("never counts an origin a relay only borrowed from its caller", () => {
+    expect(deliversToTurnOrigin({ source: origin, metadata: {} }, here)).toBe(true);
+    // The same record marked as a borrowed origin: its `source` is for approval cards only.
+    expect(deliversToTurnOrigin({ source: origin, metadata: { approvalSourceOnly: true } }, here)).toBe(false);
+    // A relay with no origin of its own that carries the caller's origin as an approval hint.
+    expect(deliversToTurnOrigin({ source: undefined, metadata: { approvalSource: here } }, here)).toBe(false);
+    expect(deliversToTurnOrigin({ source: undefined, metadata: {} }, here)).toBe(false);
+    expect(deliversToTurnOrigin({ source: origin, metadata: {} }, undefined)).toBe(false);
+  });
+
+  // Contract: the destination plumbing lives in three files, and only the Slack
+  // media upload passes one. A new caller or a new place that touches it fails
+  // here and must be reviewed as a security decision (and added to
+  // DESTINATION_DELIVERY_ACTIONS and to credentials/broker CHECKS).
+  function sourceFiles(dir: string): string[] {
+    const found: string[] = [];
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) found.push(...sourceFiles(path));
+      else if (path.endsWith(".ts") && !path.endsWith(".test.ts")) found.push(path);
+    }
+    return found;
+  }
+  const srcRoot = join(import.meta.dir, "..");
+  const rel = (path: string) => path.slice(srcRoot.length + 1);
+
+  it("keeps the destination plumbing in the three files that own it", () => {
+    const touching = sourceFiles(srcRoot)
+      .filter((path) =>
+        /\b(CredentialDeliveryDestination|mayDeclareDeliveryDestination|deliversToTurnOrigin)\b/.test(
+          readFileSync(path, "utf8"),
+        ),
+      )
+      .map(rel)
+      .sort();
+    expect(touching).toEqual([
+      "channels/slack/credentials.ts",
+      "credentials/authorization.ts",
+      "credentials/broker.ts",
+    ]);
+  });
+
+  it("lets only the Slack media upload pass a destination to the credential resolver", () => {
+    const passing = sourceFiles(srcRoot)
+      .filter((path) => {
+        const text = readFileSync(path, "utf8");
+        const calls = text.match(/(?<!function )resolveSlackCredentialConfigFromEnv\([\s\S]*?\}\);/g) ?? [];
+        return calls.some((call) => /\bdestination\s*:/.test(call));
+      })
+      .map(rel);
+    expect(passing).toEqual(["channels/slack/media.ts"]);
   });
 });

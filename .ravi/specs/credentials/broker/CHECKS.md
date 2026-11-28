@@ -72,6 +72,20 @@ Tests MUST cover:
   and no-origin answered yes; each destructive test removed).
 - A caller without `execute:slack:files.getUploadURLExternal` is denied before
   any card even for a delivery into its own chat.
+- Only `slack` `files.getUploadURLExternal` may declare a destination:
+  `chat.postMessage` and `conversations.create` that declare the turn's own
+  chat still ask for approval, and the list is scoped to its provider (mutants:
+  action list removed from the broker; `chat.postMessage` added; provider
+  ignored).
+- A relay that carries its caller's origin only as `approvalSource` (no origin
+  of its own), or whose `source` is marked `approvalSourceOnly`, still asks
+  even when the destination equals that origin (mutant: the approval hint
+  counted as an origin).
+- Contract test: only `authorization.ts`, `broker.ts` and
+  `channels/slack/credentials.ts` name the destination plumbing, and only
+  `channels/slack/media.ts` passes a `destination` to
+  `resolveSlackCredentialConfigFromEnv` (mutant: a new file naming the
+  plumbing). A new caller fails it and is reviewed as a security decision.
 - `sendSlackMedia` declares `{ channel: "slack", accountId, chatId, threadId? }`
   to the credential resolver, from the same `chatId`/`threadId` it completes
   the upload into.
