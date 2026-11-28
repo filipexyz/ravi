@@ -21716,6 +21716,14 @@ export type SessionsThreadConfigureReturn = {
     }) | null;
     uncertainAnswerCount: number;
     updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
   };
 };
 
@@ -21788,6 +21796,14 @@ export type SessionsThreadSendReturn = {
     }) | null;
     uncertainAnswerCount: number;
     updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
   };
 };
 
@@ -21848,6 +21864,14 @@ export type SessionsThreadsReturn = {
     }) | null;
     uncertainAnswerCount: number;
     updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
   }>;
 };
 

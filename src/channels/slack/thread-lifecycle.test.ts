@@ -1146,6 +1146,52 @@ describe("Slack thread orchestration", () => {
     expect(dependencies.publishEvent).toHaveBeenCalledWith("ravi.triggers.refresh", {});
   });
 
+  it("shows on the card that a Ravi thread waits on CI once it arms a follow, without telling the parent", async () => {
+    const fixture = seedPendingCreation();
+    const { dependencies, prompts } = capture();
+    const jobs: ChannelOutboundJob[] = [];
+    const withCards = {
+      ...dependencies,
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, withCards);
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const cards = () =>
+      jobs
+        .map(
+          (job) =>
+            (job.request.content as { threadCard?: { status?: string; waitingOn?: string; note?: string } }).threadCard,
+        )
+        .filter(Boolean);
+    jobs.length = 0;
+    const promptsBefore = prompts.length;
+
+    const follow = dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#9100",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: child.name!,
+    });
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(cards()).toEqual([
+      expect.objectContaining({ status: "waiting", waitingOn: "CI", note: "filipexyz/ravi#9100" }),
+    ]);
+    expect(prompts.slice(promptsBefore).filter((prompt) => prompt.sessionName === "ravi-parent")).toEqual([]);
+
+    // Same wait: the card is not rewritten on every tick.
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(cards()).toHaveLength(1);
+
+    // The follow ends: the card goes back to in progress.
+    dbDeleteTrigger(follow.id);
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(cards()).toHaveLength(2);
+    expect(cards()[1]).toMatchObject({ status: "open" });
+    expect(cards()[1]).not.toHaveProperty("waitingOn");
+  });
+
   describe("PR follows a closing thread hands to its parent", () => {
     async function threadWithFollow(publishEvent = mock(async (_topic: string, _data: unknown) => {})) {
       const fixture = seedPendingCreation();

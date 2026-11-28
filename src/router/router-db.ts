@@ -2109,6 +2109,16 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS slack_thread_wait_watch (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      wait_key TEXT,
+      rechecks INTEGER NOT NULL DEFAULT 0 CHECK(rechecks >= 0),
+      last_recheck_at INTEGER,
+      informed_at INTEGER,
+      card_wait_key TEXT,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS runtime_turn_progress (
       attempt_id TEXT PRIMARY KEY,
       turn_id TEXT NOT NULL,

@@ -62,6 +62,11 @@ export interface SlackThreadCardState {
    * audience, is checked when the form opens and again when it comes back.
    */
   readonly decisions?: readonly SlackThreadCardDecision[];
+  /**
+   * What a waiting card waits on, as a short label ("CI", "revisão"). Absent: the card waits on a decision,
+   * the only wait the card knew before thread waits (thread-wait.ts).
+   */
+  readonly waitingOn?: string;
 }
 
 export interface SlackThreadCardMessage {
@@ -102,10 +107,13 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
   const summary = body ? fitMrkdwn(body, BODY_MAX_LENGTH) : undefined;
   const truncated = summary !== undefined && summary.cut;
   const note = state.note === undefined ? undefined : decodeLiteralLineBreaks(state.note).trim();
-  const noteLabel = `*${NOTE_LABELS[state.status]}:* `;
+  const waitingOn = state.status === "waiting" ? state.waitingOn?.trim() : undefined;
+  const noteLabel = `*${waitingOn ? "Aguardando" : NOTE_LABELS[state.status]}:* `;
   const noteText = note ? fitMrkdwn(note, SUBTITLE_MAX_LENGTH - noteLabel.length) : undefined;
 
-  const status = [STATUS_LABELS[state.status]];
+  const status = [
+    waitingOn ? `:large_yellow_circle: *Aguardando ${escapeSlackText(waitingOn)}*` : STATUS_LABELS[state.status],
+  ];
   const requestedBy = state.requestedBy?.trim();
   const runtime = state.runtime?.trim();
   if (runtime) status.push(`runtime ${escapeSlackText(runtime)}`);
@@ -149,7 +157,7 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
   return {
     text:
       state.status === "waiting"
-        ? `${title} — Aguardando decisão: ${note ? escapedWithin(note, SUBTITLE_MAX_LENGTH) : ""}`.trimEnd()
+        ? `${title} — Aguardando ${waitingOn ? escapeSlackText(waitingOn) : "decisão"}: ${note ? escapedWithin(note, SUBTITLE_MAX_LENGTH) : ""}`.trimEnd()
         : title,
     blocks: [card, ...controls],
     fallbackBlocks: [...fallbackBlocks, ...controls],
