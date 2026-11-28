@@ -18,6 +18,8 @@ owners:
   an unpublished key, a wrong `typ` or issuer, an expired document and one valid for more than an hour are refused.
 - A document with `subject` is refused as `subject_document`.
 - Unknown fields in the content or in a person are refused; `ver` and `epoch` must be positive integers.
+- A document issued more than five minutes ahead of the daemon's clock is refused (`issued_in_future`). Its message names
+  the gap and asks to check this machine's clock.
 - `compareWithHeld`: a higher version or epoch replaces; a lower version only with a higher epoch; the same version
   with other content is `version_reused`; a re-signature replaces only with a later expiry.
 
@@ -33,3 +35,29 @@ owners:
   the document is kept.
 - A failed write to disk fails the read and is retried until it lands, also after a 304.
 - Stopping does not wait on a Console that does not answer.
+- A copy on disk signed by a key the Console does not publish is ignored, even with that key in the file (format 1).
+- After a restart the copy on disk counts for nothing until the Console's keys are fetched; then it is adopted.
+- Without a `ravi login` the reader looks again every 30 seconds and makes no request.
+- A write still pending is tried again before the login moves to another installation.
+- An older document kept on disk with the current ETag gets no 304: the first read after adopting a copy sends no
+  `If-None-Match`; later reads send the ETag the Console sent.
+
+## Status (`authority-status.test.ts`, `authority.test.ts`)
+
+- After every read, a failed one included, the reader writes the status file.
+- `current`, `expiring` (20 minutes or less), `no_document` (none, or expired since the file was written), `no_login`
+  and `not_reading` (no file, a file older than ten minutes or more than five minutes ahead, or one that is not a
+  status) are told apart. A failed write leaves no temporary file behind.
+- `ravi authority status` prints the version, expiry, counts and last reads of a current document, and the last error
+  when there is no document.
+
+## Parity (`authority-capabilities.test.ts`, `authority-parity.test.ts`, `authority.test.ts`, `runtime-request-context.test.ts`, `router.test.ts`)
+
+- The map covers every Console action; `ravi.exec` holds no system admin, no arbitrary command and no management
+  group; only `ravi.admin` holds system admin and arbitrary commands; unknown actions give nothing.
+- `contactTurnAuthority` gives the same capabilities as a live turn of that contact in that chat.
+- An unlinked person loses everything; a linked person gets their actions cut by the agent's ceiling; power the person
+  does not have today, a `deny_*` of today included, is reported as a gain.
+- One row per person, agent and chat with the latest activity; sessions without a chat are counted, not compared.
+- Jobs keep running only under a linked owner or the operator; disabled jobs are not counted as stopping.
+- Only contacts seen in the window are listed; agents and older activity are not.

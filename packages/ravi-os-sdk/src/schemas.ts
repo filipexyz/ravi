@@ -14821,6 +14821,483 @@ export const AudioVoicesReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `authority.parity`. */
+export const AuthorityParityInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "days": {
+      "description": "How many days back counts as active (default 30)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `authority.parity`. */
+export const AuthorityParityReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "days": {
+      "type": "number"
+    },
+    "document": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "epoch": {
+              "type": "number"
+            },
+            "installationId": {
+              "type": "string"
+            },
+            "people": {
+              "type": "number"
+            },
+            "version": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "installationId",
+            "version",
+            "epoch",
+            "people"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "documentError": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generatedAt": {
+      "type": "number"
+    },
+    "jobs": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "cron",
+              "trigger"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "enum": [
+              "linked_owner",
+              "operator",
+              "owner_not_linked",
+              "no_owner",
+              "owner_not_a_person"
+            ],
+            "type": "string"
+          },
+          "runsAfterCut": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "enabled",
+          "owner",
+          "runsAfterCut",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "rows": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "chatId": {
+            "type": "string"
+          },
+          "consoleUserId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contactId": {
+            "type": "string"
+          },
+          "contactName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lastSeenAt": {
+            "type": "number"
+          },
+          "linked": {
+            "type": "boolean"
+          },
+          "losses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "const": "vinculado",
+            "type": "string"
+          },
+          "next": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "today": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "contactId",
+          "contactName",
+          "agentId",
+          "chatId",
+          "lastSeenAt",
+          "linked",
+          "consoleUserId",
+          "actions",
+          "mode",
+          "today",
+          "next",
+          "gains",
+          "losses"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "sessionsWithoutChat": {
+      "type": "number"
+    },
+    "summary": {
+      "additionalProperties": false,
+      "properties": {
+        "jobsStopping": {
+          "type": "number"
+        },
+        "linkedPeople": {
+          "type": "number"
+        },
+        "people": {
+          "type": "number"
+        },
+        "rows": {
+          "type": "number"
+        },
+        "rowsWithGains": {
+          "type": "number"
+        },
+        "rowsWithLosses": {
+          "type": "number"
+        },
+        "unlinkedPeople": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows",
+        "people",
+        "linkedPeople",
+        "unlinkedPeople",
+        "rowsWithGains",
+        "rowsWithLosses",
+        "jobsStopping"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "generatedAt",
+    "days",
+    "document",
+    "documentError",
+    "rows",
+    "sessionsWithoutChat",
+    "jobs",
+    "summary"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `authority.status`. */
+export const AuthorityStatusInputSchema = {
+  "additionalProperties": false,
+  "properties": {},
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `authority.status`. */
+export const AuthorityStatusReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "expiresInSeconds": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "record": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "consecutiveFailures": {
+              "type": "number"
+            },
+            "document": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agents": {
+                      "type": "number"
+                    },
+                    "epoch": {
+                      "type": "number"
+                    },
+                    "expiresAt": {
+                      "type": "number"
+                    },
+                    "issuedAt": {
+                      "type": "number"
+                    },
+                    "kid": {
+                      "type": "string"
+                    },
+                    "organizationId": {
+                      "type": "string"
+                    },
+                    "people": {
+                      "type": "number"
+                    },
+                    "surfaces": {
+                      "type": "number"
+                    },
+                    "version": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "epoch",
+                    "issuedAt",
+                    "expiresAt",
+                    "kid",
+                    "organizationId",
+                    "people",
+                    "agents",
+                    "surfaces"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "held": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "epoch": {
+                      "type": "number"
+                    },
+                    "expiresAt": {
+                      "type": "number"
+                    },
+                    "version": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "epoch",
+                    "expiresAt"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "installationId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastAttemptAt": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastError": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastSuccessAt": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "v": {
+              "const": 1,
+              "type": "number"
+            },
+            "writtenAt": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "v",
+            "writtenAt",
+            "installationId",
+            "document",
+            "held",
+            "lastAttemptAt",
+            "lastSuccessAt",
+            "consecutiveFailures",
+            "lastError"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "enum": [
+        "current",
+        "expiring",
+        "no_document",
+        "no_login",
+        "not_reading"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "expiresInSeconds",
+    "record"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `bases.aggregate`. */
 export const BasesAggregateInputSchema = {
   "additionalProperties": false,

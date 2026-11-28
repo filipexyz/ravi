@@ -2828,6 +2828,96 @@ export type AudioVoicesReturn = {
   }>;
 };
 
+/** Input shape for `authority.parity`. */
+export type AuthorityParityInput = {
+  days?: string;
+};
+
+/** Return shape for `authority.parity`. */
+export type AuthorityParityReturn = {
+  days: number;
+  document: ({
+    epoch: number;
+    installationId: string;
+    people: number;
+    version: number;
+  }) | null;
+  documentError: string | null;
+  generatedAt: number;
+  jobs: Array<{
+    enabled: boolean;
+    id: string;
+    kind: "cron" | "trigger";
+    name: string;
+    owner: string | null;
+    reason: "linked_owner" | "operator" | "owner_not_linked" | "no_owner" | "owner_not_a_person";
+    runsAfterCut: boolean;
+  }>;
+  rows: Array<{
+    actions: string[];
+    agentId: string;
+    chatId: string;
+    consoleUserId: string | null;
+    contactId: string;
+    contactName: string | null;
+    gains: string[];
+    lastSeenAt: number;
+    linked: boolean;
+    losses: string[];
+    mode: "vinculado";
+    next: string[];
+    today: string[];
+  }>;
+  sessionsWithoutChat: number;
+  summary: {
+    jobsStopping: number;
+    linkedPeople: number;
+    people: number;
+    rows: number;
+    rowsWithGains: number;
+    rowsWithLosses: number;
+    unlinkedPeople: string[];
+  };
+};
+
+/** Input shape for `authority.status`. */
+export type AuthorityStatusInput = Record<string, never>;
+
+/** Return shape for `authority.status`. */
+export type AuthorityStatusReturn = {
+  expiresInSeconds: number | null;
+  record: ({
+    consecutiveFailures: number;
+    document: ({
+      agents: number;
+      epoch: number;
+      expiresAt: number;
+      issuedAt: number;
+      kid: string;
+      organizationId: string;
+      people: number;
+      surfaces: number;
+      version: number;
+    }) | null;
+    held: ({
+      epoch: number;
+      expiresAt: number;
+      version: number;
+    }) | null;
+    installationId: string | null;
+    lastAttemptAt: number | null;
+    lastError: ({
+      code: string;
+      message: string;
+      reason?: string;
+    }) | null;
+    lastSuccessAt: number | null;
+    v: 1;
+    writtenAt: number;
+  }) | null;
+  state: "current" | "expiring" | "no_document" | "no_login" | "not_reading";
+};
+
 /** Input shape for `bases.aggregate`. */
 export type BasesAggregateInput = {
   agg?: string[];
