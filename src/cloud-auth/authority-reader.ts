@@ -167,6 +167,10 @@ export class AuthorityDocumentReader {
     }
 
     const { document, key } = await this.verify(client, served.jws, installationId, now);
+    // Once more after the signature check awaited: nothing awaits between this check and the commit below.
+    if (Math.floor(this.now() / 1000) >= document.expiresAt) {
+      throw new AuthorityDocumentRefused("expired", "The document expired while it was being read.");
+    }
     const decision = compareWithHeld(this.held?.document ?? null, document);
     if (decision === "older_version" || decision === "version_reused") {
       throw new AuthorityDocumentRefused(

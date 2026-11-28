@@ -302,6 +302,22 @@ describe("AuthorityDocumentReader", () => {
     expect(existsSync(storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!)).toBe(false);
   });
 
+  test("expiry is checked again after the signature check, right before the document is kept", async () => {
+    // Each reading of the clock moves it one second. Readings: the tick, the verification, the check before the
+    // commit. The document expires at the third: the verification accepts it, the last check refuses it.
+    let readings = 0;
+    const subject = reader({ now: () => START + 1000 * ++readings });
+    const jws = await signTestDocument(signer, {
+      version: 1,
+      issuedAt: seconds(START) - 3597,
+      expiresAt: seconds(START) + 3,
+    });
+    await fakeConsole.serve(jws, '"1.a"');
+    await subject.tick();
+    expect(subject.status()).toMatchObject({ held: null, lastError: { reason: "expired" } });
+    expect(existsSync(storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!)).toBe(false);
+  });
+
   test("a failed write to disk fails the read and is retried until it lands, also on a 304", async () => {
     const subject = reader();
     const path = storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!;

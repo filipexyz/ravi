@@ -29,6 +29,7 @@ owners:
 - An expired token is refreshed once; a `ravi login` to another account during the refresh is never overwritten.
 - A rotated key is fetched again once; failures back off from 30 seconds to five minutes and keep what is held.
 - A login to another installation drops what was held.
-- A document that expires while it is being read is refused.
+- A document that expires while it is being read is refused. Expiry is checked again after the signature check, right before
+  the document is kept.
 - A failed write to disk fails the read and is retried until it lands, also after a 304.
 - Stopping does not wait on a Console that does not answer.
