@@ -416,6 +416,11 @@ export class Gateway {
   /** Deadline that stops a queued prompt's indicator when the runtime never picks the prompt up. */
   private queuedPromptStops = new Map<string, ReturnType<typeof setTimeout>>();
   private queuedPromptGraceMs = QUEUED_PROMPT_GRACE_MS;
+  /**
+   * Sessions with a turn the runtime picked up and has not ended. `activeRuntimeSessions` is not
+   * enough: a published (queued) prompt also marks it.
+   */
+  private runningPromptTurns = new Set<string>();
   private activeRuntimeSessions = new Set<string>();
   private runtimeActivitySequences = new Map<string, number>();
   private terminalRuntimeSessions = new Set<string>();
@@ -490,6 +495,7 @@ export class Gateway {
     this.presenceRenewedAt.clear();
     this.queuedPromptMessages.clear();
     this.receivedPromptMessages.clear();
+    this.runningPromptTurns.clear();
     for (const timer of this.queuedPromptStops.values()) clearTimeout(timer);
     this.queuedPromptStops.clear();
     this.activeRuntimeSessions.clear();
@@ -791,6 +797,7 @@ export class Gateway {
       return;
     }
     if (type === "prompt.received" || type === "turn.started") {
+      this.runningPromptTurns.add(sessionName);
       if (sourceMessageId) this.receivedPromptMessages.set(sessionName, sourceMessageId);
       // The runtime picked a turn up: it is running, so the queue deadline no longer applies. Any
       // message still queued behind it is decided by this turn's own end.
@@ -839,15 +846,14 @@ export class Gateway {
 
   /**
    * A terminal event that names a queued prompt (it failed before the runtime picked it up) removes
-   * only that prompt. Returns true when other prompts are still queued, so presence stays on for them.
+   * only that prompt. Returns true when it did.
    */
-  private endQueuedPromptKeepingOthers(sessionName: string, source: PresenceTarget | undefined): boolean {
+  private removeFailedQueuedPrompt(sessionName: string, source: PresenceTarget | undefined): boolean {
     const id = source?.sourceMessageId;
     const queued = this.queuedPromptMessages.get(sessionName);
     if (!id || !queued?.delete(id)) return false;
-    if (queued.size > 0) return true;
-    this.queuedPromptMessages.delete(sessionName);
-    return false;
+    if (queued.size === 0) this.queuedPromptMessages.delete(sessionName);
+    return true;
   }
 
   /**
@@ -1080,6 +1086,7 @@ export class Gateway {
       turnState.terminal = true;
     }
     this.clearQueuedPrompt(sessionName);
+    this.runningPromptTurns.delete(sessionName);
     const localTarget = this.getOmniActiveTarget(sessionName);
     if (alreadyStopped && !localTarget) return;
 
@@ -2138,14 +2145,18 @@ export class Gateway {
     }
 
     if (this.isTerminalRuntimeEvent(data.type, data.status, data.nativeEvent)) {
-      if (this.endQueuedPromptKeepingOthers(sessionName, data._source)) {
-        // A queued prompt failed before pickup (dropped, start rejected): only it leaves the queue,
-        // and the prompts still queued keep their indicator and deadline.
-        // No deadline here: the turn that may still be running keeps the indicator, and its own end
-        // arms the queue deadline for the prompts left.
-        log.debug("Queued prompt ended before pickup; other queued prompts keep presence", { sessionName });
+      if (this.removeFailedQueuedPrompt(sessionName, data._source)) {
+        // A queued prompt failed before pickup (dropped, start rejected): only it leaves the queue.
+        // Presence stays on while other prompts are queued or a turn is still running; no deadline
+        // here, the running turn's own end arms it. With nothing left, presence stops.
+        if (this.queuedPromptMessages.has(sessionName) || this.runningPromptTurns.has(sessionName)) {
+          log.debug("Queued prompt ended before pickup; presence stays for the rest", { sessionName });
+          return;
+        }
+        await this.stopPresenceForSession(sessionName, data._source);
         return;
       }
+      this.runningPromptTurns.delete(sessionName);
       if (this.terminalBelongsToEarlierTurn(sessionName, data._source)) {
         // A message published while this turn ran is queued behind it: keep its indicator on.
         log.debug("Keeping presence for the queued prompt after an earlier turn ended", { sessionName });

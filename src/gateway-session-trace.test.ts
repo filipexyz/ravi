@@ -1294,6 +1294,58 @@ describe("Gateway session trace instrumentation", () => {
     ]);
   });
 
+  it("keeps the running turn's indicator when the last queued prompt fails before pickup", async () => {
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const replyTarget = { ...target };
+    delete replyTarget.sourceMessageId;
+    const queuedTarget = { ...target, sourceMessageId: "1783269584.000009" };
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: replyTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: queuedTarget });
+    emitted.length = 0;
+
+    // The only queued prompt is dropped while the earlier turn still runs.
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: queuedTarget });
+
+    expect(emitted).not.toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
+  });
+
+  it("stops presence when the last queued prompt fails and no turn is running", async () => {
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const queuedTarget = { ...target, sourceMessageId: "1783269584.000010" };
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: queuedTarget });
+    emitted.length = 0;
+
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: queuedTarget });
+
+    expect(emitted).toContainEqual([
+      "ravi.channel.presence.slack",
+      expect.objectContaining({
+        active: false,
+        target: expect.objectContaining({ sourceMessageId: "1783269584.000010" }),
+      }),
+    ]);
+  });
+
   it("does not treat a late prompt.published as queued when the runtime already received it", async () => {
     const { sessionName } = seedSession();
     const target = makeSlackTarget();
