@@ -417,10 +417,11 @@ export class Gateway {
   private queuedPromptStops = new Map<string, ReturnType<typeof setTimeout>>();
   private queuedPromptGraceMs = QUEUED_PROMPT_GRACE_MS;
   /**
-   * Sessions with a turn the runtime picked up and has not ended. `activeRuntimeSessions` is not
-   * enough: a published (queued) prompt also marks it.
+   * Sessions with a turn the runtime picked up and has not ended, with that turn's message id (null
+   * for a turn without one). `activeRuntimeSessions` is not enough: a published (queued) prompt also
+   * marks it.
    */
-  private runningPromptTurns = new Set<string>();
+  private runningPromptTurns = new Map<string, string | null>();
   private activeRuntimeSessions = new Set<string>();
   private runtimeActivitySequences = new Map<string, number>();
   private terminalRuntimeSessions = new Set<string>();
@@ -797,7 +798,7 @@ export class Gateway {
       return;
     }
     if (type === "prompt.received" || type === "turn.started") {
-      this.runningPromptTurns.add(sessionName);
+      this.runningPromptTurns.set(sessionName, sourceMessageId ?? null);
       if (sourceMessageId) this.receivedPromptMessages.set(sessionName, sourceMessageId);
       // The runtime picked a turn up: it is running, so the queue deadline no longer applies. Any
       // message still queued behind it is decided by this turn's own end.
@@ -829,9 +830,12 @@ export class Gateway {
    */
   private scheduleQueuedPromptStop(sessionName: string, source: PresenceTarget | undefined): void {
     if (!this.queuedPromptMessages.get(sessionName)?.size || this.queuedPromptStops.has(sessionName)) return;
+    // The deadline is only for "nothing is running": a running turn keeps the indicator.
+    if (this.runningPromptTurns.has(sessionName)) return;
     const timer = setTimeout(() => {
       this.queuedPromptStops.delete(sessionName);
       if (!this.queuedPromptMessages.get(sessionName)?.size) return;
+      if (this.runningPromptTurns.has(sessionName)) return;
       this.queuedPromptMessages.delete(sessionName);
       this.workDrain
         .runContinuation("presence-queued-prompt-stop", () => this.stopPresenceForSession(sessionName, source))
@@ -842,6 +846,19 @@ export class Gateway {
     }, this.queuedPromptGraceMs);
     timer.unref?.();
     this.queuedPromptStops.set(sessionName, timer);
+  }
+
+  /**
+   * A terminal event ends the running turn only when it is that turn's: same message, or the running
+   * turn had no message. A duplicate or late terminal of an earlier turn (another message, or none
+   * while a turn with a message runs) leaves the running turn marked.
+   */
+  private endRunningPromptTurn(sessionName: string, source: PresenceTarget | undefined): void {
+    if (!this.runningPromptTurns.has(sessionName)) return;
+    const runningId = this.runningPromptTurns.get(sessionName);
+    if (runningId === null || runningId === source?.sourceMessageId) {
+      this.runningPromptTurns.delete(sessionName);
+    }
   }
 
   /**
@@ -2156,7 +2173,7 @@ export class Gateway {
         await this.stopPresenceForSession(sessionName, data._source);
         return;
       }
-      this.runningPromptTurns.delete(sessionName);
+      this.endRunningPromptTurn(sessionName, data._source);
       if (this.terminalBelongsToEarlierTurn(sessionName, data._source)) {
         // A message published while this turn ran is queued behind it: keep its indicator on.
         log.debug("Keeping presence for the queued prompt after an earlier turn ended", { sessionName });

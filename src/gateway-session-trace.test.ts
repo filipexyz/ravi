@@ -1187,8 +1187,9 @@ describe("Gateway session trace instrumentation", () => {
     await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: replyTarget });
     emitted.length = 0;
 
-    // The queued prompt is dropped: no prompt.received ever arrives for it.
-    await wait(120);
+    // The queued prompt is dropped: no prompt.received ever arrives for it. Wide margin over the 30 ms
+    // grace so a loaded machine does not make it flaky.
+    await wait(400);
 
     expect(emitted).toContainEqual([
       "ravi.channel.presence.slack",
@@ -1344,6 +1345,37 @@ describe("Gateway session trace instrumentation", () => {
         target: expect.objectContaining({ sourceMessageId: "1783269584.000010" }),
       }),
     ]);
+  });
+
+  it("does not arm the queue deadline when a late terminal of the earlier turn arrives during the next turn", async () => {
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const replyTarget = { ...target };
+    delete replyTarget.sourceMessageId;
+    const secondTarget = { ...target, sourceMessageId: "1783269584.000021" };
+    const thirdTarget = { ...target, sourceMessageId: "1783269584.000022" };
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+    (gateway as unknown as { queuedPromptGraceMs: number }).queuedPromptGraceMs = 30;
+
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: replyTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: secondTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: thirdTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: replyTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: secondTarget });
+    emitted.length = 0;
+
+    // A duplicate terminal of the earlier turn arrives while the second message's turn runs.
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: replyTarget });
+    await wait(150);
+
+    expect(emitted).not.toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
   });
 
   it("does not treat a late prompt.published as queued when the runtime already received it", async () => {
