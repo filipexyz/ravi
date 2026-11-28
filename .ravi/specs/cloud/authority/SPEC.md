@@ -92,13 +92,15 @@ after the parity report is accepted and after `ravi link` points at the installa
     command registry that way: each in exactly one action, or in `ADMIN_ONLY_GROUPS` (only `ravi.admin`, through
     system admin), and a test holds the lists to the registry. `ravi.exec` makes the agent act (its tools and skills,
     the groups of its own work, the baseline Bases reads) with no system admin, no arbitrary command and no
-    management; each `.manage` action opens its groups and the resources its commands ask for (`cron`, `triggers`,
-    `sessions.conversations`, `write_contacts` for contact writes); only `ravi.admin` holds system admin and arbitrary
-    commands. A command is opened only when it passes both gates: the scope gate and the command access gate,
-    which ignores a group grant for a command that retired it (`ravi projects`, opened through `cloud.projects`) and
-    asks a command marked `requireConcreteResource` for its concrete resource. Those commands are listed in
-    `CONCRETE_ONLY_COMMANDS`: no action opens them, and they keep working only by an explicit grant on that resource.
-    A test runs every command an action opens through both gates.
+    management. Decision of 28/11: when in doubt `ravi.exec` stays smaller, so reaching people outside a turn
+    (`mail_outbox`, `media`, `pages_password`) belongs to `ravi.channels.manage`, and paid agent runs (`cloud_agents`,
+    `cloud_runs`, `devin_sessions`) to `ravi.agents.manage`. Each `.manage` action opens its groups and the resources
+    its commands ask for (`cron`, `triggers`, `sessions.conversations`, and `write_contacts` for contact writes); only
+    `ravi.admin` holds system admin and arbitrary commands. A command is opened only when it passes both gates: the
+    scope gate and the command access gate, which ignores a group grant for a command that retired it (`ravi
+    projects`, opened through `cloud.projects`) and asks a command marked `requireConcreteResource` for its concrete
+    resource. Those commands are listed in `CONCRETE_ONLY_COMMANDS`: no action opens them, and they keep working only
+    by an explicit grant on that resource. A test runs every command an action opens through both gates.
 11. `ravi authority parity [--days 30] [--json]` is read-only: it writes nothing. In the daemon it compares against
     the reader's document; from the operator's terminal, which runs commands in its own process, against the copy the
     daemon keeps, verified now against keys fetched from the Console (an expired or unverifiable copy is no document,

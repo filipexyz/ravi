@@ -57,6 +57,9 @@ owners:
   checks, and every registry group is in exactly one action or declared admin-only. `ravi.exec` holds no system
   admin, no arbitrary command, no management group and no contact write; each manage action opens its groups and
   resources; only `ravi.admin` holds system admin and arbitrary commands; unknown actions give nothing.
+- `ravi.exec` opens neither the groups that reach people outside a turn (`mail_outbox`, `media`, `pages_password`,
+  now in `ravi.channels.manage`) nor paid agent runs (`cloud_agents`, `cloud_runs`, `devin_sessions`, now in
+  `ravi.agents.manage`).
 - Every command an action opens passes both gates (scope and command access, through the gate's own candidates) with
   that action's capabilities, or is one of `CONCRETE_ONLY_COMMANDS`, which match the commands marked
   `requireConcreteResource` exactly.

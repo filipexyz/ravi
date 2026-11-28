@@ -88,6 +88,20 @@ describe("the map from Ravi actions to capabilities", () => {
     expect(canWithCapabilities(exec, "write_contacts", "system", "*")).toBe(false);
   });
 
+  test("ravi.exec stays small: reaching people outside a turn and paid agent runs belong to management actions", () => {
+    const exec = capabilitiesForActions(["ravi.exec"]);
+    const channels = capabilitiesForActions(["ravi.channels.manage"]);
+    const agents = capabilitiesForActions(["ravi.agents.manage"]);
+    for (const group of ["mail_outbox", "media", "pages_password"]) {
+      expect(canWithCapabilities(exec, "execute", "group", group)).toBe(false);
+      expect(canWithCapabilities(channels, "execute", "group", group)).toBe(true);
+    }
+    for (const group of ["cloud_agents", "cloud_runs", "devin_sessions"]) {
+      expect(canWithCapabilities(exec, "execute", "group", group)).toBe(false);
+      expect(canWithCapabilities(agents, "execute", "group", group)).toBe(true);
+    }
+  });
+
   test("only ravi.admin holds system admin and arbitrary commands", () => {
     for (const action of RAVI_ACTIONS.filter((name) => name !== "ravi.admin")) {
       const capabilities = capabilitiesForActions([action]);
