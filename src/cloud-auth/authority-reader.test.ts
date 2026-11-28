@@ -7,6 +7,7 @@ import {
   AUTHORITY_MAX_BACKOFF_MS,
   AUTHORITY_POLL_INTERVAL_MS,
   AuthorityDocumentReader,
+  readVerifiedStoredAuthorityDocument,
   storedDocumentPath,
 } from "./authority-reader.js";
 import {
@@ -443,5 +444,30 @@ describe("AuthorityDocumentReader", () => {
       state: "current",
       record: { consecutiveFailures: 1, lastError: { code: "SERVER_UNAVAILABLE" }, writtenAt: clock },
     });
+  });
+
+  test("outside the daemon, the copy it keeps is read only once it verifies against the Console's keys now", async () => {
+    await fakeConsole.serve(await sign({ version: 5 }), '"5.a"');
+    await reader().tick();
+    const outside = {
+      env: { RAVI_STATE_DIR: stateDir },
+      now: () => clock,
+      fetch: fakeConsole.fetch,
+      readCredentials: () => credentials,
+    };
+    expect((await readVerifiedStoredAuthorityDocument(outside)).version).toBe(5);
+
+    // A copy signed by a key of its own, with that key in the file, is refused.
+    const path = storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!;
+    writeFileSync(
+      path,
+      JSON.stringify({ v: 1, jws: await sign({ version: 99, with: rotated }), etag: null, key: rotated.jwk }),
+    );
+    await expect(readVerifiedStoredAuthorityDocument(outside)).rejects.toMatchObject({ reason: "unknown_key" });
+
+    // An expired copy is no document.
+    await reader().tick();
+    clock += 2 * 60 * 60 * 1000;
+    await expect(readVerifiedStoredAuthorityDocument(outside)).rejects.toMatchObject({ reason: "expired" });
   });
 });

@@ -3577,6 +3577,57 @@ public struct AudioVoicesReturn: Codable, Sendable {
   }
 }
 
+public struct AuthorityParityOptions: Codable, Sendable {
+  public var days: String?
+
+  public init(days: String? = nil) {
+    self.days = days
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case days = "days"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.days {
+      body["days"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AuthorityParityReturn: Codable, Sendable {
+  public var days: Double
+  public var document: RaviJSON
+  public var documentError: RaviJSON
+  public var generatedAt: Double
+  public var jobs: [RaviJSON]
+  public var rows: [RaviJSON]
+  public var sessionsWithoutChat: Double
+  public var summary: RaviJSON
+
+  public init(days: Double, document: RaviJSON, documentError: RaviJSON, generatedAt: Double, jobs: [RaviJSON], rows: [RaviJSON], sessionsWithoutChat: Double, summary: RaviJSON) {
+    self.days = days
+    self.document = document
+    self.documentError = documentError
+    self.generatedAt = generatedAt
+    self.jobs = jobs
+    self.rows = rows
+    self.sessionsWithoutChat = sessionsWithoutChat
+    self.summary = summary
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case days = "days"
+    case document = "document"
+    case documentError = "documentError"
+    case generatedAt = "generatedAt"
+    case jobs = "jobs"
+    case rows = "rows"
+    case sessionsWithoutChat = "sessionsWithoutChat"
+    case summary = "summary"
+  }
+}
+
 public struct AuthorityStatusReturn: Codable, Sendable {
   public var expiresInSeconds: RaviJSON
   public var record: RaviJSON

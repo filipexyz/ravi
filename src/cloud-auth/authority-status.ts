@@ -14,8 +14,14 @@ import { getCloudAuthDir } from "./storage.js";
 const STATUS_FORMAT = 1;
 /** A document this close to expiring is reported as `expiring`: the Console re-signs well before, so reads are failing. */
 export const AUTHORITY_EXPIRY_WARNING_SECONDS = 20 * 60;
-/** The reader writes after every read and reads at least every five minutes: an older file means it is not reading. */
-export const AUTHORITY_STATUS_STALE_MS = 6 * 60_000;
+/**
+ * The reader writes after every read. Between two writes there are at most the longest backoff (five minutes) and one
+ * read of up to four requests of ten seconds each; ten minutes leaves room for both, so a long Console outage reads as
+ * `no_document` with its error, and only a reader that stopped reads as `not_reading`.
+ */
+export const AUTHORITY_STATUS_STALE_MS = 10 * 60_000;
+/** A file written further ahead of this clock than this is not trusted to be current either. */
+const STATUS_CLOCK_SKEW_MS = 5 * 60_000;
 
 const failureSchema = z.object({ code: z.string(), reason: z.string().optional(), message: z.string() });
 
@@ -119,7 +125,10 @@ export function describeAuthorityStatus(record: AuthorityStatusRecord | null, no
     expiresInSeconds,
     record,
   });
-  if (!record || now - record.writtenAt > AUTHORITY_STATUS_STALE_MS) return view("not_reading");
+  // A file from the future (this clock went back, or the file was written elsewhere) would never grow old: not current.
+  const age = record ? now - record.writtenAt : Number.POSITIVE_INFINITY;
+  if (age > AUTHORITY_STATUS_STALE_MS || age < -STATUS_CLOCK_SKEW_MS) return view("not_reading");
+  if (!record) return view("not_reading");
   if (!record.installationId) return view("no_login");
   const expiresInSeconds = record.document ? record.document.expiresAt - Math.floor(now / 1000) : null;
   if (expiresInSeconds === null || expiresInSeconds <= 0) return view("no_document");

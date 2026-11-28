@@ -9435,6 +9435,30 @@ export function dbListSessionParticipants(sessionKey: string): SessionParticipan
   return rows.map(rowToSessionParticipant);
 }
 
+/**
+ * Contacts seen in any session since `sinceMs`, with the session's agent: one row per contact and session, newest
+ * first. Read-only, for the authority parity report (spec cloud/authority).
+ */
+export function dbListActiveContactSessions(
+  sinceMs: number,
+): Array<{ contactId: string; sessionKey: string; agentId: string; lastSeenAt: number }> {
+  const rows = getDb()
+    .prepare(
+      `SELECT p.owner_id AS contact_id, p.session_key, s.agent_id, p.last_seen_at
+         FROM session_participants p
+         JOIN sessions s ON s.session_key = p.session_key
+        WHERE p.owner_type = 'contact' AND p.owner_id IS NOT NULL AND p.last_seen_at >= ?
+        ORDER BY p.last_seen_at DESC, p.session_key, p.owner_id`,
+    )
+    .all(sinceMs) as Array<{ contact_id: string; session_key: string; agent_id: string; last_seen_at: number }>;
+  return rows.map((row) => ({
+    contactId: row.contact_id,
+    sessionKey: row.session_key,
+    agentId: row.agent_id,
+    lastSeenAt: row.last_seen_at,
+  }));
+}
+
 export function dbBackfillChatModel(): void {
   backfillChatModel(getDb());
 }
