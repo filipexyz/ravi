@@ -12,6 +12,7 @@ import {
   parseGhFollowTriggerName,
   runGhFollowMaintenance as runMaintenanceRaw,
   selectGhFollowFilterRepairs,
+  selectGhFollowMessageRepairs,
   selectStaleGhFollowTriggers,
 } from "./gh-follow-sweep.js";
 import { ghFollowFilter, ghFollowMessage, supersededGhFollowMessages } from "./gh-watch.js";
@@ -405,6 +406,18 @@ describe("gh follow maintenance", () => {
     const second = await runMaintenance(deps);
     expect(second.triggersRepaired).toBe(0);
     expect(refreshes).toBe(1);
+  });
+
+  it("moves every known earlier canonical message, oldest included, onto the current one", () => {
+    const generations = supersededGhFollowMessages("o/r", 4);
+    expect(generations).toHaveLength(3);
+    expect(new Set(generations).size).toBe(3);
+    const repairs = selectGhFollowMessageRepairs(
+      generations.map((message, index) => ({ ...trigger("gh-follow:o/r#4", `gen${index}`), message })),
+    );
+    expect(repairs.map((repair) => repair.trigger.id)).toEqual(["gen0", "gen1", "gen2"]);
+    for (const repair of repairs) expect(repair.message).toBe(ghFollowMessage("o/r", 4));
+    expect(generations).not.toContain(ghFollowMessage("o/r", 4));
   });
 
   it("does nothing when there is no follow to maintain", async () => {

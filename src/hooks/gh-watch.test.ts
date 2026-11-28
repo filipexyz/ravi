@@ -657,7 +657,11 @@ describe("gh follow filter: which events wake the owner", () => {
   it("is told what a merge conflict asks of it", () => {
     const message = ghFollowMessage("o/r", 7);
     expect(message).toContain("pull_request.conflict");
-    expect(message).toContain("git merge origin/<baseRefName>");
+    // The branch name comes from GitHub and may hold shell metacharacters: never pasted into a command.
+    expect(message).toContain("one quoted argument");
+    expect(message).not.toContain("origin/<baseRefName>");
+    // Resolving moves the head: a review on the old head must be asked again.
+    expect(message).toContain("request it again with `--awaiting review`");
   });
 
   it("hears each CI result once from the local producer: the outcome event, not the completed event repeating it", () => {
