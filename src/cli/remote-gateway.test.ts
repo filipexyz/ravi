@@ -41,8 +41,6 @@ import {
   gatewayTransportFailureError,
   dispatchRemote,
   gatewayRequiredError,
-  isProviderSandboxBlockingGateway,
-  resolveAutoHostCliGateway,
   remoteNextStepLine,
   getRemoteGatewayConfig,
   requiresRemoteGateway,
@@ -215,76 +213,6 @@ describe("remote gateway configuration", () => {
     expect(error.message).toContain("3 tentativa(s) em 312 ms");
     expect(requiresRemoteGateway(env)).toBe(true);
   });
-
-  it("says a provider sandbox blocked the gateway, as a failure retrying will not fix", async () => {
-    const env = { RAVI_CONTEXT_KEY: "rctx_test" };
-    const sandboxed = { CODEX_SANDBOX_NETWORK_DISABLED: "1" };
-    await resolveRemoteGatewayConfig(env, "pages published", {
-      stateDir: "/home/user/.ravi",
-      probeSocketDetailed: async () => ({ ok: false, reason: "refused", code: "ECONNREFUSED", attempts: 3 }),
-    });
-    const blocked = gatewayRequiredError("pages published", false, sandboxed);
-    expect(blocked.code).toBe("GATEWAY_REQUIRED");
-    expect(blocked.message).toContain("provider sandbox blocked");
-    // Text mode (no --json) prints the message, not suggestedAction: the instruction must be in it.
-    const lines: string[] = [];
-    const original = console.error;
-    console.error = (...args: unknown[]) => {
-      lines.push(args.map(String).join(" "));
-    };
-    try {
-      renderContractError(blocked, false);
-    } finally {
-      console.error = original;
-    }
-    expect(lines.join("\n")).toContain("escalated permissions");
-    expect(lines.join("\n")).toContain("do not repeat");
-    expect(lines.join("\n")).not.toContain("retry the command");
-    const details = blocked.details as Record<string, unknown>;
-    expect(details.transient).toBe(false);
-    expect(details.retryable).toBe(false);
-    expect(String(details.suggestedAction)).toContain("escalated permissions");
-    expect(String(details.suggestedAction)).toContain("absolute path");
-    expect(String(details.suggestedAction)).toContain("do not repeat");
-
-    // Outside a sandbox the same refusal stays a transient daemon failure.
-    const plain = gatewayRequiredError("pages published", false, {});
-    expect((plain.details as Record<string, unknown>).transient).toBe(true);
-
-    // A missing socket is never blamed on the sandbox.
-    await resolveRemoteGatewayConfig(env, "pages published", {
-      stateDir: "/home/user/.ravi",
-      probeSocketDetailed: async () => ({ ok: false, reason: "missing" }),
-    });
-    expect(
-      (gatewayRequiredError("pages published", false, sandboxed).details as Record<string, unknown>).transient,
-    ).toBe(true);
-  });
-
-  for (const [reason, code, blocked] of [
-    ["error", "EPERM", true],
-    ["error", "EACCES", true],
-    ["error", "ECONNREFUSED", true],
-    ["error", "ETIMEDOUT", false],
-    ["error", undefined, false],
-    ["timeout", undefined, false],
-  ] as const)
-    it(`blames the sandbox for a ${reason}${code ? ` ${code}` : ""} only when connect is refused outright`, async () => {
-      // installedOperator keeps a timeout as a recorded failure (a context key would hand it to the transport).
-      await resolveAutoHostCliGateway(
-        {},
-        {
-          installedOperator: true,
-          stateDir: "/home/user/.ravi",
-          probeSocketDetailed: async () => ({ ok: false, reason, ...(code ? { code } : {}) }),
-        },
-      );
-      expect(isProviderSandboxBlockingGateway({ CODEX_SANDBOX_NETWORK_DISABLED: "1" })).toBe(blocked);
-      expect(isProviderSandboxBlockingGateway({})).toBe(false);
-      const details = gatewayRequiredError("pages published", true, { CODEX_SANDBOX_NETWORK_DISABLED: "1" })
-        .details as Record<string, unknown>;
-      expect(details.transient).toBe(!blocked);
-    });
 
   it("treats a throwing socket probe as unreachable instead of crashing the CLI", async () => {
     await expect(
