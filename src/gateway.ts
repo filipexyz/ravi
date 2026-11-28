@@ -400,6 +400,12 @@ export class Gateway {
   private activeSubscriptions = new Set<string>();
   private responseQueue = new SessionResponseQueue();
   private presenceRenewedAt = new Map<string, number>();
+  /**
+   * Per session, the inbound message whose prompt was published (queued) but not yet received by the
+   * runtime. While it waits, the running turn is an earlier one, and its terminal event must not clear
+   * the indicator of the queued message. Channel-free: it holds only the message id.
+   */
+  private queuedPromptMessages = new Map<string, string>();
   private activeRuntimeSessions = new Set<string>();
   private runtimeActivitySequences = new Map<string, number>();
   private terminalRuntimeSessions = new Set<string>();
@@ -472,6 +478,7 @@ export class Gateway {
     log.info("Stopping gateway...");
     await this.requestDrain();
     this.presenceRenewedAt.clear();
+    this.queuedPromptMessages.clear();
     this.activeRuntimeSessions.clear();
     this.runtimeActivitySequences.clear();
     this.terminalRuntimeSessions.clear();
@@ -755,6 +762,35 @@ export class Gateway {
     this.nativePresenceTargets.set(sessionName, target);
   }
 
+  /**
+   * `prompt.published` means the message is queued; `prompt.received` or `turn.started` means the
+   * runtime picked it up. Only the queued message id is remembered.
+   */
+  private trackQueuedPrompt(sessionName: string, type: string | undefined, source: PresenceTarget | undefined): void {
+    const sourceMessageId = source?.sourceMessageId;
+    if (type === "prompt.published") {
+      if (sourceMessageId) this.queuedPromptMessages.set(sessionName, sourceMessageId);
+      else this.queuedPromptMessages.delete(sessionName);
+      return;
+    }
+    if (
+      (type === "prompt.received" || type === "turn.started") &&
+      this.queuedPromptMessages.get(sessionName) === sourceMessageId
+    ) {
+      this.queuedPromptMessages.delete(sessionName);
+    }
+  }
+
+  /**
+   * True when a terminal event ends a turn that started before the queued message: the queued
+   * message is waiting for the runtime and the terminal event does not name it.
+   */
+  private terminalBelongsToEarlierTurn(sessionName: string, source: PresenceTarget | undefined): boolean {
+    const queued = this.queuedPromptMessages.get(sessionName);
+    if (!queued) return false;
+    return source?.sourceMessageId !== queued;
+  }
+
   private activateNativePresenceTurnTarget(sessionName: string, target: PresenceTarget): void {
     if (!this.shouldUseNativePresence(target)) return;
     const state = this.nativePresenceTurn(sessionName);
@@ -800,6 +836,7 @@ export class Gateway {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) continue;
 
       const payloadRecord = payload as Record<string, unknown>;
+      if (deliveryResponsePhase(payloadRecord) === "chat_action") continue;
       const anchorMessageId = deliveryAnchorMessageId(payloadRecord);
       const deliveryTs = slackMessageTs(anchorMessageId);
       if (deliveryTs === undefined || deliveryTs <= inboundTs) continue;
@@ -973,6 +1010,7 @@ export class Gateway {
       turnState.activeTarget = undefined;
       turnState.terminal = true;
     }
+    this.queuedPromptMessages.delete(sessionName);
     const localTarget = this.getOmniActiveTarget(sessionName);
     if (alreadyStopped && !localTarget) return;
 
@@ -1072,6 +1110,9 @@ export class Gateway {
     if (!target) return;
     if (!this.shouldUseNativePresence(target)) return;
     if (this.isPresenceSuppressed(target)) return;
+    // A chat action (thread card created or updated, card edit) is not this turn's reply: the
+    // indicator stays where the person is waiting instead of jumping onto the card.
+    if (deliveryResponsePhase(data) === "chat_action") return;
     const outboundTarget = withOutboundStatusAnchor(target, data);
     this.rememberNativeOutboundTurnAnchor(sessionName, outboundTarget);
 
@@ -2013,6 +2054,11 @@ export class Gateway {
     }
 
     if (this.isTerminalRuntimeEvent(data.type, data.status, data.nativeEvent)) {
+      if (this.terminalBelongsToEarlierTurn(sessionName, data._source)) {
+        // A message published while this turn ran is queued behind it: keep its indicator on.
+        log.debug("Keeping presence for the queued prompt after an earlier turn ended", { sessionName });
+        return;
+      }
       await this.stopPresenceForSession(sessionName, data._source);
       return;
     }
@@ -2035,6 +2081,7 @@ export class Gateway {
     if (data._source && this.isPresenceStartEvent(data.type, data.nativeEvent)) {
       this.beginNativePresenceTurn(sessionName, data._source);
     }
+    this.trackQueuedPrompt(sessionName, data.type, data._source);
 
     this.clearInterruptedPresenceStop(sessionName);
     this.activeRuntimeSessions.add(sessionName);
