@@ -18,6 +18,7 @@ class RaviClient {
   AppsNamespace get apps => AppsNamespace(_transport);
   ArtifactsNamespace get artifacts => ArtifactsNamespace(_transport);
   AudioNamespace get audio => AudioNamespace(_transport);
+  AuthorityNamespace get authority => AuthorityNamespace(_transport);
   BasesNamespace get bases => BasesNamespace(_transport);
   BridgesNamespace get bridges => BridgesNamespace(_transport);
   BugNamespace get bug => BugNamespace(_transport);
@@ -964,6 +965,22 @@ class AudioNamespace {
       command: "voices",
       body: requestBody,
       decode: audioVoicesReturnFromJson,
+    );
+  }
+}
+
+class AuthorityNamespace {
+  const AuthorityNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<AuthorityStatusReturn> status() async {
+    final requestBody = <String, RaviJson>{};
+    return _transport.callJson(
+      groupSegments: const ["authority"],
+      command: "status",
+      body: requestBody,
+      decode: authorityStatusReturnFromJson,
     );
   }
 }

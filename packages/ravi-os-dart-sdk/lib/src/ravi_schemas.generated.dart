@@ -14948,6 +14948,216 @@ class RaviSchemas {
 }
 ''';
 
+  static const authorityStatusInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {},
+  "type": "object"
+}
+''';
+
+  static const authorityStatusReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "expiresInSeconds": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "record": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "consecutiveFailures": {
+              "type": "number"
+            },
+            "document": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agents": {
+                      "type": "number"
+                    },
+                    "epoch": {
+                      "type": "number"
+                    },
+                    "expiresAt": {
+                      "type": "number"
+                    },
+                    "issuedAt": {
+                      "type": "number"
+                    },
+                    "kid": {
+                      "type": "string"
+                    },
+                    "organizationId": {
+                      "type": "string"
+                    },
+                    "people": {
+                      "type": "number"
+                    },
+                    "surfaces": {
+                      "type": "number"
+                    },
+                    "version": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "epoch",
+                    "issuedAt",
+                    "expiresAt",
+                    "kid",
+                    "organizationId",
+                    "people",
+                    "agents",
+                    "surfaces"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "held": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "epoch": {
+                      "type": "number"
+                    },
+                    "expiresAt": {
+                      "type": "number"
+                    },
+                    "version": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "epoch",
+                    "expiresAt"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "installationId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastAttemptAt": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastError": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastSuccessAt": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "v": {
+              "const": 1,
+              "type": "number"
+            },
+            "writtenAt": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "v",
+            "writtenAt",
+            "installationId",
+            "document",
+            "held",
+            "lastAttemptAt",
+            "lastSuccessAt",
+            "consecutiveFailures",
+            "lastError"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "enum": [
+        "current",
+        "expiring",
+        "no_document",
+        "no_login",
+        "not_reading"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "expiresInSeconds",
+    "record"
+  ],
+  "type": "object"
+}
+''';
+
   static const basesAggregateInputSchema = r'''
 {
   "additionalProperties": false,

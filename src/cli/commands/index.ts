@@ -14,6 +14,7 @@ export * from "./apps-store.js";
 export * from "./apps.js";
 export * from "./artifacts.js";
 export * from "./audio.js";
+export * from "./authority.js";
 export * from "./bases.js";
 export * from "./bridge.js";
 export * from "./bridges.js";
