@@ -189,6 +189,7 @@ import {
   splitSlackThreadPlatformChatId,
   summarizeSlackThread,
 } from "../../channels/slack/thread-lifecycle.js";
+import { THREAD_WAIT_KINDS } from "../../channels/slack/thread-wait.js";
 import { resolveSlackThreadRequester } from "../../channels/slack/thread-requester.js";
 import {
   closeChildRun,
@@ -680,7 +681,7 @@ const slackThreadSummarySchema = z
     }),
     wait: z
       .object({
-        kind: z.enum(["ci", "task", "review", "decision", "merge", "dispatch", "instruction"]),
+        kind: z.enum(THREAD_WAIT_KINDS),
         ref: z.string().nullable(),
         since: z.number(),
         deadlineAt: z.number(),

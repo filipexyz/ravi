@@ -494,7 +494,7 @@ Baseline commit: `94682e274af4867dc240b81fc84b7ce76c97efa5`. The allowlist can o
 | channels-slack | src/channels/slack/thread-lifecycle.ts | fixed | binding retained / no recognized error surface | src/channels/slack/thread-lifecycle.ts:0a3ea7f7fd6a949c09d5c2b4 |
 | channels-slack | src/channels/slack/thread-lifecycle.ts | fixed | binding retained / no recognized error surface | src/channels/slack/thread-lifecycle.ts:0badece10f83ff4d3d5ba9ac |
 | channels-slack | src/channels/slack/thread-lifecycle.ts | fixed | binding retained / no recognized error surface | src/channels/slack/thread-lifecycle.ts:0c07e521d00e171ade1709c5 |
-| channels-slack | src/channels/slack/thread-lifecycle.ts | fixed | binding retained / no recognized error surface | src/channels/slack/thread-lifecycle.ts:168c889a92f9cf70994d3983 |
+| channels-slack | src/channels/slack/thread-lifecycle.ts | fixed | binding retained / no recognized error surface | src/channels/slack/thread-lifecycle.ts:29021ade7d22a7eb245dc687 |
 | channels-slack | src/channels/slack/thread-lifecycle.ts | fixed | binding retained / no recognized error surface | src/channels/slack/thread-lifecycle.ts:2c6a661603d61cec45ee5b83 |
 | channels-slack | src/channels/slack/thread-lifecycle.ts | fixed | binding retained / no recognized error surface | src/channels/slack/thread-lifecycle.ts:3128594da318c7d29f0f5eb0 |
 | channels-slack | src/channels/slack/thread-lifecycle.ts | fixed | binding retained / no recognized error surface | src/channels/slack/thread-lifecycle.ts:3480b77cb404aa4d76ef5053 |

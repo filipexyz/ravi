@@ -36,7 +36,7 @@ function input(overrides: Partial<ThreadWaitInput> = {}): ThreadWaitInput {
     watch: null,
     deadlineMs: CI_MS,
     maxRechecks: 3,
-    turnsStartedSince: () => 1,
+    progressSince: () => false,
     ...overrides,
   };
 }
@@ -91,8 +91,18 @@ describe("decideThreadWait", () => {
     expect(decideThreadWait(input({ watch: watch({ rechecks: 3, informedAt: NOW - 1 }) })).kind).toBe("none");
   });
 
+  it("rechecks a wait the thread can move; a wait on the parent is counted without waking the thread", () => {
+    expect(decideThreadWait(input())).toMatchObject({ kind: "recheck", wakeThread: true });
+    const task = { kind: "task" as const, ref: "bg-1", since: NOW - 60 * 60_000 };
+    expect(decideThreadWait(input({ wait: task }))).toMatchObject({ kind: "recheck", wakeThread: true });
+    for (const kind of ["review", "merge", "dispatch", "instruction", "decision"] as const) {
+      const wait = { kind, ref: "x", since: NOW - 3 * 60 * 60_000 };
+      expect(decideThreadWait(input({ wait }))).toMatchObject({ kind: "recheck", wakeThread: false });
+    }
+  });
+
   it("progress resets the count: another turn since the recheck, or a different wait", () => {
-    expect(decideThreadWait(input({ watch: watch({ rechecks: 3 }), turnsStartedSince: () => 2 }))).toMatchObject({
+    expect(decideThreadWait(input({ watch: watch({ rechecks: 3 }), progressSince: () => true }))).toMatchObject({
       kind: "recheck",
       attempt: 1,
     });
@@ -104,8 +114,8 @@ describe("decideThreadWait", () => {
 
   it("a recheck prompt that never became a turn still runs the next deadline from the recheck", () => {
     const pending = watch({ rechecks: 1, lastRecheckAt: NOW - CI_MS + 1 });
-    expect(decideThreadWait(input({ watch: pending, turnsStartedSince: () => 0 })).kind).toBe("none");
-    expect(decideThreadWait(input({ watch: watch({ rechecks: 1 }), turnsStartedSince: () => 0 }))).toMatchObject({
+    expect(decideThreadWait(input({ watch: pending, progressSince: () => false })).kind).toBe("none");
+    expect(decideThreadWait(input({ watch: watch({ rechecks: 1 }), progressSince: () => false }))).toMatchObject({
       kind: "recheck",
       attempt: 2,
     });
@@ -194,7 +204,7 @@ describe.each(["claude", "codex", "pi"])("waiting thread through the gateway rec
     stateDir = null;
   });
 
-  function seedTurn(turnId: string, startedAt: number, completedAt: number, origin = "agent") {
+  function seedTurn(turnId: string, startedAt: number, completedAt: number, origin = "agent", reported = true) {
     upsertSessionTurn({
       turnId,
       sessionKey: childKey,
@@ -242,7 +252,7 @@ describe.each(["claude", "codex", "pi"])("waiting thread through the gateway rec
       completedAt,
     });
     // It reported, so the return rule has nothing to ask.
-    markThreadParentReturn(requestId, completedAt - 2);
+    if (reported) markThreadParentReturn(requestId, completedAt - 2);
   }
 
   function armCiFollow(at: number) {
@@ -334,15 +344,42 @@ describe.each(["claude", "codex", "pi"])("waiting thread through the gateway rec
     expect(getThreadWaitWatch(requestId)).toMatchObject({ rechecks: 1 });
   });
 
-  it("a handoff wait uses its own deadline and the card key follows the wait", async () => {
+  it("a wait on the parent uses its own deadline and is counted without waking the thread's model", async () => {
     seedTurn("w3", now - 3 * 60_000, now - 2 * 60_000);
     openHandoff({ childSessionKey: childKey, parentSessionKey: parentKey, kind: "review", ref: "abc123", now });
     await tick(now + CI_MS + 1_000);
     expect(events()).toEqual([]);
     expect(getThreadWaitWatch(requestId)).toMatchObject({ cardWaitKey: "review:abc123" });
-    await tick(now + 30 * 60_000 + 1_000);
+    const review = 30 * 60_000;
+    for (const deadline of [1, 2, 3]) {
+      await tick(now + deadline * review + deadline * 1_000);
+      // Nothing for the thread to look at: no turn, only the count.
+      expect(events()).toEqual([]);
+      expect(summaryWait()).toMatchObject({ kind: "review", ref: "abc123", rechecks: deadline });
+    }
+    await tick(now + 4 * review + 4_000);
+    expect(events()).toEqual(["thread.wait_stalled"]);
+    expect((publishPrompt.mock.calls[0]![1] as { prompt: string }).prompt).toContain("sem mudança em 3 prazos");
+    expect(publishPrompt.mock.calls[0]![0]).toBe(parentKey);
+  });
+
+  it("a recheck that answers with text, and the return rule's follow-up of it, are not progress", async () => {
+    seedTurn("w5", now - 3 * 60_000, now - 2 * 60_000);
+    armCiFollow(now);
+    const at = now + CI_MS + 1_000;
+    await tick(at);
     expect(events()).toEqual(["thread.wait_recheck"]);
-    expect(summaryWait()).toMatchObject({ kind: "review", ref: "abc123", rechecks: 1 });
+    // The recheck turn replies with text and no report: the return rule asks it for one.
+    seedTurn("w5-r1", at + 60_000, at + 120_000, "agent", false);
+    await tick(at + 130_000);
+    expect(events()).toEqual(["thread.wait_recheck", "thread.return_nudge"]);
+    // The follow-up reports "still waiting".
+    seedTurn("w5-f1", at + 150_000, at + 170_000);
+    await tick(at + 180_000);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ rechecks: 1 });
+    await tick(at + 170_000 + CI_MS + 1_000);
+    expect(events().filter((event) => event === "thread.wait_recheck")).toHaveLength(2);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ rechecks: 2 });
   });
 
   it("a thread conversing with a person shows its wait but is not woken", async () => {

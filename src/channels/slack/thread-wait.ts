@@ -35,7 +35,16 @@ import { dbListTriggers } from "../../triggers/triggers-db.js";
 
 export type ThreadWaitKind = "ci" | "task" | HandoffKind;
 
-export const THREAD_WAIT_KINDS: readonly ThreadWaitKind[] = ["ci", "task", ...HANDOFF_KINDS];
+export const THREAD_WAIT_KINDS = ["ci", "task", ...HANDOFF_KINDS] as const satisfies readonly ThreadWaitKind[];
+
+/**
+ * Waits the thread itself can move: it looks at CI or its task and acts. Every other wait (review,
+ * merge, dispatch, instruction, decision) is the parent's or the owner's to move; waking the thread's
+ * model to look at it again teaches nothing, so those deadlines are checked by the core alone.
+ */
+export function threadWaitWakesThread(kind: ThreadWaitKind): boolean {
+  return kind === "ci" || kind === "task";
+}
 
 /** Default deadline per wait kind, in minutes. CI usually finishes well within 15 min. */
 export const THREAD_WAIT_DEFAULT_DEADLINE_MINUTES: Record<ThreadWaitKind, number> = {
@@ -52,8 +61,6 @@ export const THREAD_WAIT_MAX_RECHECKS_SETTING = "threads.wait.maxRechecks";
 export function threadWaitDeadlineSetting(kind: ThreadWaitKind): string {
   return `threads.wait.${kind}.deadlineMinutes`;
 }
-/** A recheck prompt not yet turned into a turn after this long no longer holds the thread busy. */
-export const THREAD_WAIT_QUEUE_WINDOW_MS = 15 * 60_000;
 /** Event id prefix of the recheck turn. */
 export const THREAD_WAIT_RECHECK_EVENT_PREFIX = "slack-thread-wait-recheck:";
 
@@ -97,13 +104,17 @@ export interface ThreadWaitInput {
   watch: ThreadWaitWatch | null;
   deadlineMs: number;
   maxRechecks: number;
-  /** Turns of the thread started at or after `since`. */
-  turnsStartedSince: (since: number) => number;
+  /**
+   * The thread moved since `since` (the last recheck): a turn other than the recheck itself and the return
+   * rule's follow-up of it (see `threadProgressedSince`).
+   */
+  progressSince: (since: number) => boolean;
 }
 
 export type ThreadWaitAction =
   | { kind: "none" }
-  | { kind: "recheck"; waitKey: string; attempt: number; deadlineAt: number }
+  /** `wakeThread: false`: the core counts the deadline without a turn (see `threadWaitWakesThread`). */
+  | { kind: "recheck"; waitKey: string; attempt: number; deadlineAt: number; wakeThread: boolean }
   | { kind: "inform"; waitKey: string; rechecks: number };
 
 const NONE: ThreadWaitAction = { kind: "none" };
@@ -127,8 +138,7 @@ export function threadWaitDeadlineAt(
 function rechecksWithoutProgress(input: ThreadWaitInput, waitKey: string): number {
   const { watch } = input;
   if (!watch || watch.waitKey !== waitKey || watch.lastRecheckAt === null) return 0;
-  // Anything besides the recheck turn itself (a CI event, an instruction, a person) is progress.
-  return input.turnsStartedSince(watch.lastRecheckAt) > 1 ? 0 : watch.rechecks;
+  return input.progressSince(watch.lastRecheckAt) ? 0 : watch.rechecks;
 }
 
 /** Pure decision. The reconciliation applies it with compare-and-set writes. */
@@ -148,7 +158,7 @@ export function decideThreadWait(input: ThreadWaitInput): ThreadWaitAction {
     if (watch?.informedAt !== null && watch?.informedAt !== undefined && watch.waitKey === waitKey) return NONE;
     return { kind: "inform", waitKey, rechecks };
   }
-  return { kind: "recheck", waitKey, attempt: rechecks + 1, deadlineAt };
+  return { kind: "recheck", waitKey, attempt: rechecks + 1, deadlineAt, wakeThread: threadWaitWakesThread(wait.kind) };
 }
 
 function positiveSetting(key: string, fallback: number): number {
@@ -163,6 +173,51 @@ export function threadWaitDeadlineMs(kind: ThreadWaitKind): number {
 
 export function threadWaitMaxRechecks(): number {
   return Math.floor(positiveSetting(THREAD_WAIT_MAX_RECHECKS_SETTING, THREAD_WAIT_DEFAULT_MAX_RECHECKS));
+}
+
+/** The newest enabled `gh-follow:*` trigger that replies to the thread: it will wake it on CI and PR events. */
+export function findThreadCiFollow(
+  childSessionKey: string,
+  childSessionName: string | null | undefined,
+): { name: string; createdAt: number } | null {
+  return (
+    dbListTriggers({ enabledOnly: true })
+      .filter(
+        (trigger) =>
+          isGhFollowTriggerName(trigger.name) &&
+          trigger.replySession !== undefined &&
+          (trigger.replySession === childSessionKey || (childSessionName && trigger.replySession === childSessionName)),
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)[0] ?? null
+  );
+}
+
+/**
+ * The newest background task of the session that has neither finished nor been declared lost, younger than
+ * the background-task TTL (after which the runtime drops it).
+ */
+export function findThreadBackgroundTask(
+  childSessionKey: string,
+  now: number,
+): { taskId: string | null; startedAt: number } | null {
+  const row = getDb()
+    .prepare(`
+    SELECT json_extract(s.payload_json, '$.taskId') AS task_id, s.timestamp AS started_at FROM session_events s
+    WHERE s.session_key = ? AND s.event_type = 'background_task.started' AND s.timestamp >= ?
+      AND json_extract(s.payload_json, '$.taskId') IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM session_events e
+        WHERE e.session_key = s.session_key
+          AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
+          AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
+      )
+    ORDER BY s.timestamp DESC LIMIT 1
+  `)
+    .get(childSessionKey, now - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS) as
+    | { task_id: unknown; started_at: number }
+    | undefined
+    | null;
+  return row ? { taskId: typeof row.task_id === "string" ? row.task_id : null, startedAt: row.started_at } : null;
 }
 
 /**
@@ -181,43 +236,40 @@ export function readThreadWait(input: {
   const decisions = listDecisions({ type: "thread", id: input.requestId }, true);
   const decision = decisions[decisions.length - 1];
   if (decision) return { kind: "decision", ref: decision.id, since: decision.createdAt };
-  const follow = dbListTriggers({ enabledOnly: true })
-    .filter(
-      (trigger) =>
-        isGhFollowTriggerName(trigger.name) &&
-        trigger.replySession !== undefined &&
-        (trigger.replySession === input.childSessionKey ||
-          (input.childSessionName && trigger.replySession === input.childSessionName)),
-    )
-    .sort((a, b) => b.createdAt - a.createdAt)[0];
+  const follow = findThreadCiFollow(input.childSessionKey, input.childSessionName);
   if (follow) return { kind: "ci", ref: follow.name.slice(GH_FOLLOW_TRIGGER_PREFIX.length), since: follow.createdAt };
-  const task = getDb()
-    .prepare(`
-    SELECT json_extract(s.payload_json, '$.taskId') AS task_id, s.timestamp AS started_at FROM session_events s
-    WHERE s.session_key = ? AND s.event_type = 'background_task.started' AND s.timestamp >= ?
-      AND json_extract(s.payload_json, '$.taskId') IS NOT NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM session_events e
-        WHERE e.session_key = s.session_key
-          AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
-          AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
-      )
-    ORDER BY s.timestamp DESC LIMIT 1
-  `)
-    .get(input.childSessionKey, input.now - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS) as
-    | { task_id: unknown; started_at: number }
-    | undefined
-    | null;
-  if (task)
-    return { kind: "task", ref: typeof task.task_id === "string" ? task.task_id : null, since: task.started_at };
+  const task = findThreadBackgroundTask(input.childSessionKey, input.now);
+  if (task) return { kind: "task", ref: task.taskId, since: task.startedAt };
   return null;
 }
 
-export function countThreadTurnsStartedSince(childSessionKey: string, since: number): number {
-  const row = getDb()
-    .prepare("SELECT COUNT(*) AS n FROM session_turns WHERE session_key = ? AND started_at >= ?")
-    .get(childSessionKey, since) as { n: number } | undefined;
-  return Number(row?.n ?? 0);
+/**
+ * Whether the thread moved since the last recheck. The recheck's own turn (the first one after it, when
+ * the recheck woke the thread) and the return rule's follow-up of that turn (it asks a turn that replied
+ * with text for a return) are the rule's own echo, not progress; any other turn (a CI event, an
+ * instruction, a person) is.
+ */
+export function threadProgressedSince(input: {
+  childSessionKey: string;
+  since: number;
+  wokeThread: boolean;
+  /** The return rule's watch: `turnId` is the turn it asked, `nudgedAt` when. */
+  returnWatch: { turnId: string | null; nudgedAt: number | null } | null;
+}): boolean {
+  const turns = getDb()
+    .prepare(
+      "SELECT turn_id, started_at FROM session_turns WHERE session_key = ? AND started_at >= ? ORDER BY started_at ASC, turn_id ASC",
+    )
+    .all(input.childSessionKey, input.since) as Array<{ turn_id: string; started_at: number }>;
+  if (!input.wokeThread) return turns.length > 0;
+  const [recheckTurn, ...rest] = turns;
+  if (!recheckTurn) return false;
+  const nudge = input.returnWatch;
+  if (nudge?.turnId === recheckTurn.turn_id && nudge.nudgedAt !== null) {
+    const followup = rest.findIndex((turn) => turn.started_at >= (nudge.nudgedAt as number));
+    if (followup !== -1) rest.splice(followup, 1);
+  }
+  return rest.length > 0;
 }
 
 interface WatchRow {
@@ -399,6 +451,23 @@ export function claimThreadWaitCard(
   );
 }
 
+/**
+ * Another path rewrote the card (a progress report, a reopen): forget which wait it shows, so the next
+ * reconciliation puts the wait back on it.
+ */
+export function forgetThreadWaitCard(requestId: string): void {
+  executeWrite(
+    getDb(),
+    (db) =>
+      db
+        .prepare(
+          "UPDATE slack_thread_wait_watch SET card_wait_key = NULL WHERE request_id = ? AND card_wait_key IS NOT NULL",
+        )
+        .run(requestId),
+    { label: "thread-wait-card-forget" },
+  );
+}
+
 /** The wait as `ravi sessions threads` shows it. */
 export interface ThreadWaitSummary {
   kind: ThreadWaitKind;
@@ -428,11 +497,6 @@ export function summarizeThreadWait(input: {
     rechecks: sameWait ? (watch?.rechecks ?? 0) : 0,
     parentInformed: sameWait && watch?.informedAt !== null && watch?.informedAt !== undefined,
   };
-}
-
-/** Card label: "Aguardando CI (filipexyz/ravi#1082)". */
-export function threadWaitCardLabel(wait: ThreadWait): string {
-  return `Aguardando ${THREAD_WAIT_LABELS[wait.kind]}`;
 }
 
 export function buildThreadWaitRecheckPrompt(input: {

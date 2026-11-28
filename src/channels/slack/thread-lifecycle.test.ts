@@ -1192,6 +1192,45 @@ describe("Slack thread orchestration", () => {
     expect(cards()[1]).not.toHaveProperty("waitingOn");
   });
 
+  it("edits the waiting card again on the next tick when the edit failed, and after a report rewrote it", async () => {
+    const fixture = seedPendingCreation();
+    const { dependencies } = capture();
+    let fail = false;
+    const jobs: ChannelOutboundJob[] = [];
+    const withCards = {
+      ...dependencies,
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        if (fail) throw new Error("slack down");
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, withCards);
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const waitingCards = () =>
+      jobs.filter(
+        (job) => (job.request.content as { threadCard?: { waitingOn?: string } }).threadCard?.waitingOn === "CI",
+      );
+    dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#9101",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: child.name!,
+    });
+    fail = true;
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(waitingCards()).toHaveLength(0);
+    fail = false;
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(waitingCards()).toHaveLength(1);
+
+    // A progress report rewrites the card as in progress; the next tick shows the wait again.
+    await reportSlackThreadProgress(child, "Rodando o CI", withCards);
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(waitingCards()).toHaveLength(2);
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(waitingCards()).toHaveLength(2);
+  });
+
   describe("PR follows a closing thread hands to its parent", () => {
     async function threadWithFollow(publishEvent = mock(async (_topic: string, _data: unknown) => {})) {
       const fixture = seedPendingCreation();

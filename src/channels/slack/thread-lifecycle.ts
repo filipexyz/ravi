@@ -109,8 +109,8 @@ import {
   claimThreadWaitCard,
   claimThreadWaitInform,
   claimThreadWaitRecheck,
-  countThreadTurnsStartedSince,
   decideThreadWait,
+  forgetThreadWaitCard,
   getThreadWaitWatch,
   readThreadWait,
   restoreThreadWaitWatch,
@@ -121,6 +121,8 @@ import {
   threadWaitDeadlineMs,
   threadWaitKey,
   threadWaitMaxRechecks,
+  threadProgressedSince,
+  threadWaitWakesThread,
 } from "./thread-wait.js";
 import {
   claimThreadTurnNotice,
@@ -649,14 +651,17 @@ async function reconcileThreadWait(
   // Visible state: the card follows the wait without telling the parent.
   const cardWaitKey = wait ? threadWaitKey(wait) : null;
   if (threadOpen && (watch?.cardWaitKey ?? null) !== cardWaitKey) {
+    const beforeCard = watch;
     if (claimThreadWaitCard(record.requestId, watch, cardWaitKey, now)) {
-      await updateSlackThreadCard(
+      const shown = await updateSlackThreadCard(
         record,
         wait
           ? { status: "waiting", waitingOn: THREAD_WAIT_LABELS[wait.kind], ...(wait.ref ? { note: wait.ref } : {}) }
           : { status: "open" },
         dependencies,
       );
+      // Not shown: forget the claim so the next tick edits the card again.
+      if (!shown) restoreThreadWaitWatch(record.requestId, beforeCard);
     }
     watch = getThreadWaitWatch(record.requestId);
   }
@@ -675,12 +680,24 @@ async function reconcileThreadWait(
     watch,
     deadlineMs,
     maxRechecks,
-    turnsStartedSince: (since) => countThreadTurnsStartedSince(childSessionKey, since),
+    progressSince: (since) =>
+      threadProgressedSince({
+        childSessionKey,
+        since,
+        wokeThread: threadWaitWakesThread(wait.kind),
+        returnWatch: getThreadReturnWatch(record.requestId),
+      }),
   });
   if (action.kind === "none") return;
 
   const parent = getSession(record.parentSessionKey);
   if (!parent) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
+
+  if (action.kind === "recheck" && !action.wakeThread) {
+    // The parent's or owner's wait: nothing for the thread's model to look at. Count the deadline only.
+    claimThreadWaitRecheck(record.requestId, watch, action, now);
+    return;
+  }
 
   if (action.kind === "recheck") {
     if (budget.nudges <= 0 || !record.threadCanonicalChatId) return;
@@ -738,7 +755,9 @@ async function reconcileThreadWait(
   try {
     const minutes = Math.max(1, Math.round((now - wait.since) / 60_000));
     const what = `${THREAD_WAIT_LABELS[wait.kind]}${wait.ref ? ` (${wait.ref})` : ""}`;
-    const headline = `está aguardando ${what} há ${minutes} min e foi rechecada ${action.rechecks} vezes sem progresso.`;
+    const headline = threadWaitWakesThread(wait.kind)
+      ? `está aguardando ${what} há ${minutes} min e foi rechecada ${action.rechecks} vezes sem progresso.`
+      : `está aguardando ${what} há ${minutes} min, sem mudança em ${action.rechecks} prazos seguidos.`;
     const lastMessage = readThreadTurnReplyPreview(turn.turnId) ?? "(nenhum texto de resposta registrado)";
     const eventId = `slack-thread-wait-stalled:${record.requestId}:${action.waitKey}:${watch?.lastRecheckAt ?? now}`;
     await publishChannelSessionPrompt(
@@ -1662,9 +1681,10 @@ export async function updateSlackThreadCard(
   record: SlackThreadLifecycleRecord,
   state: Omit<SlackThreadCardState, "updatedAt" | "requestedBy">,
   dependencies: SlackThreadLifecycleDependencies,
-): Promise<void> {
+): Promise<boolean> {
   const publish = dependencies.publishOutbound;
-  if (!publish || record.source !== "action" || !record.initialPrompt || !record.providerThreadId) return;
+  // Nothing to edit: a thread a person started has no Ravi card. Counts as shown.
+  if (!publish || record.source !== "action" || !record.initialPrompt || !record.providerThreadId) return true;
   const pending = listDecisions({ type: "thread", id: record.requestId }, true);
   const pendingAnswer = getDb()
     .query(`SELECT 1 FROM decision_deliveries x JOIN decisions d ON d.id=x.decision_id
@@ -1710,8 +1730,12 @@ export async function updateSlackThreadCard(
   });
   try {
     await publish(job);
+    // A card rewritten without the wait label shows the wait again on the next reconciliation.
+    if (!(status === "waiting" && state.waitingOn) && status !== "closed") forgetThreadWaitCard(record.requestId);
+    return true;
   } catch (error) {
     log.warn("Failed to update Slack thread card", { requestId: record.requestId, error: errorMessage(error) });
+    return false;
   }
 }
 
