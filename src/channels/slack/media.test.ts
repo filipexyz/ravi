@@ -61,8 +61,33 @@ describe("sendSlackMedia", () => {
       connection: "hana-slack-credentials",
       action: "files.getUploadURLExternal",
       authority,
+      destination: { channel: "slack", accountId: "hana-slack", chatId: "C123" },
     });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("declares the exact chat and thread the upload completes into, so the broker can tell the turn's own conversation from another", async () => {
+    const resolveSecret = mock(async () => {
+      throw new Error("stop before any transport");
+    });
+    const fetchImpl = mock(async () => Response.json({ ok: true })) as unknown as typeof fetch;
+    await expect(
+      sendSlackMedia(
+        {
+          accountId: "hana-slack",
+          chatId: "C123",
+          threadId: "1783999999.000099",
+          filePath: "/missing/no-file.png",
+          filename: "no-file.png",
+        },
+        { channels: { hana: slackChannel() }, resolveSecret, fetchImpl },
+      ),
+    ).rejects.toThrow("stop before any transport");
+    expect(resolveSecret).toHaveBeenCalledWith(
+      expect.objectContaining({
+        destination: { channel: "slack", accountId: "hana-slack", chatId: "C123", threadId: "1783999999.000099" },
+      }),
+    );
   });
 
   it("uploads bytes and completes a channel-thread share with a caption", async () => {

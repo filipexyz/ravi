@@ -84,6 +84,11 @@ const log = logger.child("gateway");
 const PRESENCE_RENEW_THROTTLE_MS = 4_000;
 const POST_DELIVERY_RENEW_DELAY_MS = 1_000;
 const INTERRUPTED_PRESENCE_GRACE_MS = 15_000;
+/**
+ * How long a queued prompt keeps its indicator after the earlier turn ended without the runtime
+ * picking it up. Past this, the indicator stops: it never outlives the real end of work by more.
+ */
+const QUEUED_PROMPT_GRACE_MS = 30_000;
 const SLACK_THREAD_RECONCILIATION_INTERVAL_MS = 30_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NATIVE_OUTBOUND_CHANNELS = new Set(["slack"]);
@@ -401,11 +406,22 @@ export class Gateway {
   private responseQueue = new SessionResponseQueue();
   private presenceRenewedAt = new Map<string, number>();
   /**
-   * Per session, the inbound message whose prompt was published (queued) but not yet received by the
-   * runtime. While it waits, the running turn is an earlier one, and its terminal event must not clear
-   * the indicator of the queued message. Channel-free: it holds only the message id.
+   * Per session, the inbound messages whose prompts were published (queued) but not yet received by
+   * the runtime, in a burst possibly more than one. While any waits, a terminal event that names none
+   * of them ends an earlier turn and must not clear their indicator. Channel-free: message ids only.
    */
-  private queuedPromptMessages = new Map<string, string>();
+  private queuedPromptMessages = new Map<string, Set<string>>();
+  /** Last inbound message the runtime picked up, per session (a late `prompt.published` for it is not queued). */
+  private receivedPromptMessages = new Map<string, string>();
+  /** Deadline that stops a queued prompt's indicator when the runtime never picks the prompt up. */
+  private queuedPromptStops = new Map<string, ReturnType<typeof setTimeout>>();
+  private queuedPromptGraceMs = QUEUED_PROMPT_GRACE_MS;
+  /**
+   * Sessions with a turn the runtime picked up and has not ended, with that turn's message id (null
+   * for a turn without one). `activeRuntimeSessions` is not enough: a published (queued) prompt also
+   * marks it.
+   */
+  private runningPromptTurns = new Map<string, string | null>();
   private activeRuntimeSessions = new Set<string>();
   private runtimeActivitySequences = new Map<string, number>();
   private terminalRuntimeSessions = new Set<string>();
@@ -479,6 +495,10 @@ export class Gateway {
     await this.requestDrain();
     this.presenceRenewedAt.clear();
     this.queuedPromptMessages.clear();
+    this.receivedPromptMessages.clear();
+    this.runningPromptTurns.clear();
+    for (const timer of this.queuedPromptStops.values()) clearTimeout(timer);
+    this.queuedPromptStops.clear();
     this.activeRuntimeSessions.clear();
     this.runtimeActivitySequences.clear();
     this.terminalRuntimeSessions.clear();
@@ -764,21 +784,93 @@ export class Gateway {
 
   /**
    * `prompt.published` means the message is queued; `prompt.received` or `turn.started` means the
-   * runtime picked it up. Only the queued message id is remembered.
+   * runtime picked a message up. Queued message ids are remembered until each is picked up.
    */
   private trackQueuedPrompt(sessionName: string, type: string | undefined, source: PresenceTarget | undefined): void {
     const sourceMessageId = source?.sourceMessageId;
     if (type === "prompt.published") {
-      if (sourceMessageId) this.queuedPromptMessages.set(sessionName, sourceMessageId);
-      else this.queuedPromptMessages.delete(sessionName);
+      // The publish event is fire-and-forget: on an idle session it can arrive after the runtime
+      // already received the same message. That message is running, not queued.
+      if (!sourceMessageId || this.receivedPromptMessages.get(sessionName) === sourceMessageId) return;
+      const queued = this.queuedPromptMessages.get(sessionName) ?? new Set<string>();
+      queued.add(sourceMessageId);
+      this.queuedPromptMessages.set(sessionName, queued);
       return;
     }
-    if (
-      (type === "prompt.received" || type === "turn.started") &&
-      this.queuedPromptMessages.get(sessionName) === sourceMessageId
-    ) {
-      this.queuedPromptMessages.delete(sessionName);
+    if (type === "prompt.received" || type === "turn.started") {
+      this.runningPromptTurns.set(sessionName, sourceMessageId ?? null);
+      if (sourceMessageId) this.receivedPromptMessages.set(sessionName, sourceMessageId);
+      // The runtime picked a turn up: it is running, so the queue deadline no longer applies. Any
+      // message still queued behind it is decided by this turn's own end.
+      this.cancelQueuedPromptStop(sessionName);
+      const queued = this.queuedPromptMessages.get(sessionName);
+      if (sourceMessageId && queued?.delete(sourceMessageId) && queued.size === 0) {
+        this.queuedPromptMessages.delete(sessionName);
+      }
     }
+  }
+
+  private cancelQueuedPromptStop(sessionName: string): void {
+    const timer = this.queuedPromptStops.get(sessionName);
+    if (timer) clearTimeout(timer);
+    this.queuedPromptStops.delete(sessionName);
+  }
+
+  private clearQueuedPrompt(sessionName: string): void {
+    this.queuedPromptMessages.delete(sessionName);
+    this.cancelQueuedPromptStop(sessionName);
+  }
+
+  /**
+   * The earlier turn ended while prompts wait in the queue and no turn is running. Keep the
+   * indicator, but only for QUEUED_PROMPT_GRACE_MS: if the runtime picks nothing up by then (prompts
+   * dropped by a reset, an abort or a timeout), stop it. Any pickup cancels this deadline, so it never
+   * stops the indicator of a running turn. The grace is a floor on waiting, not a guarantee: a cold
+   * runtime start slower than it shows a short off/on.
+   */
+  private scheduleQueuedPromptStop(sessionName: string, source: PresenceTarget | undefined): void {
+    if (!this.queuedPromptMessages.get(sessionName)?.size || this.queuedPromptStops.has(sessionName)) return;
+    // The deadline is only for "nothing is running": a running turn keeps the indicator.
+    if (this.runningPromptTurns.has(sessionName)) return;
+    const timer = setTimeout(() => {
+      this.queuedPromptStops.delete(sessionName);
+      if (!this.queuedPromptMessages.get(sessionName)?.size) return;
+      if (this.runningPromptTurns.has(sessionName)) return;
+      this.queuedPromptMessages.delete(sessionName);
+      this.workDrain
+        .runContinuation("presence-queued-prompt-stop", () => this.stopPresenceForSession(sessionName, source))
+        .catch((error) => {
+          this.workDrain.recordFailure("presence-queued-prompt-stop");
+          log.debug("Queued prompt presence stop failed", { sessionName, error });
+        });
+    }, this.queuedPromptGraceMs);
+    timer.unref?.();
+    this.queuedPromptStops.set(sessionName, timer);
+  }
+
+  /**
+   * A terminal event ends the running turn only when it is that turn's: same message, or the running
+   * turn had no message. A duplicate or late terminal of an earlier turn (another message, or none
+   * while a turn with a message runs) leaves the running turn marked.
+   */
+  private endRunningPromptTurn(sessionName: string, source: PresenceTarget | undefined): void {
+    if (!this.runningPromptTurns.has(sessionName)) return;
+    const runningId = this.runningPromptTurns.get(sessionName);
+    if (runningId === null || runningId === source?.sourceMessageId) {
+      this.runningPromptTurns.delete(sessionName);
+    }
+  }
+
+  /**
+   * A terminal event that names a queued prompt (it failed before the runtime picked it up) removes
+   * only that prompt. Returns true when it did.
+   */
+  private removeFailedQueuedPrompt(sessionName: string, source: PresenceTarget | undefined): boolean {
+    const id = source?.sourceMessageId;
+    const queued = this.queuedPromptMessages.get(sessionName);
+    if (!id || !queued?.delete(id)) return false;
+    if (queued.size === 0) this.queuedPromptMessages.delete(sessionName);
+    return true;
   }
 
   /**
@@ -787,8 +879,8 @@ export class Gateway {
    */
   private terminalBelongsToEarlierTurn(sessionName: string, source: PresenceTarget | undefined): boolean {
     const queued = this.queuedPromptMessages.get(sessionName);
-    if (!queued) return false;
-    return source?.sourceMessageId !== queued;
+    if (!queued?.size) return false;
+    return !source?.sourceMessageId || !queued.has(source.sourceMessageId);
   }
 
   private activateNativePresenceTurnTarget(sessionName: string, target: PresenceTarget): void {
@@ -1010,7 +1102,8 @@ export class Gateway {
       turnState.activeTarget = undefined;
       turnState.terminal = true;
     }
-    this.queuedPromptMessages.delete(sessionName);
+    this.clearQueuedPrompt(sessionName);
+    this.runningPromptTurns.delete(sessionName);
     const localTarget = this.getOmniActiveTarget(sessionName);
     if (alreadyStopped && !localTarget) return;
 
@@ -1047,6 +1140,7 @@ export class Gateway {
     sessionName: string,
     target: PresenceTarget,
     reason = "post-delivery-renew",
+    resolveTargetAtFire?: () => PresenceTarget | undefined,
   ): void {
     if (this.isPresenceSuppressed(target)) return;
     if (!this.activeRuntimeSessions.has(sessionName)) return;
@@ -1058,8 +1152,10 @@ export class Gateway {
       if (!this.running || !this.activeRuntimeSessions.has(sessionName)) return;
       if (this.terminalRuntimeSessions.has(sessionName)) return;
       if ((this.runtimeActivitySequences.get(sessionName) ?? 0) <= scheduledAfterActivity) return;
+      const renewTarget = resolveTargetAtFire ? resolveTargetAtFire() : target;
+      if (!renewTarget) return;
       this.workDrain
-        .runContinuation("presence-post-delivery-renew", () => this.forceRenewTyping(sessionName, target, reason))
+        .runContinuation("presence-post-delivery-renew", () => this.forceRenewTyping(sessionName, renewTarget, reason))
         .catch((error) => {
           this.workDrain.recordFailure("presence-post-delivery-renew");
           log.debug("Post-delivery presence renewal failed", { sessionName, error });
@@ -1112,7 +1208,19 @@ export class Gateway {
     if (this.isPresenceSuppressed(target)) return;
     // A chat action (thread card created or updated, card edit) is not this turn's reply: the
     // indicator stays where the person is waiting instead of jumping onto the card.
-    if (deliveryResponsePhase(data) === "chat_action") return;
+    if (deliveryResponsePhase(data) === "chat_action") {
+      // Still renew on the person's message after the card is posted, as any delivery did.
+      const turnTarget = this.nativePresenceTurns.get(sessionName)?.activeTarget;
+      if (turnTarget) {
+        // Resolve the turn's target again when the renewal fires: if a newer message took over the
+        // indicator meanwhile, renewing the captured one would turn the old anchor back on.
+        this.schedulePostDeliveryPresenceRenewal(sessionName, turnTarget, "native-chat-action-renew", () => {
+          const current = this.nativePresenceTurns.get(sessionName)?.activeTarget;
+          return current && this.targetsMatch(current, turnTarget) ? current : undefined;
+        });
+      }
+      return;
+    }
     const outboundTarget = withOutboundStatusAnchor(target, data);
     this.rememberNativeOutboundTurnAnchor(sessionName, outboundTarget);
 
@@ -2054,9 +2162,22 @@ export class Gateway {
     }
 
     if (this.isTerminalRuntimeEvent(data.type, data.status, data.nativeEvent)) {
+      if (this.removeFailedQueuedPrompt(sessionName, data._source)) {
+        // A queued prompt failed before pickup (dropped, start rejected): only it leaves the queue.
+        // Presence stays on while other prompts are queued or a turn is still running; no deadline
+        // here, the running turn's own end arms it. With nothing left, presence stops.
+        if (this.queuedPromptMessages.has(sessionName) || this.runningPromptTurns.has(sessionName)) {
+          log.debug("Queued prompt ended before pickup; presence stays for the rest", { sessionName });
+          return;
+        }
+        await this.stopPresenceForSession(sessionName, data._source);
+        return;
+      }
+      this.endRunningPromptTurn(sessionName, data._source);
       if (this.terminalBelongsToEarlierTurn(sessionName, data._source)) {
         // A message published while this turn ran is queued behind it: keep its indicator on.
         log.debug("Keeping presence for the queued prompt after an earlier turn ended", { sessionName });
+        this.scheduleQueuedPromptStop(sessionName, data._source);
         return;
       }
       await this.stopPresenceForSession(sessionName, data._source);

@@ -25,8 +25,9 @@ import { errorDiagnostic } from "../utils/error-diagnostic.js";
 
 import { projectDiagnosticContext, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { request as httpRequest } from "node:http";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { resolveAccountHome } from "../utils/account-home.js";
+import { resolveCanonicalRaviCliPath } from "../runtime/ravi-cli-path.js";
 import {
   HOST_CLI_GATEWAY_ENV,
   HOST_CLI_GATEWAY_INTERNAL_ENV,
@@ -281,8 +282,45 @@ export function requiresRemoteGateway(env: NodeJS.ProcessEnv = process.env): boo
   return Boolean(env.RAVI_CONTEXT_KEY?.trim());
 }
 
-export function gatewayRequiredError(op: string, installedOperator = false): ContractError {
+/**
+ * Codex marks every command it runs inside a network-less sandbox. There the
+ * gateway socket exists but connect fails, and retrying never helps: only a
+ * literal Ravi CLI call approved out of the sandbox reaches it.
+ */
+const SANDBOX_CONNECT_ERRORS = new Set(["ECONNREFUSED", "EACCES", "EPERM"]);
+
+export function isProviderSandboxBlockingGateway(env: NodeJS.ProcessEnv = process.env): boolean {
   const failure = getLastHostGatewayFailure();
+  if (env.CODEX_SANDBOX_NETWORK_DISABLED !== "1" || !failure) return false;
+  // Only a connect the sandbox refuses outright. A timeout is a busy daemon and
+  // keeps the transient retry path; a missing socket is a stopped daemon.
+  return failure.reason === "refused" || (failure.reason === "error" && SANDBOX_CONNECT_ERRORS.has(failure.code ?? ""));
+}
+
+function sandboxEscalationAction(): string {
+  const bin = resolveCanonicalRaviCliPath();
+  const fallback = bin && isAbsolute(bin) ? ` (if a bare ravi is refused, use its absolute path: ${bin})` : "";
+  return `Nothing was run. Ask once to run the same literal ravi command with escalated permissions, outside the sandbox${fallback}; the daemon still checks it against your access. If that escalation is refused, report the block and do not repeat the command.`;
+}
+
+export function gatewayRequiredError(
+  op: string,
+  installedOperator = false,
+  env: NodeJS.ProcessEnv = process.env,
+): ContractError {
+  const failure = getLastHostGatewayFailure();
+  if (isProviderSandboxBlockingGateway(env)) {
+    const message =
+      "The provider sandbox blocked this command from reaching the Ravi gateway; retrying inside the sandbox will not help. Ask once to run the same literal ravi command with escalated permissions; if that is refused, report the block and do not repeat it.";
+    return new ContractError(op, "GATEWAY_REQUIRED", message, 1, {
+      ...errorDiagnostic(message, { operation: op }),
+      ...{
+        retryable: false,
+        transient: false,
+        suggestedAction: sandboxEscalationAction(),
+      },
+    });
+  }
   let detail = "";
   if (failure) {
     const what =
@@ -304,7 +342,28 @@ export function gatewayRequiredError(op: string, installedOperator = false): Con
     ...errorDiagnostic(message, { operation: op }),
     ...{
       retryable: true,
-      suggestedAction: `Start the Ravi daemon so its host CLI gateway socket is available, or set ${REMOTE_GATEWAY_URL_ENV}`,
+      transient: true,
+      suggestedAction: `Retry the command; nothing was run. Operator: start the Ravi daemon so its host CLI gateway socket is available, or set ${REMOTE_GATEWAY_URL_ENV}`,
+    },
+  });
+}
+
+/**
+ * The gateway request threw. That covers a refused connect, but also a
+ * response timeout, an abort or a reset after the request was sent, when the
+ * daemon may already have run the command. The catch cannot tell them apart,
+ * so the outcome is unknown: transient, but never "nothing was run", and a
+ * command that changes state is checked before it is repeated.
+ */
+export function gatewayTransportFailureError(op: string, caughtError: unknown): ContractError {
+  return new ContractError(op, "SERVER_UNAVAILABLE", "Remote gateway request failed.", 1, {
+    ...errorDiagnostic(caughtError, { operation: op }),
+    ...{
+      retryable: true,
+      transient: true,
+      mayHaveRun: true,
+      suggestedAction:
+        "The command may have run. Retry only a read-only command; for one that changes state, check the state first.",
     },
   });
 }

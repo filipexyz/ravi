@@ -207,8 +207,8 @@ Intentional non-error fallbacks require `// no-cause: <concrete reason>`.
 
 Existing debt is enumerated in `scripts/error-cause-baseline.json` against the
 frozen baseline. Entries/counts can only decrease; new entries, increased
-counts, and debt reintroduced after removal fail CI. The scan generates
-`design/error-cause-inventory.md` with directory counts and site states
+counts, and debt reintroduced after removal fail CI. Every scan writes the
+git-ignored `design/error-cause-inventory.md` (CI artifact `error-cause-inventory`) with directory counts and site states
 (`no-cause`, `fixed`, `triaged-follow-up`). Do not maintain a parallel handwritten
 follow-up list. A `fixed` static site means the configured AST rules pass; it
 does not establish end-to-end propagation through dynamic or aliased code.

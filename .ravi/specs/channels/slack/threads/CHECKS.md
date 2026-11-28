@@ -238,3 +238,4 @@ bun run build
   successor delivery on the newly configured provider.
 
 - `src/channels/slack/thread-lifecycle.test.ts` checks a human initiating context survives durable root delivery into the bootstrap runtime actor, with agent producer provenance retained and Bases attribution restored.
+- `owner_lost` MUST wait `THREAD_OWNER_LOST_GRACE_MS` after the loss and, for an earlier boot's attempt, after the current boot started; an attempt with a recovery claim MUST be `interrupted` and publish no notice (`thread-turn-health.test.ts`).

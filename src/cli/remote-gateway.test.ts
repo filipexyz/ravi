@@ -37,8 +37,12 @@ import {
 } from "./media-send-auth.js";
 import {
   CALLER_CWD_HEADER,
+  cliOnlyCommandError,
+  gatewayTransportFailureError,
   dispatchRemote,
   gatewayRequiredError,
+  isProviderSandboxBlockingGateway,
+  resolveAutoHostCliGateway,
   remoteNextStepLine,
   getRemoteGatewayConfig,
   requiresRemoteGateway,
@@ -211,6 +215,76 @@ describe("remote gateway configuration", () => {
     expect(error.message).toContain("3 tentativa(s) em 312 ms");
     expect(requiresRemoteGateway(env)).toBe(true);
   });
+
+  it("says a provider sandbox blocked the gateway, as a failure retrying will not fix", async () => {
+    const env = { RAVI_CONTEXT_KEY: "rctx_test" };
+    const sandboxed = { CODEX_SANDBOX_NETWORK_DISABLED: "1" };
+    await resolveRemoteGatewayConfig(env, "pages published", {
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({ ok: false, reason: "refused", code: "ECONNREFUSED", attempts: 3 }),
+    });
+    const blocked = gatewayRequiredError("pages published", false, sandboxed);
+    expect(blocked.code).toBe("GATEWAY_REQUIRED");
+    expect(blocked.message).toContain("provider sandbox blocked");
+    // Text mode (no --json) prints the message, not suggestedAction: the instruction must be in it.
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(blocked, false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).toContain("escalated permissions");
+    expect(lines.join("\n")).toContain("do not repeat");
+    expect(lines.join("\n")).not.toContain("retry the command");
+    const details = blocked.details as Record<string, unknown>;
+    expect(details.transient).toBe(false);
+    expect(details.retryable).toBe(false);
+    expect(String(details.suggestedAction)).toContain("escalated permissions");
+    expect(String(details.suggestedAction)).toContain("absolute path");
+    expect(String(details.suggestedAction)).toContain("do not repeat");
+
+    // Outside a sandbox the same refusal stays a transient daemon failure.
+    const plain = gatewayRequiredError("pages published", false, {});
+    expect((plain.details as Record<string, unknown>).transient).toBe(true);
+
+    // A missing socket is never blamed on the sandbox.
+    await resolveRemoteGatewayConfig(env, "pages published", {
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({ ok: false, reason: "missing" }),
+    });
+    expect(
+      (gatewayRequiredError("pages published", false, sandboxed).details as Record<string, unknown>).transient,
+    ).toBe(true);
+  });
+
+  for (const [reason, code, blocked] of [
+    ["error", "EPERM", true],
+    ["error", "EACCES", true],
+    ["error", "ECONNREFUSED", true],
+    ["error", "ETIMEDOUT", false],
+    ["error", undefined, false],
+    ["timeout", undefined, false],
+  ] as const)
+    it(`blames the sandbox for a ${reason}${code ? ` ${code}` : ""} only when connect is refused outright`, async () => {
+      // installedOperator keeps a timeout as a recorded failure (a context key would hand it to the transport).
+      await resolveAutoHostCliGateway(
+        {},
+        {
+          installedOperator: true,
+          stateDir: "/home/user/.ravi",
+          probeSocketDetailed: async () => ({ ok: false, reason, ...(code ? { code } : {}) }),
+        },
+      );
+      expect(isProviderSandboxBlockingGateway({ CODEX_SANDBOX_NETWORK_DISABLED: "1" })).toBe(blocked);
+      expect(isProviderSandboxBlockingGateway({})).toBe(false);
+      const details = gatewayRequiredError("pages published", true, { CODEX_SANDBOX_NETWORK_DISABLED: "1" })
+        .details as Record<string, unknown>;
+      expect(details.transient).toBe(!blocked);
+    });
 
   it("treats a throwing socket probe as unreachable instead of crashing the CLI", async () => {
     await expect(
@@ -2421,7 +2495,94 @@ describe("gateway requirement for runtime context keys", () => {
     expect(error.code).toBe("GATEWAY_REQUIRED");
     expect(error.exitCode).toBe(1);
     expect(error.details.retryable).toBe(true);
+    expect(error.details.transient).toBe(true);
+    expect(error.details.suggestedAction).toStartWith("Retry the command; nothing was run.");
     expect(error.message).not.toContain("rctx_");
+  });
+
+  it("tells an agent reading text output that GATEWAY_REQUIRED is transient, not a restriction", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayRequiredError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    const text = lines.join("\n");
+    expect(text).toContain("GATEWAY_REQUIRED: transient Ravi failure. Nothing was run: retry the command.");
+    expect(text).toContain("It is not a permission, read-only mode or unavailable service.");
+  });
+
+  it("says nothing was run only for GATEWAY_REQUIRED, which fails before the request is sent", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayRequiredError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).toContain("Nothing was run: retry the command.");
+    expect(lines.join("\n")).not.toContain("may have run");
+  });
+
+  it("marks a gateway transport failure as possibly run: check the state before repeating a write", () => {
+    const error = gatewayTransportFailureError("pr publish", new Error("gateway response timed out after 30000ms"));
+    expect(error.code).toBe("SERVER_UNAVAILABLE");
+    expect(error.details.retryable).toBe(true);
+    expect(error.details.transient).toBe(true);
+    expect(error.details.mayHaveRun).toBe(true);
+    expect(error.details.suggestedAction).not.toContain("nothing was run");
+
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(error, false);
+    } finally {
+      console.error = original;
+    }
+    const text = lines.join("\n");
+    expect(text).toContain("SERVER_UNAVAILABLE: transient Ravi failure. The command may have run");
+    expect(text).toContain("check the state before repeating it");
+    expect(text).not.toContain("Nothing was run");
+  });
+
+  it("carries mayHaveRun into the JSON envelope", () => {
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayTransportFailureError("pr publish", new Error("socket reset")), true);
+    } finally {
+      console.log = original;
+    }
+    const envelope = JSON.parse(lines.join("\n"));
+    expect(envelope.error.transient).toBe(true);
+    expect(envelope.error.mayHaveRun).toBe(true);
+  });
+
+  it("does not print the transient notice for an error that is not transient", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(cliOnlyCommandError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).not.toContain("transient Ravi failure");
   });
 
   it("probes only the account home, never $HOME", async () => {

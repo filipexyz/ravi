@@ -3017,6 +3017,72 @@ class AudioVoicesReturn {
 
 AudioVoicesReturn audioVoicesReturnFromJson(Object? json) => AudioVoicesReturn.fromJsonValue(json);
 
+class AuthorityParityOptions {
+  const AuthorityParityOptions({this.days});
+
+  final String? days;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (days != null) {
+      into["days"] = RaviJson.from(days);
+    }
+  }
+}
+
+class AuthorityParityReturn {
+  const AuthorityParityReturn({required this.days, required this.document, required this.documentError, required this.generatedAt, required this.jobs, required this.rows, required this.sessionsWithoutChat, required this.summary});
+
+  final double days;
+  final RaviJson document;
+  final RaviJson documentError;
+  final double generatedAt;
+  final List<RaviJson> jobs;
+  final List<RaviJson> rows;
+  final double sessionsWithoutChat;
+  final RaviJson summary;
+
+  factory AuthorityParityReturn.fromJson(Map<String, Object?> json) {
+    return AuthorityParityReturn(
+      days: raviJsonAsDouble(json["days"]),
+      document: RaviJson.from(json["document"]),
+      documentError: RaviJson.from(json["documentError"]),
+      generatedAt: raviJsonAsDouble(json["generatedAt"]),
+      jobs: raviJsonAsList(json["jobs"], RaviJson.from),
+      rows: raviJsonAsList(json["rows"], RaviJson.from),
+      sessionsWithoutChat: raviJsonAsDouble(json["sessionsWithoutChat"]),
+      summary: RaviJson.from(json["summary"]),
+    );
+  }
+
+  static AuthorityParityReturn fromJsonValue(Object? json) {
+    return AuthorityParityReturn.fromJson(raviJsonObject(json, "AuthorityParityReturn"));
+  }
+}
+
+AuthorityParityReturn authorityParityReturnFromJson(Object? json) => AuthorityParityReturn.fromJsonValue(json);
+
+class AuthorityStatusReturn {
+  const AuthorityStatusReturn({required this.expiresInSeconds, required this.record, required this.state});
+
+  final RaviJson expiresInSeconds;
+  final RaviJson record;
+  final String state;
+
+  factory AuthorityStatusReturn.fromJson(Map<String, Object?> json) {
+    return AuthorityStatusReturn(
+      expiresInSeconds: RaviJson.from(json["expiresInSeconds"]),
+      record: RaviJson.from(json["record"]),
+      state: raviJsonAsString(json["state"]),
+    );
+  }
+
+  static AuthorityStatusReturn fromJsonValue(Object? json) {
+    return AuthorityStatusReturn.fromJson(raviJsonObject(json, "AuthorityStatusReturn"));
+  }
+}
+
+AuthorityStatusReturn authorityStatusReturnFromJson(Object? json) => AuthorityStatusReturn.fromJsonValue(json);
+
 class BasesAggregateOptions {
   const BasesAggregateOptions({this.agg, this.console, this.filter, this.groupBy, this.project});
 

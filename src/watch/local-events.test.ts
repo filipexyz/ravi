@@ -376,3 +376,121 @@ describe("local github watch events", () => {
     expect(keys).toContain("issue:9");
   });
 });
+
+describe("local github conflict events", () => {
+  type Mergeable = "MERGEABLE" | "CONFLICTING" | undefined;
+  function tracked(prs: Array<{ number: number; mergeable: Mergeable; headSha?: string }>): LocalWatchSnapshot {
+    return {
+      version: 1,
+      mergeableTracked: true,
+      pullRequests: Object.fromEntries(
+        prs.map((pr) => [
+          String(pr.number),
+          {
+            number: pr.number,
+            title: `PR ${pr.number}`,
+            url: `https://x/${pr.number}`,
+            draft: false,
+            baseRefName: "dev",
+            baseSha: "base1",
+            ...(pr.headSha ? { headSha: pr.headSha } : {}),
+            ...(pr.mergeable ? { mergeable: pr.mergeable } : {}),
+          },
+        ]),
+      ),
+      workflowRuns: {},
+    };
+  }
+
+  /** Runs readings through the derivation the way the poller does, feeding each snapshot into the next tick. */
+  function run(readings: LocalWatchSnapshot[]): string[][] {
+    let previous: LocalWatchSnapshot | null = null;
+    const perTick: string[][] = [];
+    for (const current of readings) {
+      const result = deriveLocalGitHubEvents("o/r", { previous, current, departed: {} });
+      perTick.push(result.events.map((event) => event.eventType));
+      previous = result.snapshot;
+    }
+    return perTick;
+  }
+
+  it("announces a PR that stops merging into its base, with what the owner needs to fix it", () => {
+    const result = deriveLocalGitHubEvents("o/r", {
+      previous: tracked([{ number: 7, mergeable: "MERGEABLE", headSha: "h1" }]),
+      current: tracked([{ number: 7, mergeable: "CONFLICTING", headSha: "h1" }]),
+      departed: {},
+    });
+    expect(result.events).toEqual([
+      {
+        eventType: "pull_request.conflict",
+        payload: {
+          repository: "o/r",
+          number: 7,
+          pull_request: { number: 7 },
+          title: "PR 7",
+          url: "https://x/7",
+          draft: false,
+          headSha: "h1",
+          mergeable: "CONFLICTING",
+          baseRefName: "dev",
+          baseSha: "base1",
+        },
+      },
+    ]);
+  });
+
+  it("announces one conflict while GitHub recomputes, and the resolution once it merges again", () => {
+    // UNKNOWN (GitHub still computing after a push) keeps the last known state.
+    expect(
+      run([
+        tracked([{ number: 7, mergeable: "MERGEABLE" }]),
+        tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+        tracked([{ number: 7, mergeable: undefined }]),
+        tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+        tracked([{ number: 7, mergeable: undefined }]),
+        tracked([{ number: 7, mergeable: "MERGEABLE" }]),
+        tracked([{ number: 7, mergeable: "MERGEABLE" }]),
+        tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+      ]),
+    ).toEqual([
+      [],
+      ["pull_request.conflict"],
+      [],
+      [],
+      [],
+      ["pull_request.conflict_resolved"],
+      [],
+      ["pull_request.conflict"],
+    ]);
+  });
+
+  it("announces a conflict first known after a stretch of unknown readings", () => {
+    expect(
+      run([
+        tracked([{ number: 7, mergeable: undefined }]),
+        tracked([{ number: 7, mergeable: undefined }]),
+        tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+      ]),
+    ).toEqual([[], [], ["pull_request.conflict"]]);
+  });
+
+  it("announces a PR that is already in conflict when it first appears", () => {
+    expect(run([tracked([]), tracked([{ number: 8, mergeable: "CONFLICTING" }])])).toEqual([
+      [],
+      ["pull_request.opened", "pull_request.conflict"],
+    ]);
+  });
+
+  it("treats a snapshot from before conflicts were tracked as a baseline", () => {
+    // Upgrading must not announce every PR already in conflict as if it had just happened.
+    const legacy = snapshotWith({ pullRequests: [{ number: 7 }] });
+    const result = deriveLocalGitHubEvents("o/r", {
+      previous: legacy,
+      current: tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+      departed: {},
+    });
+    expect(result.events).toEqual([]);
+    expect(result.snapshot.mergeableTracked).toBe(true);
+    expect(result.snapshot.pullRequests["7"]?.mergeable).toBe("CONFLICTING");
+  });
+});

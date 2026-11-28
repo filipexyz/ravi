@@ -55,6 +55,7 @@ import { registerSlackAutomationSurface } from "./channels/slack/automation-surf
 import { startEphemeralRunner, stopEphemeralRunner } from "./ephemeral/index.js";
 import { startInboxRunner, stopInboxRunner } from "./inbox/index.js";
 import { startLinkRequestWatcher, stopLinkRequestWatcher } from "./identity-link/link-watcher.js";
+import { startAuthorityDocumentReader, stopAuthorityDocumentReader } from "./cloud-auth/authority-reader.js";
 import { startSlackApprovalClickFeedback, stopSlackApprovalClickFeedback } from "./approval/slack-click-feedback.js";
 import { startSlackGrantRequestRunner, stopSlackGrantRequestRunner } from "./channels/slack/grant-request-adapter.js";
 import { createSlackOmieConversationAuthority } from "./channels/slack/omie-conversation-authority.js";
@@ -95,7 +96,12 @@ import { startWebhookHttpServerFromEnv, type WebhookHttpServerHandle } from "./w
 import { startHostCliGateway, type HostCliGatewayHandle } from "./cli/host-cli-gateway.js";
 import type { MessageTarget } from "./runtime/message-types.js";
 import { deliverDaemonRestartSessionEvent, normalizeRestartResumeSource } from "./runtime/daemon-restart-resume.js";
-import { getRuntimeTurnAttempt, hasLaterRuntimeTurnAttempt } from "./runtime/crash-recovery-store.js";
+import {
+  getRuntimeBootEpoch,
+  getRuntimeTurnAttempt,
+  hasLaterRuntimeTurnAttempt,
+} from "./runtime/crash-recovery-store.js";
+import { createStoreLostBackgroundTaskDeps, recoverLostBackgroundTasks } from "./runtime/restart-background-tasks.js";
 import {
   buildOrphanedRestartTurnInput,
   createLedgerOrphanedRestartTurnDeps,
@@ -335,6 +341,7 @@ async function shutdown(signal: string, exitCode = 0) {
       },
       { name: "inbox", stop: stopInboxRunner },
       { name: "link-request", stop: stopLinkRequestWatcher },
+      { name: "authority-document", stop: stopAuthorityDocumentReader },
       { name: "slack-approval-feedback", stop: stopSlackApprovalClickFeedback },
       { name: "grant-request-sweeper", stop: stopGrantRequestSweeper },
       { name: "slack-grant-request", stop: stopSlackGrantRequestRunner },
@@ -668,6 +675,10 @@ export async function startDaemon() {
   await startLinkRequestWatcher();
   log.info("Link request watcher started");
 
+  // Reads and keeps the Console's authority document; nothing decides from it yet (spec cloud/authority).
+  await startAuthorityDocumentReader();
+  log.info("Authority document reader started");
+
   await startSlackApprovalClickFeedback();
   log.info("Slack approval click feedback started");
 
@@ -838,6 +849,13 @@ async function notifyRestartReason() {
   // can say which sessions resume on their own and skip a session it resumed.
   const orphaned = await recoverOrphanedRestartTurnsNow(restartInfo);
   if (recoverOnly) {
+    await recoverLostBackgroundTasksNow(
+      restartInfo,
+      new Set([
+        ...orphaned.pendingSessionKeys,
+        ...[...orphaned.resumed, ...orphaned.noticed].map(resolveRestartSessionKey),
+      ]),
+    );
     scheduleDeferredOrphanedTurnRecovery(restartInfo, orphaned, undefined);
     return;
   }
@@ -890,7 +908,50 @@ async function notifyRestartReason() {
     await publishRestartResumeEvent(snapshot.sessionName, restartInfo, { kind: "active", snapshot });
   }
 
+  // Sessions this restart already wakes report their own open tasks on that turn.
+  const wokenByRestart = new Set<string>([
+    ...snapshots.map((snapshot) => snapshot.sessionKey),
+    ...orphaned.pendingSessionKeys,
+    ...[...orphaned.resumed, ...orphaned.noticed].map(resolveRestartSessionKey),
+    ...(callerEvent && !callerAwaitsRecovery ? [resolveRestartSessionKey(callerEvent.sessionName)] : []),
+  ]);
+  await recoverLostBackgroundTasksNow(restartInfo, wokenByRestart);
+
   scheduleDeferredOrphanedTurnRecovery(restartInfo, orphaned, callerAwaitsRecovery ? callerEvent : undefined);
+}
+
+/** Wake sessions whose native background task died with the previous process (never throws). */
+async function recoverLostBackgroundTasksNow(
+  restartInfo: RestartReasonInfo,
+  excludeSessionKeys: ReadonlySet<string>,
+): Promise<void> {
+  try {
+    const bootEpoch = bot?.crashRecoveryBootEpoch;
+    const boot = bootEpoch ? getRuntimeBootEpoch(bootEpoch) : null;
+    if (!boot) {
+      // Without this boot's start we cannot tell the dead process's tasks from this one's.
+      log.warn("Skipping lost background task recovery: current boot epoch unknown", {
+        restartEpoch: restartInfo.restartEpoch,
+      });
+      return;
+    }
+    const outcome = await recoverLostBackgroundTasks(
+      {
+        restartEpoch: restartInfo.restartEpoch,
+        reason: restartInfo.reason,
+        bootStartedAt: boot.startedAt,
+        excludeSessionKeys,
+      },
+      createStoreLostBackgroundTaskDeps(publishSessionPrompt),
+    );
+    log.info("Lost background task recovery finished", {
+      restartEpoch: restartInfo.restartEpoch,
+      woken: outcome.woken,
+      skipped: outcome.skipped,
+    });
+  } catch (error) {
+    log.error("Lost background task recovery failed", { restartEpoch: restartInfo.restartEpoch, error });
+  }
 }
 
 const ORPHANED_TURN_RETRY_MARGIN_MS = 2_000;

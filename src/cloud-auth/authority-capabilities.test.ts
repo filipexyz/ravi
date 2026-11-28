@@ -1,0 +1,82 @@
+import { describe, expect, test } from "bun:test";
+
+import { getRegistry } from "../cli/registry-snapshot.js";
+import { canWithCapabilities } from "../permissions/capability-snapshot.js";
+import {
+  ADMIN_ONLY_GROUPS,
+  RAVI_ACTION_CAPABILITIES,
+  RAVI_ACTION_GROUPS,
+  RAVI_ACTIONS,
+  ROOT_COMMAND_GROUPS,
+  capabilitiesForActions,
+} from "./authority-capabilities.js";
+
+/** The names the command gate checks: the group's segments joined by `_` (see `cli/registry.ts`). */
+function registryGroups(): string[] {
+  return getRegistry().groups.map((group) => group.segments.join("_"));
+}
+
+describe("the map from Ravi actions to capabilities", () => {
+  test("covers every action the Console knows", () => {
+    expect(Object.keys(RAVI_ACTION_CAPABILITIES).sort()).toEqual([...RAVI_ACTIONS].sort());
+  });
+
+  test("every group it names exists in the command registry, under the name the gate checks", () => {
+    const known = new Set([...registryGroups(), ...ROOT_COMMAND_GROUPS]);
+    const named = [...Object.values(RAVI_ACTION_GROUPS).flat(), ...ADMIN_ONLY_GROUPS];
+    expect(named.filter((group) => !known.has(group))).toEqual([]);
+  });
+
+  test("every group of the registry is in exactly one action, or declared admin-only", () => {
+    const placements = new Map<string, string[]>();
+    for (const [action, groups] of Object.entries(RAVI_ACTION_GROUPS)) {
+      for (const group of groups) placements.set(group, [...(placements.get(group) ?? []), action]);
+    }
+    for (const group of ADMIN_ONLY_GROUPS) placements.set(group, [...(placements.get(group) ?? []), "admin-only"]);
+    expect(registryGroups().filter((group) => !placements.has(group))).toEqual([]);
+    expect([...placements].filter(([, where]) => where.length > 1)).toEqual([]);
+  });
+
+  test("ravi.exec makes the agent act, with no system admin, no arbitrary command and no management", () => {
+    const exec = capabilitiesForActions(["ravi.exec"]);
+    expect(canWithCapabilities(exec, "use", "tool", "Bash")).toBe(true);
+    expect(canWithCapabilities(exec, "execute", "group", "sessions")).toBe(true);
+    expect(canWithCapabilities(exec, "execute", "group", "bases_rows")).toBe(true);
+    expect(canWithCapabilities(exec, "admin", "system", "*")).toBe(false);
+    expect(canWithCapabilities(exec, "execute", "executable", "git")).toBe(false);
+    expect(canWithCapabilities(exec, "execute", "group", "agents")).toBe(false);
+    expect(canWithCapabilities(exec, "mutate", "cron", "add")).toBe(false);
+    expect(canWithCapabilities(exec, "write_contacts", "system", "*")).toBe(false);
+  });
+
+  test("only ravi.admin holds system admin and arbitrary commands", () => {
+    for (const action of RAVI_ACTIONS.filter((name) => name !== "ravi.admin")) {
+      const capabilities = capabilitiesForActions([action]);
+      expect(canWithCapabilities(capabilities, "admin", "system", "*")).toBe(false);
+      expect(canWithCapabilities(capabilities, "execute", "executable", "*")).toBe(false);
+    }
+    const admin = capabilitiesForActions(["ravi.admin"]);
+    expect(canWithCapabilities(admin, "admin", "system", "*")).toBe(true);
+    expect(canWithCapabilities(admin, "execute", "group", "daemon")).toBe(true);
+  });
+
+  test("each manage action opens its own groups and the resources their commands ask for", () => {
+    const automation = capabilitiesForActions(["ravi.automation.manage"]);
+    expect(canWithCapabilities(automation, "mutate", "cron", "add")).toBe(true);
+    expect(canWithCapabilities(automation, "read", "triggers", "list")).toBe(true);
+    expect(canWithCapabilities(automation, "execute", "group", "workflows_runs")).toBe(true);
+    expect(canWithCapabilities(automation, "execute", "group", "agents")).toBe(false);
+    const sessions = capabilitiesForActions(["ravi.sessions.manage"]);
+    expect(canWithCapabilities(sessions, "mutate", "sessions.conversations", "send")).toBe(true);
+    const channels = capabilitiesForActions(["ravi.channels.manage"]);
+    expect(canWithCapabilities(channels, "execute", "group", "whatsapp_dm")).toBe(true);
+    expect(canWithCapabilities(channels, "execute", "group", "channels_backend")).toBe(true);
+    expect(canWithCapabilities(channels, "write_contacts", "system", "*")).toBe(true);
+    expect(canWithCapabilities(capabilitiesForActions(["ravi.apps.use"]), "mutate", "apps", "run")).toBe(true);
+  });
+
+  test("unknown actions give nothing and the result has no repeats", () => {
+    expect(capabilitiesForActions(["ravi.unknown", "admin"])).toEqual([]);
+    expect(capabilitiesForActions(["ravi.exec", "ravi.exec"])).toEqual(capabilitiesForActions(["ravi.exec"]));
+  });
+});

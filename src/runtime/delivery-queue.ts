@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { hasOpenApprovalRequestForCaller } from "../approval/store.js";
 import { DEFAULT_DELIVERY_BARRIER, type DeliveryBarrier } from "../delivery-barriers.js";
+import { dbGetContextByKey } from "../router/router-db.js";
 import type { RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
 import { dbHasActiveTaskForSession } from "../tasks/task-db.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
@@ -704,6 +706,12 @@ export function shouldInterruptRuntimeForIncoming(
   if (session.toolResultDeliveryPending) {
     return { interrupt: false, reason: "tool_result_delivery" };
   }
+  // A request waiting for the person's click belongs to this turn's credential;
+  // superseding the turn revokes it and expires the card. Only an explicit stop
+  // may still cut the turn.
+  if (barrier !== "immediate_interrupt" && turnHasOpenApprovalRequest(sessionName, session)) {
+    return { interrupt: false, reason: "pending_approval" };
+  }
   if (session.toolRunning) {
     // Interrupt explícito sempre vence. A restrição de tool "unsafe" saiu daqui: ela
     // existia quando abortar uma tool em execução não era possível, e desde que o
@@ -726,6 +734,42 @@ export function shouldInterruptRuntimeForIncoming(
     return { interrupt: false, reason: "response" };
   }
   return { interrupt: true, reason: "response" };
+}
+
+function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+  const key = session.currentRuntimeContextKey;
+  if (!key) return false;
+  let contextId: string | undefined;
+  try {
+    contextId = dbGetContextByKey(key)?.contextId;
+    if (!contextId) return false;
+    return hasOpenApprovalRequestForCaller(contextId, Date.now());
+  } catch (error) {
+    // Reading state must not hold a person's message: keep the old behavior.
+    // The context id names the credential without exposing its key.
+    log.warn("Could not read open approvals for the turn", { sessionName, contextId: contextId ?? null, error });
+    return false;
+  }
+}
+
+/** One line to the person whose message waits behind an open approval card. */
+export const PENDING_APPROVAL_HOLD_NOTICE =
+  "Tem uma aprovação aberta esperando o teu clique; respondo esta mensagem logo depois dela.";
+
+/**
+ * Where to tell the person their message waits on an open approval, or null.
+ * Once per turn credential; only for a person's message that came from a chat.
+ */
+export function pendingApprovalHoldNoticeTarget<T>(input: {
+  credential: string | undefined;
+  noticedCredential: string | undefined;
+  prompt: Pick<RuntimeLaunchPrompt, "_channelBackend" | "_cliDestination" | "_observation" | "source">;
+  resolveTarget: () => T | null;
+}): T | null {
+  const { credential, noticedCredential, prompt } = input;
+  if (!credential || noticedCredential === credential) return null;
+  if (prompt._channelBackend || prompt._cliDestination || prompt._observation || !prompt.source) return null;
+  return input.resolveTarget();
 }
 
 export function wakeRuntimeSessionIfDeliverable(

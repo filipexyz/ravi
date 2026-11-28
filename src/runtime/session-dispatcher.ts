@@ -54,10 +54,13 @@ import {
   runtimeTurnActorKey,
   hasDeliverableRuntimeMessages,
   prepareRuntimeInterruptSuccessor,
+  PENDING_APPROVAL_HOLD_NOTICE,
+  pendingApprovalHoldNoticeTarget,
   shouldInterruptRuntimeForIncoming,
   type RuntimeInterruptSuccessorPreparation,
   wakeRuntimeSessionIfDeliverable,
 } from "./delivery-queue.js";
+import { resolveSessionOutputTargetPreserving } from "./session-output-target.js";
 import { triggerAuthorityLendsOwner, triggerOwnSessionAdmitsPrompt } from "../triggers/authority.js";
 import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
 import {
@@ -261,6 +264,8 @@ export class RuntimeSessionDispatcher {
   private readonly runtimeRecoveryRestartAttempts = new Map<string, Readonly<Partial<Record<string, number>>>>();
   private readonly barrierStuckTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly barrierStuckAlerted = new Set<string>();
+  /** Turn credential whose held messages were already told about the open approval. */
+  private readonly pendingApprovalHoldNoticed = new Map<string, string>();
   private reclaimTimer: ReturnType<typeof setInterval> | null = null;
   private reclaiming = false;
 
@@ -1634,6 +1639,9 @@ export class RuntimeSessionDispatcher {
               .catch((error) => {
                 log.warn("Failed to emit dispatch.queued event", { sessionName, error });
               });
+            if (decision.reason === "pending_approval") {
+              this.noticePendingApprovalHold(sessionName, existing, prompt, sessionEntry?.sessionKey ?? sessionName);
+            }
             if (decision.reason === "idle_gap") {
               wakeRuntimeSessionIfDeliverable(sessionName, this.streamingSessions);
               this.scheduleIdleGapRecovery(sessionName, existing, sessionEntry?.sessionKey ?? sessionName);
@@ -2243,6 +2251,44 @@ export class RuntimeSessionDispatcher {
     }, timeoutMs);
     timer.unref?.();
     this.barrierStuckTimers.set(sessionName, timer);
+  }
+
+  /**
+   * A message held behind an open approval card gets one line right away, so
+   * the person knows why nothing answers. Once per turn credential.
+   */
+  private noticePendingApprovalHold(
+    sessionName: string,
+    session: RuntimeHostStreamingSession,
+    prompt: RuntimeLaunchPrompt,
+    sessionKey: string,
+  ): void {
+    const credential = session.currentRuntimeContextKey;
+    const target = pendingApprovalHoldNoticeTarget({
+      credential,
+      noticedCredential: this.pendingApprovalHoldNoticed.get(sessionName),
+      prompt,
+      resolveTarget: () =>
+        resolveSessionOutputTargetPreserving({
+          sessionKey,
+          fallback: prompt.source,
+          previous: session.lastBoundReplyTarget ?? session.currentReplyTarget ?? undefined,
+        }).target,
+    });
+    if (!target || !credential) return;
+    this.pendingApprovalHoldNoticed.set(sessionName, credential);
+    this.options
+      .safeEmit(`ravi.session.${sessionName}.response`, {
+        response: PENDING_APPROVAL_HOLD_NOTICE,
+        target,
+        _emitId: Math.random().toString(36).slice(2, 8),
+        _instanceId: this.options.instanceId,
+        _pid: process.pid,
+        _v: 2,
+      })
+      .catch((error) => {
+        log.warn("Failed to tell the person their message waits on an approval", { sessionName, error });
+      });
   }
 
   private clearBarrierStuckAlert(sessionName: string): void {
@@ -3303,6 +3349,9 @@ export class RuntimeSessionDispatcher {
         }
       }
       return;
+    }
+    if (decision.reason === "pending_approval") {
+      this.noticePendingApprovalHold(sessionName, existing, prompt, sessionEntry?.sessionKey ?? sessionName);
     }
     log.info("Streaming: queueing (busy)", {
       sessionName,

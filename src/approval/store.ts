@@ -308,6 +308,40 @@ export function isApprovalRequestOpen(record: ApprovalRequestRecord, now: number
   return record.status === "pending" && record.expiresAt > now;
 }
 
+/**
+ * Whether a turn's credential, or a context derived from it, still has a
+ * request waiting for a person. A new
+ * message must not supersede that turn: revoking its credential would expire
+ * the request under the person's finger (see `approval_caller_revoked`).
+ */
+export function hasOpenApprovalRequestForCaller(callerContextId: string, now: number): boolean {
+  ensureApprovalRequestTable();
+  const db = getDb();
+  const callers = db
+    .prepare(
+      `SELECT DISTINCT caller_context_id AS caller FROM approval_requests
+        WHERE status = 'pending' AND expires_at > ? AND caller_context_id IS NOT NULL`,
+    )
+    .all(now) as Array<{ caller: string }>;
+  if (callers.length === 0) return false;
+  // A request opened by a context derived from the turn (relay, child) dies
+  // with the turn too: revocation cascades to descendants.
+  const parentOf = db.prepare(
+    "SELECT json_extract(metadata_json, '$.parentContextId') AS parent FROM contexts WHERE context_id = ?",
+  );
+  for (const { caller } of callers) {
+    let current: string | null = caller;
+    for (let depth = 0; current && depth < APPROVAL_CALLER_ANCESTRY_LIMIT; depth += 1) {
+      if (current === callerContextId) return true;
+      const row = parentOf.get(current) as { parent?: unknown } | null | undefined;
+      current = typeof row?.parent === "string" && row.parent ? row.parent : null;
+    }
+  }
+  return false;
+}
+
+const APPROVAL_CALLER_ANCESTRY_LIMIT = 8;
+
 /** Pending permission requests on one chat, newest first. Used for card dedupe. */
 export function listPendingApprovalRequestsForChat(chatId: string, now: number): ApprovalRequestRecord[] {
   ensureApprovalRequestTable();

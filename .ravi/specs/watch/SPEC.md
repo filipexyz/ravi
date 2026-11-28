@@ -227,6 +227,16 @@ second trigger runner.
 - A local watch subscribed to `pull_request_comment.created` publishes a new
   comment once, including PR number, url, author and body, and never republishes
   an edit.
+- A local GitHub watch subscribed to `pull_request.conflict` publishes one event
+  when an open PR stops merging into its base (`mergeable` becomes
+  `CONFLICTING`), and `pull_request.conflict_resolved` when it merges again.
+  GitHub sends no webhook for this, so the poller reads `mergeable`,
+  `baseRefName` and `baseRefOid` in the same `gh pr list` call it already makes
+  (no extra API call). An `UNKNOWN` reading (GitHub still computing) MUST keep the
+  last known state; a snapshot written before mergeability was read MUST be a
+  baseline, never a burst of conflicts for PRs already conflicting. The payload
+  carries `repository`, `number`, `pull_request.number`, `headSha`, `mergeable`,
+  `baseRefName` and `baseSha`; GitHub does not expose the conflicting files.
 - Console-produced watch events arrive through Console delivery and publish normalized
   `ravi.watch...` subjects.
 - Ordinary `ravi triggers` subscriptions can react to watch events and reply in

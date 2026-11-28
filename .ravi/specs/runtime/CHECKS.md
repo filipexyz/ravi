@@ -59,6 +59,11 @@
 - Explicit `_deferRuntimeStart` still stashes until a later interactive turn. `whatsapp group create` MUST NOT set it.
 - Ambiguous recovery keeps its delivery id and does not batch later fresh prompt atoms into the replay.
 
+## Background Tasks Across Restarts
+
+- A task left open by the previous process wakes its session once at boot, with `background_task.lost` recorded; the next boot does not repeat it (`restart-background-tasks.test.ts`).
+- Finished tasks, tasks started by the current boot and tasks older than the background task TTL are not reported; a session the restart already wakes is skipped; a failed publish leaves the task for the next boot.
+
 ## Provider Logs
 
 - Provider stderr remains buffered for crash diagnostics even when selected lines
