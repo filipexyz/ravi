@@ -5845,8 +5845,11 @@ public struct SessionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["sessions"], command: "clone", body: requestBody, as: SessionsCloneReturn.self)
   }
 
-  public func closeThread(_ options: SessionsCloseThreadOptions = .init()) async throws -> SessionsCloseThreadReturn {
+  public func closeThread(_ thread: String? = nil, _ options: SessionsCloseThreadOptions = .init()) async throws -> SessionsCloseThreadReturn {
     var requestBody: [String: RaviJSON] = [:]
+    if let thread {
+      requestBody["thread"] = try RaviJSON.fromEncodable(thread)
+    }
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["sessions"], command: "close-thread", body: requestBody, as: SessionsCloseThreadReturn.self)
   }

@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
+import { listCliCommandAccessCandidates } from "../cli/command-access.js";
 import { getRegistry } from "../cli/registry-snapshot.js";
 import { canWithCapabilities } from "../permissions/capability-snapshot.js";
 import {
   ADMIN_ONLY_GROUPS,
+  CONCRETE_ONLY_COMMANDS,
   RAVI_ACTION_CAPABILITIES,
   RAVI_ACTION_GROUPS,
   RAVI_ACTIONS,
@@ -37,6 +39,43 @@ describe("the map from Ravi actions to capabilities", () => {
     expect([...placements].filter(([, where]) => where.length > 1)).toEqual([]);
   });
 
+  test("every command an action opens passes both gates with that action, or is declared concrete-only", () => {
+    const actionOf = new Map<string, string>();
+    for (const [action, groups] of Object.entries(RAVI_ACTION_GROUPS)) {
+      for (const group of groups) actionOf.set(group, action);
+    }
+    const refused: string[] = [];
+    const concrete: string[] = [];
+    for (const command of getRegistry().commands) {
+      const group = command.groupSegments.join("_");
+      const action = actionOf.get(group);
+      if (!action) continue;
+      const capabilities = capabilitiesForActions([action]);
+      const can = (permission: string, objectType: string, objectId: string) =>
+        canWithCapabilities(capabilities, permission, objectType, objectId);
+      // The scope gate (`permissions/scope.ts`), by the command's scope.
+      const scopePasses =
+        command.scope === "resource"
+          ? true
+          : command.scope === "writeContacts"
+            ? can("write_contacts", "system", "*")
+            : command.scope === "superadmin"
+              ? can("admin", "system", "*")
+              : can("execute", "group", group) || can("execute", "group", `${group}_${command.command}`);
+      // The command access gate (`cli/command-access.ts`), through its own candidates.
+      const accessPasses =
+        !command.access ||
+        listCliCommandAccessCandidates({ group, command: command.command, access: command.access, source: "cli" }).some(
+          (candidate) => can(candidate.permission, candidate.objectType, candidate.objectId),
+        );
+      const name = `${group}_${command.command}`;
+      if (command.access?.requireConcreteResource) concrete.push(name);
+      else if (!scopePasses || !accessPasses) refused.push(`${action} ${name}`);
+    }
+    expect(refused).toEqual([]);
+    expect(concrete.sort()).toEqual([...CONCRETE_ONLY_COMMANDS].sort());
+  });
+
   test("ravi.exec makes the agent act, with no system admin, no arbitrary command and no management", () => {
     const exec = capabilitiesForActions(["ravi.exec"]);
     expect(canWithCapabilities(exec, "use", "tool", "Bash")).toBe(true);
@@ -47,6 +86,20 @@ describe("the map from Ravi actions to capabilities", () => {
     expect(canWithCapabilities(exec, "execute", "group", "agents")).toBe(false);
     expect(canWithCapabilities(exec, "mutate", "cron", "add")).toBe(false);
     expect(canWithCapabilities(exec, "write_contacts", "system", "*")).toBe(false);
+  });
+
+  test("ravi.exec stays small: reaching people outside a turn and paid agent runs belong to management actions", () => {
+    const exec = capabilitiesForActions(["ravi.exec"]);
+    const channels = capabilitiesForActions(["ravi.channels.manage"]);
+    const agents = capabilitiesForActions(["ravi.agents.manage"]);
+    for (const group of ["mail_outbox", "media", "pages_password"]) {
+      expect(canWithCapabilities(exec, "execute", "group", group)).toBe(false);
+      expect(canWithCapabilities(channels, "execute", "group", group)).toBe(true);
+    }
+    for (const group of ["cloud_agents", "cloud_runs", "devin_sessions"]) {
+      expect(canWithCapabilities(exec, "execute", "group", group)).toBe(false);
+      expect(canWithCapabilities(agents, "execute", "group", group)).toBe(true);
+    }
   });
 
   test("only ravi.admin holds system admin and arbitrary commands", () => {

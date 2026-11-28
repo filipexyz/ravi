@@ -157,6 +157,47 @@ describe("ravi authority parity", () => {
       "  cron daily (j1): owner not linked, contact:c-2",
     ]);
   });
+
+  test("with a gain, the output says only Luís accepts it, in writing and row by row", () => {
+    const row = {
+      contactId: "c-3",
+      contactName: null,
+      agentId: "main",
+      chatId: "chat-3",
+      lastSeenAt: NOW,
+      linked: true,
+      consoleUserId: "u-3",
+      actions: ["ravi.admin"],
+      mode: "vinculado" as const,
+      today: [],
+      next: ["admin:system:*"],
+      gains: ["admin:system:*"],
+      losses: [],
+    };
+    const report: ParityReport = {
+      generatedAt: NOW,
+      days: 30,
+      document: { installationId: "inst", version: 7, epoch: 1, people: 1 },
+      documentError: null,
+      rows: [row],
+      sessionsWithoutChat: 0,
+      jobs: [],
+      summary: {
+        rows: 1,
+        people: 1,
+        linkedPeople: 1,
+        unlinkedPeople: [],
+        rowsWithGains: 1,
+        rowsWithLosses: 0,
+        jobsStopping: 0,
+      },
+    };
+    const lines = parityLines(report);
+    expect(lines[3]).toBe(
+      "  each gain stays out of the cut until Luís accepts it in writing, row by row; nobody else can accept it",
+    );
+    expect(lines).toContain("  GAINS: admin:system:*");
+  });
 });
 
 describe("ravi authority parity against the real sources", () => {

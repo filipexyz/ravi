@@ -105987,6 +105987,10 @@ class RaviSchemas {
     "session": {
       "description": "Explicit Slack thread session (defaults to current session)",
       "type": "string"
+    },
+    "thread": {
+      "description": "Slack thread session to close (same as --session; defaults to the current session)",
+      "type": "string"
     }
   },
   "type": "object"

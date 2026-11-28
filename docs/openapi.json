@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "b25698faf646fa6c"
+    "version": "9090be2e81d48aa5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -119136,6 +119136,10 @@
                   },
                   "session": {
                     "description": "Explicit Slack thread session (defaults to current session)",
+                    "type": "string"
+                  },
+                  "thread": {
+                    "description": "Slack thread session to close (same as --session; defaults to the current session)",
                     "type": "string"
                   }
                 },
