@@ -361,6 +361,13 @@ describe("restricted Ravi CLI sandbox exception", () => {
       expect(cli(command).approved).toBe(false);
     });
 
+  it("refuses an installed app's alias, which the CLI rewrites to apps run", () => {
+    // `sample` is an installed app here; its alias must take the trusted-app path, not this one.
+    expect(cli(`${raviBin} sample read`).approved).toBe(false);
+    expect(cli(`${raviBin} sample`).approved).toBe(false);
+    expect(cli(`${raviBin} pages published --json`).approved).toBe(true);
+  });
+
   it("refuses another executable named ravi and a turn without its own key", () => {
     mkdirSync(join(dir, "fake"));
     const fake = join(dir, "fake/ravi");

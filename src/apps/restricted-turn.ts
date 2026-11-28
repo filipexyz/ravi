@@ -117,6 +117,10 @@ export function restrictedRaviCliArgv(command: string, options: RestrictedAppOpt
     // An absolute path, or exactly `ravi`; never a relative path such as ./ravi.
     if (!word || (word !== "ravi" && !isAbsolute(word)) || basename(word) !== "ravi") return null;
     if (!group || group === "apps" || !/^[a-z][a-z0-9-]*$/.test(group)) return null;
+    // An installed app's alias (`ravi <app> <op>`) is rewritten to `apps run`:
+    // it must go through the trusted-app exception above, never this one.
+    const appIds = discoverAppManifests(options).map((record) => record.manifest?.id ?? record.id);
+    if (appIds.some((id) => typeof id === "string" && (id === group || id.startsWith(`${group}/`)))) return null;
     const expected = options.raviBin ?? resolveCanonicalRaviCliPath();
     if (!expected) return null;
     const canonical = realpathSync(expected);
