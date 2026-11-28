@@ -5,6 +5,7 @@ import { canWithCapabilities } from "../permissions/capability-snapshot.js";
 import type { PermissionProviderRequest } from "../permissions/provider-types.js";
 import { dbGetAgent, dbGetContext, dbGetContextByKey, type ContextRecord } from "../router/router-db.js";
 import { resolveRuntimeContext, resolveRuntimeContextById } from "../runtime/context-registry.js";
+import { runtimeCommandSource } from "../runtime/context-source.js";
 import { CredentialBrokerError } from "./errors.js";
 
 /** Host-only intent, never accepted from command arguments or gateway payloads. */
@@ -14,6 +15,18 @@ export type CredentialBrokerAuthority =
       kind: "internal-service";
       service: "slack-channel-runtime" | "slack-delivery" | "identity-link" | "approval-delivery";
     };
+
+/**
+ * The one conversation a provider action delivers into. Declared by the host
+ * code that performs the delivery, from the same values it sends to the
+ * provider; never read from command arguments or a gateway payload.
+ */
+export interface CredentialDeliveryDestination {
+  channel: string;
+  accountId: string;
+  chatId: string;
+  threadId?: string;
+}
 
 export interface CredentialAuthorization {
   context?: ContextRecord;
@@ -140,6 +153,34 @@ function validHostIntent(input: { provider: string; action: string; authority?: 
     "approval-delivery": ["chat.update"],
   };
   return actions[input.authority.service]?.includes(input.action) === true;
+}
+
+/**
+ * An action that only delivers into the conversation the turn came from.
+ *
+ * The agent's plain text reply reaches that conversation without a card, so a
+ * file or message the agent puts there through a provider credential exposes
+ * nothing the reply could not. The card exists for effects outside the
+ * conversation, so it is skipped only when the declared destination is the
+ * turn's own origin: same channel, account and chat, and the same thread (both
+ * absent or equal). A turn without an origin of its own (a relay that only
+ * borrows its caller's origin for cards) has no destination and keeps the card.
+ * It does not depend on who wrote the turn: a system notice, a cron or a
+ * thread report reply to the same place a person's message would.
+ */
+export function deliversToTurnOrigin(
+  context: Pick<ContextRecord, "source" | "metadata">,
+  destination: CredentialDeliveryDestination | undefined,
+): boolean {
+  if (!destination) return false;
+  const origin = runtimeCommandSource(context);
+  if (!origin) return false;
+  return (
+    origin.channel.toLowerCase() === destination.channel.toLowerCase() &&
+    origin.accountId === destination.accountId &&
+    origin.chatId === destination.chatId &&
+    (origin.threadId || undefined) === (destination.threadId || undefined)
+  );
 }
 
 /**
