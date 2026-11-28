@@ -1199,6 +1199,37 @@ describe("Gateway session trace instrumentation", () => {
     ]);
   });
 
+  it("keeps the indicator of a running turn when a burst left another message queued", async () => {
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const replyTarget = { ...target };
+    delete replyTarget.sourceMessageId;
+    const secondTarget = { ...target, sourceMessageId: "1783269584.000002" };
+    const thirdTarget = { ...target, sourceMessageId: "1783269584.000003" };
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+    (gateway as unknown as { queuedPromptGraceMs: number }).queuedPromptGraceMs = 30;
+
+    // An earlier turn runs; the person sends two messages in a row.
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: replyTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: secondTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: thirdTarget });
+    // The earlier turn ends, then the runtime picks up the second message and works on it for long.
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: replyTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: secondTarget });
+    emitted.length = 0;
+
+    await wait(120);
+
+    expect(emitted).not.toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
+  });
+
   it("does not treat a late prompt.published as queued when the runtime already received it", async () => {
     const { sessionName } = seedSession();
     const target = makeSlackTarget();
@@ -1268,7 +1299,8 @@ describe("Gateway session trace instrumentation", () => {
     // Runtime activity continues after the card (a long reasoning step emits a status event).
     await handleRuntimePresence(gateway, sessionName, { type: "status", status: "thinking", _source: target });
     emitted.length = 0;
-    await wait(1_200);
+    // POST_DELIVERY_RENEW_DELAY_MS is 1 s; wait with a wide margin so load does not make it flaky.
+    await wait(2_000);
 
     expect(emitted).toContainEqual([
       "ravi.channel.presence.slack",

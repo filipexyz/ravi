@@ -406,11 +406,11 @@ export class Gateway {
   private responseQueue = new SessionResponseQueue();
   private presenceRenewedAt = new Map<string, number>();
   /**
-   * Per session, the inbound message whose prompt was published (queued) but not yet received by the
-   * runtime. While it waits, the running turn is an earlier one, and its terminal event must not clear
-   * the indicator of the queued message. Channel-free: it holds only the message id.
+   * Per session, the inbound messages whose prompts were published (queued) but not yet received by
+   * the runtime, in a burst possibly more than one. While any waits, a terminal event that names none
+   * of them ends an earlier turn and must not clear their indicator. Channel-free: message ids only.
    */
-  private queuedPromptMessages = new Map<string, string>();
+  private queuedPromptMessages = new Map<string, Set<string>>();
   /** Last inbound message the runtime picked up, per session (a late `prompt.published` for it is not queued). */
   private receivedPromptMessages = new Map<string, string>();
   /** Deadline that stops a queued prompt's indicator when the runtime never picks the prompt up. */
@@ -777,44 +777,54 @@ export class Gateway {
 
   /**
    * `prompt.published` means the message is queued; `prompt.received` or `turn.started` means the
-   * runtime picked it up. Only the queued message id is remembered.
+   * runtime picked a message up. Queued message ids are remembered until each is picked up.
    */
   private trackQueuedPrompt(sessionName: string, type: string | undefined, source: PresenceTarget | undefined): void {
     const sourceMessageId = source?.sourceMessageId;
     if (type === "prompt.published") {
       // The publish event is fire-and-forget: on an idle session it can arrive after the runtime
       // already received the same message. That message is running, not queued.
-      if (sourceMessageId && this.receivedPromptMessages.get(sessionName) !== sourceMessageId) {
-        this.queuedPromptMessages.set(sessionName, sourceMessageId);
-      } else {
-        this.clearQueuedPrompt(sessionName);
-      }
+      if (!sourceMessageId || this.receivedPromptMessages.get(sessionName) === sourceMessageId) return;
+      const queued = this.queuedPromptMessages.get(sessionName) ?? new Set<string>();
+      queued.add(sourceMessageId);
+      this.queuedPromptMessages.set(sessionName, queued);
       return;
     }
     if (type === "prompt.received" || type === "turn.started") {
       if (sourceMessageId) this.receivedPromptMessages.set(sessionName, sourceMessageId);
-      if (this.queuedPromptMessages.get(sessionName) === sourceMessageId) this.clearQueuedPrompt(sessionName);
+      // The runtime picked a turn up: it is running, so the queue deadline no longer applies. Any
+      // message still queued behind it is decided by this turn's own end.
+      this.cancelQueuedPromptStop(sessionName);
+      const queued = this.queuedPromptMessages.get(sessionName);
+      if (sourceMessageId && queued?.delete(sourceMessageId) && queued.size === 0) {
+        this.queuedPromptMessages.delete(sessionName);
+      }
     }
   }
 
-  private clearQueuedPrompt(sessionName: string): void {
-    this.queuedPromptMessages.delete(sessionName);
+  private cancelQueuedPromptStop(sessionName: string): void {
     const timer = this.queuedPromptStops.get(sessionName);
     if (timer) clearTimeout(timer);
     this.queuedPromptStops.delete(sessionName);
   }
 
+  private clearQueuedPrompt(sessionName: string): void {
+    this.queuedPromptMessages.delete(sessionName);
+    this.cancelQueuedPromptStop(sessionName);
+  }
+
   /**
-   * The earlier turn ended while a prompt waits in the queue. Keep the indicator, but only for
-   * QUEUED_PROMPT_GRACE_MS: if the runtime has not picked the prompt up by then (dropped by a
-   * reset, an abort or a timeout), stop it.
+   * The earlier turn ended while prompts wait in the queue and no turn is running. Keep the
+   * indicator, but only for QUEUED_PROMPT_GRACE_MS: if the runtime picks nothing up by then (prompts
+   * dropped by a reset, an abort or a timeout), stop it. Any pickup cancels this deadline, so it never
+   * stops the indicator of a running turn. The grace is a floor on waiting, not a guarantee: a cold
+   * runtime start slower than it shows a short off/on.
    */
   private scheduleQueuedPromptStop(sessionName: string, source: PresenceTarget | undefined): void {
-    const queued = this.queuedPromptMessages.get(sessionName);
-    if (!queued || this.queuedPromptStops.has(sessionName)) return;
+    if (!this.queuedPromptMessages.get(sessionName)?.size || this.queuedPromptStops.has(sessionName)) return;
     const timer = setTimeout(() => {
       this.queuedPromptStops.delete(sessionName);
-      if (this.queuedPromptMessages.get(sessionName) !== queued) return;
+      if (!this.queuedPromptMessages.get(sessionName)?.size) return;
       this.queuedPromptMessages.delete(sessionName);
       this.workDrain
         .runContinuation("presence-queued-prompt-stop", () => this.stopPresenceForSession(sessionName, source))
@@ -833,8 +843,8 @@ export class Gateway {
    */
   private terminalBelongsToEarlierTurn(sessionName: string, source: PresenceTarget | undefined): boolean {
     const queued = this.queuedPromptMessages.get(sessionName);
-    if (!queued) return false;
-    return source?.sourceMessageId !== queued;
+    if (!queued?.size) return false;
+    return !source?.sourceMessageId || !queued.has(source.sourceMessageId);
   }
 
   private activateNativePresenceTurnTarget(sessionName: string, target: PresenceTarget): void {
