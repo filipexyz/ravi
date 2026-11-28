@@ -10,30 +10,27 @@ import { dbListTriggers } from "../../triggers/triggers-db.js";
 /**
  * Stalled thread rule.
  *
- * The return rule (thread-parent-return.ts) catches a thread turn that ends without telling its
- * parent anything. It does not catch the other silent failure: the thread reports progress
- * ("sigo nisso"), then nothing runs. The parent reads "working", nobody is working, and the
- * stall is only found when a person asks.
+ * The cheapest signal that a thread stopped is the plainest one: it is open and nothing is happening.
+ * A thread is stalled when, for `THREAD_STALL_IDLE_MS` after its latest turn ended (however it
+ * ended): the thread is open, no turn runs and no prompt waits in its queue, it declared no wait
+ * (`report --awaiting` handoff or an open decision) and nothing alive will wake it (an enabled
+ * `gh-follow:*` trigger replying to it, or a background task of its session that has not finished).
+ * Turns started by a person in the thread stay out: the thread is talking to that person.
  *
- * A thread is stalled when its latest turn, started by someone other than a person in the thread,
- * completed and sent its parent a progress report, and since then, for `THREAD_STALL_IDLE_MS`:
- * the thread is open, no turn runs, it declared no wait (`report --awaiting` handoff or an open
- * decision) and nothing alive will wake it (an enabled `gh-follow:*` trigger replying to it, or a
- * background task of its session that has not finished). A progress report with none of those is
- * a promise to keep working.
+ * The thread is asked once to continue or to declare what it waits for. If it is still stalled after
+ * that continuation (same conditions, same idle time), or the continuation never starts, the parent
+ * gets one notice with how long the thread has been idle. Never a continuation of a continuation.
+ * While the return rule (thread-parent-return.ts) is chasing the same turn, or already told the
+ * parent about it, this rule waits.
  *
- * The thread is asked once to continue or to declare what it waits for. If the follow-up turn ends
- * stalled again (same conditions, same idle time) or never starts, the parent gets one notice with
- * how long the thread has been idle. Never a follow-up of a follow-up.
- *
- * Every input comes from Ravi's own records (turn index, turn provenance, return marks, handoffs,
+ * Every input comes from Ravi's own records (turn index, turn provenance, prompt trace, handoffs,
  * decisions, triggers, `background_task.*` events), so the rule is the same for every provider and
  * costs no model call.
  */
 
-/** Idle time after a progress report before the thread counts as stalled. */
+/** Idle time after the latest turn ended before an open thread counts as stalled. */
 export const THREAD_STALL_IDLE_MS = 5 * 60_000;
-/** The continuation turn never started: stop waiting and tell the parent. */
+/** The continuation turn never started: stop waiting and tell the parent. Also how long a published prompt counts as queued. */
 export const THREAD_STALL_NUDGE_TIMEOUT_MS = 15 * 60_000;
 /** A turn older than this when first seen is backlog for the parent to triage, not a stall to chase. */
 export const THREAD_STALL_WATCH_WINDOW_MS = 2 * 60 * 60_000;
@@ -60,8 +57,10 @@ export interface ThreadStallInput {
   /** `turn_provenance.origin` of that turn's adapter request; null when not recorded. */
   turnOrigin: TurnOrigin | null;
   watch: ThreadStallWatch | null;
-  /** The thread sent its parent a progress report (or decision) at or after `since`. */
-  reportedSince: (since: number) => boolean;
+  /** A prompt was published to the thread after its latest turn started and has not started a turn yet. */
+  queuedPrompt: boolean;
+  /** The return rule is chasing this thread, or already told the parent about its latest turn. */
+  returnRuleActive: boolean;
   /** Open `report --awaiting` handoff: the thread declared who it waits for. */
   openHandoff: boolean;
   /** Open decision: the owner already has the question. */
@@ -97,10 +96,9 @@ export function decideThreadStall(input: ThreadStallInput): ThreadStallAction {
     const declared = !input.threadOpen || input.openHandoff || input.openDecision;
     const followup = turn && turn.turnId !== watch.turnId && turn.startedAt >= watch.nudgedAt ? turn : null;
     if (followup) {
-      if (followup.completedAt === null) return NONE;
+      if (followup.completedAt === null || input.queuedPrompt) return NONE;
       // Closed, waiting on someone it named, or woken by something alive: no longer stalled.
-      // A failed follow-up is the turn-health observer's notice, not this one.
-      if (declared || input.liveWaker || followup.status !== "complete") {
+      if (declared || input.liveWaker) {
         return { kind: "settle", turnId: watch.turnId, followupTurnId: followup.turnId };
       }
       if (now - followup.completedAt >= THREAD_STALL_IDLE_MS) {
@@ -127,12 +125,12 @@ export function decideThreadStall(input: ThreadStallInput): ThreadStallAction {
     return NONE;
   }
 
-  if (!input.threadOpen || !turn || turn.completedAt === null || turn.status !== "complete") return NONE;
+  // However the latest turn ended (reply, silence, failure), only that it ended matters.
+  if (!input.threadOpen || !turn || turn.completedAt === null || input.queuedPrompt) return NONE;
   // Already chased: the stalled turn itself or the follow-up that answered it.
   if (watch && (watch.turnId === turn.turnId || watch.followupTurnId === turn.turnId)) return NONE;
   if (!isDelegatedOrigin(input.turnOrigin)) return NONE;
-  // A turn that told its parent nothing is the return rule's case; this one starts from a progress report.
-  if (!input.reportedSince(turn.startedAt)) return NONE;
+  if (input.returnRuleActive) return NONE;
   if (input.openHandoff || input.openDecision || input.liveWaker) return NONE;
   const idleMs = now - turn.completedAt;
   if (idleMs < THREAD_STALL_IDLE_MS || idleMs > THREAD_STALL_WATCH_WINDOW_MS) return NONE;
@@ -264,11 +262,31 @@ export function threadHasLiveWaker(
   return row !== undefined && row !== null;
 }
 
+/**
+ * A prompt published to the thread's session after its latest turn started, younger than
+ * `THREAD_STALL_NUDGE_TIMEOUT_MS`: it is waiting for the runtime, so the thread is not idle.
+ * An older one never started a turn; the thread is treated as idle again.
+ */
+export function threadHasQueuedPrompt(
+  childSessionKey: string,
+  latestTurnStartedAt: number | null,
+  now: number,
+): boolean {
+  const row = getDb()
+    .prepare(`
+    SELECT 1 FROM session_events
+    WHERE session_key = ? AND event_type = 'prompt.published' AND timestamp > ? AND timestamp >= ?
+    LIMIT 1
+  `)
+    .get(childSessionKey, latestTurnStartedAt ?? 0, now - THREAD_STALL_NUDGE_TIMEOUT_MS);
+  return row !== undefined && row !== null;
+}
+
 export function buildThreadStallNudgePrompt(parentSessionName: string, idleMs: number): string {
   const minutes = Math.max(1, Math.round(idleMs / 60_000));
   return [
-    `[System] Execute: [from: ravi runtime] Your last turn in this thread reported progress to ${parentSessionName} and then stopped: for ${minutes} min no turn has run, no wait was declared and nothing is set to wake you.`,
-    'A progress report without a declared wait reads as "still working". Pick one now:',
+    `[System] Execute: [from: ravi runtime] This thread is open and stopped: for ${minutes} min no turn has run, no wait was declared to ${parentSessionName} and nothing is set to wake you.`,
+    'An open thread without a declared wait reads as "still working". Pick one now:',
     "- The work continues: continue it now in this turn, up to the next result or real wait.",
     '- You wait on that session (a review, a decision, a merge, a dispatch or an instruction): run `ravi sessions report "<state>" --awaiting <kind>` with `--ref <sha or id>` when there is one.',
     "- You wait on CI or a background task: keep its follow trigger or task alive and say so in one `ravi sessions report` line.",

@@ -101,6 +101,7 @@ import {
   reopenThreadStallWatch,
   resolveThreadStallWatch,
   threadHasLiveWaker,
+  threadHasQueuedPrompt,
   THREAD_STALL_NUDGE_EVENT_PREFIX,
 } from "./thread-stall.js";
 import {
@@ -446,8 +447,8 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
 }
 
 /**
- * Stalled thread rule (thread-stall.ts): a progress report followed by silence, with no declared wait
- * and nothing alive to wake the thread. Shares the per-tick follow-up budget with the return rule.
+ * Stalled thread rule (thread-stall.ts): an open thread with no turn running or queued, no declared
+ * wait and nothing alive to wake it. Shares the per-tick follow-up budget with the return rule.
  */
 async function reconcileThreadStall(
   record: SlackThreadLifecycleRecord,
@@ -470,7 +471,12 @@ async function reconcileThreadStall(
     turn,
     turnOrigin: turn ? readThreadTurnOrigin(turn.turnId) : null,
     watch,
-    reportedSince: (since) => threadReturnedSince(record.requestId, returnWatch, since),
+    queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
+    returnRuleActive:
+      returnWatch?.stage === "nudged" ||
+      (returnWatch?.stage === "informed" &&
+        turn !== null &&
+        (returnWatch.turnId === turn.turnId || returnWatch.followupTurnId === turn.turnId)),
     openHandoff: threadHasOpenHandoff(childSessionKey),
     openDecision: threadHasOpenDecision(record.requestId),
     liveWaker: threadHasLiveWaker(childSessionKey, record.childSessionName, now),
@@ -554,8 +560,8 @@ async function reconcileThreadStall(
       "(nenhum texto de resposta registrado)";
     const headline =
       action.reason === "nudge_unanswered"
-        ? `está parada: reportou progresso, ficou sem turno e sem espera declarada, e não respondeu à cobrança (${minutes} min).`
-        : `está parada: reportou progresso, foi cobrada uma vez e parou de novo sem espera declarada (${minutes} min).`;
+        ? `está parada: aberta, sem turno e sem espera declarada, e não respondeu à cobrança (${minutes} min).`
+        : `está parada: aberta, foi cobrada uma vez e parou de novo sem espera declarada (${minutes} min).`;
     const eventId = `slack-thread-stalled:${record.requestId}:${action.turnId}`;
     await publishChannelSessionPrompt(
       {
