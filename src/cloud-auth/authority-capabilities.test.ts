@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
+import { listCliCommandAccessCandidates } from "../cli/command-access.js";
 import { getRegistry } from "../cli/registry-snapshot.js";
 import { canWithCapabilities } from "../permissions/capability-snapshot.js";
 import {
   ADMIN_ONLY_GROUPS,
+  CONCRETE_ONLY_COMMANDS,
   RAVI_ACTION_CAPABILITIES,
   RAVI_ACTION_GROUPS,
   RAVI_ACTIONS,
@@ -35,6 +37,43 @@ describe("the map from Ravi actions to capabilities", () => {
     for (const group of ADMIN_ONLY_GROUPS) placements.set(group, [...(placements.get(group) ?? []), "admin-only"]);
     expect(registryGroups().filter((group) => !placements.has(group))).toEqual([]);
     expect([...placements].filter(([, where]) => where.length > 1)).toEqual([]);
+  });
+
+  test("every command an action opens passes both gates with that action, or is declared concrete-only", () => {
+    const actionOf = new Map<string, string>();
+    for (const [action, groups] of Object.entries(RAVI_ACTION_GROUPS)) {
+      for (const group of groups) actionOf.set(group, action);
+    }
+    const refused: string[] = [];
+    const concrete: string[] = [];
+    for (const command of getRegistry().commands) {
+      const group = command.groupSegments.join("_");
+      const action = actionOf.get(group);
+      if (!action) continue;
+      const capabilities = capabilitiesForActions([action]);
+      const can = (permission: string, objectType: string, objectId: string) =>
+        canWithCapabilities(capabilities, permission, objectType, objectId);
+      // The scope gate (`permissions/scope.ts`), by the command's scope.
+      const scopePasses =
+        command.scope === "resource"
+          ? true
+          : command.scope === "writeContacts"
+            ? can("write_contacts", "system", "*")
+            : command.scope === "superadmin"
+              ? can("admin", "system", "*")
+              : can("execute", "group", group) || can("execute", "group", `${group}_${command.command}`);
+      // The command access gate (`cli/command-access.ts`), through its own candidates.
+      const accessPasses =
+        !command.access ||
+        listCliCommandAccessCandidates({ group, command: command.command, access: command.access, source: "cli" }).some(
+          (candidate) => can(candidate.permission, candidate.objectType, candidate.objectId),
+        );
+      const name = `${group}_${command.command}`;
+      if (command.access?.requireConcreteResource) concrete.push(name);
+      else if (!scopePasses || !accessPasses) refused.push(`${action} ${name}`);
+    }
+    expect(refused).toEqual([]);
+    expect(concrete.sort()).toEqual([...CONCRETE_ONLY_COMMANDS].sort());
   });
 
   test("ravi.exec makes the agent act, with no system admin, no arbitrary command and no management", () => {

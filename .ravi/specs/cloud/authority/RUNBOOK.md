@@ -35,7 +35,8 @@ owners:
   come out, including every capability today and after.
 - Read the summary first: pairs that would gain power. Each gain is resolved one of two ways before the cut: the role in
   the Console is wrong and is fixed (or the map, rule 10, if every row shows the same gain), or the gain is intended
-  and Luís accepts it in writing, row by row. A linked person in a chat whose grants give them nothing today shows a
+  and Luís accepts it in writing, row by row: only his own written word, never the orchestrating session or a thread.
+  A linked person in a chat whose grants give them nothing today shows a
   gain by design: that is the second case, not an error.
 - The losses and the people with no link go to Luís. Whoever must keep their power runs `ravi link` before the cut.
 - The jobs that stop need an owner with a link before the cut (the owner of a job is whoever last changed what it

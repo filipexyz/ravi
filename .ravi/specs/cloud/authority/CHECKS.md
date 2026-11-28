@@ -57,6 +57,9 @@ owners:
   checks, and every registry group is in exactly one action or declared admin-only. `ravi.exec` holds no system
   admin, no arbitrary command, no management group and no contact write; each manage action opens its groups and
   resources; only `ravi.admin` holds system admin and arbitrary commands; unknown actions give nothing.
+- Every command an action opens passes both gates (scope and command access, through the gate's own candidates) with
+  that action's capabilities, or is one of `CONCRETE_ONLY_COMMANDS`, which match the commands marked
+  `requireConcreteResource` exactly.
 - `contactTurnAuthority` gives the same capabilities as a live turn of that contact in that chat.
 - An unlinked person loses everything; a linked person gets their actions cut by the agent's ceiling; power the person
   does not have today, a `deny_*` of today included, is reported as a gain. A capability a `deny_*` of today withholds
@@ -65,3 +68,4 @@ owners:
 - Jobs keep running only under a linked owner or the operator; disabled jobs are not counted as stopping.
 - Only contacts seen in the window are listed; agents and older activity are not.
 - With no `ravi login`, the command reads the real database and says why it has no document.
+- With a gain, the output says only Luís accepts it, in writing and row by row.
