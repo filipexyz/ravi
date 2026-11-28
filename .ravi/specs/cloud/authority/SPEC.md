@@ -41,8 +41,9 @@ after the parity report is accepted and after `ravi link` points at the installa
    - the JWS verifies with EdDSA against a key from `GET /api/cli/authority/jwks` (Ed25519 public keys with a key id;
      anything else is ignored), with header `typ` `ravi-authority+jws`;
    - `iss` is `ravi-console`, and `aud` and `doc.installationId` are the installation of the `ravi login` session;
-   - `iat` and `exp` are integers, `exp` is at most one hour after `iat` and still in the future when the document
-     is checked, after the waits for it and for the keys;
+   - `iat` and `exp` are integers, `iat` is at most five minutes ahead of the daemon's clock, `exp` is at most one
+     hour after `iat` and still in the future when the document is checked, after the waits for it and for the keys,
+     and once more right before it is kept;
    - `ver` and `epoch` are positive integers;
    - `doc` has no `subject`: a document issued to one person's `ravi login` session holds only that person's entries
      and is never the installation's (the Console answers with the whole document only when the session's role holds
@@ -53,23 +54,30 @@ after the parity report is accepted and after `ravi link` points at the installa
    The same `ver` with different content is refused (`version_reused`); the same `ver` and content replaces only with
    a later `exp`. A restore of the Console from backup raises `epoch`, which is the only way a lower `ver` is accepted.
 4. The newest document is kept on disk, user-only, next to the `ravi login` credentials
-   (`<state>/cloud-auth/authority/<installation>.json`, with the key that verified it). After a restart it is verified
-   again with that key; an expired copy is never used, but it keeps the version floor of rule 3. A failed write fails
-   the read and is retried on every later read, a 304 included, until it lands, so the floor on disk never stays behind
-   what the daemon accepted.
-5. When the login moves to another installation, what was held for the previous one is dropped.
+   (`<state>/cloud-auth/authority/<installation>.json`, format 2: the signed document and its ETag, no key). After a
+   restart, or a login to another installation, the copy counts for nothing (not as the document, not as the version
+   floor) until it verifies against keys fetched from the Console: nothing kept on disk is a trust anchor, and a key
+   kept next to the copy by format 1 is ignored. Once verified, an expired copy is never used to decide, but it keeps
+   the version floor of rule 3. A failed write fails the read and is retried on every later read, a 304 included,
+   until it lands, so the floor on disk never stays behind what the daemon accepted.
+5. When the login moves to another installation, a write still pending for the previous one is tried once more, then
+   what was held for it is dropped and the backoff starts over.
 6. Keys are cached for five minutes; a document signed by a key not in the cache fetches the keys once more (a
    rotation).
 7. An expired access token is refreshed once. The refreshed session is written, or a dead one deleted, only while it is
    still the active session, so a `ravi login` to another account in between is never undone.
 8. On failure the reader keeps what it holds and backs off: 30 seconds, doubling, up to five minutes. It logs when the
    failure changes, not on every read. Each Console request gives up after 10 seconds, and stopping waits at most 2
-   seconds for a read in flight, so the daemon's shutdown never waits on the Console.
+   seconds for a read in flight, so the daemon's shutdown never waits on the Console. Without a `ravi login` there is no request to
+   make: the reader looks again every 30 seconds, so a new login is read within 30 seconds.
 
 ## Boundaries
 
-- The copy on disk is as trustworthy as the state directory, which already holds the `ravi login` credentials: the
-  signature binds it to the installation and to an expiry and keeps a transport or a cache from changing it, but a
-  process that can write the state directory can replace both the copy and the key kept with it.
+- The copy on disk is never a trust anchor: it counts only once it verifies against keys fetched from the Console over
+  TLS. A process that can write the state directory can still delete the copy, or put back an older document the
+  Console really signed, which lowers the version floor after a restart. It cannot make the daemon hold a document the
+  Console did not sign.
+- With the Console down since the daemon started, the reader holds nothing, even with a valid copy on disk. Whether
+  the cut may use that copy offline, and for how long, is decided in the design of the cut, not here.
 - An installation whose `ravi login` session lacks `ravi.admin` gets only per-person documents, which are refused: its
   reader holds nothing.

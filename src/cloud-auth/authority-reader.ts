@@ -5,7 +5,8 @@
 //   Console to answer with the installation's whole document);
 // - verified against the keys the Console publishes, fetched again when a document names a key not cached;
 // - a document is kept only when it is not older than the one held (`compareWithHeld`), also across restarts: the copy
-//   on disk keeps the version floor even after it expires;
+//   on disk keeps the version floor even after it expires, but only once it verifies against keys fetched from the
+//   Console after the restart (nothing kept on disk is a trust anchor);
 // - on failure the reader keeps what it holds and backs off up to five minutes.
 
 import { existsSync, readFileSync } from "node:fs";
@@ -15,7 +16,6 @@ import { logger } from "../utils/logger.js";
 import {
   AuthorityDocumentRefused,
   compareWithHeld,
-  keyOf,
   publicVerificationKeys,
   verifyAuthorityDocument,
   type AuthorityDocument,
@@ -37,7 +37,9 @@ export const AUTHORITY_REQUEST_TIMEOUT_MS = 10_000;
 /** Shutdown waits at most this long for a read in flight; the read then ends on its own request timeout. */
 export const AUTHORITY_STOP_WAIT_MS = 2_000;
 const FIRST_READ_DELAY_MS = 5_000;
-const STORED_FORMAT = 1;
+/** Format 2 keeps no key: format 1 kept the verifying key next to the document, which a writer of the file controls. */
+const STORED_FORMAT = 2;
+const READABLE_STORED_FORMATS: readonly unknown[] = [1, 2];
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -67,12 +69,16 @@ export type AuthorityReaderStatus = {
   lastError: AuthorityReadFailure | null;
 };
 
-type Held = { document: AuthorityDocument; etag: string | null; key: JWK };
+/** A document verified against keys fetched from the Console, and the ETag it was served with. */
+type Held = { document: AuthorityDocument; etag: string | null };
+/** The copy read from disk, not verified yet: it counts for nothing until it verifies against the Console's keys. */
+type Stored = { jws: string; etag: string | null };
 
 export class AuthorityDocumentReader {
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
   private held: Held | null = null;
+  private stored: Stored | null = null;
   /** False while the document held is newer than the copy on disk: a write failed and is retried on every read. */
   private persisted = true;
   private keys: { keys: JWK[]; fetchedAt: number; consoleUrl: string } | null = null;
@@ -134,10 +140,12 @@ export class AuthorityDocumentReader {
     try {
       const credentials = (this.deps.readCredentials ?? readCloudCredentials)(this.env);
       if (!credentials?.installationId) {
-        await this.switchInstallation(null, now);
-        return this.failed({ code: "AUTH_REQUIRED", message: "No ravi login session on this machine." });
+        this.switchInstallation(null);
+        this.failed({ code: "AUTH_REQUIRED", message: "No ravi login session on this machine." });
+        // Looking again costs no request: keep the normal interval, so a new `ravi login` is read within 30 seconds.
+        return AUTHORITY_POLL_INTERVAL_MS;
       }
-      await this.switchInstallation(credentials.installationId, now);
+      this.switchInstallation(credentials.installationId);
       await this.read(credentials, credentials.installationId, now);
     } catch (error) {
       return this.failed(describeFailure(error));
@@ -157,6 +165,7 @@ export class AuthorityDocumentReader {
       timeoutMs: AUTHORITY_REQUEST_TIMEOUT_MS,
       actorContact: () => null,
     });
+    if (this.stored) await this.adoptStored(client, this.stored, installationId, now);
     const served = await this.withRefresh(client, credentials, (token) =>
       client.getAuthorityDocument(token, this.held?.etag ?? null),
     );
@@ -166,7 +175,7 @@ export class AuthorityDocumentReader {
       return;
     }
 
-    const { document, key } = await this.verify(client, served.jws, installationId, now);
+    const document = await this.verify(client, served.jws, installationId, now);
     // Once more after the signature check awaited: nothing awaits between this check and the commit below.
     if (Math.floor(this.now() / 1000) >= document.expiresAt) {
       throw new AuthorityDocumentRefused("expired", "The document expired while it was being read.");
@@ -183,7 +192,7 @@ export class AuthorityDocumentReader {
       return;
     }
     const previous = this.held?.document;
-    this.held = { document, etag: served.etag, key };
+    this.held = { document, etag: served.etag };
     this.persisted = false;
     if (previous?.version !== document.version || previous?.epoch !== document.epoch) {
       log.info("Authority document updated", {
@@ -207,19 +216,37 @@ export class AuthorityDocumentReader {
     this.persisted = true;
   }
 
+  /**
+   * The copy read from disk after a restart or a login switch. It is verified against keys fetched from the Console
+   * (never a key kept on disk) before it counts for anything: then it becomes the document held, and its version the
+   * floor. A copy that does not verify is dropped; a failure to reach the Console keeps it pending for the next read.
+   */
+  private async adoptStored(client: ConsoleApiClient, stored: Stored, installationId: string, now: number) {
+    let document: AuthorityDocument;
+    try {
+      document = await this.verify(client, stored.jws, installationId, now, { allowExpired: true });
+    } catch (error) {
+      if (!(error instanceof AuthorityDocumentRefused)) throw error;
+      this.stored = null;
+      log.warn("Stored authority document ignored", { installationId, reason: error.reason, error: error.message });
+      return;
+    }
+    this.stored = null;
+    this.held = { document, etag: stored.etag };
+  }
+
   private async verify(
     client: ConsoleApiClient,
     jws: string,
     installationId: string,
     now: number,
-  ): Promise<{ document: AuthorityDocument; key: JWK }> {
+    options: { allowExpired?: boolean } = {},
+  ): Promise<AuthorityDocument> {
     for (const refetch of [false, true]) {
       const keys = await this.currentKeys(client, now, refetch);
       try {
         // Checked against the time after the waits for the document and the keys: one that expired meanwhile is refused.
-        const document = await verifyAuthorityDocument({ jws, keys, installationId, now: this.now() });
-        const key = keyOf(document, keys);
-        if (key) return { document, key };
+        return await verifyAuthorityDocument({ jws, keys, installationId, now: this.now(), ...options });
       } catch (error) {
         // A key the cached set lacks may be a rotation the cache has not seen: fetch the keys once more.
         if (!(error instanceof AuthorityDocumentRefused && error.reason === "unknown_key" && !refetch)) throw error;
@@ -272,14 +299,27 @@ export class AuthorityDocumentReader {
     return call(refreshed.accessToken);
   }
 
-  /** The login moved to another installation (or away): what is held belongs to the old one. */
-  private async switchInstallation(installationId: string | null, now: number): Promise<void> {
+  /**
+   * The login moved to another installation (or away): what is held belongs to the old one. A write still pending for
+   * it is tried once more first, so its version floor is not lost. The new installation's copy on disk is read but
+   * counts for nothing until the next read verifies it against the Console's keys; the backoff starts over.
+   */
+  private switchInstallation(installationId: string | null): void {
     if (installationId === this.installationId) return;
+    if (!this.persisted) {
+      try {
+        this.persist();
+      } catch (error) {
+        // no-cause: the login already moved; the floor of the old installation is lost, and that is said in the log.
+        log.warn("Authority document of the previous login could not be written", { error: errorMessage(error) });
+      }
+    }
     this.installationId = installationId;
     this.held = null;
     this.persisted = true;
     this.keys = null;
-    if (installationId) this.held = await readStoredDocument(this.env, installationId, now);
+    this.consecutiveFailures = 0;
+    this.stored = installationId ? readStoredDocument(this.env, installationId) : null;
   }
 
   private failed(failure: AuthorityReadFailure): number {
@@ -340,37 +380,23 @@ function writeStoredDocument(env: NodeJS.ProcessEnv, held: Held): void {
   if (!path) return;
   writeUserOnlyFile(
     path,
-    `${JSON.stringify({ v: STORED_FORMAT, jws: held.document.jws, etag: held.etag, key: held.key }, null, 2)}\n`,
+    `${JSON.stringify({ v: STORED_FORMAT, jws: held.document.jws, etag: held.etag }, null, 2)}\n`,
   );
 }
 
 /**
- * The copy kept on disk, verified again with the key that verified it. An expired copy is still returned: it is never
- * used to decide, and it keeps the version floor across restarts. Anything that does not verify is ignored.
+ * The copy kept on disk, unverified: only the signed document and its ETag. A key kept next to it by format 1 is
+ * ignored. The reader verifies the copy against the Console's keys before it counts for anything.
  */
-async function readStoredDocument(env: NodeJS.ProcessEnv, installationId: string, now: number): Promise<Held | null> {
+function readStoredDocument(env: NodeJS.ProcessEnv, installationId: string): Stored | null {
   const path = storedDocumentPath(env, installationId);
   if (!path || !existsSync(path)) return null;
   try {
-    const stored = JSON.parse(readFileSync(path, "utf8")) as {
-      v?: unknown;
-      jws?: unknown;
-      etag?: unknown;
-      key?: unknown;
-    };
-    if (stored.v !== STORED_FORMAT || typeof stored.jws !== "string") return null;
-    const [key] = publicVerificationKeys({ keys: [stored.key] });
-    if (!key) return null;
-    const document = await verifyAuthorityDocument({
-      jws: stored.jws,
-      keys: [key],
-      installationId,
-      now,
-      allowExpired: true,
-    });
-    return { document, etag: typeof stored.etag === "string" ? stored.etag : null, key };
+    const stored = JSON.parse(readFileSync(path, "utf8")) as { v?: unknown; jws?: unknown; etag?: unknown };
+    if (!READABLE_STORED_FORMATS.includes(stored.v) || typeof stored.jws !== "string") return null;
+    return { jws: stored.jws, etag: typeof stored.etag === "string" ? stored.etag : null };
   } catch (error) {
-    // no-cause: a copy that does not verify is not a copy; the next read from the Console replaces it.
+    // no-cause: an unreadable copy is no copy; the next read from the Console replaces it.
     log.warn("Stored authority document ignored", { installationId, error: errorMessage(error) });
     return null;
   }

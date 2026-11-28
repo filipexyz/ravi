@@ -197,18 +197,43 @@ describe("AuthorityDocumentReader", () => {
     expect(restarted.status().document).toMatchObject({ version: 2, epoch: 2 });
   });
 
-  test("a copy on disk that does not verify is ignored", async () => {
+  test("a copy on disk signed by a key the Console does not publish is ignored, even with that key in the file", async () => {
     await fakeConsole.serve(await sign({ version: 8 }), '"8.a"');
     await reader().tick();
     const path = storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!;
-    const stored = JSON.parse(readFileSync(path, "utf8"));
+    // A writer of the state directory plants its own key and a document it signed, fresh and of a high version,
+    // in the format that used to keep the verifying key next to the document.
     const forged = await sign({ version: 99, with: rotated });
-    writeFileSync(path, JSON.stringify({ ...stored, jws: forged }));
+    writeFileSync(path, JSON.stringify({ v: 1, jws: forged, etag: '"99.x"', key: rotated.jwk }));
 
     const restarted = reader();
     await fakeConsole.serve(await sign({ version: 9 }), '"9.a"');
     await restarted.tick();
-    expect(restarted.status().document?.version).toBe(9);
+    expect(restarted.status()).toMatchObject({ document: { version: 9 }, consecutiveFailures: 0 });
+    expect(fakeConsole.documentRequests.at(-1)?.ifNoneMatch).toBeNull();
+  });
+
+  test("after a restart, the copy on disk counts for nothing until the Console's keys are fetched", async () => {
+    await fakeConsole.serve(await sign({ version: 8 }), '"8.a"');
+    await reader().tick();
+
+    const serve = fakeConsole.fetch;
+    let keysAvailable = false;
+    const fetchWithKeysDown = async (url: string, init?: RequestInit) => {
+      if (new URL(url).pathname === "/api/cli/authority/jwks" && !keysAvailable) {
+        return Response.json({ error: "authority_not_configured" }, { status: 503 });
+      }
+      return serve(url, init);
+    };
+    const subject = reader({ fetch: fetchWithKeysDown });
+    await subject.tick();
+    expect(subject.status()).toMatchObject({ document: null, held: null, consecutiveFailures: 1 });
+
+    keysAvailable = true;
+    await subject.tick();
+    expect(subject.status()).toMatchObject({ document: { version: 8 }, consecutiveFailures: 0 });
+    // Adopted from disk, then confirmed by the Console with a 304 for its ETag.
+    expect(fakeConsole.documentRequests.at(-1)?.ifNoneMatch).toBe('"8.a"');
   });
 
   test("an expired token is refreshed once; the refreshed session is written only while it is still active", async () => {
@@ -287,6 +312,31 @@ describe("AuthorityDocumentReader", () => {
     credentials = null;
     await subject.tick();
     expect(subject.status()).toMatchObject({ installationId: null, lastError: { code: "AUTH_REQUIRED" } });
+  });
+
+  test("without a ravi login the reader looks again every 30 seconds, so a new login is read soon", async () => {
+    credentials = null;
+    const subject = reader();
+    const delays = [await subject.tick(), await subject.tick(), await subject.tick()];
+    expect(delays).toEqual([AUTHORITY_POLL_INTERVAL_MS, AUTHORITY_POLL_INTERVAL_MS, AUTHORITY_POLL_INTERVAL_MS]);
+    expect(fakeConsole.documentRequests).toEqual([]);
+  });
+
+  test("a write still pending is tried again before the login moves to another installation", async () => {
+    const subject = reader();
+    const blocked = join(stateDir, "cloud-auth", "authority");
+    mkdirSync(join(stateDir, "cloud-auth"), { recursive: true });
+    writeFileSync(blocked, "");
+    await fakeConsole.serve(await sign({ version: 3 }), '"3.a"');
+    await subject.tick();
+    expect(subject.status()).toMatchObject({ document: { version: 3 }, consecutiveFailures: 1 });
+
+    rmSync(blocked);
+    credentials = credentialsFor("44444444-4444-4444-8444-444444444444");
+    await subject.tick();
+    const path = storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!;
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ v: 2, etag: '"3.a"' });
+    expect(JSON.parse(readFileSync(path, "utf8")).key).toBeUndefined();
   });
 
   test("a document that expires while it is being read is refused", async () => {
