@@ -7619,14 +7619,14 @@ export class RaviClient {
       });
     },
     /** Close the current Slack thread session, optionally returning a result to its parent */
-    closeThread: async (options?: {
+    closeThread: async (thread?: string, options?: {
       return?: string;
       session?: string;
     }): Promise<SessionsCloseThreadReturn> => {
       return this.transport.call({
         groupSegments: ["sessions"],
         command: "close-thread",
-        body: { ...(options ?? {}) },
+        body: { thread, ...(options ?? {}) },
       });
     },
     conversations: {

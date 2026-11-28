@@ -2329,6 +2329,63 @@ describe("SessionCommands attach hints", () => {
     expect(closedSlackThreads).toHaveLength(0);
   });
 
+  it("closes the thread named as an argument, the same as --session, and refuses two different threads", async () => {
+    const parentKey = "agent:main:main";
+    const childKey = "agent:main:main:thread:1795731344.857709";
+    const siblingKey = "agent:main:main:thread:1795731344.999999";
+    const parent = { sessionKey: parentKey, name: "main", agentId: "main", agentCwd: "/tmp/main" };
+    const child = { sessionKey: childKey, name: "main-t-1795731344857709", agentId: "main", agentCwd: "/tmp/main" };
+    const sibling = { sessionKey: siblingKey, name: "main-t-1795731344999999", agentId: "main", agentCwd: "/tmp/main" };
+    resolvedSessionsByRef = {
+      main: parent,
+      [child.name]: child,
+      [childKey]: child,
+      [sibling.name]: sibling,
+      [siblingKey]: sibling,
+    };
+    orphanThread = {
+      requestId: "slack-thread:owned",
+      parentSessionKey: parentKey,
+      parentSessionName: "main",
+      childSessionKey: childKey,
+      childSessionName: child.name,
+      platformChatId: "C123",
+      providerThreadId: "1795731344.857709",
+    };
+    scopeEnforced = true;
+    modifyAllowedRefs = new Set([parentKey]);
+    toolContext = { sessionKey: parentKey, sessionName: "main" };
+
+    // The argument names the thread; the caller's own (current) session is not the target.
+    const viaArgument = await new SessionCommands().closeThread("done", undefined, true, child.name);
+    expect(viaArgument).toMatchObject({ closed: true, childSession: { sessionKey: childKey } });
+    expect(closedSlackThreads).toHaveLength(1);
+    expect(closedSlackThreads[0]?.session).toMatchObject({ sessionKey: childKey });
+
+    // The same thread in both places is one thread, not a conflict.
+    closedSlackThreads.length = 0;
+    const same = await new SessionCommands().closeThread("done", child.name, true, child.name);
+    expect(same).toMatchObject({ closed: true, childSession: { sessionKey: childKey } });
+    expect(closedSlackThreads).toHaveLength(1);
+
+    // Two different threads: refuse with a usage error and close nothing, instead of picking one.
+    closedSlackThreads.length = 0;
+    await expect(new SessionCommands().closeThread("done", sibling.name, true, child.name)).rejects.toMatchObject({
+      code: "USAGE_ERROR",
+    });
+    expect(closedSlackThreads).toHaveLength(0);
+
+    // Blank values do not count as a thread: the flag alone still works.
+    const flagOnly = await new SessionCommands().closeThread("done", child.name, true, "  ");
+    expect(flagOnly).toMatchObject({ closed: true, childSession: { sessionKey: childKey } });
+
+    // ...and a blank flag does not shadow the argument either.
+    closedSlackThreads.length = 0;
+    const argOnly = await new SessionCommands().closeThread("done", "  ", true, child.name);
+    expect(argOnly).toMatchObject({ closed: true, childSession: { sessionKey: childKey } });
+    expect(closedSlackThreads).toHaveLength(1);
+  });
+
   it("queues Slack thread creation with the selected child model", async () => {
     const sessionKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = {

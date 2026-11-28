@@ -8240,11 +8240,29 @@ export class SessionCommands {
     sessionOverride?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
+    // Last in the parameter list so callers keep the (return, session, json) order; the registry
+    // delivers by parameter index. Its own name (not `session`) keeps the two values apart in the
+    // flat gateway body, where an arg that shares an option's name would swallow the option.
+    @Arg("thread", {
+      required: false,
+      description: "Slack thread session to close (same as --session; defaults to the current session)",
+    })
+    threadArg?: string,
   ) {
-    const target = sessionOverride?.trim() || resolveCurrentSessionRef();
+    const flagRef = sessionOverride?.trim() || undefined;
+    const positionalRef = threadArg?.trim() || undefined;
+    if (flagRef && positionalRef && flagRef !== positionalRef) {
+      failSessionUsage(
+        "sessions close-thread",
+        `Conflicting thread: "${positionalRef}" as an argument and "${flagRef}" in --session. Pass one.`,
+        "Pass the thread once: ravi sessions close-thread <thread> or --session <thread>.",
+        asJson,
+      );
+    }
+    const target = flagRef ?? positionalRef ?? resolveCurrentSessionRef();
     if (!target) {
       fail(
-        "No current session context found. Use ravi sessions close-thread inside a Slack thread, or pass --session <name> outside one.",
+        "No current session context found. Use ravi sessions close-thread inside a Slack thread, or pass the thread (ravi sessions close-thread <thread>, or --session <name>) outside one.",
       );
       return;
     }

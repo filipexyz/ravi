@@ -20194,6 +20194,7 @@ export type SessionsCloneReturn = {
 export type SessionsCloseThreadInput = {
   return?: string;
   session?: string;
+  thread?: string;
 };
 
 /** Return shape for `sessions.close-thread`. */

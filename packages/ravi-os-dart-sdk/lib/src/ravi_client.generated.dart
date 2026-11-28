@@ -8203,8 +8203,11 @@ class SessionsNamespace {
     );
   }
 
-  Future<SessionsCloseThreadReturn> closeThread([SessionsCloseThreadOptions options = const SessionsCloseThreadOptions()]) async {
+  Future<SessionsCloseThreadReturn> closeThread([String? thread, SessionsCloseThreadOptions options = const SessionsCloseThreadOptions()]) async {
     final requestBody = <String, RaviJson>{};
+    if (thread != null) {
+      requestBody["thread"] = RaviJson.from(thread);
+    }
     options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["sessions"],
