@@ -156,6 +156,23 @@ function validHostIntent(input: { provider: string; action: string; authority?: 
 }
 
 /**
+ * The provider actions whose caller may declare a delivery `destination` that
+ * can skip the approval card. Each one is a security decision: the action must
+ * deliver into exactly the destination its host code declares (today the Slack
+ * file upload completes into the `chatId`/`threadId` it declared), and a test
+ * must pin that. Declaring a destination for any other action is ignored, so a
+ * future caller cannot reach this exception by naming a place it does not
+ * deliver into, or for an effect that is not a delivery.
+ */
+const DESTINATION_DELIVERY_ACTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["slack", new Set(["files.getUploadURLExternal"])],
+]);
+
+export function mayDeclareDeliveryDestination(provider: string, action: string): boolean {
+  return DESTINATION_DELIVERY_ACTIONS.get(provider)?.has(action) === true;
+}
+
+/**
  * An action that only delivers into the conversation the turn came from.
  *
  * The agent's plain text reply reaches that conversation without a card, so a

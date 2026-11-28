@@ -4,6 +4,7 @@ import {
   actorHoldsCredentialAction,
   authorizeCredentialUse,
   deliversToTurnOrigin,
+  mayDeclareDeliveryDestination,
   type CredentialBrokerAuthority,
   type CredentialDeliveryDestination,
 } from "./authorization.js";
@@ -103,6 +104,7 @@ export async function resolveCredentialSecret(input: {
       authorization.context &&
       input.destructive !== true &&
       !isDestructiveAction(input.action) &&
+      mayDeclareDeliveryDestination(input.provider, input.action) &&
       deliversToTurnOrigin(authorization.context, input.destination)
     ) {
       // The action only delivers into the conversation this turn came from,

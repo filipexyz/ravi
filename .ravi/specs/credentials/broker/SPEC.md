@@ -130,7 +130,14 @@ audit surfaces while still allowing Ravi to perform approved external actions.
     and keeps the card);
   - the destination equals that origin on channel, account and chat, and on
     thread (both absent, or equal);
-  - the action is not destructive (same two tests as above).
+  - the action is not destructive (same two tests as above);
+  - the provider action is on the explicit list of actions whose host code
+    delivers into exactly the destination it declares
+    (`DESTINATION_DELIVERY_ACTIONS` in `src/credentials/authorization.ts`;
+    today only `slack` `files.getUploadURLExternal`). A destination declared
+    for any other action is ignored and the card stays. Adding an action to the
+    list is a security decision: it needs a test that the action completes into
+    the declared place and an entry in CHECKS.
   It does NOT depend on who wrote the turn. Why: the agent's plain text reply
   reaches the turn's origin through the host's delivery authority with no
   card, in a person's turn, a `[System] Inform`, a cron or a thread report
