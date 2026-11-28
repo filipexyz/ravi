@@ -79,6 +79,9 @@ interface GhPullRequest {
   isDraft?: boolean;
   headRefOid?: string;
   headRefName?: string;
+  mergeable?: string;
+  baseRefName?: string;
+  baseRefOid?: string;
 }
 
 interface GhWorkflowRun {
@@ -197,7 +200,8 @@ export function createGhLocalWatchSource(runner: (args: string[]) => string): Lo
             "--limit",
             String(MAX_PULL_REQUESTS),
             "--json",
-            "number,title,url,isDraft,headRefOid,headRefName",
+            // Mergeability rides on the same call: no webhook reports a conflict.
+            "number,title,url,isDraft,headRefOid,headRefName,mergeable,baseRefName,baseRefOid",
           ]),
         ) ?? [];
       const runs =
@@ -224,6 +228,10 @@ export function createGhLocalWatchSource(runner: (args: string[]) => string): Lo
           draft: pr.isDraft === true,
           ...(pr.headRefOid ? { headSha: pr.headRefOid } : {}),
           ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
+          // `UNKNOWN` (still computing) is not stored: the last known state carries over.
+          ...(pr.mergeable === "MERGEABLE" || pr.mergeable === "CONFLICTING" ? { mergeable: pr.mergeable } : {}),
+          ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}),
+          ...(pr.baseRefOid ? { baseSha: pr.baseRefOid } : {}),
         };
       }
 
@@ -244,7 +252,7 @@ export function createGhLocalWatchSource(runner: (args: string[]) => string): Lo
         };
       }
 
-      return { version: 1, pullRequests, workflowRuns };
+      return { version: 1, pullRequests, workflowRuns, mergeableTracked: true };
     },
 
     readComments(repo: string, openPullRequests: number[]) {

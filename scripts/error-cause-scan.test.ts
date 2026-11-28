@@ -7,6 +7,7 @@ import {
   BASELINE_COMMIT,
   BASELINE_PATH,
   FROZEN_PATH,
+  INVENTORY_PATH,
   checkSurfaceCoverage,
   concreteNoCauseReason,
   makeBaseline,
@@ -315,5 +316,24 @@ describe("error cause AST gate", () => {
     for (const site of sites) expect(text).toContain(site.id);
     expect(text).toContain("triaged-follow-up");
     expect(text).toContain("fixed");
+  });
+});
+
+describe("error cause inventory is generated, not versioned", () => {
+  // A checked-in inventory conflicted between almost every pair of open PRs (its
+  // totals line moves with any catch site), and a PR in conflict gets no CI.
+  const root = resolve(import.meta.dir, "..");
+  const env = { ...process.env };
+  for (const key of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).trim().split("\n")) {
+    delete env[key];
+  }
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" });
+
+  it("is ignored by git", () => {
+    expect(git("check-ignore", "--no-index", INVENTORY_PATH).trim()).toBe(INVENTORY_PATH);
+  });
+
+  it("is not tracked", () => {
+    expect(git("ls-files", "--", INVENTORY_PATH).trim()).toBe("");
   });
 });

@@ -55,7 +55,7 @@ and transport names follow [`SPEC.md`](./SPEC.md).
 - The AST gate rejects new unannotated bindingless catches/rejection handlers
   and unused bindings at recognized error surfaces. Tests prove that a new
   violation fails, removing it passes, and baseline entries/counts cannot grow
-  or be reintroduced after removal. Generated inventory freshness is checked.
+  or be reintroduced after removal. The generated inventory is git-ignored and not tracked.
 - The table-driven corpus has 14 rows and nine required sinks: CLI, tool,
   gateway, relay, gateway log, trace event, trace blob, TypeScript SDK and
   mocked Slack `chat.postMessage`. Every row checks all sinks for exact

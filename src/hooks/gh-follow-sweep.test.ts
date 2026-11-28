@@ -14,7 +14,7 @@ import {
   selectGhFollowFilterRepairs,
   selectStaleGhFollowTriggers,
 } from "./gh-follow-sweep.js";
-import { ghFollowFilter } from "./gh-watch.js";
+import { ghFollowFilter, ghFollowMessage, supersededGhFollowMessages } from "./gh-watch.js";
 import { validateFilter } from "../triggers/filter.js";
 import type { Trigger } from "../triggers/index.js";
 
@@ -362,6 +362,44 @@ describe("gh follow maintenance", () => {
     expect(store.find((item) => item.id === "hand_made")!.filter).toBe(
       `data.payload.repository == "o/r" && data.eventType == "x"`,
     );
+    expect(refreshes).toBe(1);
+
+    const second = await runMaintenance(deps);
+    expect(second.triggersRepaired).toBe(0);
+    expect(refreshes).toBe(1);
+  });
+
+  it("moves a follow still carrying the message before conflict events onto the current one, and leaves a custom message alone", async () => {
+    const previous = supersededGhFollowMessages("o/r", 4)[0]!;
+    expect(previous).not.toContain("conflict");
+    const store: Trigger[] = [
+      { ...trigger("gh-follow:o/r#4", "old"), filter: ghFollowFilter("o/r", 4), message: previous },
+      { ...trigger("gh-follow:o/r#6", "custom"), filter: ghFollowFilter("o/r", 6), message: "só me avisa" },
+    ];
+    let refreshes = 0;
+    const deps = {
+      readPending: () => [],
+      listTriggers: () => store,
+      updateTrigger: (id: string, patch: { message?: string }) => {
+        const row = store.find((item) => item.id === id)!;
+        if (patch.message) row.message = patch.message;
+      },
+      listPrStates: () =>
+        new Map([
+          [4, "OPEN"],
+          [6, "OPEN"],
+        ]),
+      listWatches: () => [],
+      emitTriggersRefresh: async () => {
+        refreshes += 1;
+      },
+    };
+
+    const first = await runMaintenance(deps);
+    expect(first.triggersRepaired).toBe(1);
+    expect(store.find((item) => item.id === "old")!.message).toBe(ghFollowMessage("o/r", 4));
+    expect(store.find((item) => item.id === "old")!.message).toContain("pull_request.conflict");
+    expect(store.find((item) => item.id === "custom")!.message).toBe("só me avisa");
     expect(refreshes).toBe(1);
 
     const second = await runMaintenance(deps);

@@ -7,6 +7,7 @@ import {
   ensureRepoWatch,
   findExistingGhFollowTrigger,
   ghFollowFilter,
+  ghFollowMessage,
   isSupersededGhFollowFilter,
   observeGhBashCommand,
   parseGhWatchIntent,
@@ -618,6 +619,46 @@ describe("gh follow filter: which events wake the owner", () => {
     ["startup_failure", "workflow_run.failed"],
     ["cancelled", "workflow_run.cancelled"],
   ];
+
+  it("hears a merge conflict and its resolution, as the local poller derives them", () => {
+    const pr = (mergeable: "MERGEABLE" | "CONFLICTING") => ({
+      version: 1 as const,
+      mergeableTracked: true as const,
+      pullRequests: { "7": { number: 7, title: "x", url: "u", draft: false, baseRefName: "dev", mergeable } },
+      workflowRuns: {},
+    });
+    const conflict = deriveLocalGitHubEvents("o/r", {
+      previous: pr("MERGEABLE"),
+      current: pr("CONFLICTING"),
+      departed: {},
+    });
+    const resolved = deriveLocalGitHubEvents("o/r", {
+      previous: pr("CONFLICTING"),
+      current: pr("MERGEABLE"),
+      departed: {},
+    });
+    expect(conflict.events.map((item) => item.eventType)).toEqual(["pull_request.conflict"]);
+    expect(resolved.events.map((item) => item.eventType)).toEqual(["pull_request.conflict_resolved"]);
+    for (const derived of [...conflict.events, ...resolved.events]) {
+      expect(hears({ eventType: derived.eventType, placement: "local", payload: derived.payload })).toBe(true);
+    }
+    // Another PR's conflict is not this follow's business.
+    const other = deriveLocalGitHubEvents("o/r", {
+      previous: { ...pr("MERGEABLE"), pullRequests: { "8": { ...pr("MERGEABLE").pullRequests["7"], number: 8 } } },
+      current: { ...pr("CONFLICTING"), pullRequests: { "8": { ...pr("CONFLICTING").pullRequests["7"], number: 8 } } },
+      departed: {},
+    });
+    expect(other.events).toHaveLength(1);
+    expect(
+      hears({ eventType: other.events[0]!.eventType, placement: "local", payload: other.events[0]!.payload }),
+    ).toBe(false);
+  });
+
+  it("is told what a merge conflict asks of it", () => {
+    const message = ghFollowMessage("o/r", 7);
+    expect(message).toContain("pull_request.conflict");
+    expect(message).toContain("git merge origin/<baseRefName>");
+  });
 
   it("hears each CI result once from the local producer: the outcome event, not the completed event repeating it", () => {
     for (const [conclusion, outcomeEvent] of OUTCOMES) {

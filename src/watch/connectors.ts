@@ -41,6 +41,8 @@ const GITHUB_EVENT_TYPES: WatchConnectorEventType[] = [
   githubEvent("pull_request.ready_for_review", "Pull request ready for review", "console", "derived"),
   githubEvent("pull_request.converted_to_draft", "Pull request converted to draft", "console", "derived"),
   githubEvent("pull_request.synchronize", "Pull request synchronized", "console", "derived"),
+  githubEvent("pull_request.conflict", "Pull request has merge conflicts with its base", "local", "derived"),
+  githubEvent("pull_request.conflict_resolved", "Pull request merges into its base again", "local", "derived"),
   githubEvent("pull_request.review_requested", "Pull request review requested", "console", "best_effort"),
   githubEvent("pull_request.closed", "Pull request closed", "console", "derived"),
   githubEvent("pull_request.merged", "Pull request merged", "console", "derived"),
