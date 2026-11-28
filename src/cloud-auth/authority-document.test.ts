@@ -100,6 +100,17 @@ describe("verifyAuthorityDocument", () => {
     expect(await refusal(verify(jws))).toBe("validity_too_long");
   });
 
+  test("refuses a document issued ahead of this daemon's clock beyond five minutes", async () => {
+    // Issued a day ahead, it would otherwise stay valid for a day and an hour from now.
+    const dayAhead = seconds(NOW) + 24 * 60 * 60;
+    expect(await refusal(verify(await signTestDocument(console1, { issuedAt: dayAhead })))).toBe("issued_in_future");
+    expect(await refusal(verify(await signTestDocument(console1, { issuedAt: seconds(NOW) + 301 })))).toBe(
+      "issued_in_future",
+    );
+    const withinSkew = seconds(NOW) + 300;
+    expect((await verify(await signTestDocument(console1, { issuedAt: withinSkew }))).issuedAt).toBe(withinSkew);
+  });
+
   test("refuses a document issued to one person's ravi login session (subject)", async () => {
     const content = testContent({ subject: "user-1" });
     expect(await refusal(verify(await signTestDocument(console1, { issuedAt: ISSUED, content })))).toBe(
@@ -152,10 +163,13 @@ describe("compareWithHeld", () => {
   });
 
   test("the same version keeps its content; a re-signature replaces only with a later expiry", async () => {
-    const held: AuthorityDocument = await document({ version: 5 });
-    expect(compareWithHeld(held, await document({ version: 5, people: [] }))).toBe("version_reused");
-    expect(compareWithHeld(held, await document({ version: 5, issuedAt: ISSUED + 600 }))).toBe("replace");
-    expect(compareWithHeld(held, await document({ version: 5, issuedAt: ISSUED - 600 }))).toBe("keep");
+    // Signed ten minutes ago; the re-signatures below are later (one minute ago) and earlier (twenty minutes ago).
+    const held: AuthorityDocument = await document({ version: 5, issuedAt: ISSUED - 540 });
+    expect(compareWithHeld(held, await document({ version: 5, issuedAt: ISSUED - 540, people: [] }))).toBe(
+      "version_reused",
+    );
+    expect(compareWithHeld(held, await document({ version: 5, issuedAt: ISSUED }))).toBe("replace");
+    expect(compareWithHeld(held, await document({ version: 5, issuedAt: ISSUED - 1140 }))).toBe("keep");
   });
 });
 
