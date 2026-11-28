@@ -717,15 +717,37 @@ export function shouldInterruptRuntimeForIncoming(
 function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
   const key = session.currentRuntimeContextKey;
   if (!key) return false;
+  let contextId: string | undefined;
   try {
-    const context = dbGetContextByKey(key);
-    if (!context) return false;
-    return hasOpenApprovalRequestForCaller(context.contextId, Date.now());
+    contextId = dbGetContextByKey(key)?.contextId;
+    if (!contextId) return false;
+    return hasOpenApprovalRequestForCaller(contextId, Date.now());
   } catch (error) {
     // Reading state must not hold a person's message: keep the old behavior.
-    log.warn("Could not read open approvals for the turn", { sessionName, error });
+    // The context id names the credential without exposing its key.
+    log.warn("Could not read open approvals for the turn", { sessionName, contextId: contextId ?? null, error });
     return false;
   }
+}
+
+/** One line to the person whose message waits behind an open approval card. */
+export const PENDING_APPROVAL_HOLD_NOTICE =
+  "Tem uma aprovação aberta esperando o teu clique; respondo esta mensagem logo depois dela.";
+
+/**
+ * Where to tell the person their message waits on an open approval, or null.
+ * Once per turn credential; only for a person's message that came from a chat.
+ */
+export function pendingApprovalHoldNoticeTarget<T>(input: {
+  credential: string | undefined;
+  noticedCredential: string | undefined;
+  prompt: Pick<RuntimeLaunchPrompt, "_channelBackend" | "_cliDestination" | "_observation" | "source">;
+  resolveTarget: () => T | null;
+}): T | null {
+  const { credential, noticedCredential, prompt } = input;
+  if (!credential || noticedCredential === credential) return null;
+  if (prompt._channelBackend || prompt._cliDestination || prompt._observation || !prompt.source) return null;
+  return input.resolveTarget();
 }
 
 export function wakeRuntimeSessionIfDeliverable(
