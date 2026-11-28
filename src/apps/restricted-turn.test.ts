@@ -289,10 +289,18 @@ describe("restricted Ravi CLI sandbox exception", () => {
   }
 
   it("lets one literal call to the host's Ravi CLI reach the gateway from a held turn", () => {
-    expect(cli("ravi pages published --json").approved).toBe(true);
-    expect(cli("ravi sessions list").approved).toBe(true);
+    expect(cli(`${raviBin} pages published --json`).approved).toBe(true);
+    expect(cli(`${raviBin} sessions list`).approved).toBe(true);
     expect(cli(`${raviBin} bases list --json`).approved).toBe(true);
-    expect(cli("ravi pages read 'https://x.ravi.page/a b'").approved).toBe(true);
+    expect(cli(`${raviBin} pages read 'https://x.ravi.page/a b'`).approved).toBe(true);
+  });
+
+  it("refuses a bare ravi even when PATH resolves it to the host's CLI", () => {
+    // Codex runs the approved command through a login shell whose profile may
+    // change PATH after this check; only the absolute path is stable.
+    expect(cli("ravi pages published --json").approved).toBe(false);
+    expect(cli("ravi sessions list").approved).toBe(false);
+    expect(cli("./ravi pages published", context).approved).toBe(false);
   });
 
   for (const command of [
@@ -390,15 +398,16 @@ createInterface({input:process.stdin}).on('line', line => {
    ['turn','item/commandExecution/requestApproval',{command:'ravi apps show sample',turnId:'wrong'}],
    ['compound','item/commandExecution/requestApproval',{command:'ravi apps show sample; id'}],
    ['other','item/commandExecution/requestApproval',{command:'curl https://example.com'}],
-   ['cli','item/commandExecution/requestApproval',{command:'ravi pages published --json'}],
+   ['cli','item/commandExecution/requestApproval',{command:${JSON.stringify(`${raviBin} pages published --json`)}}],
+   ['bare','item/commandExecution/requestApproval',{command:'ravi pages published --json'}],
    ['trust','item/commandExecution/requestApproval',{command:'ravi apps trust sample --execute'}],
    ['file','item/fileChange/requestApproval',{changes:[]}],
    ['permissions','item/permissions/requestApproval',{permissions:{network:true}}],
   ]) send({id,method,params:{threadId:'t',turnId:'u',...params}});
  }
- if (['app','array','cwd','turn','compound','other','cli','trust','file','permissions'].includes(m.id)) {
+ if (['app','array','cwd','turn','compound','other','cli','bare','trust','file','permissions'].includes(m.id)) {
   results[m.id]=m.result;
-  if (Object.keys(results).length===10) {
+  if (Object.keys(results).length===11) {
    writeFileSync(${JSON.stringify(transcript)},JSON.stringify({opened,started,results}));
    send({method:'turn/completed',params:{threadId:'t',turn:{id:'u',status:'completed'}}});
   }
@@ -433,6 +442,7 @@ createInterface({input:process.stdin}).on('line', line => {
   expect(rpc.results.app.decision).toBe("accept");
   expect(rpc.results.array.decision).toBe("accept");
   expect(rpc.results.cli.decision).toBe("accept");
-  for (const id of ["compound", "other", "trust", "file", "cwd", "turn"]) expect(rpc.results[id].decision).toBe("deny");
+  for (const id of ["compound", "other", "bare", "trust", "file", "cwd", "turn"])
+    expect(rpc.results[id].decision).toBe("deny");
   expect(rpc.results.permissions.permissions).toEqual({});
 }, 20_000);

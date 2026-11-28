@@ -41,6 +41,8 @@ import {
   gatewayTransportFailureError,
   dispatchRemote,
   gatewayRequiredError,
+  isProviderSandboxBlockingGateway,
+  resolveAutoHostCliGateway,
   remoteNextStepLine,
   getRemoteGatewayConfig,
   requiresRemoteGateway,
@@ -228,6 +230,8 @@ describe("remote gateway configuration", () => {
     expect(details.transient).toBe(false);
     expect(details.retryable).toBe(false);
     expect(String(details.suggestedAction)).toContain("escalated permissions");
+    expect(String(details.suggestedAction)).toContain("absolute path");
+    expect(String(details.suggestedAction)).toContain("do not repeat");
 
     // Outside a sandbox the same refusal stays a transient daemon failure.
     const plain = gatewayRequiredError("pages published", false, {});
@@ -242,6 +246,31 @@ describe("remote gateway configuration", () => {
       (gatewayRequiredError("pages published", false, sandboxed).details as Record<string, unknown>).transient,
     ).toBe(true);
   });
+
+  for (const [reason, code, blocked] of [
+    ["error", "EPERM", true],
+    ["error", "EACCES", true],
+    ["error", "ECONNREFUSED", true],
+    ["error", "ETIMEDOUT", false],
+    ["error", undefined, false],
+    ["timeout", undefined, false],
+  ] as const)
+    it(`blames the sandbox for a ${reason}${code ? ` ${code}` : ""} only when connect is refused outright`, async () => {
+      // installedOperator keeps a timeout as a recorded failure (a context key would hand it to the transport).
+      await resolveAutoHostCliGateway(
+        {},
+        {
+          installedOperator: true,
+          stateDir: "/home/user/.ravi",
+          probeSocketDetailed: async () => ({ ok: false, reason, ...(code ? { code } : {}) }),
+        },
+      );
+      expect(isProviderSandboxBlockingGateway({ CODEX_SANDBOX_NETWORK_DISABLED: "1" })).toBe(blocked);
+      expect(isProviderSandboxBlockingGateway({})).toBe(false);
+      const details = gatewayRequiredError("pages published", true, { CODEX_SANDBOX_NETWORK_DISABLED: "1" })
+        .details as Record<string, unknown>;
+      expect(details.transient).toBe(!blocked);
+    });
 
   it("treats a throwing socket probe as unreachable instead of crashing the CLI", async () => {
     await expect(

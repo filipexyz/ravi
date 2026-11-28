@@ -1,7 +1,7 @@
 import { resolveCanonicalRaviCliPath } from "../runtime/ravi-cli-path.js";
 /** One literal app invocation may cross a held turn's sandbox; this never grants shell authority. */
 import { realpathSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { parse as parseShell } from "shell-quote";
 import { checkExecutablePath } from "../bash/executable-path.js";
 import { parseBashCommand } from "../bash/parser.js";
@@ -90,7 +90,9 @@ export function restrictedRaviCliArgv(command: string, options: RestrictedAppOpt
     const parsed = parseBashCommand(command);
     if (!parsed.success || parsed.commands?.length !== 1 || parsed.assignments?.length) return null;
     const [word, group] = argv;
-    if (!word || basename(word) !== "ravi" || !group || group === "apps") return null;
+    // Absolute only: Codex runs an approved command through a login shell, whose
+    // profile may change PATH after this check. A bare `ravi` is not stable.
+    if (!word || !isAbsolute(word) || basename(word) !== "ravi" || !group || group === "apps") return null;
     if (!/^[a-z][a-z0-9-]*$/.test(group)) return null;
     const checked = checkExecutablePath(word, { cwd: options.cwd, pathEnv: options.env?.PATH });
     const expected = options.raviBin ?? resolveCanonicalRaviCliPath();
@@ -129,7 +131,8 @@ export function authorizeRestrictedRaviCommand(
     ? { approved: true }
     : {
         approved: false,
-        reason: "Restricted turns may escalate only one literal call to the host's Ravi CLI (not apps).",
+        reason:
+          "Restricted turns may escalate only one literal call to the host's Ravi CLI by its absolute path (not apps).",
       };
 }
 

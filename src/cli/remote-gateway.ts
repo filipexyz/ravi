@@ -25,8 +25,9 @@ import { errorDiagnostic } from "../utils/error-diagnostic.js";
 
 import { projectDiagnosticContext, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { request as httpRequest } from "node:http";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { resolveAccountHome } from "../utils/account-home.js";
+import { resolveCanonicalRaviCliPath } from "../runtime/ravi-cli-path.js";
 import {
   HOST_CLI_GATEWAY_ENV,
   HOST_CLI_GATEWAY_INTERNAL_ENV,
@@ -286,9 +287,20 @@ export function requiresRemoteGateway(env: NodeJS.ProcessEnv = process.env): boo
  * gateway socket exists but connect fails, and retrying never helps: only a
  * literal Ravi CLI call approved out of the sandbox reaches it.
  */
+const SANDBOX_CONNECT_ERRORS = new Set(["ECONNREFUSED", "EACCES", "EPERM"]);
+
 export function isProviderSandboxBlockingGateway(env: NodeJS.ProcessEnv = process.env): boolean {
   const failure = getLastHostGatewayFailure();
-  return env.CODEX_SANDBOX_NETWORK_DISABLED === "1" && !!failure && failure.reason !== "missing";
+  if (env.CODEX_SANDBOX_NETWORK_DISABLED !== "1" || !failure) return false;
+  // Only a connect the sandbox refuses outright. A timeout is a busy daemon and
+  // keeps the transient retry path; a missing socket is a stopped daemon.
+  return failure.reason === "refused" || (failure.reason === "error" && SANDBOX_CONNECT_ERRORS.has(failure.code ?? ""));
+}
+
+function sandboxEscalationAction(): string {
+  const bin = resolveCanonicalRaviCliPath();
+  const how = bin && isAbsolute(bin) ? `by its absolute path (${bin} <same arguments>)` : "by its absolute path";
+  return `Nothing was run. Ask once to run the same literal ravi command ${how} with escalated permissions, outside the sandbox; the daemon still checks it against your access. If that escalation is refused, report the block and do not repeat the command.`;
 }
 
 export function gatewayRequiredError(
@@ -305,8 +317,7 @@ export function gatewayRequiredError(
       ...{
         retryable: false,
         transient: false,
-        suggestedAction:
-          "Nothing was run. Run the same literal ravi command with escalated permissions (outside the sandbox); the daemon still checks it against your access.",
+        suggestedAction: sandboxEscalationAction(),
       },
     });
   }
