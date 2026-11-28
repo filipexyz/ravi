@@ -281,8 +281,35 @@ export function requiresRemoteGateway(env: NodeJS.ProcessEnv = process.env): boo
   return Boolean(env.RAVI_CONTEXT_KEY?.trim());
 }
 
-export function gatewayRequiredError(op: string, installedOperator = false): ContractError {
+/**
+ * Codex marks every command it runs inside a network-less sandbox. There the
+ * gateway socket exists but connect fails, and retrying never helps: only a
+ * literal Ravi CLI call approved out of the sandbox reaches it.
+ */
+export function isProviderSandboxBlockingGateway(env: NodeJS.ProcessEnv = process.env): boolean {
   const failure = getLastHostGatewayFailure();
+  return env.CODEX_SANDBOX_NETWORK_DISABLED === "1" && !!failure && failure.reason !== "missing";
+}
+
+export function gatewayRequiredError(
+  op: string,
+  installedOperator = false,
+  env: NodeJS.ProcessEnv = process.env,
+): ContractError {
+  const failure = getLastHostGatewayFailure();
+  if (isProviderSandboxBlockingGateway(env)) {
+    const message =
+      "The provider sandbox blocked this command from reaching the Ravi gateway; retrying inside the sandbox will not help.";
+    return new ContractError(op, "GATEWAY_REQUIRED", message, 1, {
+      ...errorDiagnostic(message, { operation: op }),
+      ...{
+        retryable: false,
+        transient: false,
+        suggestedAction:
+          "Nothing was run. Run the same literal ravi command with escalated permissions (outside the sandbox); the daemon still checks it against your access.",
+      },
+    });
+  }
   let detail = "";
   if (failure) {
     const what =

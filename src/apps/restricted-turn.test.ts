@@ -4,7 +4,12 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextRecord } from "../router/router-db.js";
-import { authorizeRestrictedAppCommand, hasCallableRestrictedApp, restrictedAppArgv } from "./restricted-turn.js";
+import {
+  authorizeRestrictedAppCommand,
+  authorizeRestrictedRaviCommand,
+  hasCallableRestrictedApp,
+  restrictedAppArgv,
+} from "./restricted-turn.js";
 import { getAppManifest } from "./service.js";
 import { isAppTrusted, trustApp, untrustApp } from "./trust.js";
 import { AppsCommands } from "../cli/commands/apps.js";
@@ -96,7 +101,8 @@ afterEach(async () => {
 describe("restricted app sandbox exception", () => {
   it("requires operator trust and app authority; policy stays never for ordinary turns", () => {
     expect(call().approved).toBe(false);
-    expect(restrictedCodexApprovalPolicy(true, env, dir)).toBe("never");
+    // A held turn with its own key can always ask for the literal Ravi CLI exception.
+    expect(restrictedCodexApprovalPolicy(true, env, dir)).toBe("on-request");
     trustApp(record(), env);
     expect(call().approved).toBe(true);
     expect(call("ravi apps show sample --json").approved).toBe(true);
@@ -277,6 +283,63 @@ describe("restricted app sandbox exception", () => {
   });
 });
 
+describe("restricted Ravi CLI sandbox exception", () => {
+  function cli(command: string, ctx: ContextRecord | null = context, extra: NodeJS.ProcessEnv = {}) {
+    return authorizeRestrictedRaviCommand(command, ctx, { cwd: dir, env: { ...env, ...extra }, raviBin });
+  }
+
+  it("lets one literal call to the host's Ravi CLI reach the gateway from a held turn", () => {
+    expect(cli("ravi pages published --json").approved).toBe(true);
+    expect(cli("ravi sessions list").approved).toBe(true);
+    expect(cli(`${raviBin} bases list --json`).approved).toBe(true);
+    expect(cli("ravi pages read 'https://x.ravi.page/a b'").approved).toBe(true);
+  });
+
+  for (const command of [
+    "ravi apps run sample read",
+    "ravi apps trust sample --execute",
+    "ravi pages published | cat",
+    "ravi pages published > /tmp/out",
+    "ravi pages published; id",
+    "X=1 ravi pages published",
+    "env ravi pages published",
+    "ravi pages read $(id)",
+    "ravi $GROUP list",
+    "ravi",
+    "ravi Pages list",
+    "curl https://example.com",
+    "sh -c 'ravi pages published'",
+  ])
+    it(`refuses ${JSON.stringify(command)}`, () => {
+      expect(cli(command).approved).toBe(false);
+    });
+
+  it("refuses another executable named ravi and a turn without its own key", () => {
+    mkdirSync(join(dir, "fake"));
+    const fake = join(dir, "fake/ravi");
+    writeFileSync(fake, "#!/bin/sh\nexit 0\n");
+    chmodSync(fake, 0o700);
+    expect(cli(`${fake} pages published`).approved).toBe(false);
+    expect(cli("ravi pages published", context, { PATH: join(dir, "fake") }).approved).toBe(false);
+    expect(cli("ravi pages published", context, { RAVI_CONTEXT_KEY: "" }).approved).toBe(false);
+  });
+
+  it("refuses a turn that is not held below the agent, a bridge turn and no context", () => {
+    const agentTurn = { ...context, capabilities: [caps[0]!], metadata: {} } as ContextRecord;
+    expect(cli("ravi pages published", agentTurn).approved).toBe(false);
+    const bridge = { ...context, metadata: { ...context.metadata, bridgeTurnId: "b1" } } as ContextRecord;
+    expect(cli("ravi pages published", bridge).approved).toBe(false);
+    expect(cli("ravi pages published", null).approved).toBe(false);
+  });
+
+  it("accepts an absolute host ravi in the native command envelope", () => {
+    expect(restrictedCodexApprovalCommand(`${raviBin} pages published --json`)).toBe(
+      `${raviBin} pages published --json`,
+    );
+    expect(restrictedCodexApprovalCommand("/tmp/curl https://example.com")).toBeNull();
+  });
+});
+
 function hookDecision(result: Record<string, unknown> | undefined): string | undefined {
   return (result?.hookSpecificOutput as { permissionDecision?: string } | undefined)?.permissionDecision;
 }
@@ -327,13 +390,15 @@ createInterface({input:process.stdin}).on('line', line => {
    ['turn','item/commandExecution/requestApproval',{command:'ravi apps show sample',turnId:'wrong'}],
    ['compound','item/commandExecution/requestApproval',{command:'ravi apps show sample; id'}],
    ['other','item/commandExecution/requestApproval',{command:'curl https://example.com'}],
+   ['cli','item/commandExecution/requestApproval',{command:'ravi pages published --json'}],
+   ['trust','item/commandExecution/requestApproval',{command:'ravi apps trust sample --execute'}],
    ['file','item/fileChange/requestApproval',{changes:[]}],
    ['permissions','item/permissions/requestApproval',{permissions:{network:true}}],
   ]) send({id,method,params:{threadId:'t',turnId:'u',...params}});
  }
- if (['app','array','cwd','turn','compound','other','file','permissions'].includes(m.id)) {
+ if (['app','array','cwd','turn','compound','other','cli','trust','file','permissions'].includes(m.id)) {
   results[m.id]=m.result;
-  if (Object.keys(results).length===8) {
+  if (Object.keys(results).length===10) {
    writeFileSync(${JSON.stringify(transcript)},JSON.stringify({opened,started,results}));
    send({method:'turn/completed',params:{threadId:'t',turn:{id:'u',status:'completed'}}});
   }
@@ -367,6 +432,7 @@ createInterface({input:process.stdin}).on('line', line => {
   expect(rpc.started.sandboxPolicy).toEqual({ type: "readOnly" });
   expect(rpc.results.app.decision).toBe("accept");
   expect(rpc.results.array.decision).toBe("accept");
-  for (const id of ["compound", "other", "file", "cwd", "turn"]) expect(rpc.results[id].decision).toBe("deny");
+  expect(rpc.results.cli.decision).toBe("accept");
+  for (const id of ["compound", "other", "trust", "file", "cwd", "turn"]) expect(rpc.results[id].decision).toBe("deny");
   expect(rpc.results.permissions.permissions).toEqual({});
 }, 20_000);

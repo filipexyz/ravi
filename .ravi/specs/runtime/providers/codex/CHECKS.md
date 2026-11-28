@@ -58,3 +58,5 @@ Protocol reference: https://learn.chatgpt.com/docs/app-server (thread goals and 
 
 - `bun test src/apps/restricted-turn.test.ts`: fake native transport proves one-shot accept, retained read-only sandbox and denial of compound commands, other executables, file changes and generic permission requests.
 - `bun test src/runtime/codex-provider.test.ts`: held/unheld turn transitions and unchanged ordinary approval routing.
+- `bun test src/apps/restricted-turn.test.ts -t "Ravi CLI"`: a held turn's literal `ravi <group> ...` call to the host executable is approved; `apps`, compound commands, other executables, a turn without its own key, a non-held or bridge turn are refused; the fake Codex transport accepts `ravi pages published` and denies `ravi apps trust`.
+- `bun test src/cli/remote-gateway.test.ts -t "provider sandbox"`: inside `CODEX_SANDBOX_NETWORK_DISABLED=1` a refused socket is `GATEWAY_REQUIRED` with `transient: false`; outside the sandbox it stays transient; a missing socket is never blamed on the sandbox.

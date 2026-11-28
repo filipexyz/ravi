@@ -75,6 +75,64 @@ export function restrictedAppArgv(command: string, options: RestrictedAppOptions
   }
 }
 
+/**
+ * One literal call to the host's own Ravi CLI, any command except `apps`
+ * (apps run code on the host and keep their own trust gate above). With
+ * `RAVI_CONTEXT_KEY` the CLI never runs a command locally: it is a thin client
+ * of the daemon's gateway, and the daemon authorizes the command as the held
+ * person. Leaving the sandbox only lets that client reach the gateway socket,
+ * which a provider sandbox (Codex read-only on Linux) blocks.
+ */
+export function restrictedRaviCliArgv(command: string, options: RestrictedAppOptions = {}): string[] | null {
+  const argv = restrictedLiteralArgv(command);
+  if (!argv) return null;
+  try {
+    const parsed = parseBashCommand(command);
+    if (!parsed.success || parsed.commands?.length !== 1 || parsed.assignments?.length) return null;
+    const [word, group] = argv;
+    if (!word || basename(word) !== "ravi" || !group || group === "apps") return null;
+    if (!/^[a-z][a-z0-9-]*$/.test(group)) return null;
+    const checked = checkExecutablePath(word, { cwd: options.cwd, pathEnv: options.env?.PATH });
+    const expected = options.raviBin ?? resolveCanonicalRaviCliPath();
+    if (!checked.ok || !checked.realPath || !expected || checked.realPath !== realpathSync(expected)) return null;
+    return argv;
+  } catch {
+    // no-cause: unsupported syntax or an unresolved executable is never a sandbox exception.
+    return null;
+  }
+}
+
+/** A held turn with its own context key can ask to take a literal Ravi CLI call out of the sandbox. */
+export function canEscalateRestrictedRaviCli(
+  context: ContextRecord | null | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+): boolean {
+  return (
+    !!context &&
+    isTurnHeldBelowAgent(context) &&
+    context.metadata?.bridgeTurnId === undefined &&
+    !!env?.RAVI_CONTEXT_KEY?.trim()
+  );
+}
+
+export function authorizeRestrictedRaviCommand(
+  command: string,
+  context: ContextRecord | null | undefined,
+  options: RestrictedAppOptions = {},
+): { approved: boolean; reason?: string } {
+  if (!canEscalateRestrictedRaviCli(context, options.env))
+    return {
+      approved: false,
+      reason: "Only a held turn with its own context key may take a Ravi CLI call out of its sandbox.",
+    };
+  return restrictedRaviCliArgv(command, options)
+    ? { approved: true }
+    : {
+        approved: false,
+        reason: "Restricted turns may escalate only one literal call to the host's Ravi CLI (not apps).",
+      };
+}
+
 function callable(record: RaviAppManifestRecord, context: ContextRecord, options: RestrictedAppOptions): boolean {
   const id = record.manifest?.id;
   return (

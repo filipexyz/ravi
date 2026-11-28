@@ -81,6 +81,8 @@ import type {
 import { toCodexRuntimeEffort } from "./effort.js";
 import {
   authorizeRestrictedAppCommand,
+  authorizeRestrictedRaviCommand,
+  canEscalateRestrictedRaviCli,
   hasCallableRestrictedApp,
   restrictedLiteralArgv,
 } from "../apps/restricted-turn.js";
@@ -1667,10 +1669,20 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         const command = restrictedCodexApprovalCommand(params.command);
         const sameTurn = params.threadId === activeTurn.threadId && params.turnId === activeTurn.turnId;
         const sameCwd = params.cwd === undefined || params.cwd === activeTurn.cwd;
-        approvalResult =
+        const options = { cwd: activeTurn.cwd, env: activeTurn.heldEnv };
+        const appResult =
           sameTurn && sameCwd && request.kind === "command_execution" && command
-            ? authorizeRestrictedAppCommand(command, context, { cwd: activeTurn.cwd, env: activeTurn.heldEnv })
-            : { approved: false, reason: "Only a trusted app command may leave a restricted turn's sandbox." };
+            ? authorizeRestrictedAppCommand(command, context, options)
+            : null;
+        // A literal Ravi CLI call is the other exception: the daemon still authorizes it as the held person.
+        approvalResult = !appResult
+          ? {
+              approved: false,
+              reason: "Only a trusted app command or a literal Ravi CLI call may leave a restricted turn's sandbox.",
+            }
+          : appResult.approved
+            ? appResult
+            : authorizeRestrictedRaviCommand(command!, context, options);
       } else if (!activeTurn?.approveRuntimeRequest) {
         approvalResult = {
           approved: false,
@@ -4406,7 +4418,7 @@ export function restrictedCodexApprovalCommand(value: unknown): string | null {
     if (!value) return null;
     if (Array.isArray(value) && !String(value[0]).startsWith("/")) return original;
     // Direct absolute Ravi invocations also pass through the shared executable check.
-    if (Array.isArray(value) && value[1] === "apps") return original;
+    if (Array.isArray(value) && String(value[0]).split("/").pop() === "ravi") return original;
   }
   if (!Array.isArray(value) || value.length !== 3 || !value.every((v) => typeof v === "string")) return null;
   if (!["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh"].includes(value[0])) return null;
@@ -4420,5 +4432,7 @@ export function restrictedCodexApprovalPolicy(
 ): "never" | "on-request" {
   if (!held || !env.RAVI_CONTEXT_KEY) return "never";
   const context = resolveRuntimeContext(env.RAVI_CONTEXT_KEY, { touch: false });
-  return hasCallableRestrictedApp(context, { env, cwd }) ? "on-request" : "never";
+  return canEscalateRestrictedRaviCli(context, env) || hasCallableRestrictedApp(context, { env, cwd })
+    ? "on-request"
+    : "never";
 }

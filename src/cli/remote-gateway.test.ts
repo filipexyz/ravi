@@ -214,6 +214,35 @@ describe("remote gateway configuration", () => {
     expect(requiresRemoteGateway(env)).toBe(true);
   });
 
+  it("says a provider sandbox blocked the gateway, as a failure retrying will not fix", async () => {
+    const env = { RAVI_CONTEXT_KEY: "rctx_test" };
+    const sandboxed = { CODEX_SANDBOX_NETWORK_DISABLED: "1" };
+    await resolveRemoteGatewayConfig(env, "pages published", {
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({ ok: false, reason: "refused", code: "ECONNREFUSED", attempts: 3 }),
+    });
+    const blocked = gatewayRequiredError("pages published", false, sandboxed);
+    expect(blocked.code).toBe("GATEWAY_REQUIRED");
+    expect(blocked.message).toContain("provider sandbox blocked");
+    const details = blocked.details as Record<string, unknown>;
+    expect(details.transient).toBe(false);
+    expect(details.retryable).toBe(false);
+    expect(String(details.suggestedAction)).toContain("escalated permissions");
+
+    // Outside a sandbox the same refusal stays a transient daemon failure.
+    const plain = gatewayRequiredError("pages published", false, {});
+    expect((plain.details as Record<string, unknown>).transient).toBe(true);
+
+    // A missing socket is never blamed on the sandbox.
+    await resolveRemoteGatewayConfig(env, "pages published", {
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({ ok: false, reason: "missing" }),
+    });
+    expect(
+      (gatewayRequiredError("pages published", false, sandboxed).details as Record<string, unknown>).transient,
+    ).toBe(true);
+  });
+
   it("treats a throwing socket probe as unreachable instead of crashing the CLI", async () => {
     await expect(
       resolveRemoteGatewayConfig({ RAVI_CONTEXT_KEY: "rctx_test" }, "pages published", {
