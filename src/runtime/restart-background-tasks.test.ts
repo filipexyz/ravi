@@ -77,6 +77,9 @@ describe("background tasks lost in a daemon restart", () => {
     expect(outcome.woken).toEqual([]);
     expect(outcome.skipped).toEqual([{ sessionKey, reason: "woken_by_restart" }]);
     expect(publish).not.toHaveBeenCalled();
+    // A second restart within the window does not wake it for the same task.
+    expect((await recover()).woken).toEqual([]);
+    expect(publish).not.toHaveBeenCalled();
   });
 
   it("keeps the task open for the next boot when the wake cannot be published", async () => {

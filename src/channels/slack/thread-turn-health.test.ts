@@ -11,6 +11,7 @@ import {
   createRuntimeRecoveryRun,
   recordRuntimeRecoveryCandidate,
   acquireRuntimeRecoveryClaim,
+  completeRuntimeRecoveryClaim,
   buildRuntimeRecoveryCandidateKey,
   listRuntimeTurnAttempts,
   markRuntimeBootEpochGracefulStopped,
@@ -287,7 +288,7 @@ describe("thread turn health reconciliation", () => {
     expect(await tick()).toMatchObject({ state: "attention", reason: "owner_lost" });
   });
 
-  it("never reports owner loss for an attempt that restart recovery already claimed", async () => {
+  function claimByRecovery(): string {
     lease(now - THREAD_OWNER_LOST_GRACE_MS * 2);
     const attempt = listRuntimeTurnAttempts({ turnId, limit: 1 })[0]!;
     // The boot that recovers it is a newer, live one.
@@ -296,7 +297,7 @@ describe("thread turn health reconciliation", () => {
       pid: process.pid,
       startedAt: now - THREAD_OWNER_LOST_GRACE_MS,
       lastHeartbeatAt: now,
-      leaseExpiresAt: now + 120_000,
+      leaseExpiresAt: now + THREAD_OWNER_LOST_GRACE_MS * 4,
     });
     const { recoveryRunId } = createRuntimeRecoveryRun({ mode: "apply", bootEpoch: boot.bootEpoch, startedAt: now });
     recordRuntimeRecoveryCandidate({
@@ -311,7 +312,7 @@ describe("thread turn health reconciliation", () => {
       action: "publish_verify_continue",
       recordedAt: now,
     });
-    acquireRuntimeRecoveryClaim({
+    const { claim } = acquireRuntimeRecoveryClaim({
       recoveryRunId,
       candidateKey: buildRuntimeRecoveryCandidateKey({
         candidateType: "turn_attempt",
@@ -322,8 +323,32 @@ describe("thread turn health reconciliation", () => {
       claimedAt: now,
     });
     expect(listRuntimeTurnAttempts({ turnId, limit: 1 })[0]!.recoveryClaimId).not.toBeNull();
+    return claim.claimId;
+  }
+
+  it("never reports owner loss for an attempt that restart recovery resumed", async () => {
+    const claimId = claimByRecovery();
+    completeRuntimeRecoveryClaim({ claimId, status: "applied", result: { delivered: true }, completedAt: now });
+    event("assistant.message", now - 100);
+    expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+    now += THREAD_OWNER_LOST_GRACE_MS * 3;
     expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
     expect(publishPrompt).not.toHaveBeenCalled();
+  });
+
+  it("reports owner loss once a recovery claim stays unfinished past the window", async () => {
+    claimByRecovery();
+    event("assistant.message", now - 100);
+    expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+    now += THREAD_OWNER_LOST_GRACE_MS;
+    expect(await tick()).toMatchObject({ state: "attention", reason: "owner_lost" });
+  });
+
+  it("reports owner loss when the recovery action failed", async () => {
+    const claimId = claimByRecovery();
+    completeRuntimeRecoveryClaim({ claimId, status: "failed", result: { delivered: false }, completedAt: now });
+    expect(listRuntimeTurnAttempts({ turnId, limit: 1 })[0]!.recoveryStatus).toBe("action_failed");
+    expect(await tick()).toMatchObject({ state: "attention", reason: "owner_lost" });
   });
 
   it("gives a newer boot its recovery window before reporting an earlier boot's turn as lost", async () => {

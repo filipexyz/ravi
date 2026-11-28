@@ -54,7 +54,13 @@ export interface LostBackgroundTaskDeps {
   resolveSessionName(task: OpenBackgroundTask): string | null;
   publish: BackgroundWakePublisher;
   /** Mark the tasks reported, so a later boot does not report them again. */
-  markReported(input: { tasks: OpenBackgroundTask[]; sessionName: string; restartEpoch: string; at: number }): void;
+  markReported(input: {
+    tasks: OpenBackgroundTask[];
+    sessionName: string;
+    restartEpoch: string;
+    at: number;
+    reason?: "daemon_restart" | "reported_by_restart_turn";
+  }): void;
   now(): number;
 }
 
@@ -95,11 +101,20 @@ export async function recoverLostBackgroundTasks(
     bySession.set(task.sessionKey, list);
   }
   for (const [sessionKey, sessionTasks] of bySession) {
+    const sessionName = deps.resolveSessionName(sessionTasks[0]);
     if (input.excludeSessionKeys?.has(sessionKey)) {
+      // The restart's own turn reports these tasks. Record them as lost anyway,
+      // so a second restart within the window does not wake the session again.
+      deps.markReported({
+        tasks: sessionTasks,
+        sessionName: sessionName ?? sessionTasks[0].sessionName ?? sessionKey,
+        restartEpoch: input.restartEpoch,
+        at: deps.now(),
+        reason: "reported_by_restart_turn",
+      });
       outcome.skipped.push({ sessionKey, reason: "woken_by_restart" });
       continue;
     }
-    const sessionName = deps.resolveSessionName(sessionTasks[0]);
     if (!sessionName) {
       outcome.skipped.push({ sessionKey, reason: "session_missing" });
       continue;
@@ -175,7 +190,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
       if (task.agentId && session.agentId && session.agentId !== task.agentId) return null;
       return session.name;
     },
-    markReported({ tasks, sessionName, restartEpoch, at }) {
+    markReported({ tasks, sessionName, restartEpoch, at, reason = "daemon_restart" }) {
       for (const task of tasks) {
         recordSessionEvent({
           sessionKey: task.sessionKey,
@@ -185,7 +200,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
           eventGroup: "session",
           status: "lost",
           timestamp: at,
-          payloadJson: { taskId: task.taskId, description: task.description, restartEpoch, reason: "daemon_restart" },
+          payloadJson: { taskId: task.taskId, description: task.description, restartEpoch, reason },
         });
       }
     },

@@ -78,9 +78,11 @@ export function observeThreadTurn(
   }
 
   if (attempt?.status === "running") {
-    // Restart recovery already claimed this attempt: it resumes the turn or
-    // sends the session a notice. Nothing is left without an owner.
-    if (attempt.recoveryClaimId !== null) return result("interrupted");
+    // Restart recovery took this attempt: it resumed the turn or sent the
+    // session a notice, so nothing is left without an owner. A claim never
+    // completed (the recovering boot died) or one whose action failed hands
+    // the turn to nobody: past the window it is a lost owner like any other.
+    if (attempt.recoveryClaimId !== null && isRecoveryHandled(attempt, now)) return result("interrupted");
     const boot = getRuntimeBootEpoch(attempt.bootEpoch);
     if (attempt.leaseExpiresAt <= now || !boot || boot.status !== "active" || boot.leaseExpiresAt <= now) {
       const lostAt = Math.min(
@@ -127,4 +129,14 @@ export function observeThreadTurn(
     sampledProgressAt === null ? 0 : sampledProgressAt + RUNTIME_TURN_PROGRESS_INTERVAL_MS,
   );
   return now - quietSince >= quietAfterMs ? result("attention", "no_signal") : result("running");
+}
+
+/** Whether restart recovery owns this attempt's outcome now (applied, or a claim still inside its window). */
+function isRecoveryHandled(
+  attempt: { recoveryStatus: string | null; recoveredAt: number | null; updatedAt: number },
+  now: number,
+): boolean {
+  if (attempt.recoveryStatus === "action_failed") return false;
+  if (attempt.recoveryStatus === "claimed") return now - attempt.updatedAt < THREAD_OWNER_LOST_GRACE_MS;
+  return attempt.recoveredAt !== null;
 }
