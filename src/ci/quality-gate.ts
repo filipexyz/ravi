@@ -84,6 +84,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/thread-turn-health.test.ts",
     // Thread → parent return rule: one follow-up per turn without a return, then an Inform; any provider.
     "src/channels/slack/thread-parent-return.test.ts",
+    // Stalled thread rule: an open thread with nothing running, queued or awaited is asked once, then the parent is told.
+    // Waiting thread rule: the wait is visible, has a deadline per kind and is rechecked; 3 rechecks without progress tell the parent.
+    "src/channels/slack/thread-stall.test.ts",
+    "src/channels/slack/thread-wait.test.ts",
     // Automation runs shown as Slack threads: the run's own launch at materialization, never the bootstrap.
     "src/channels/slack/automation-surface.test.ts",
     // Parent-owned thread runtime options: lifecycle authorization, validation and atomic configuration.
@@ -166,6 +170,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/runtime/": [
     "src/runtime/delivery-queue-pending-approval.test.ts",
     "src/runtime/agent-instructions.test.ts",
+    "src/runtime/delivery-queue.test.ts",
     // A native background task cut off by a restart wakes its session once at boot.
     "src/runtime/restart-background-tasks.test.ts",
     "src/runtime/ravi-rules.test.ts",

@@ -189,6 +189,7 @@ import {
   splitSlackThreadPlatformChatId,
   summarizeSlackThread,
 } from "../../channels/slack/thread-lifecycle.js";
+import { THREAD_WAIT_KINDS } from "../../channels/slack/thread-wait.js";
 import { resolveSlackThreadRequester } from "../../channels/slack/thread-requester.js";
 import {
   closeChildRun,
@@ -678,6 +679,18 @@ const slackThreadSummarySchema = z
       requested: z.boolean(),
       pending: z.boolean(),
     }),
+    wait: z
+      .object({
+        kind: z.enum(THREAD_WAIT_KINDS),
+        ref: z.string().nullable(),
+        since: z.number(),
+        deadlineAt: z.number(),
+        rechecks: z.number(),
+        parentInformed: z.boolean(),
+      })
+      .strict()
+      .nullable()
+      .optional(),
   })
   .strict();
 export const sessionThreadsReturnSchema = z
@@ -8240,11 +8253,29 @@ export class SessionCommands {
     sessionOverride?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
+    // Last in the parameter list so callers keep the (return, session, json) order; the registry
+    // delivers by parameter index. Its own name (not `session`) keeps the two values apart in the
+    // flat gateway body, where an arg that shares an option's name would swallow the option.
+    @Arg("thread", {
+      required: false,
+      description: "Slack thread session to close (same as --session; defaults to the current session)",
+    })
+    threadArg?: string,
   ) {
-    const target = sessionOverride?.trim() || resolveCurrentSessionRef();
+    const flagRef = sessionOverride?.trim() || undefined;
+    const positionalRef = threadArg?.trim() || undefined;
+    if (flagRef && positionalRef && flagRef !== positionalRef) {
+      failSessionUsage(
+        "sessions close-thread",
+        `Conflicting thread: "${positionalRef}" as an argument and "${flagRef}" in --session. Pass one.`,
+        "Pass the thread once: ravi sessions close-thread <thread> or --session <thread>.",
+        asJson,
+      );
+    }
+    const target = flagRef ?? positionalRef ?? resolveCurrentSessionRef();
     if (!target) {
       fail(
-        "No current session context found. Use ravi sessions close-thread inside a Slack thread, or pass --session <name> outside one.",
+        "No current session context found. Use ravi sessions close-thread inside a Slack thread, or pass the thread (ravi sessions close-thread <thread>, or --session <name>) outside one.",
       );
       return;
     }
@@ -8432,11 +8463,14 @@ export class SessionCommands {
         const uncertain = thread.uncertainAnswerCount
           ? ` (${thread.uncertainAnswerCount} ${thread.uncertainAnswerCount === 1 ? "entrega incerta" : "entregas incertas"})`
           : "";
+        const wait = thread.wait
+          ? ` (aguardando ${thread.wait.kind}${thread.wait.ref ? ` ${thread.wait.ref}` : ""}, prazo ${new Date(thread.wait.deadlineAt).toISOString().slice(11, 16)}Z${thread.wait.rechecks ? `, ${thread.wait.rechecks} rechecagens` : ""})`
+          : "";
         const runtime = [thread.runtime.provider, thread.runtime.model, thread.runtime.effort]
           .filter((value): value is string => Boolean(value))
           .join(" · ");
         console.log(
-          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${runtime ? ` (${runtime})` : ""}`,
+          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}`,
         );
       }
     }

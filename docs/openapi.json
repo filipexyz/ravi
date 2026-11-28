@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "2816347e09726465"
+    "version": "9090be2e81d48aa5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -119137,6 +119137,10 @@
                   "session": {
                     "description": "Explicit Slack thread session (defaults to current session)",
                     "type": "string"
+                  },
+                  "thread": {
+                    "description": "Slack thread session to close (same as --session; defaults to the current session)",
+                    "type": "string"
                   }
                 },
                 "type": "object"
@@ -128749,6 +128753,61 @@
                         },
                         "updatedAt": {
                           "type": "number"
+                        },
+                        "wait": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "deadlineAt": {
+                                  "type": "number"
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "ci",
+                                    "task",
+                                    "review",
+                                    "decision",
+                                    "merge",
+                                    "dispatch",
+                                    "instruction"
+                                  ],
+                                  "type": "string"
+                                },
+                                "parentInformed": {
+                                  "type": "boolean"
+                                },
+                                "rechecks": {
+                                  "type": "number"
+                                },
+                                "ref": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "since": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "ref",
+                                "since",
+                                "deadlineAt",
+                                "rechecks",
+                                "parentInformed"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -129227,6 +129286,61 @@
                         },
                         "updatedAt": {
                           "type": "number"
+                        },
+                        "wait": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "deadlineAt": {
+                                  "type": "number"
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "ci",
+                                    "task",
+                                    "review",
+                                    "decision",
+                                    "merge",
+                                    "dispatch",
+                                    "instruction"
+                                  ],
+                                  "type": "string"
+                                },
+                                "parentInformed": {
+                                  "type": "boolean"
+                                },
+                                "rechecks": {
+                                  "type": "number"
+                                },
+                                "ref": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "since": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "ref",
+                                "since",
+                                "deadlineAt",
+                                "rechecks",
+                                "parentInformed"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -129641,6 +129755,61 @@
                           },
                           "updatedAt": {
                             "type": "number"
+                          },
+                          "wait": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "deadlineAt": {
+                                    "type": "number"
+                                  },
+                                  "kind": {
+                                    "enum": [
+                                      "ci",
+                                      "task",
+                                      "review",
+                                      "decision",
+                                      "merge",
+                                      "dispatch",
+                                      "instruction"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "parentInformed": {
+                                    "type": "boolean"
+                                  },
+                                  "rechecks": {
+                                    "type": "number"
+                                  },
+                                  "ref": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "since": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "ref",
+                                  "since",
+                                  "deadlineAt",
+                                  "rechecks",
+                                  "parentInformed"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [

@@ -104782,6 +104782,10 @@ export const SessionsCloseThreadInputSchema = {
     "session": {
       "description": "Explicit Slack thread session (defaults to current session)",
       "type": "string"
+    },
+    "thread": {
+      "description": "Slack thread session to close (same as --session; defaults to the current session)",
+      "type": "string"
     }
   },
   "type": "object"
@@ -112470,6 +112474,61 @@ export const SessionsThreadConfigureReturnSchema = {
         },
         "updatedAt": {
           "type": "number"
+        },
+        "wait": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "deadlineAt": {
+                  "type": "number"
+                },
+                "kind": {
+                  "enum": [
+                    "ci",
+                    "task",
+                    "review",
+                    "decision",
+                    "merge",
+                    "dispatch",
+                    "instruction"
+                  ],
+                  "type": "string"
+                },
+                "parentInformed": {
+                  "type": "boolean"
+                },
+                "rechecks": {
+                  "type": "number"
+                },
+                "ref": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "since": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "ref",
+                "since",
+                "deadlineAt",
+                "rechecks",
+                "parentInformed"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -112920,6 +112979,61 @@ export const SessionsThreadSendReturnSchema = {
         },
         "updatedAt": {
           "type": "number"
+        },
+        "wait": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "deadlineAt": {
+                  "type": "number"
+                },
+                "kind": {
+                  "enum": [
+                    "ci",
+                    "task",
+                    "review",
+                    "decision",
+                    "merge",
+                    "dispatch",
+                    "instruction"
+                  ],
+                  "type": "string"
+                },
+                "parentInformed": {
+                  "type": "boolean"
+                },
+                "rechecks": {
+                  "type": "number"
+                },
+                "ref": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "since": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "ref",
+                "since",
+                "deadlineAt",
+                "rechecks",
+                "parentInformed"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -113306,6 +113420,61 @@ export const SessionsThreadsReturnSchema = {
           },
           "updatedAt": {
             "type": "number"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineAt": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "enum": [
+                      "ci",
+                      "task",
+                      "review",
+                      "decision",
+                      "merge",
+                      "dispatch",
+                      "instruction"
+                    ],
+                    "type": "string"
+                  },
+                  "parentInformed": {
+                    "type": "boolean"
+                  },
+                  "rechecks": {
+                    "type": "number"
+                  },
+                  "ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "since": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ref",
+                  "since",
+                  "deadlineAt",
+                  "rechecks",
+                  "parentInformed"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
