@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { syncCodexSkills } from "../plugins/codex-skills.js";
 import {
+  agentContactSandboxIsAgent,
   getAgentRuntimePermissionsConfigFromDefaults,
   type AgentRuntimePermissionsConfig,
 } from "../permissions/agent-default-capabilities-provider.js";
@@ -278,6 +279,38 @@ export function resolveCodexTurnSecurity(
   const heldTurn = env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1";
   if (ownerTurn && !heldTurn) return UNRESTRICTED_CODEX_THREAD_SECURITY;
   return resolveAgentSecurity(agentId);
+}
+
+/**
+ * Whether this codex turn runs in the contact sandbox. A held turn (a person below the agent) does,
+ * unless the operator set the agent's `contactSandbox` to "agent" (break-glass): then the contact turn
+ * runs in the agent's own sandbox and approval policy. The Ravi gateway still bounds every ravi call
+ * by the contact's ceiling (the held env stays). A read that fails twice keeps the contact sandbox.
+ */
+export function resolveCodexHeldBelowAgent(
+  env: Record<string, string | undefined> | undefined,
+  agentId: string | null | undefined,
+  getAgent: (id: string) => { defaults?: Record<string, unknown> | null } | null = dbGetAgent,
+): boolean {
+  if (env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] !== "1") return false;
+  const id = agentId?.trim();
+  if (!id) return true;
+  const read = () =>
+    agentContactSandboxIsAgent(getAgentRuntimePermissionsConfigFromDefaults(getAgent(id)?.defaults ?? null));
+  // A busy database fails one read now and then: two attempts, then the contact sandbox.
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return !read();
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  log.warn("codex contactSandbox unreadable; keeping the contact sandbox", {
+    agentId: id,
+    error: lastError instanceof Error ? lastError.message : String(lastError),
+  });
+  return true;
 }
 
 /** The app-server `SandboxPolicy` for a sandbox mode. Sent on every turn: an override sticks to later turns. */
@@ -831,7 +864,7 @@ async function* normalizeCodexEvents(
       const turn = transport.startTurn({
         cwd: input.cwd,
         security: resolveCodexTurnSecurity(input.env, input.agentId),
-        heldBelowAgent: input.env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1",
+        heldBelowAgent: resolveCodexHeldBelowAgent(input.env, input.agentId),
         env: input.env ?? process.env,
         model: resolveCodexModelArg(
           promptMessage.runtimeOptions?.model && !input.modelBroker ? promptMessage.runtimeOptions.model : input.model,

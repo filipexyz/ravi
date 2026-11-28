@@ -4499,6 +4499,7 @@ function parseAgentDefaultsRecord(value: string | null): Record<string, unknown>
 function runtimePermissionsForBreakGlass(value: unknown): {
   profile?: string;
   capabilities?: Array<string | Record<string, string>>;
+  contactSandbox?: string;
 } {
   if (typeof value === "string") return { profile: value };
   const record = parseAgentRuntimePermissionsRecord(value);
@@ -4507,6 +4508,7 @@ function runtimePermissionsForBreakGlass(value: unknown): {
     ...(Array.isArray(record.capabilities)
       ? { capabilities: record.capabilities as Array<string | Record<string, string>> }
       : {}),
+    ...(typeof record.contactSandbox === "string" ? { contactSandbox: record.contactSandbox } : {}),
   };
 }
 

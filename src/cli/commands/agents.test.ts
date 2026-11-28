@@ -628,6 +628,7 @@ describe("AgentsCommands set model validation", () => {
         "execute:executable:jq",
         true,
         undefined,
+        undefined,
         true,
       ) as { after: { capabilities?: Array<{ objectId: string }> } | null; defaults: Record<string, unknown> | null };
       expect(payload.after?.capabilities?.map((cap) => cap.objectId).sort()).toEqual(["gh", "jq"]);
@@ -1281,7 +1282,7 @@ describe("AgentsCommands permissions", () => {
     };
 
     try {
-      const payload = commands.permissions("dev", "full-access", undefined, true, undefined, true);
+      const payload = commands.permissions("dev", "full-access", undefined, true, undefined, undefined, true);
 
       expect(payload).toMatchObject({
         action: "permissions",
@@ -1372,7 +1373,7 @@ describe("AgentsCommands permissions", () => {
     };
 
     try {
-      const payload = commands.permissions("dev", "none", undefined, true, undefined, true);
+      const payload = commands.permissions("dev", "none", undefined, true, undefined, undefined, true);
 
       expect(payload).toMatchObject({
         action: "permissions",
@@ -1410,7 +1411,7 @@ describe("AgentsCommands permissions", () => {
     console.log = () => {};
 
     try {
-      const payload = commands.permissions("dev", undefined, undefined, true, true, true);
+      const payload = commands.permissions("dev", undefined, undefined, true, true, undefined, true);
 
       expect(payload).toMatchObject({
         action: "permissions",
@@ -1609,7 +1610,7 @@ describe("AgentsCommands permissions", () => {
     };
 
     try {
-      const payload = commands.permissions("dev", undefined, "mutate:pages:ship", false, undefined, true);
+      const payload = commands.permissions("dev", undefined, "mutate:pages:ship", false, undefined, undefined, true);
       expect(payload).toMatchObject({
         action: "permissions",
         changed: true,

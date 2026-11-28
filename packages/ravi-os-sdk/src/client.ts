@@ -269,6 +269,7 @@ export class RaviClient {
     permissions: async (id: string, profile?: string, options?: {
       capabilities?: string;
       clearCapabilities?: boolean;
+      contactSandbox?: string;
       execute?: boolean;
     }): Promise<AgentsPermissionsReturn> => {
       return this.transport.call({
