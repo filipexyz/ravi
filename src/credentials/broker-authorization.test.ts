@@ -823,3 +823,122 @@ describe("credential approval origin and caller lifetime", () => {
     }
   }
 });
+
+describe("credential approval for a delivery into the turn's own conversation", () => {
+  const upload = { permission: "execute", objectType: "slack", objectId: "files.getUploadURLExternal" };
+  const deleteMessage = { permission: "execute", objectType: "slack", objectId: "chat.delete" };
+  const origin = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT", instanceId: "ravi-slack" };
+  const here = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" };
+
+  function turn(extra: Partial<ContextRecord> = {}) {
+    const capabilities = [useCapability, upload, deleteMessage];
+    setLiveCapabilities(capabilities);
+    return caller(capabilities, { source: origin, ...extra });
+  }
+
+  function deliver(
+    destination: Parameters<typeof resolveCredentialSecret>[0]["destination"],
+    action = "files.getUploadURLExternal",
+  ) {
+    return resolveCredentialSecret({ provider: "slack", connection: "fixture", action, destination });
+  }
+
+  function refuseCard() {
+    return spyOn(approvalService, "requestCascadingApproval").mockResolvedValue({
+      approved: false,
+      isDelegated: false,
+    } as never);
+  }
+
+  // The incident of 28/11: a system notice woke the main session, which sent a
+  // file to the very chat the notice came from, and a person had to approve it.
+  for (const origin of ["system", "cron", "agent", "unknown", "human"]) {
+    it(`skips the card for an upload into the turn's own chat on a ${origin}-origin turn and audits it`, async () => {
+      const approval = spyOn(approvalService, "requestCascadingApproval");
+      await asCaller(turn({ metadata: { turnProvenance: { origin } } }), () => deliver(here));
+      expect(approval).not.toHaveBeenCalled();
+      expect(readSecret).toHaveBeenCalledTimes(1);
+      expect(audits().at(-1)).toMatchObject({
+        action: "files.getUploadURLExternal",
+        decision: "allow",
+        approval_required: 1,
+        approval_status: "turn_origin_delivery",
+        result_status: "secret_resolved",
+      });
+    });
+  }
+
+  it("keeps the thread part of the origin when both carry the same thread", async () => {
+    const approval = spyOn(approvalService, "requestCascadingApproval");
+    await asCaller(turn({ source: { ...origin, threadId: "1795.01" } }), () =>
+      deliver({ ...here, threadId: "1795.01" }),
+    );
+    expect(approval).not.toHaveBeenCalled();
+    expect(audits().at(-1)).toMatchObject({ approval_status: "turn_origin_delivery" });
+  });
+
+  const elsewhere: Array<
+    [string, Partial<ContextRecord>, Parameters<typeof resolveCredentialSecret>[0]["destination"]]
+  > = [
+    ["another chat", {}, { ...here, chatId: "C0OTHER" }],
+    ["another account", {}, { ...here, accountId: "other-slack" }],
+    ["another channel", {}, { ...here, channel: "whatsapp" }],
+    ["the channel root when the turn is in a thread", { source: { ...origin, threadId: "1795.01" } }, here],
+    [
+      "another thread of the same chat",
+      { source: { ...origin, threadId: "1795.01" } },
+      { ...here, threadId: "9999.02" },
+    ],
+    ["a thread when the turn is at the chat root", {}, { ...here, threadId: "1795.01" }],
+    ["no declared destination", {}, undefined],
+    ["a turn without an origin of its own", { source: undefined }, here],
+    ["a relay that only borrowed its caller's origin", { metadata: { approvalSourceOnly: true } }, here],
+  ];
+  for (const [label, extra, destination] of elsewhere) {
+    it(`still asks for an upload to ${label}`, async () => {
+      const approval = refuseCard();
+      await denied(
+        asCaller(turn(extra), () => deliver(destination)),
+        "approval_denied",
+      );
+      expect(approval).toHaveBeenCalledTimes(1);
+      expect(audits().some((row) => row.approval_status === "turn_origin_delivery")).toBe(false);
+    });
+  }
+
+  it("still asks for a destructive action even when it targets the turn's own chat", async () => {
+    const approval = refuseCard();
+    await denied(
+      asCaller(turn(), () => deliver(here, "chat.delete")),
+      "approval_denied",
+    );
+    expect(approval).toHaveBeenCalledTimes(1);
+  });
+
+  it("still asks for a write its caller marks destructive on the turn's own chat", async () => {
+    const approval = refuseCard();
+    await denied(
+      asCaller(turn(), () =>
+        resolveCredentialSecret({
+          provider: "slack",
+          connection: "fixture",
+          action: "files.getUploadURLExternal",
+          destructive: true,
+          destination: here,
+        }),
+      ),
+      "approval_denied",
+    );
+    expect(approval).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not widen what the caller may do: a caller without the capability is denied before any card", async () => {
+    setLiveCapabilities([useCapability]);
+    const approval = spyOn(approvalService, "requestCascadingApproval");
+    await denied(
+      asCaller(caller([useCapability], { source: origin }), () => deliver(here)),
+      "authorization_denied",
+    );
+    expect(approval).not.toHaveBeenCalled();
+  });
+});

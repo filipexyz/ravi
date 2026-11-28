@@ -58,6 +58,23 @@ Tests MUST cover:
 - `src/channels/slack/credentials.ts` forwards `destructive` to the broker
   only when set.
 - The exception never applies to a provider other than `slack`.
+- A Slack file upload whose declared destination is the turn's own chat reads
+  without a card and is audited as `turn_origin_delivery` with
+  `approval_required = 1`, on a `system`, `cron`, `agent`, `unknown` and
+  `human` origin alike (the 28/11 incident was a `[System] Inform` turn;
+  mutants: skip the card for any destination; skip it always).
+- The same upload still asks for approval when the destination differs in
+  chat, account, channel or thread (both ways: the channel root of a threaded
+  turn, a thread of a root turn), when no destination is declared, when the
+  context has no origin of its own or only a borrowed one (`approvalSourceOnly`),
+  and when the action is destructive by name or by the caller's mark (mutants:
+  each comparison removed one at a time; raw `context.source`; no-destination
+  and no-origin answered yes; each destructive test removed).
+- A caller without `execute:slack:files.getUploadURLExternal` is denied before
+  any card even for a delivery into its own chat.
+- `sendSlackMedia` declares `{ channel: "slack", accountId, chatId, threadId? }`
+  to the credential resolver, from the same `chatId`/`threadId` it completes
+  the upload into.
 - Agent, system and unknown turn origins never skip the card.
 - An approval refusal keeps `detail` only for fixed approval-service text;
   an arbitrary reason (exception text) is dropped.
