@@ -669,6 +669,31 @@ export function isSupersededGhFollowFilter(filter: string | undefined, repo: str
   return Boolean(current) && supersededGhFollowFilters(repo, prNumber).includes(current as string);
 }
 
+/** What a PR follow tells its owner on every event. */
+export function ghFollowMessage(repo: string, prNumber: number): string {
+  return `Activity on ${repo}#${prNumber} (PR lifecycle, CI result, a new comment or a merge conflict). Tell the user in one short line what changed — state and title, the CI conclusion, who commented and what they said, or that the PR conflicts with its base — and include the url from this event. A \`pull_request.conflict\` event means the PR no longer merges into its base (\`baseRefName\`) and CI will not run on it until that is fixed: if you are working on this PR's branch, integrate the base with \`git merge\`, passing \`origin/\` plus the \`baseRefName\` of this event as one quoted argument and never pasting it into another command, then resolve the conflict and publish again now, without waiting for CI; if a review was already requested for the old head, request it again with \`--awaiting review\` once the quality gate of the new head succeeds; \`pull_request.conflict_resolved\` means it merges again. If you are a Slack thread that another session started, also tell that session what changes what it must do, with \`ravi sessions report\`: the CI conclusion on the head SHA, the PR merged or closed, a merge conflict, or a review that asks for changes; if you are not a thread, ignore this sentence. If you are that thread, the PR is ready for review and the quality gate of the head SHA concluded success, make that report \`ravi sessions report --awaiting review --ref <full head SHA> --pr ${repo}#${prNumber} "<one line>"\`: the runtime then opens the independent review itself. A bot comment that asks nothing of the user (author ending in [bot]): answer @@SILENT@@.`;
+}
+
+/**
+ * Canonical messages earlier releases wrote. A follow still carrying one is moved to
+ * the current text by maintenance, the same way a superseded filter is: otherwise a
+ * follow created before the conflict event would hear it without being told to act.
+ * Listed newest first: the text from #944 (23/11, no merge conflicts), from #903
+ * (19/11, no review handoff) and from #735 (22/10, no thread report). Follows older
+ * than that keep their text until `gh pr view` or a publish reconciles them.
+ */
+export function supersededGhFollowMessages(repo: string, prNumber: number): string[] {
+  return [
+    `Activity on ${repo}#${prNumber} (PR lifecycle, CI result or a new comment). Tell the user in one short line what changed — state and title, the CI conclusion, or who commented and what they said — and include the url from this event. If you are a Slack thread that another session started, also tell that session what changes what it must do, with \`ravi sessions report\`: the CI conclusion on the head SHA, the PR merged or closed, or a review that asks for changes; if you are not a thread, ignore this sentence. If you are that thread, the PR is ready for review and the quality gate of the head SHA concluded success, make that report \`ravi sessions report --awaiting review --ref <full head SHA> --pr ${repo}#${prNumber} "<one line>"\`: the runtime then opens the independent review itself. A bot comment that asks nothing of the user (author ending in [bot]): answer @@SILENT@@.`,
+    `Activity on ${repo}#${prNumber} (PR lifecycle, CI result or a new comment). Tell the user in one short line what changed — state and title, the CI conclusion, or who commented and what they said — and include the url from this event. If you are a Slack thread that another session started, also tell that session what changes what it must do, with \`ravi sessions report\`: the CI conclusion on the head SHA, the PR merged or closed, or a review that asks for changes; if you are not a thread, ignore this sentence. A bot comment that asks nothing of the user (author ending in [bot]): answer @@SILENT@@.`,
+    `Activity on ${repo}#${prNumber} (PR lifecycle, CI result or a new comment). Tell the user in one short line what changed — state and title, the CI conclusion, or who commented and what they said — and include the url from this event. A bot comment that asks nothing of the user (author ending in [bot]): answer @@SILENT@@.`,
+  ];
+}
+
+export function isSupersededGhFollowMessage(message: string | undefined, repo: string, prNumber: number): boolean {
+  return message !== undefined && supersededGhFollowMessages(repo, prNumber).includes(message);
+}
+
 export function buildGhFollowTriggerInput(
   repo: string,
   prNumber: number,
@@ -677,7 +702,7 @@ export function buildGhFollowTriggerInput(
   return {
     name: ghFollowTriggerName(repo, prNumber),
     topic: GH_PR_FOLLOW_TOPIC,
-    message: `Activity on ${repo}#${prNumber} (PR lifecycle, CI result or a new comment). Tell the user in one short line what changed — state and title, the CI conclusion, or who commented and what they said — and include the url from this event. If you are a Slack thread that another session started, also tell that session what changes what it must do, with \`ravi sessions report\`: the CI conclusion on the head SHA, the PR merged or closed, or a review that asks for changes; if you are not a thread, ignore this sentence. If you are that thread, the PR is ready for review and the quality gate of the head SHA concluded success, make that report \`ravi sessions report --awaiting review --ref <full head SHA> --pr ${repo}#${prNumber} "<one line>"\`: the runtime then opens the independent review itself. A bot comment that asks nothing of the user (author ending in [bot]): answer @@SILENT@@.`,
+    message: ghFollowMessage(repo, prNumber),
     agentId: context.agentId,
     accountId: context.accountId,
     replySession: context.sessionName ?? context.sessionKey,

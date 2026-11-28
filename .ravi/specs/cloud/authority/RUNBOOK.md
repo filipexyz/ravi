@@ -33,8 +33,10 @@ owners:
 - Run `ravi authority parity` on every installation (the operator's machine and each client), once the Console has a
   signing key and the reader holds a document (`ravi authority status` says `current`). With `--json` the full rows
   come out, including every capability today and after.
-- Read the summary first: pairs that would gain power must be 0. Any gain means the map (rule 10) or a role is wrong:
-  fix that, never accept a gain.
+- Read the summary first: pairs that would gain power. Each gain is resolved one of two ways before the cut: the role in
+  the Console is wrong and is fixed (or the map, rule 10, if every row shows the same gain), or the gain is intended
+  and Luís accepts it in writing, row by row. A linked person in a chat whose grants give them nothing today shows a
+  gain by design: that is the second case, not an error.
 - The losses and the people with no link go to Luís. Whoever must keep their power runs `ravi link` before the cut.
 - The jobs that stop need an owner with a link before the cut (the owner of a job is whoever last changed what it
   runs), or are retired.

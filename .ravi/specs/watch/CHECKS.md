@@ -48,6 +48,18 @@ A local watch subscribed to `pull_request_comment.created`:
    to comments;
 5. treats a snapshot written before comment reading existed as baseline.
 
+## Conflict Coverage
+
+A local watch subscribed to `pull_request.conflict` / `pull_request.conflict_resolved`
+(`src/watch/local-events.test.ts`, `src/watch/connector-contract.test.ts`):
+
+1. publishes `pull_request.conflict` once when an open PR goes from mergeable (or
+   not yet known) to `CONFLICTING`, including a PR first seen already in conflict;
+2. publishes `pull_request.conflict_resolved` once when it goes back to `MERGEABLE`;
+3. treats `UNKNOWN` as no reading: conflict -> unknown -> conflict is one event;
+4. treats a snapshot from before mergeability was read as baseline;
+5. asks `gh pr list` for `mergeable,baseRefName,baseRefOid` and never stores `UNKNOWN`.
+
 ## Follow Coverage
 
 A PR follow owns its event producer, not just its trigger:

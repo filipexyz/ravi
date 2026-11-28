@@ -37,6 +37,9 @@ interface GhPr {
   isDraft?: boolean;
   headRefOid?: string;
   headRefName?: string;
+  mergeable?: string;
+  baseRefName?: string;
+  baseRefOid?: string;
 }
 
 interface GhRun {
@@ -171,6 +174,16 @@ const SCENARIOS: Record<string, { before: GhWorld; after: GhWorld }> = {
     before: { prs: [{ number: 1, headRefOid: "aaa" }], runs: [], departed: [] },
     after: { prs: [{ number: 1, headRefOid: "bbb" }], runs: [], departed: [] },
   },
+  // A conflict has no webhook: dev moved and the PR stopped merging. The poller
+  // reads mergeability in the same `gh pr list` call.
+  "pull_request.conflict": {
+    before: { prs: [{ number: 1, mergeable: "MERGEABLE", baseRefName: "dev" }], runs: [], departed: [] },
+    after: { prs: [{ number: 1, mergeable: "CONFLICTING", baseRefName: "dev" }], runs: [], departed: [] },
+  },
+  "pull_request.conflict_resolved": {
+    before: { prs: [{ number: 1, mergeable: "CONFLICTING" }], runs: [], departed: [] },
+    after: { prs: [{ number: 1, mergeable: "MERGEABLE" }], runs: [], departed: [] },
+  },
   "workflow_run.succeeded": {
     before: { prs: [], runs: [{ databaseId: 1, status: "in_progress", conclusion: null }], departed: [] },
     after: { prs: [], runs: [{ databaseId: 1, status: "completed", conclusion: "success" }], departed: [] },
@@ -253,6 +266,32 @@ describe("github connector contract", () => {
     const push = connector?.eventTypes.find((eventType) => eventType.eventType === "push.default_branch");
     expect(push?.consoleSupport).toBe("supported");
     expect(push?.localSupport).toBe("roadmap");
+  });
+});
+
+describe("gh pr list fields the poller keeps", () => {
+  it("asks for mergeability and the base and keeps a known state, never UNKNOWN", () => {
+    const source = createGhLocalWatchSource((args) => {
+      if (args[0] === "pr" && args[1] === "list") {
+        const fields = (args[args.indexOf("--json") + 1] ?? "").split(",");
+        expect(fields).toContain("mergeable");
+        expect(fields).toContain("baseRefName");
+        expect(fields).toContain("baseRefOid");
+        return JSON.stringify([
+          { number: 1, mergeable: "CONFLICTING", baseRefName: "dev", baseRefOid: "base1" },
+          { number: 2, mergeable: "UNKNOWN", baseRefName: "dev" },
+        ]);
+      }
+      return "[]";
+    });
+    const snapshot = source.readSnapshot(REPO);
+    expect(snapshot.mergeableTracked).toBe(true);
+    expect(snapshot.pullRequests["1"]).toMatchObject({
+      mergeable: "CONFLICTING",
+      baseRefName: "dev",
+      baseSha: "base1",
+    });
+    expect(snapshot.pullRequests["2"]?.mergeable).toBeUndefined();
   });
 });
 
