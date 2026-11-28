@@ -1245,6 +1245,7 @@ describe("Gateway session trace instrumentation", () => {
         clearActiveTarget: mock(async () => {}),
       },
     );
+    (gateway as unknown as { queuedPromptGraceMs: number }).queuedPromptGraceMs = 30;
 
     await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: replyTarget });
     await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: secondTarget });
@@ -1253,6 +1254,8 @@ describe("Gateway session trace instrumentation", () => {
 
     // The second message is dropped before pickup: its terminal event names it.
     await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: secondTarget });
+    // The earlier turn is still running past the queue grace: nothing stops its indicator.
+    await wait(120);
 
     expect(emitted).not.toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
   });

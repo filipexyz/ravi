@@ -2141,8 +2141,9 @@ export class Gateway {
       if (this.endQueuedPromptKeepingOthers(sessionName, data._source)) {
         // A queued prompt failed before pickup (dropped, start rejected): only it leaves the queue,
         // and the prompts still queued keep their indicator and deadline.
+        // No deadline here: the turn that may still be running keeps the indicator, and its own end
+        // arms the queue deadline for the prompts left.
         log.debug("Queued prompt ended before pickup; other queued prompts keep presence", { sessionName });
-        this.scheduleQueuedPromptStop(sessionName, data._source);
         return;
       }
       if (this.terminalBelongsToEarlierTurn(sessionName, data._source)) {
