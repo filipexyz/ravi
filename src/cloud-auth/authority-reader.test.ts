@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -40,6 +40,8 @@ class FakeConsole {
   documentRequests: Array<{ authorization: string | null; ifNoneMatch: string | null; actor: string | null }> = [];
   refreshes = 0;
   expireToken: string | null = null;
+  /** Runs while the document request is in flight (time passing, a slow Console). */
+  onDocument: (() => void | Promise<void>) | null = null;
 
   async serve(jws: string, etag: string) {
     this.document = { status: 200, body: { document: jws, version: 1, epoch: 1 }, etag };
@@ -67,6 +69,7 @@ class FakeConsole {
       if (this.expireToken && authorization === `Bearer ${this.expireToken}`) {
         return Response.json({ error: { code: "AUTH_EXPIRED", message: "expired" } }, { status: 401 });
       }
+      await this.onDocument?.();
       const served = this.document;
       if (served.etag && headers.get("if-none-match") === served.etag) return new Response(null, { status: 304 });
       return Response.json(served.body, { status: served.status, headers: served.etag ? { ETag: served.etag } : {} });
@@ -95,7 +98,7 @@ function credentialsFor(installationId: string): CloudCredentials {
   };
 }
 
-function reader(): AuthorityDocumentReader {
+function reader(overrides: Partial<ConstructorParameters<typeof AuthorityDocumentReader>[0]> = {}) {
   return new AuthorityDocumentReader({
     env: { RAVI_STATE_DIR: stateDir },
     now: () => clock,
@@ -107,6 +110,7 @@ function reader(): AuthorityDocumentReader {
     deleteCredentials: () => {
       credentials = null;
     },
+    ...overrides,
   });
 }
 
@@ -283,5 +287,56 @@ describe("AuthorityDocumentReader", () => {
     credentials = null;
     await subject.tick();
     expect(subject.status()).toMatchObject({ installationId: null, lastError: { code: "AUTH_REQUIRED" } });
+  });
+
+  test("a document that expires while it is being read is refused", async () => {
+    const subject = reader();
+    // Ten seconds left when the Console signs it; the read takes twenty.
+    const jws = await signTestDocument(signer, { version: 1, issuedAt: seconds(clock) - 3590 });
+    await fakeConsole.serve(jws, '"1.a"');
+    fakeConsole.onDocument = () => {
+      clock += 20_000;
+    };
+    await subject.tick();
+    expect(subject.status()).toMatchObject({ held: null, lastError: { reason: "expired" } });
+    expect(existsSync(storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!)).toBe(false);
+  });
+
+  test("a failed write to disk fails the read and is retried until it lands, also on a 304", async () => {
+    const subject = reader();
+    const path = storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!;
+    // A file where the directory should be: the write fails.
+    mkdirSync(join(stateDir, "cloud-auth"), { recursive: true });
+    writeFileSync(join(stateDir, "cloud-auth", "authority"), "");
+    await fakeConsole.serve(await sign({ version: 3 }), '"3.a"');
+    await subject.tick();
+    expect(subject.status()).toMatchObject({ document: { version: 3 }, consecutiveFailures: 1 });
+    expect(existsSync(path)).toBe(false);
+
+    rmSync(join(stateDir, "cloud-auth", "authority"));
+    await subject.tick();
+    expect(fakeConsole.documentRequests.at(-1)?.ifNoneMatch).toBe('"3.a"');
+    expect(subject.status()).toMatchObject({ consecutiveFailures: 0, lastError: null });
+    expect(JSON.parse(readFileSync(path, "utf8")).etag).toBe('"3.a"');
+  });
+
+  test("stopping does not wait on a Console that does not answer", async () => {
+    let called: () => void = () => {};
+    const requested = new Promise<void>((resolve) => {
+      called = resolve;
+    });
+    const subject = reader({
+      firstReadDelayMs: 0,
+      stopWaitMs: 50,
+      fetch: () => {
+        called();
+        return new Promise<Response>(() => {});
+      },
+    });
+    await subject.start();
+    await requested;
+    const started = performance.now();
+    await subject.stop();
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });

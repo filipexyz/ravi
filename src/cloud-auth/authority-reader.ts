@@ -32,6 +32,10 @@ export const AUTHORITY_POLL_INTERVAL_MS = 30_000;
 export const AUTHORITY_MAX_BACKOFF_MS = 5 * 60_000;
 /** The Console lets its keys be cached for five minutes. */
 export const AUTHORITY_KEYS_MAX_AGE_MS = 5 * 60_000;
+/** Each Console request of a read gives up after this long. */
+export const AUTHORITY_REQUEST_TIMEOUT_MS = 10_000;
+/** Shutdown waits at most this long for a read in flight; the read then ends on its own request timeout. */
+export const AUTHORITY_STOP_WAIT_MS = 2_000;
 const FIRST_READ_DELAY_MS = 5_000;
 const STORED_FORMAT = 1;
 
@@ -44,6 +48,8 @@ export type AuthorityReaderDeps = {
   readCredentials?: (env: NodeJS.ProcessEnv) => CloudCredentials | null;
   writeCredentials?: (credentials: CloudCredentials, env: NodeJS.ProcessEnv) => void;
   deleteCredentials?: (env: NodeJS.ProcessEnv) => void;
+  firstReadDelayMs?: number;
+  stopWaitMs?: number;
 };
 
 export type AuthorityReadFailure = { code: string; reason?: string; message: string };
@@ -67,6 +73,8 @@ export class AuthorityDocumentReader {
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
   private held: Held | null = null;
+  /** False while the document held is newer than the copy on disk: a write failed and is retried on every read. */
+  private persisted = true;
   private keys: { keys: JWK[]; fetchedAt: number; consoleUrl: string } | null = null;
   private installationId: string | null = null;
   private lastAttemptAt: number | null = null;
@@ -85,14 +93,25 @@ export class AuthorityDocumentReader {
   async start(): Promise<void> {
     if (this.running) return;
     this.running = true;
-    this.schedule(FIRST_READ_DELAY_MS);
+    this.schedule(this.deps.firstReadDelayMs ?? FIRST_READ_DELAY_MS);
   }
 
+  /**
+   * Stops reading. A read in flight is waited on for at most `AUTHORITY_STOP_WAIT_MS`, so the daemon's shutdown never
+   * waits on the Console; that read ends on its own request timeout and schedules nothing after.
+   */
   async stop(): Promise<void> {
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    await this.tickInFlight;
+    const inFlight = this.tickInFlight;
+    if (!inFlight) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.deps.stopWaitMs ?? AUTHORITY_STOP_WAIT_MS);
+    });
+    await Promise.race([inFlight, waited]);
+    clearTimeout(timer);
   }
 
   status(): AuthorityReaderStatus {
@@ -135,13 +154,17 @@ export class AuthorityDocumentReader {
     const client = new ConsoleApiClient({
       consoleUrl: credentials.consoleUrl,
       ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
+      timeoutMs: AUTHORITY_REQUEST_TIMEOUT_MS,
       actorContact: () => null,
     });
     const served = await this.withRefresh(client, credentials, (token) =>
       client.getAuthorityDocument(token, this.held?.etag ?? null),
     );
-    // 304: the Console still serves the very bytes held (the ETag covers the signed copy).
-    if (served === null) return;
+    if (served === null) {
+      // 304: the Console still serves the very bytes held (the ETag covers the signed copy).
+      this.persist();
+      return;
+    }
 
     const { document, key } = await this.verify(client, served.jws, installationId, now);
     const decision = compareWithHeld(this.held?.document ?? null, document);
@@ -151,10 +174,13 @@ export class AuthorityDocumentReader {
         `The Console served version ${document.version} (epoch ${document.epoch}); this daemon holds version ${this.held?.document.version} (epoch ${this.held?.document.epoch}).`,
       );
     }
-    if (decision === "keep") return;
+    if (decision === "keep") {
+      this.persist();
+      return;
+    }
     const previous = this.held?.document;
     this.held = { document, etag: served.etag, key };
-    writeStoredDocument(this.env, this.held);
+    this.persisted = false;
     if (previous?.version !== document.version || previous?.epoch !== document.epoch) {
       log.info("Authority document updated", {
         installationId,
@@ -163,6 +189,18 @@ export class AuthorityDocumentReader {
         people: document.content.people.length,
       });
     }
+    this.persist();
+  }
+
+  /**
+   * Write the document held to disk when the copy there is older. A failed write fails the read, and is retried on
+   * every later read (a 304 or the same document included) until it lands, so the version floor kept for restarts
+   * never stays behind what this daemon accepted.
+   */
+  private persist(): void {
+    if (this.persisted || !this.held) return;
+    writeStoredDocument(this.env, this.held);
+    this.persisted = true;
   }
 
   private async verify(
@@ -174,7 +212,8 @@ export class AuthorityDocumentReader {
     for (const refetch of [false, true]) {
       const keys = await this.currentKeys(client, now, refetch);
       try {
-        const document = await verifyAuthorityDocument({ jws, keys, installationId, now });
+        // Checked against the time after the waits for the document and the keys: one that expired meanwhile is refused.
+        const document = await verifyAuthorityDocument({ jws, keys, installationId, now: this.now() });
         const key = keyOf(document, keys);
         if (key) return { document, key };
       } catch (error) {
@@ -234,6 +273,7 @@ export class AuthorityDocumentReader {
     if (installationId === this.installationId) return;
     this.installationId = installationId;
     this.held = null;
+    this.persisted = true;
     this.keys = null;
     if (installationId) this.held = await readStoredDocument(this.env, installationId, now);
   }
