@@ -111,6 +111,14 @@ describe("verifyAuthorityDocument", () => {
     expect((await verify(await signTestDocument(console1, { issuedAt: withinSkew }))).issuedAt).toBe(withinSkew);
   });
 
+  test("the refusal of a document issued ahead says how far, and to check this machine's clock", async () => {
+    const error = await verify(await signTestDocument(console1, { issuedAt: seconds(NOW) + 600 })).catch((e) => e);
+    expect(error).toBeInstanceOf(AuthorityDocumentRefused);
+    expect(error.message).toBe(
+      "The document was issued 600 s ahead of this machine's clock (at most 300 s allowed): check this machine's clock.",
+    );
+  });
+
   test("refuses a document issued to one person's ravi login session (subject)", async () => {
     const content = testContent({ subject: "user-1" });
     expect(await refusal(verify(await signTestDocument(console1, { issuedAt: ISSUED, content })))).toBe(

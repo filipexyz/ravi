@@ -133,7 +133,10 @@ export async function verifyAuthorityDocument(input: {
   // ahead of this daemon's clock beyond the skew. With `exp` at most an hour after `iat` (below), no document is valid
   // for more than an hour and the skew from now.
   if (issuedAt > nowSeconds + AUTHORITY_CLOCK_SKEW_SECONDS) {
-    throw new AuthorityDocumentRefused("issued_in_future", "The document was issued in the future.");
+    throw new AuthorityDocumentRefused(
+      "issued_in_future",
+      `The document was issued ${issuedAt - nowSeconds} s ahead of this machine's clock (at most ${AUTHORITY_CLOCK_SKEW_SECONDS} s allowed): check this machine's clock.`,
+    );
   }
   const expiresAt = positiveInteger(claims.exp, "exp");
   if (expiresAt <= issuedAt)

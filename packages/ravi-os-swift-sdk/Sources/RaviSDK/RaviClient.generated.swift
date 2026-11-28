@@ -39,6 +39,10 @@ public final class RaviClient {
     AudioNamespace(transport: transport)
   }
 
+  public var authority: AuthorityNamespace {
+    AuthorityNamespace(transport: transport)
+  }
+
   public var bases: BasesNamespace {
     BasesNamespace(transport: transport)
   }
@@ -891,6 +895,19 @@ public struct AudioNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["audio"], command: "voices", body: requestBody, as: AudioVoicesReturn.self)
+  }
+}
+
+public struct AuthorityNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func status() async throws -> AuthorityStatusReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["authority"], command: "status", body: requestBody, as: AuthorityStatusReturn.self)
   }
 }
 

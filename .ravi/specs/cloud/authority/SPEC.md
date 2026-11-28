@@ -12,6 +12,8 @@ tags:
 applies_to:
   - src/cloud-auth/authority-document.ts
   - src/cloud-auth/authority-reader.ts
+  - src/cloud-auth/authority-status.ts
+  - src/cli/commands/authority.ts
   - src/cloud-auth/client.ts
   - src/daemon.ts
 owners:
@@ -58,7 +60,8 @@ after the parity report is accepted and after `ravi link` points at the installa
    restart, or a login to another installation, the copy counts for nothing (not as the document, not as the version
    floor) until it verifies against keys fetched from the Console: nothing kept on disk is a trust anchor, and a key
    kept next to the copy by format 1 is ignored. Once verified, an expired copy is never used to decide, but it keeps
-   the version floor of rule 3. A failed write fails the read and is retried on every later read, a 304 included,
+   the version floor of rule 3. The ETag kept with the copy is not signed and is never sent: the first read
+   after adopting a copy sends no `If-None-Match`, and only an ETag the Console sent to this process is sent back. A failed write fails the read and is retried on every later read, a 304 included,
    until it lands, so the floor on disk never stays behind what the daemon accepted.
 5. When the login moves to another installation, a write still pending for the previous one is tried once more, then
    what was held for it is dropped and the backoff starts over.
@@ -70,6 +73,13 @@ after the parity report is accepted and after `ravi link` points at the installa
    failure changes, not on every read. Each Console request gives up after 10 seconds, and stopping waits at most 2
    seconds for a read in flight, so the daemon's shutdown never waits on the Console. Without a `ravi login` there is no request to
    make: the reader looks again every 30 seconds, so a new login is read within 30 seconds.
+9. After every read, whatever its result, the reader writes `<state>/cloud-auth/authority/status.json`: the
+   installation, the version, epoch, validity, key id and counts of the document held (never its people or content),
+   the last attempt and the last good read, the failures in a row and the last error. A failed write is logged once and
+   never fails the read. `ravi authority status [--json]` reads that file and reports `current`, `expiring` (20
+   minutes or less left: the Console re-signs well before, so reads are failing), `no_document`, `no_login` or
+   `not_reading` (no file, or none written for six minutes: the daemon is down or predates the reader). It decides
+   nothing.
 
 ## Boundaries
 
@@ -79,5 +89,17 @@ after the parity report is accepted and after `ravi link` points at the installa
   Console did not sign.
 - With the Console down since the daemon started, the reader holds nothing, even with a valid copy on disk. Whether
   the cut may use that copy offline, and for how long, is decided in the design of the cut, not here.
+- A daemon whose clock is more than five minutes behind the Console refuses every document (`issued_in_future`,
+  whose message names the gap and asks to check the clock; `ravi authority status` shows it). The tolerance stays at
+  five minutes: a wider one would let a document dated ahead stay valid for longer, and a host that far off must fix
+  its clock (NTP), which the cut lists as a check on every installation.
+- Key rotation keeps the version floor in effect. The Console re-signs with the new key on the first read after the
+  switch (it reuses a signed copy only while its key is the current one), so a daemon that keeps reading holds a copy
+  signed by the new key within one read. The rotation procedure keeps the retired key published for an hour after the
+  switch, so a copy signed by a key the Console no longer publishes exists only on a daemon that read nothing for that
+  whole hour. Any document the daemon can still accept verifies with a published key, so it was signed after the
+  switch, and the Console's versions only grow: the dropped floor would not refuse any of them. Keeping a floor that no
+  published key verifies would let a writer of the state directory raise it and refuse every real document, which is
+  the local denial of service the review of #1079 removed.
 - An installation whose `ravi login` session lacks `ravi.admin` gets only per-person documents, which are refused: its
   reader holds nothing.

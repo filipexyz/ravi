@@ -17,6 +17,7 @@ import {
   TEST_INSTALLATION,
   type TestSigner,
 } from "./authority-test-helpers.js";
+import { readAuthorityStatus } from "./authority-status.js";
 import type { CloudCredentials } from "./types.js";
 
 const START = Date.parse("2026-11-28T15:00:00Z");
@@ -232,8 +233,27 @@ describe("AuthorityDocumentReader", () => {
     keysAvailable = true;
     await subject.tick();
     expect(subject.status()).toMatchObject({ document: { version: 8 }, consecutiveFailures: 0 });
-    // Adopted from disk, then confirmed by the Console with a 304 for its ETag.
+    // Adopted from disk, then confirmed by a full read: the ETag kept on disk is never sent.
+    expect(fakeConsole.documentRequests.at(-1)?.ifNoneMatch).toBeNull();
+    // From then on, the ETag the Console sent to this process.
+    clock += 30_000;
+    await subject.tick();
     expect(fakeConsole.documentRequests.at(-1)?.ifNoneMatch).toBe('"8.a"');
+  });
+
+  test("an older document kept on disk with the current ETag gets no 304: the Console's document replaces it", async () => {
+    await fakeConsole.serve(await sign({ version: 5 }), '"5.a"');
+    await reader().tick();
+    const path = storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!;
+    const older = JSON.parse(readFileSync(path, "utf8"));
+    // The Console moves on to version 6; a writer of the file pairs version 5 with version 6's ETag.
+    await fakeConsole.serve(await sign({ version: 6 }), '"6.a"');
+    writeFileSync(path, JSON.stringify({ ...older, etag: '"6.a"' }));
+
+    const restarted = reader();
+    await restarted.tick();
+    expect(fakeConsole.documentRequests.at(-1)?.ifNoneMatch).toBeNull();
+    expect(restarted.status().document?.version).toBe(6);
   });
 
   test("an expired token is refreshed once; the refreshed session is written only while it is still active", async () => {
@@ -404,5 +424,24 @@ describe("AuthorityDocumentReader", () => {
     const started = performance.now();
     await subject.stop();
     expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  test("after every read the status for `ravi authority status` is written, a failed read included", async () => {
+    const subject = reader();
+    const env = { RAVI_STATE_DIR: stateDir };
+    await fakeConsole.serve(await sign({ version: 4 }), '"4.a"');
+    await subject.tick();
+    expect(readAuthorityStatus(env, clock)).toMatchObject({
+      state: "current",
+      record: { document: { version: 4, people: 1 }, consecutiveFailures: 0, lastSuccessAt: clock },
+    });
+
+    fakeConsole.document = { status: 503, body: { error: { code: "SERVER_UNAVAILABLE", message: "down" } } };
+    clock += 30_000;
+    await subject.tick();
+    expect(readAuthorityStatus(env, clock)).toMatchObject({
+      state: "current",
+      record: { consecutiveFailures: 1, lastError: { code: "SERVER_UNAVAILABLE" }, writtenAt: clock },
+    });
   });
 });

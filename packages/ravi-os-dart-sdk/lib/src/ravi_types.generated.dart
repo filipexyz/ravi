@@ -3017,6 +3017,28 @@ class AudioVoicesReturn {
 
 AudioVoicesReturn audioVoicesReturnFromJson(Object? json) => AudioVoicesReturn.fromJsonValue(json);
 
+class AuthorityStatusReturn {
+  const AuthorityStatusReturn({required this.expiresInSeconds, required this.record, required this.state});
+
+  final RaviJson expiresInSeconds;
+  final RaviJson record;
+  final String state;
+
+  factory AuthorityStatusReturn.fromJson(Map<String, Object?> json) {
+    return AuthorityStatusReturn(
+      expiresInSeconds: RaviJson.from(json["expiresInSeconds"]),
+      record: RaviJson.from(json["record"]),
+      state: raviJsonAsString(json["state"]),
+    );
+  }
+
+  static AuthorityStatusReturn fromJsonValue(Object? json) {
+    return AuthorityStatusReturn.fromJson(raviJsonObject(json, "AuthorityStatusReturn"));
+  }
+}
+
+AuthorityStatusReturn authorityStatusReturnFromJson(Object? json) => AuthorityStatusReturn.fromJsonValue(json);
+
 class BasesAggregateOptions {
   const BasesAggregateOptions({this.agg, this.console, this.filter, this.groupBy, this.project});
 
