@@ -592,7 +592,7 @@ the router, with its own child context (spec `apps/router`, "Composition").
 
 ## Restricted Turn Calls
 
-- `sandbox` MAY contain only `callableFromRestrictedTurns`, a boolean. Unknown keys or invalid types MUST fail validation. It is a request, never a grant.
+- `sandbox` MAY contain only `callableFromRestrictedTurns`, a boolean. Unknown keys or invalid types MUST fail validation. It is a request, never a grant. An app whose folder lives inside the agent's workspace (the cwd a held turn can write) never runs from a held turn, trusted or not (`APP_IN_HELD_WORKSPACE`).
 - Only the local operator terminal may run `ravi apps trust <id> --execute` or `untrust`. Gateway, tool and agent invocations MUST be refused even with broad grants. `trust` previews without `--execute`; `untrust` revokes immediately without a confirmation brake.
 - Trust pins the manifest path and SHA-256 bytes in private host state. Missing, invalid, changed or removed manifests MUST NOT be callable through this exception. Untrust and uninstall revoke the record. IDs use the same normalization as manifest lookup. Mutations for one app MUST NOT rewrite or restore another app's trust; a concurrent trust operation cannot undo revocation of a different app.
 - A held turn may take only one literal `ravi apps run|show <id>` app command outside the sandbox, with the host's exact Ravi executable (the other exception, a literal non-`apps` Ravi CLI call, is defined in `runtime/providers/codex`). Assignment prefixes, operators, redirects, expansions, subshells, alternate executables and dynamic aliases MUST NOT qualify. Quoted literal arguments remain data.

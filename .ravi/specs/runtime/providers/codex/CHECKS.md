@@ -59,3 +59,5 @@ Protocol reference: https://learn.chatgpt.com/docs/app-server (thread goals and 
 
 - `bun test src/apps/restricted-turn.test.ts -t "Codex transport"`: a held turn opens with `approvalPolicy: never`, `workspaceWrite` with the network on, and every approval request (app, ravi, other command, file change, permissions) is denied even with a permissive fallback handler.
 - `bun test src/runtime/codex-provider.test.ts`: held/unheld turn transitions and unchanged ordinary approval routing.
+- `bun test src/cli/bin-ravi-wrapper.test.ts -t "cwd configuration"`: a `bunfig.toml` preload and a `.env` planted in the cwd are not loaded by `bin/ravi`, while a plain `bun <bundle>` from the same cwd loads both (mutant: drop the flags).
+- `bun test src/apps/restricted-turn.test.ts -t "B2"`: an app inside the agent's workspace is never trusted for a held turn and the router refuses it with `APP_IN_HELD_WORKSPACE`; a folder that is only a string prefix of the app's path is not its parent (mutants: no trust check, no router guard, prefix match without the separator).

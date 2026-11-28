@@ -152,3 +152,4 @@ Stored goal control initializes an experimental app-server connection without `t
 ## Held turns and approvals
 
 - Every Codex turn uses `approvalPolicy: never`. A held turn has no escalation and no approval flow: `ravi` runs directly inside the held sandbox and reaches the gateway, which authorizes each command as the held person. Any approval request Codex still sends for a held turn is denied without asking the agent's approval handler. Ordinary turns retain their existing approval handler.
+- A held turn can write its cwd, so nothing that runs outside the sandbox may take code or configuration from there. `bin/ravi` runs Bun with `--no-env-file --config=/dev/null`, so a `bunfig.toml` (with `preload`) or `.env` in the caller's cwd is never loaded (security review of #1089, B1). An app whose folder lives inside the agent's workspace never counts as trusted for a held turn and never runs from one: the app router refuses with `APP_IN_HELD_WORKSPACE` (B2).

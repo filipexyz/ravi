@@ -1,13 +1,13 @@
 import { resolveCanonicalRaviCliPath } from "../runtime/ravi-cli-path.js";
 /** One literal app invocation may cross a held turn's sandbox; this never grants shell authority. */
-import { realpathSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, sep } from "node:path";
 import { parse as parseShell } from "shell-quote";
 import { checkExecutablePath } from "../bash/executable-path.js";
 import { parseBashCommand } from "../bash/parser.js";
 import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
 import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
-import type { ContextRecord } from "../router/router-db.js";
+import { dbGetAgent, type ContextRecord } from "../router/router-db.js";
 import { getAppManifest } from "./service.js";
 import { storeExposureFor } from "./store/gate.js";
 import { isAppTrusted } from "./trust.js";
@@ -75,11 +75,39 @@ export function restrictedAppArgv(command: string, options: RestrictedAppOptions
   }
 }
 
+function realDir(path: string): string | null {
+  try {
+    return existsSync(path) ? realpathSync(path) : null;
+  } catch {
+    // no-cause: an unreadable path is treated as unknown, never as a match.
+    return null;
+  }
+}
+
+/**
+ * True when the app's code lives inside the workspace a held turn can write (its
+ * agent's cwd, the Codex `workspace-write` root). Such an app never counts as
+ * trusted for a held turn and never runs from one: the person could edit its code
+ * and have the daemon run it outside the sandbox (security review of #1089, B2).
+ */
+export function appLivesInHeldWorkspace(
+  record: Pick<RaviAppManifestRecord, "path">,
+  context: Pick<ContextRecord, "agentId"> | null | undefined,
+): boolean {
+  const cwd = context?.agentId ? dbGetAgent(context.agentId)?.cwd : undefined;
+  if (!cwd) return false;
+  const workspace = realDir(cwd);
+  const appDir = realDir(dirname(record.path));
+  if (!workspace || !appDir) return false;
+  return appDir === workspace || appDir.startsWith(workspace.endsWith(sep) ? workspace : workspace + sep);
+}
+
 function callable(record: RaviAppManifestRecord, context: ContextRecord, options: RestrictedAppOptions): boolean {
   const id = record.manifest?.id;
   return (
     !!id &&
     record.manifest?.sandbox?.callableFromRestrictedTurns === true &&
+    !appLivesInHeldWorkspace(record, context) &&
     isAppTrusted(record, options.env) &&
     storeExposureFor(id, context.agentId ?? "", options.env) !== "hidden" &&
     canWithCapabilityContext(context, "use", "app", id)

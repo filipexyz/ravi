@@ -241,3 +241,34 @@ describe("bin/ravi from an installed package", () => {
     expect(existsSync(join(install.pkg, "dist", ".build-invoked"))).toBe(false);
   }, 20_000);
 });
+
+describe("bin/ravi ignores the caller's cwd configuration", () => {
+  // Security review of #1089 (B1): a held Codex turn may write its cwd. Bun reads
+  // bunfig.toml (with `preload`) and .env from the cwd before running anything, so
+  // a planted preload would run arbitrary code as the host user through `ravi`.
+  it("never loads a bunfig.toml preload or a .env from the cwd", () => {
+    const install = makeGlobalInstall();
+    writeFileSync(
+      join(install.pkg, "dist", "bundle", "index.js"),
+      'console.log("BUNDLE-OK", String(process.env.FROM_DOTENV));\n',
+    );
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-held-cwd-"));
+    tempDirs.push(cwd);
+    const marker = join(cwd, "preload-ran");
+    writeFileSync(join(cwd, "p.ts"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+    writeFileSync(join(cwd, "bunfig.toml"), 'preload = ["./p.ts"]\n');
+    writeFileSync(join(cwd, ".env"), "FROM_DOTENV=planted\n");
+
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.FROM_DOTENV;
+    const result = spawnSync("bash", [install.pathBin, "--version"], { cwd, encoding: "utf8", env });
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe("BUNDLE-OK undefined");
+    expect(existsSync(marker)).toBe(false);
+
+    // Control: a plain `bun <bundle>` from the same cwd loads both.
+    const plain = spawnSync("bun", [join(install.pkg, "dist", "bundle", "index.js")], { cwd, encoding: "utf8", env });
+    expect(plain.stdout.trim()).toBe("BUNDLE-OK planted");
+    expect(existsSync(marker)).toBe(true);
+  }, 20_000);
+});

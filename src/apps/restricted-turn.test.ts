@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextRecord } from "../router/router-db.js";
-import { authorizeRestrictedAppCommand, restrictedAppArgv } from "./restricted-turn.js";
+import { appLivesInHeldWorkspace, authorizeRestrictedAppCommand, restrictedAppArgv } from "./restricted-turn.js";
+import { runAppOperation } from "./router.js";
 import { getAppManifest } from "./service.js";
 import { isAppTrusted, trustApp, untrustApp } from "./trust.js";
 import { AppsCommands } from "../cli/commands/apps.js";
@@ -65,7 +66,9 @@ beforeEach(async () => {
       sandbox: { callableFromRestrictedTurns: true },
     }),
   );
-  dbCreateAgent({ id: "held-app", cwd: dir });
+  // The agent's workspace (the held turn's writable cwd) is a sibling of the app's folder.
+  mkdirSync(join(dir, "workspace"));
+  dbCreateAgent({ id: "held-app", cwd: join(dir, "workspace") });
   dbUpdateAgent("held-app", { defaults: { runtimePermissions: { capabilities: ["use:app:sample"] } } });
   context = dbCreateContext({
     contextId: "ctx_held_app",
@@ -258,6 +261,38 @@ describe("restricted app sandbox exception", () => {
     for (const arg of ['"$(id)"', '"`id`"', '"$HOME"', "'unterminated", "$" + "{APP}", "{a,b}", "<(id)"]) {
       expect(call(`ravi apps run sample read -- ${arg}`).approved).toBe(false);
     }
+  });
+});
+
+describe("app inside the held turn's writable workspace (#1089 B2)", () => {
+  it("is never trusted for a held turn, even after the operator trusts it", () => {
+    trustApp(record(), env);
+    expect(call().approved).toBe(true);
+    // The agent's workspace now contains the app's code: the person could edit it.
+    dbUpdateAgent("held-app", { cwd: dir });
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+    expect(call().approved).toBe(false);
+  });
+
+  it("does not run from a held turn through the app router", async () => {
+    dbUpdateAgent("held-app", { cwd: dir });
+    const result = await runWithContext({ agentId: "held-app", context }, () =>
+      runAppOperation({ appId: "sample", operation: "read", args: [], json: true, cwd: dir, env }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.errorCode).toBe("APP_IN_HELD_WORKSPACE");
+  });
+
+  it("names only the agent's own workspace", () => {
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+    expect(appLivesInHeldWorkspace(record(), null)).toBe(false);
+    dbUpdateAgent("held-app", { cwd: join(dir, "src") });
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+    // A folder whose path is only a string prefix of the app's folder is not its parent:
+    // the app lives in src/apps/sample, the workspace is src/app.
+    mkdirSync(join(dir, "src/app"));
+    dbUpdateAgent("held-app", { cwd: join(dir, "src/app") });
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
   });
 });
 
