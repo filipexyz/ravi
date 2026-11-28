@@ -431,7 +431,7 @@ export function describePageReadFailure(error: unknown, url: string, reader?: Pa
     if (reason === "public_only") {
       return {
         code: "PAGE_ACCESS_DENIED",
-        message: `${url} is not public. Private Ravi Pages are read only on the operator's own turns (terminal, their direct chat, their routines) or in a person's own direct chat, with their own access through \`ravi link\`.`,
+        message: `${url} is not public. Private Ravi Pages are read only on the operator's own turns (terminal, their direct chat, their routines) or for a person this turn is attributed to, in any conversation, with their own access through \`ravi link\`.`,
         exitCode: 3,
         details: {
           reason,
