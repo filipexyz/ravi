@@ -15,6 +15,9 @@ import {
   resolveCodexThreadSecurity,
   resolveCodexTurnSandbox,
   resolveCodexTurnSecurity,
+  restrictedCodexApprovalCommand,
+  restrictedCodexApprovalShell,
+  restrictedCodexApprovalPolicy,
   toCodexSandboxPolicy,
 } from "./codex-provider.js";
 import type { RuntimeEvent, RuntimeHostServices, RuntimePromptMessage, RuntimeStartRequest } from "./types.js";
@@ -4724,5 +4727,36 @@ describe("codex turn sandbox", () => {
     expect(
       resolveCodexTurnSecurity({ ...ownerEnv, RAVI_TURN_HELD_BELOW_AGENT: "1" }, "agent", restrictedAgent).sandbox,
     ).toBe("read-only");
+  });
+});
+
+describe("held turn approval envelope for the Ravi CLI", () => {
+  it("keeps a direct absolute ravi call of any group so the CLI exception can judge it", () => {
+    expect(restrictedCodexApprovalCommand("/usr/local/bin/ravi pages published --json")).toBe(
+      "/usr/local/bin/ravi pages published --json",
+    );
+    expect(restrictedCodexApprovalCommand("/usr/local/bin/ravi apps show sample")).toBe(
+      "/usr/local/bin/ravi apps show sample",
+    );
+    expect(restrictedCodexApprovalCommand("/usr/bin/curl https://example.com")).toBeNull();
+    expect(restrictedCodexApprovalCommand("/usr/local/bin/ravi-evil pages published")).toBeNull();
+  });
+
+  it("names the shell the envelope will run in, so a bare ravi is resolved there", () => {
+    expect(restrictedCodexApprovalShell(["/bin/bash", "-lc", "ravi pages published --json"])).toEqual({
+      path: "/bin/bash",
+      login: true,
+    });
+    expect(restrictedCodexApprovalShell("/bin/zsh -c 'ravi pages published --json'")).toEqual({
+      path: "/bin/zsh",
+      login: false,
+    });
+    expect(restrictedCodexApprovalShell("ravi pages published --json")).toBeUndefined();
+    expect(restrictedCodexApprovalShell(["/tmp/sh", "-lc", "ravi pages published"])).toBeUndefined();
+  });
+
+  it("never opens on-request for a turn that is not held or has no context key", () => {
+    expect(restrictedCodexApprovalPolicy(false, { RAVI_CONTEXT_KEY: "rctx_x" }, "/tmp")).toBe("never");
+    expect(restrictedCodexApprovalPolicy(true, {}, "/tmp")).toBe("never");
   });
 });

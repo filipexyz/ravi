@@ -120,7 +120,9 @@ describe("buildParityReport", () => {
     });
     const [row] = buildParityReport(value, 30).rows;
     expect(row!.gains).toEqual(["admin:system:*", "execute:executable:*"]);
-    expect(row!.today).toEqual(["admin:system:*"]);
+    // The admin the agent carries is withheld from this person today: not theirs, so not a loss either.
+    expect(row!.today).toEqual([]);
+    expect(row!.losses).toEqual([]);
   });
 
   test("one row per person, agent and chat, with the latest activity; sessions without a chat are counted", () => {

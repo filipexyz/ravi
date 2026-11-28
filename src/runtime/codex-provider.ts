@@ -81,6 +81,8 @@ import type {
 import { toCodexRuntimeEffort } from "./effort.js";
 import {
   authorizeRestrictedAppCommand,
+  authorizeRestrictedRaviCommand,
+  canEscalateRestrictedRaviCli,
   hasCallableRestrictedApp,
   restrictedLiteralArgv,
 } from "../apps/restricted-turn.js";
@@ -1667,10 +1669,21 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         const command = restrictedCodexApprovalCommand(params.command);
         const sameTurn = params.threadId === activeTurn.threadId && params.turnId === activeTurn.turnId;
         const sameCwd = params.cwd === undefined || params.cwd === activeTurn.cwd;
-        approvalResult =
+        const shell = restrictedCodexApprovalShell(params.command);
+        const options = { cwd: activeTurn.cwd, env: activeTurn.heldEnv, ...(shell ? { shell } : {}) };
+        const appResult =
           sameTurn && sameCwd && request.kind === "command_execution" && command
-            ? authorizeRestrictedAppCommand(command, context, { cwd: activeTurn.cwd, env: activeTurn.heldEnv })
-            : { approved: false, reason: "Only a trusted app command may leave a restricted turn's sandbox." };
+            ? authorizeRestrictedAppCommand(command, context, options)
+            : null;
+        // A literal Ravi CLI call is the other exception: the daemon still authorizes it as the held person.
+        approvalResult = !appResult
+          ? {
+              approved: false,
+              reason: "Only a trusted app command or a literal Ravi CLI call may leave a restricted turn's sandbox.",
+            }
+          : appResult.approved
+            ? appResult
+            : authorizeRestrictedRaviCommand(command!, context, options);
       } else if (!activeTurn?.approveRuntimeRequest) {
         approvalResult = {
           approved: false,
@@ -4398,6 +4411,8 @@ function normalizeCodexGoal(value: unknown): RuntimeGoal | null {
   };
 }
 
+const CODEX_APPROVAL_SHELLS = ["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh"];
+
 /** Accept only the native command string or an exact system-shell -c/-lc argv envelope. */
 export function restrictedCodexApprovalCommand(value: unknown): string | null {
   const original = typeof value === "string" ? value : null;
@@ -4406,11 +4421,19 @@ export function restrictedCodexApprovalCommand(value: unknown): string | null {
     if (!value) return null;
     if (Array.isArray(value) && !String(value[0]).startsWith("/")) return original;
     // Direct absolute Ravi invocations also pass through the shared executable check.
-    if (Array.isArray(value) && value[1] === "apps") return original;
+    if (Array.isArray(value) && String(value[0]).split("/").pop() === "ravi") return original;
   }
   if (!Array.isArray(value) || value.length !== 3 || !value.every((v) => typeof v === "string")) return null;
-  if (!["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh"].includes(value[0])) return null;
+  if (!CODEX_APPROVAL_SHELLS.includes(value[0])) return null;
   return ["-c", "-lc"].includes(value[1]) ? value[2] : null;
+}
+
+/** The shell an approval envelope names (`/bin/bash -lc '...'`), so a bare `ravi` is resolved where it will run. */
+export function restrictedCodexApprovalShell(value: unknown): { path: string; login: boolean } | undefined {
+  const argv = typeof value === "string" ? restrictedLiteralArgv(value) : value;
+  if (!Array.isArray(argv) || argv.length !== 3 || !argv.every((v) => typeof v === "string")) return undefined;
+  if (!CODEX_APPROVAL_SHELLS.includes(argv[0]) || !["-c", "-lc"].includes(argv[1])) return undefined;
+  return { path: argv[0], login: argv[1] === "-lc" };
 }
 
 export function restrictedCodexApprovalPolicy(
@@ -4420,5 +4443,7 @@ export function restrictedCodexApprovalPolicy(
 ): "never" | "on-request" {
   if (!held || !env.RAVI_CONTEXT_KEY) return "never";
   const context = resolveRuntimeContext(env.RAVI_CONTEXT_KEY, { touch: false });
-  return hasCallableRestrictedApp(context, { env, cwd }) ? "on-request" : "never";
+  return canEscalateRestrictedRaviCli(context, env) || hasCallableRestrictedApp(context, { env, cwd })
+    ? "on-request"
+    : "never";
 }
