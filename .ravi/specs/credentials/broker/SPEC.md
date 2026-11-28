@@ -116,7 +116,7 @@ audit surfaces while still allowing Ravi to perform approved external actions.
   the exception removes only the card that would ask the author to approve
   their own request.
 - Exception, Ravi's own link message: the `ravi link` DM (`identity-link`
-  host authority, `chat.postMessage` or `users.info` on Slack) MUST NOT ask
+  host authority, `chat.postMessage` on Slack) MUST NOT ask
   for an approval card, and MUST be audited with
   `approval_status = host_link_message` and `approval_required = 1`. The
   authority is host-only intent set by `identity-link/link-dm.ts`, never read
