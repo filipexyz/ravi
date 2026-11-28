@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 import type { AuthorityStatusView } from "../../cloud-auth/authority-status.js";
 import type { ParityReport } from "../../cloud-auth/authority-parity.js";
-import { authorityStatusLines, parityLines } from "./authority.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import { AuthorityCommands, authorityStatusLines, parityLines } from "./authority.js";
 
 const NOW = Date.parse("2026-11-28T17:00:00Z");
 const NOW_S = Math.floor(NOW / 1000);
@@ -155,5 +156,38 @@ describe("ravi authority parity", () => {
       "Jobs that stop running after the cut:",
       "  cron daily (j1): owner not linked, contact:c-2",
     ]);
+  });
+});
+
+describe("ravi authority parity against the real sources", () => {
+  let stateDir: string | null = null;
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-authority-parity-wiring-");
+  });
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  test("with no ravi login it reads the real database and says why it has no document", async () => {
+    const printed: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((line?: unknown) => {
+      printed.push(String(line));
+    });
+    try {
+      const report = await new AuthorityCommands().parity(undefined, false);
+      expect(report).toMatchObject({
+        days: 30,
+        document: null,
+        documentError: "No ravi login session on this machine.",
+        rows: [],
+        summary: { rows: 0, rowsWithGains: 0 },
+      });
+      expect(printed[0]).toBe(
+        "Authority parity, last 30 days: no valid authority document (No ravi login session on this machine.): nobody counts as linked",
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 });
