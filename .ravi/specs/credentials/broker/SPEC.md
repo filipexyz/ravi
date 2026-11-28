@@ -115,6 +115,17 @@ audit surfaces while still allowing Ravi to perform approved external actions.
   The agent's own context MUST still pass every check above this exception;
   the exception removes only the card that would ask the author to approve
   their own request.
+- Exception, Ravi's own link message: the `ravi link` DM (`identity-link`
+  host authority, `chat.postMessage` or `users.info` on Slack) MUST NOT ask
+  for an approval card, and MUST be audited with
+  `approval_status = host_link_message` and `approval_required = 1`. The
+  authority is host-only intent set by `identity-link/link-dm.ts`, never read
+  from a command argument or a gateway payload; the message has fixed text and
+  goes only to the turn's actor, in that actor's private chat. The invoking
+  context MUST still pass every check above. Any other host service keeps the
+  card. Origin: Convit 28/11 18:12Z, where `pages published` from a contact's
+  turn sent the link DM, the card held the gateway call, and the CLI gave up
+  after 30 s with `SERVER_UNAVAILABLE`.
 - Exception, a delivery into the turn's own conversation: a non-destructive
   sensitive action MAY skip the approval card, and MUST then be audited with
   `approval_status = turn_origin_delivery` and `approval_required = 1`, only

@@ -149,7 +149,7 @@ interface CodexCliTurnRequest {
   cwd: string;
   /** Sandbox and native tool switches for this agent's thread (contract §13.10). */
   security?: CodexThreadSecurity;
-  /** The turn's person is held below the agent: this turn runs in the read-only sandbox. */
+  /** The turn's person is held below the agent: this turn writes only inside its workspace. */
   heldBelowAgent?: boolean;
   env: NodeJS.ProcessEnv;
   model?: string;
@@ -188,7 +188,7 @@ interface CodexCliTransport {
   close?(): Promise<void>;
 }
 
-export type CodexSandboxMode = "read-only" | "danger-full-access";
+export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
 /** What a Codex thread may touch: the sandbox plus native tool switches sent as thread config. */
 export interface CodexThreadSecurity {
@@ -253,14 +253,33 @@ export function isCodexRestrictedRuntimeProfile(config: AgentRuntimePermissionsC
  * The sandbox one turn runs in. A turn of a person held below the agent (no
  * grant in the chat, or a held relay) never gets `danger-full-access`: the
  * Ravi Bash hook gates `shell`, but `apply_patch` and the sandbox are Codex's,
- * so the sandbox is what keeps that person from writing. Pure.
+ * so the sandbox is what bounds that person's writes. The held turn may edit
+ * files inside its workspace (the turn's cwd only), with no network and
+ * nothing written outside it (owner decision, 28/11: "precisamos conseguir
+ * editar"). It never gets more than the agent: an agent already on the
+ * read-only sandbox stays read-only. Pure.
  */
 export function resolveCodexTurnSandbox(
   security: CodexThreadSecurity | undefined,
   heldBelowAgent: boolean | undefined,
 ): CodexSandboxMode {
-  if (heldBelowAgent) return "read-only";
-  return (security ?? UNRESTRICTED_CODEX_THREAD_SECURITY).sandbox;
+  const agentSandbox = (security ?? UNRESTRICTED_CODEX_THREAD_SECURITY).sandbox;
+  if (!heldBelowAgent) return agentSandbox;
+  return agentSandbox === "read-only" ? "read-only" : "workspace-write";
+}
+
+/**
+ * The thread security of a held turn: the restricted tool switches (no
+ * `web_search`, no `view_image`) and the held sandbox, never above the
+ * agent's own security. Used where the thread security is sent whole
+ * (`codex exec`). Pure.
+ */
+export function heldBelowCodexThreadSecurity(security: CodexThreadSecurity | undefined): CodexThreadSecurity {
+  return {
+    sandbox: resolveCodexTurnSandbox(security, true),
+    config: { ...(security?.config ?? {}), ...RESTRICTED_CODEX_THREAD_SECURITY.config },
+    restricted: true,
+  };
 }
 
 /**
@@ -281,8 +300,34 @@ export function resolveCodexTurnSecurity(
 }
 
 /** The app-server `SandboxPolicy` for a sandbox mode. Sent on every turn: an override sticks to later turns. */
-export function toCodexSandboxPolicy(sandbox: CodexSandboxMode): { type: "readOnly" | "dangerFullAccess" } {
-  return sandbox === "read-only" ? { type: "readOnly" } : { type: "dangerFullAccess" };
+export type CodexSandboxPolicy =
+  | { type: "readOnly" }
+  | { type: "dangerFullAccess" }
+  | {
+      type: "workspaceWrite";
+      writableRoots: string[];
+      networkAccess: false;
+      excludeTmpdirEnvVar: true;
+      excludeSlashTmp: true;
+    };
+
+/**
+ * `workspace-write` writes only in the turn's cwd (no extra roots, and not the host's shared tmp,
+ * where other sessions keep files), with the network off: the Ravi CLI still leaves the sandbox
+ * only through the held turn's approval path.
+ */
+export function toCodexSandboxPolicy(sandbox: CodexSandboxMode): CodexSandboxPolicy {
+  if (sandbox === "read-only") return { type: "readOnly" };
+  if (sandbox === "workspace-write") {
+    return {
+      type: "workspaceWrite",
+      writableRoots: [],
+      networkAccess: false,
+      excludeTmpdirEnvVar: true,
+      excludeSlashTmp: true,
+    };
+  }
+  return { type: "dangerFullAccess" };
 }
 
 /** The thread security for a runtime permissions config. Pure. */
@@ -2921,7 +2966,7 @@ function _createCodexCliTransport(options: { command?: string } = {}): CodexCliT
         input.resume,
         input.model,
         toCodexRuntimeEffort(input.effort),
-        input.heldBelowAgent ? RESTRICTED_CODEX_THREAD_SECURITY : input.security,
+        input.heldBelowAgent ? heldBelowCodexThreadSecurity(input.security) : input.security,
       );
       const child = spawn(command, args, {
         cwd: input.cwd,
@@ -3021,6 +3066,11 @@ export function buildCodexExecArgs(
   return buildExecArgs(resume, model, effort, resolveCodexThreadSecurity(agentId));
 }
 
+/** `codex exec` arguments for a given thread security (a held turn passes `heldBelowCodexThreadSecurity`). */
+export function buildCodexExecArgsForSecurity(security: CodexThreadSecurity, resume?: string): string[] {
+  return buildExecArgs(resume, undefined, undefined, security);
+}
+
 function buildExecArgs(
   resume: string | undefined,
   model?: string,
@@ -3033,6 +3083,12 @@ function buildExecArgs(
   if (security.restricted) {
     // `-c` overrides apply to `exec` and `exec resume` alike.
     args.push("-c", `sandbox_mode=${JSON.stringify(security.sandbox)}`);
+    if (security.sandbox === "workspace-write") {
+      // Same bounds as the app-server policy: cwd only (no shared tmp), network off.
+      args.push("-c", "sandbox_workspace_write.network_access=false");
+      args.push("-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true");
+      args.push("-c", "sandbox_workspace_write.exclude_slash_tmp=true");
+    }
     for (const [key, value] of Object.entries(security.config)) {
       args.push("-c", `${key}=${JSON.stringify(value)}`);
     }

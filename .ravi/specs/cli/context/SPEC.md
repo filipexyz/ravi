@@ -139,11 +139,13 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   sandbox; a per-session temp directory is the follow-up.
 - A Codex turn of a person held below the agent (no grant in an ungoverned
   chat, a held relay, or a contact narrowed to a governed chat's grants that do
-  not run every executable) runs in Codex's `read-only` sandbox, sent on every
-  `turn/start` and on the thread it opens, never in `danger-full-access`. The
-  Bash hook gates `shell`, but `apply_patch` and the sandbox are Codex's own, so
-  the sandbox is what stops that person from writing files or reaching the
-  network from the shell. Codex's native `web_search` and `view_image` run
+  not run every executable) runs in Codex's `workspace-write` sandbox (or the
+  agent's own `read-only`, never above it), sent on every `turn/start` and on
+  the thread it opens, never in `danger-full-access`. The Bash hook gates
+  `shell`, but `apply_patch` and the sandbox are Codex's own, so the sandbox is
+  what bounds that person: files may be edited only inside the turn's cwd (not
+  the shared tmp, no extra roots), and the shell never reaches the network
+  (owner decision 28/11: held people must be able to edit). Codex's native `web_search` and `view_image` run
   outside that sandbox, so the thread a held turn opens also turns them off
   (the restricted switches); the next turn without the mark reopens the thread
   with the agent's own config (a restricted agent profile keeps them off). Only a grant of `execute:executable:*` (or break-glass) keeps the

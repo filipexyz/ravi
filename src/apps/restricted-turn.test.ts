@@ -419,7 +419,7 @@ it("Bash hook makes only the exact trusted call usable without granting Bash", a
   expect(hookDecision((await check("ravi apps show sample"))[0])).toBe("deny");
 });
 
-it("Codex transport approves once, keeps read-only, and refuses unrelated requests even with a permissive fallback", async () => {
+it("Codex transport approves once, keeps the held workspace-write sandbox, and refuses unrelated requests even with a permissive fallback", async () => {
   trustApp(record(), env);
   // The held turn's login shell resolves a bare `ravi` to the host's CLI.
   const loginShell = join(dir, "login-sh");
@@ -493,8 +493,14 @@ createInterface({input:process.stdin}).on('line', line => {
   }
   const rpc = JSON.parse(readFileSync(transcript, "utf8"));
   expect(rpc.opened.approvalPolicy).toBe("on-request");
-  expect(rpc.opened.sandbox).toBe("read-only");
-  expect(rpc.started.sandboxPolicy).toEqual({ type: "readOnly" });
+  expect(rpc.opened.sandbox).toBe("workspace-write");
+  expect(rpc.started.sandboxPolicy).toEqual({
+    type: "workspaceWrite",
+    writableRoots: [],
+    networkAccess: false,
+    excludeTmpdirEnvVar: true,
+    excludeSlashTmp: true,
+  });
   expect(rpc.results.app.decision).toBe("accept");
   expect(rpc.results.array.decision).toBe("accept");
   expect(rpc.results.cli.decision).toBe("accept");

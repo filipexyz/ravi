@@ -7,10 +7,12 @@ import { logger } from "../utils/logger.js";
 import {
   buildCodexDisabledSkillConfig,
   buildCodexExecArgs,
+  buildCodexExecArgsForSecurity,
   buildCodexThreadSecurity,
   CodexAppServerTransportError,
   codexStderrTail,
   createCodexRuntimeProvider,
+  heldBelowCodexThreadSecurity,
   isCodexRestrictedRuntimeProfile,
   resolveCodexThreadSecurity,
   resolveCodexTurnSandbox,
@@ -1102,7 +1104,7 @@ rl.on("line", (line) => {
       .map((line) => JSON.parse(line));
   };
 
-  it("runs a turn of a person held below the agent in the read-only sandbox, per turn", async () => {
+  it("runs a turn of a person held below the agent in the workspace-write sandbox, per turn", async () => {
     const requests = await runSandboxTurns([false, true, false]);
     const turnStarts = requests.filter((request) => request.method === "turn/start");
     const threadOpens = requests.filter((request) => request.method !== "turn/start");
@@ -1110,13 +1112,19 @@ rl.on("line", (line) => {
     // Sent on every turn: an app-server override sticks to later turns.
     expect(turnStarts.map((request) => request.params.sandboxPolicy)).toEqual([
       { type: "dangerFullAccess" },
-      { type: "readOnly" },
+      {
+        type: "workspaceWrite",
+        writableRoots: [],
+        networkAccess: false,
+        excludeTmpdirEnvVar: true,
+        excludeSlashTmp: true,
+      },
       { type: "dangerFullAccess" },
     ]);
     // A changed turn env respawns the app-server; the thread reopens in the turn's sandbox.
     expect(threadOpens.map((request) => [request.method, request.params.sandbox])).toEqual([
       ["thread/start", "danger-full-access"],
-      ["thread/resume", "read-only"],
+      ["thread/resume", "workspace-write"],
       ["thread/resume", "danger-full-access"],
     ]);
     // web_search and view_image run outside the sandbox: off for the held turn only.
@@ -1132,16 +1140,114 @@ rl.on("line", (line) => {
     ]);
   }, 20_000);
 
-  it("opens the thread read-only when its first turn is held below the agent", async () => {
+  it("refuses a held turn's write outside the workspace and any other escalation, without asking the agent", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-held-escalation-"));
+    const responsesPath = join(cwd, "responses.jsonl");
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const responsesPath = ${JSON.stringify(responsesPath)};
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+let pending = 0;
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "initialize") {
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/start") {
+    send({ id: message.id, result: { thread: { id: "thread_held", turns: [] }, model: "gpt-5", modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    const turn = { id: "turn_held", status: "inProgress" };
+    send({ id: message.id, result: { turn } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thread_held", turn } });
+    pending = 2;
+    send({
+      jsonrpc: "2.0",
+      id: "file_outside",
+      method: "item/fileChange/requestApproval",
+      params: {
+        threadId: "thread_held",
+        turnId: "turn_held",
+        item: { id: "file_1", type: "fileChange", changes: [{ path: "/etc/ravi-escape.txt", kind: "add" }], status: "inProgress" },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: "cmd_escalate",
+      method: "item/commandExecution/requestApproval",
+      params: {
+        threadId: "thread_held",
+        turnId: "turn_held",
+        command: "touch /etc/ravi-escape.txt",
+        item: { id: "cmd_1", type: "commandExecution", command: "touch /etc/ravi-escape.txt", status: "inProgress" },
+      },
+    });
+    return;
+  }
+  if (message.id && !message.method) {
+    appendFileSync(responsesPath, JSON.stringify(message) + "\\n");
+    pending -= 1;
+    if (pending === 0) {
+      send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_held", turn: { id: "turn_held", status: "completed" } } });
+    }
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+    const askedAgent: string[] = [];
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["write"], {
+        cwd,
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", RAVI_TURN_HELD_BELOW_AGENT: "1" },
+        approveRuntimeRequest: async (request) => {
+          askedAgent.push(request.kind);
+          return { approved: true, inherited: true };
+        },
+      }),
+    );
+    await collectEvents(session.events);
+    const responses = Object.fromEntries(
+      readFileSync(responsesPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .map((message) => [message.id, message.result]),
+    );
+
+    // The agent's approval handler never decides for a held person.
+    expect(askedAgent).toEqual([]);
+    expect(responses.file_outside.decision).toBe("deny");
+    expect(responses.cmd_escalate.decision).toBe("deny");
+  }, 20_000);
+
+  it("opens the thread workspace-write when its first turn is held below the agent", async () => {
     const requests = await runSandboxTurns([true]);
 
-    expect(requests[0]?.params.sandbox).toBe("read-only");
+    expect(requests[0]?.params.sandbox).toBe("workspace-write");
     expect(requests[0]?.params.config).toMatchObject({
       web_search: "disabled",
       "tools.web_search": false,
       "tools.view_image": false,
     });
-    expect(requests[1]?.params.sandboxPolicy).toEqual({ type: "readOnly" });
+    expect(requests[1]?.params.sandboxPolicy).toEqual({
+      type: "workspaceWrite",
+      writableRoots: [],
+      networkAccess: false,
+      excludeTmpdirEnvVar: true,
+      excludeSlashTmp: true,
+    });
     expect(requests[0]?.params.approvalPolicy).toBe("never");
     expect(requests[1]?.params.approvalPolicy).toBe("never");
   }, 20_000);
@@ -4706,13 +4812,41 @@ rl.on("line", (line) => {
 });
 
 describe("codex turn sandbox", () => {
-  it("never grants a held turn more than the read-only sandbox", () => {
+  it("gives a held turn the workspace-write sandbox, never more than the agent", () => {
     const unrestricted = resolveCodexThreadSecurity(undefined);
     expect(resolveCodexTurnSandbox(unrestricted, false)).toBe("danger-full-access");
-    expect(resolveCodexTurnSandbox(unrestricted, true)).toBe("read-only");
-    expect(resolveCodexTurnSandbox(undefined, true)).toBe("read-only");
+    expect(resolveCodexTurnSandbox(unrestricted, true)).toBe("workspace-write");
+    expect(resolveCodexTurnSandbox(undefined, true)).toBe("workspace-write");
+    // An agent already on the read-only sandbox: its held turn stays read-only.
+    const restricted = buildCodexThreadSecurity({ profile: "chat-only" });
+    expect(resolveCodexTurnSandbox(restricted, false)).toBe("read-only");
+    expect(resolveCodexTurnSandbox(restricted, true)).toBe("read-only");
     expect(toCodexSandboxPolicy("read-only")).toEqual({ type: "readOnly" });
     expect(toCodexSandboxPolicy("danger-full-access")).toEqual({ type: "dangerFullAccess" });
+    // Writes only in the turn's cwd: no extra roots, no shared tmp, network off.
+    expect(toCodexSandboxPolicy("workspace-write")).toEqual({
+      type: "workspaceWrite",
+      writableRoots: [],
+      networkAccess: false,
+      excludeTmpdirEnvVar: true,
+      excludeSlashTmp: true,
+    });
+  });
+
+  it("builds the held thread security for codex exec: restricted switches, never above the agent", () => {
+    const held = heldBelowCodexThreadSecurity(resolveCodexThreadSecurity(undefined));
+    expect(held).toEqual({
+      sandbox: "workspace-write",
+      config: { "tools.web_search": false, web_search: "disabled", "tools.view_image": false },
+      restricted: true,
+    });
+    expect(heldBelowCodexThreadSecurity(buildCodexThreadSecurity({ profile: "chat-only" })).sandbox).toBe("read-only");
+    const args = buildCodexExecArgsForSecurity(held);
+    expect(args).toContain('sandbox_mode="workspace-write"');
+    expect(args).toContain("sandbox_workspace_write.network_access=false");
+    expect(args).toContain("sandbox_workspace_write.exclude_tmpdir_env_var=true");
+    expect(args).toContain("sandbox_workspace_write.exclude_slash_tmp=true");
+    expect(args).not.toContain("--dangerously-bypass-approvals-and-sandbox");
   });
 
   it("opens an owner-authority turn unrestricted even for a restricted agent profile, turn by turn", () => {
