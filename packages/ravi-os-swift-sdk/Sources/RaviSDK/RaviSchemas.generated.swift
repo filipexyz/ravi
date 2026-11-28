@@ -113798,6 +113798,61 @@ public enum RaviSchemas {
           },
           "updatedAt": {
             "type": "number"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineAt": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "enum": [
+                      "ci",
+                      "task",
+                      "review",
+                      "decision",
+                      "merge",
+                      "dispatch",
+                      "instruction"
+                    ],
+                    "type": "string"
+                  },
+                  "parentInformed": {
+                    "type": "boolean"
+                  },
+                  "rechecks": {
+                    "type": "number"
+                  },
+                  "ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "since": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ref",
+                  "since",
+                  "deadlineAt",
+                  "rechecks",
+                  "parentInformed"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -114250,6 +114305,61 @@ public enum RaviSchemas {
           },
           "updatedAt": {
             "type": "number"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineAt": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "enum": [
+                      "ci",
+                      "task",
+                      "review",
+                      "decision",
+                      "merge",
+                      "dispatch",
+                      "instruction"
+                    ],
+                    "type": "string"
+                  },
+                  "parentInformed": {
+                    "type": "boolean"
+                  },
+                  "rechecks": {
+                    "type": "number"
+                  },
+                  "ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "since": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ref",
+                  "since",
+                  "deadlineAt",
+                  "rechecks",
+                  "parentInformed"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -114638,6 +114748,61 @@ public enum RaviSchemas {
             },
             "updatedAt": {
               "type": "number"
+            },
+            "wait": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "deadlineAt": {
+                      "type": "number"
+                    },
+                    "kind": {
+                      "enum": [
+                        "ci",
+                        "task",
+                        "review",
+                        "decision",
+                        "merge",
+                        "dispatch",
+                        "instruction"
+                      ],
+                      "type": "string"
+                    },
+                    "parentInformed": {
+                      "type": "boolean"
+                    },
+                    "rechecks": {
+                      "type": "number"
+                    },
+                    "ref": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "since": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "ref",
+                    "since",
+                    "deadlineAt",
+                    "rechecks",
+                    "parentInformed"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [

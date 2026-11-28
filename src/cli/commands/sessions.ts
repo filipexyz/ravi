@@ -189,6 +189,7 @@ import {
   splitSlackThreadPlatformChatId,
   summarizeSlackThread,
 } from "../../channels/slack/thread-lifecycle.js";
+import { THREAD_WAIT_KINDS } from "../../channels/slack/thread-wait.js";
 import { resolveSlackThreadRequester } from "../../channels/slack/thread-requester.js";
 import {
   closeChildRun,
@@ -678,6 +679,18 @@ const slackThreadSummarySchema = z
       requested: z.boolean(),
       pending: z.boolean(),
     }),
+    wait: z
+      .object({
+        kind: z.enum(THREAD_WAIT_KINDS),
+        ref: z.string().nullable(),
+        since: z.number(),
+        deadlineAt: z.number(),
+        rechecks: z.number(),
+        parentInformed: z.boolean(),
+      })
+      .strict()
+      .nullable()
+      .optional(),
   })
   .strict();
 export const sessionThreadsReturnSchema = z
@@ -8450,11 +8463,14 @@ export class SessionCommands {
         const uncertain = thread.uncertainAnswerCount
           ? ` (${thread.uncertainAnswerCount} ${thread.uncertainAnswerCount === 1 ? "entrega incerta" : "entregas incertas"})`
           : "";
+        const wait = thread.wait
+          ? ` (aguardando ${thread.wait.kind}${thread.wait.ref ? ` ${thread.wait.ref}` : ""}, prazo ${new Date(thread.wait.deadlineAt).toISOString().slice(11, 16)}Z${thread.wait.rechecks ? `, ${thread.wait.rechecks} rechecagens` : ""})`
+          : "";
         const runtime = [thread.runtime.provider, thread.runtime.model, thread.runtime.effort]
           .filter((value): value is string => Boolean(value))
           .join(" · ");
         console.log(
-          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${runtime ? ` (${runtime})` : ""}`,
+          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}`,
         );
       }
     }

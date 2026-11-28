@@ -1,0 +1,392 @@
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { openHandoff } from "../../handoffs/store.js";
+import { dbSetSetting, getDb } from "../../router/router-db.js";
+import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
+import { createRuntimeContext } from "../../runtime/context-registry.js";
+import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
+import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import { dbCreateTrigger } from "../../triggers/triggers-db.js";
+import { buildSlackThreadCard } from "./thread-card.js";
+import { getSlackThreadLifecycle } from "./thread-lifecycle-store.js";
+import { reconcileSlackThreadLifecycle, summarizeSlackThread } from "./thread-lifecycle.js";
+import { registerInboundSlackThread } from "./thread-lifecycle-store.js";
+import { markThreadParentReturn } from "./thread-parent-return.js";
+import {
+  decideThreadWait,
+  getThreadWaitWatch,
+  THREAD_WAIT_DEFAULT_DEADLINE_MINUTES,
+  threadWaitDeadlineMs,
+  threadWaitMaxRechecks,
+  type ThreadWaitInput,
+  type ThreadWaitWatch,
+} from "./thread-wait.js";
+
+const NOW = 1_800_000_000_000;
+const CI_MS = 15 * 60_000;
+
+function input(overrides: Partial<ThreadWaitInput> = {}): ThreadWaitInput {
+  return {
+    now: NOW,
+    threadOpen: true,
+    wait: { kind: "ci", ref: "filipexyz/ravi#1", since: NOW - 30 * 60_000 },
+    turn: { turnId: "t1", startedAt: NOW - 25 * 60_000, completedAt: NOW - CI_MS - 1 },
+    turnOrigin: "agent",
+    queuedPrompt: false,
+    watch: null,
+    deadlineMs: CI_MS,
+    maxRechecks: 3,
+    progressSince: () => false,
+    ...overrides,
+  };
+}
+
+function watch(overrides: Partial<ThreadWaitWatch> = {}): ThreadWaitWatch {
+  return {
+    requestId: "r1",
+    waitKey: "ci:filipexyz/ravi#1",
+    rechecks: 1,
+    lastRecheckAt: NOW - CI_MS - 1,
+    informedAt: null,
+    cardWaitKey: "ci:filipexyz/ravi#1",
+    updatedAt: NOW - CI_MS - 1,
+    ...overrides,
+  };
+}
+
+describe("decideThreadWait", () => {
+  it("wakes the thread to recheck once the deadline passes", () => {
+    expect(decideThreadWait(input())).toMatchObject({ kind: "recheck", waitKey: "ci:filipexyz/ravi#1", attempt: 1 });
+  });
+
+  it("does nothing before the deadline, counted from the later of the wait and the latest turn", () => {
+    expect(
+      decideThreadWait(input({ turn: { turnId: "t1", startedAt: NOW - 60_000, completedAt: NOW - 1_000 } })).kind,
+    ).toBe("none");
+    expect(decideThreadWait(input({ turn: null, wait: { kind: "ci", ref: null, since: NOW - CI_MS + 1 } })).kind).toBe(
+      "none",
+    );
+  });
+
+  it("does nothing without a wait, on a closed thread, while a turn runs or a prompt is queued", () => {
+    expect(decideThreadWait(input({ wait: null })).kind).toBe("none");
+    expect(decideThreadWait(input({ threadOpen: false })).kind).toBe("none");
+    expect(decideThreadWait(input({ turn: { turnId: "t1", startedAt: NOW - 60_000, completedAt: null } })).kind).toBe(
+      "none",
+    );
+    expect(decideThreadWait(input({ queuedPrompt: true })).kind).toBe("none");
+  });
+
+  it("leaves a thread conversing with a person alone", () => {
+    expect(decideThreadWait(input({ turnOrigin: "human" })).kind).toBe("none");
+  });
+
+  it("counts rechecks in a row without progress, and tells the parent at the limit", () => {
+    expect(decideThreadWait(input({ watch: watch({ rechecks: 1 }) }))).toMatchObject({ kind: "recheck", attempt: 2 });
+    expect(decideThreadWait(input({ watch: watch({ rechecks: 2 }) }))).toMatchObject({ kind: "recheck", attempt: 3 });
+    expect(decideThreadWait(input({ watch: watch({ rechecks: 3 }) }))).toMatchObject({ kind: "inform", rechecks: 3 });
+  });
+
+  it("tells the parent once per wait", () => {
+    expect(decideThreadWait(input({ watch: watch({ rechecks: 3, informedAt: NOW - 1 }) })).kind).toBe("none");
+  });
+
+  it("rechecks a wait the thread can move; a wait on the parent is counted without waking the thread", () => {
+    expect(decideThreadWait(input())).toMatchObject({ kind: "recheck", wakeThread: true });
+    const task = { kind: "task" as const, ref: "bg-1", since: NOW - 60 * 60_000 };
+    expect(decideThreadWait(input({ wait: task }))).toMatchObject({ kind: "recheck", wakeThread: true });
+    for (const kind of ["review", "merge", "dispatch", "instruction", "decision"] as const) {
+      const wait = { kind, ref: "x", since: NOW - 3 * 60 * 60_000 };
+      expect(decideThreadWait(input({ wait }))).toMatchObject({ kind: "recheck", wakeThread: false });
+    }
+  });
+
+  it("progress resets the count: another turn since the recheck, or a different wait", () => {
+    expect(decideThreadWait(input({ watch: watch({ rechecks: 3 }), progressSince: () => true }))).toMatchObject({
+      kind: "recheck",
+      attempt: 1,
+    });
+    expect(decideThreadWait(input({ watch: watch({ rechecks: 3, waitKey: "review:abc" }) }))).toMatchObject({
+      kind: "recheck",
+      attempt: 1,
+    });
+  });
+
+  it("a recheck prompt that never became a turn still runs the next deadline from the recheck", () => {
+    const pending = watch({ rechecks: 1, lastRecheckAt: NOW - CI_MS + 1 });
+    expect(decideThreadWait(input({ watch: pending, progressSince: () => false })).kind).toBe("none");
+    expect(decideThreadWait(input({ watch: watch({ rechecks: 1 }), progressSince: () => false }))).toMatchObject({
+      kind: "recheck",
+      attempt: 2,
+    });
+  });
+});
+
+describe("thread wait settings", () => {
+  let stateDir: string | null = null;
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-thread-wait-settings-");
+    // Open (and migrate) the state database here, not inside the timed test body.
+    getDb();
+  });
+  afterEach(async () => {
+    closeSessionStore();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("deadline per kind and the recheck limit are configurable, with defaults", () => {
+    expect(threadWaitDeadlineMs("ci")).toBe(THREAD_WAIT_DEFAULT_DEADLINE_MINUTES.ci * 60_000);
+    expect(threadWaitDeadlineMs("review")).toBe(30 * 60_000);
+    expect(threadWaitMaxRechecks()).toBe(3);
+    dbSetSetting("threads.wait.ci.deadlineMinutes", "5");
+    dbSetSetting("threads.wait.maxRechecks", "2");
+    expect(threadWaitDeadlineMs("ci")).toBe(5 * 60_000);
+    expect(threadWaitDeadlineMs("review")).toBe(30 * 60_000);
+    expect(threadWaitMaxRechecks()).toBe(2);
+    dbSetSetting("threads.wait.ci.deadlineMinutes", "nope");
+    expect(threadWaitDeadlineMs("ci")).toBe(15 * 60_000);
+  });
+});
+
+describe("thread card waiting on something else than a decision", () => {
+  it("shows what the thread waits on", () => {
+    const card = buildSlackThreadCard("Fix the thing\nDetails", {
+      status: "waiting",
+      waitingOn: "CI",
+      note: "filipexyz/ravi#1082",
+    });
+    const text = JSON.stringify(card.blocks);
+    expect(text).toContain("Aguardando CI");
+    expect(text).not.toContain("Aguardando decisão");
+    expect(card.text).toBe("Fix the thing — Aguardando CI: filipexyz/ravi#1082");
+  });
+
+  it("keeps the decision wording when no wait label is given", () => {
+    const card = buildSlackThreadCard("Fix the thing", { status: "waiting", note: "Qual?" });
+    expect(JSON.stringify(card.blocks)).toContain("Aguardando decisão");
+  });
+});
+
+// The rule reads only Ravi's own records, so the same sequence must hold for any provider runtime.
+describe.each(["claude", "codex", "pi"])("waiting thread through the gateway reconciliation (%s)", (provider) => {
+  let stateDir: string | null = null;
+  const parentKey = "wait-parent";
+  const childKey = "wait-parent:thread:1713000000.000400";
+  const childName = "wait-child";
+  const requestId = "wait-thread";
+  let now: number;
+  let publishPrompt: ReturnType<typeof mock>;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-thread-wait-");
+    now = Date.now();
+    getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: parentKey });
+    getOrCreateSession(childKey, "main", "/tmp/ravi", { name: childName });
+    registerInboundSlackThread({
+      requestId,
+      parentSessionKey: parentKey,
+      parentSessionName: parentKey,
+      childSessionKey: childKey,
+      childSessionName: childName,
+      accountId: "test-slack",
+      instanceId: "test-slack",
+      platformChatId: "C_TEST",
+      threadCanonicalChatId: "chat-thread-wait",
+      providerThreadId: "1713000000.000400",
+      seenAt: now - 60 * 60_000,
+    });
+    publishPrompt = mock(async () => {});
+  });
+  afterEach(async () => {
+    closeSessionStore();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function seedTurn(turnId: string, startedAt: number, completedAt: number, origin = "agent", reported = true) {
+    upsertSessionTurn({
+      turnId,
+      sessionKey: childKey,
+      sessionName: childName,
+      runId: `run-${turnId}`,
+      provider,
+      status: "running",
+      startedAt,
+      updatedAt: startedAt,
+    });
+    const context = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "main",
+      sessionKey: childKey,
+      sessionName: childName,
+      capabilities: [],
+      metadata: { actorAuthorizationMode: "invoke-only" },
+    });
+    recordSessionEvent({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId,
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: startedAt,
+      payloadJson: { context_id: context.contextId, provider, turn_provenance: { origin } },
+    });
+    recordSessionEvent({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId,
+      eventType: "response.emitted",
+      eventGroup: "response",
+      timestamp: completedAt - 1,
+      payloadJson: { textLen: 12, mediaCount: 0, hasError: false },
+      preview: "Aguardo o CI.",
+    });
+    recordTerminalTurnTrace({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId,
+      status: "complete",
+      eventType: "turn.complete",
+      outputState: "final",
+      completedAt,
+    });
+    // It reported, so the return rule has nothing to ask.
+    if (reported) markThreadParentReturn(requestId, completedAt - 2);
+  }
+
+  function armCiFollow(at: number) {
+    dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#9001",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: childName,
+    });
+    return at;
+  }
+
+  async function tick(at: number) {
+    const result = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => at,
+    });
+    expect(result.failures).toBe(0);
+  }
+
+  function events(): string[] {
+    return publishPrompt.mock.calls.map(
+      ([, payload]) =>
+        (payload as { _slackThreadLifecycle?: { eventType?: string } })._slackThreadLifecycle?.eventType ?? "",
+    );
+  }
+
+  function summaryWait() {
+    return summarizeSlackThread(getSlackThreadLifecycle(requestId)!).wait;
+  }
+
+  it("shows the CI wait, rechecks it at each deadline, and tells the parent after 3 rechecks without progress", async () => {
+    seedTurn("w1", now - 3 * 60_000, now - 2 * 60_000);
+    armCiFollow(now);
+    expect(summaryWait()).toMatchObject({ kind: "ci", ref: "filipexyz/ravi#9001", rechecks: 0 });
+
+    // Waiting on CI is not a stall: nothing is sent before the deadline.
+    await tick(now + 5 * 60_000);
+    expect(events()).toEqual([]);
+
+    let at = now + CI_MS + 1_000;
+    for (const attempt of [1, 2, 3]) {
+      await tick(at);
+      expect(events().filter((event) => event === "thread.wait_recheck")).toHaveLength(attempt);
+      const last = publishPrompt.mock.calls.at(-1)!;
+      expect(last[0]).toBe(childName);
+      expect((last[1] as { prompt: string }).prompt).toContain(`recheck ${attempt} of 3`);
+      expect((last[1] as { _slackThreadLifecycle: Record<string, unknown> })._slackThreadLifecycle).toMatchObject({
+        waitKind: "ci",
+        attempt,
+      });
+      // Idempotent within the deadline.
+      await tick(at + 60_000);
+      expect(events().filter((event) => event === "thread.wait_recheck")).toHaveLength(attempt);
+      // The recheck turn runs, finds CI still pending and keeps waiting.
+      seedTurn(`w1-r${attempt}`, at + 2 * 60_000, at + 3 * 60_000);
+      at = at + 3 * 60_000 + CI_MS + 1_000;
+    }
+    expect(summaryWait()).toMatchObject({ rechecks: 3, parentInformed: false });
+
+    await tick(at);
+    const informs = publishPrompt.mock.calls.filter(
+      ([, payload]) =>
+        (payload as { _slackThreadLifecycle?: { eventType?: string } })._slackThreadLifecycle?.eventType ===
+        "thread.wait_stalled",
+    );
+    expect(informs).toHaveLength(1);
+    expect(informs[0]![0]).toBe(parentKey);
+    expect((informs[0]![1] as { prompt: string }).prompt).toContain("rechecada 3 vezes sem progresso");
+    expect(summaryWait()).toMatchObject({ parentInformed: true });
+
+    // Once per wait: no loop.
+    await tick(at + 2 * CI_MS);
+    expect(events().filter((event) => event === "thread.wait_stalled")).toHaveLength(1);
+    expect(events().filter((event) => event === "thread.wait_recheck")).toHaveLength(3);
+  });
+
+  it("progress between rechecks (a CI event turn) resets the count", async () => {
+    seedTurn("w2", now - 3 * 60_000, now - 2 * 60_000);
+    armCiFollow(now);
+    let at = now + CI_MS + 1_000;
+    await tick(at);
+    seedTurn("w2-r1", at + 60_000, at + 2 * 60_000);
+    // The CI event woke the thread on its own.
+    seedTurn("w2-ci", at + 3 * 60_000, at + 4 * 60_000, "trigger");
+    at = at + 4 * 60_000 + CI_MS + 1_000;
+    await tick(at);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ rechecks: 1 });
+  });
+
+  it("a wait on the parent uses its own deadline and is counted without waking the thread's model", async () => {
+    seedTurn("w3", now - 3 * 60_000, now - 2 * 60_000);
+    openHandoff({ childSessionKey: childKey, parentSessionKey: parentKey, kind: "review", ref: "abc123", now });
+    await tick(now + CI_MS + 1_000);
+    expect(events()).toEqual([]);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ cardWaitKey: "review:abc123" });
+    const review = 30 * 60_000;
+    for (const deadline of [1, 2, 3]) {
+      await tick(now + deadline * review + deadline * 1_000);
+      // Nothing for the thread to look at: no turn, only the count.
+      expect(events()).toEqual([]);
+      expect(summaryWait()).toMatchObject({ kind: "review", ref: "abc123", rechecks: deadline });
+    }
+    await tick(now + 4 * review + 4_000);
+    expect(events()).toEqual(["thread.wait_stalled"]);
+    expect((publishPrompt.mock.calls[0]![1] as { prompt: string }).prompt).toContain("sem mudança em 3 prazos");
+    expect(publishPrompt.mock.calls[0]![0]).toBe(parentKey);
+  });
+
+  it("a recheck that answers with text, and the return rule's follow-up of it, are not progress", async () => {
+    seedTurn("w5", now - 3 * 60_000, now - 2 * 60_000);
+    armCiFollow(now);
+    const at = now + CI_MS + 1_000;
+    await tick(at);
+    expect(events()).toEqual(["thread.wait_recheck"]);
+    // The recheck turn replies with text and no report: the return rule asks it for one.
+    seedTurn("w5-r1", at + 60_000, at + 120_000, "agent", false);
+    await tick(at + 130_000);
+    expect(events()).toEqual(["thread.wait_recheck", "thread.return_nudge"]);
+    // The follow-up reports "still waiting".
+    seedTurn("w5-f1", at + 150_000, at + 170_000);
+    await tick(at + 180_000);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ rechecks: 1 });
+    await tick(at + 170_000 + CI_MS + 1_000);
+    expect(events().filter((event) => event === "thread.wait_recheck")).toHaveLength(2);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ rechecks: 2 });
+  });
+
+  it("a thread conversing with a person shows its wait but is not woken", async () => {
+    seedTurn("w4", now - 3 * 60_000, now - 2 * 60_000, "human");
+    armCiFollow(now);
+    await tick(now + 2 * CI_MS);
+    expect(events()).toEqual([]);
+    expect(summaryWait()).toMatchObject({ kind: "ci" });
+  });
+});
