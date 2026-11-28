@@ -257,12 +257,17 @@ describe("an agent never raises another agent to break-glass", () => {
     });
     expect(JSON.stringify(dbGetAgent("full-target")?.defaults ?? {})).not.toContain("contactSandbox");
     expect(JSON.stringify(dbGetAgent("xone-like")?.defaults ?? {})).not.toContain("contactSandbox");
-    // An approved operator request may turn it on from an agent turn.
+    // Not even an approval opens it from an agent turn.
     runWithContext(ADMIN_AGENT, () =>
-      runApprovedBreakGlassGrant("test-approval", () =>
-        commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true),
+      expectBreakGlassDenied(() =>
+        runApprovedBreakGlassGrant("test-approval", () =>
+          commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true),
+        ),
       ),
     );
+    expect(JSON.stringify(dbGetAgent("full-target")?.defaults ?? {})).not.toContain("contactSandbox");
+    // The operator terminal, outside any agent turn, turns it on.
+    commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true);
     expect(dbGetAgent("full-target")?.defaults?.runtimePermissions).toEqual({
       profile: "full-access",
       contactSandbox: "agent",

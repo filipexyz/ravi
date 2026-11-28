@@ -225,7 +225,7 @@ export function agentConfigBreakGlassReasons(
 /**
  * `contactSandbox: "agent"` hands an agent's disk to the people who talk to it. That power is not the
  * agent's own, so the usual exits do not apply: an agent that already holds break-glass, or an agent
- * changing itself, is still refused. Only the operator terminal or a running operator approval turns it on.
+ * changing itself, is still refused. Only the operator terminal turns it on, outside any agent turn (not even an approval opens it).
  */
 export function assertContactSandboxChangeAllowed(
   action: string,
@@ -234,7 +234,7 @@ export function assertContactSandboxChangeAllowed(
   after: AgentPermissionsConfigLike | null | undefined,
 ): void {
   if (after?.contactSandbox !== "agent" || before?.contactSandbox === "agent") return;
-  if (approvalOpen()) return;
+  // Not even an open approval: the operator turns it on from a terminal, outside any agent turn.
   if (!callerIsAgentOrRemote()) return;
   throw new CliExpectedError(
     `${action}: contactSandbox agent on ${targetAgentId} gives the agent's disk to its contacts and is for the operator terminal; no agent turns it on, for itself or another agent.`,
