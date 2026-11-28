@@ -5,6 +5,7 @@ kind: domain
 domain: cloud
 capabilities:
   - agents
+  - authority
 tags:
   - cloud
   - console

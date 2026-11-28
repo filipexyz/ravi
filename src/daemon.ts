@@ -55,6 +55,7 @@ import { registerSlackAutomationSurface } from "./channels/slack/automation-surf
 import { startEphemeralRunner, stopEphemeralRunner } from "./ephemeral/index.js";
 import { startInboxRunner, stopInboxRunner } from "./inbox/index.js";
 import { startLinkRequestWatcher, stopLinkRequestWatcher } from "./identity-link/link-watcher.js";
+import { startAuthorityDocumentReader, stopAuthorityDocumentReader } from "./cloud-auth/authority-reader.js";
 import { startSlackApprovalClickFeedback, stopSlackApprovalClickFeedback } from "./approval/slack-click-feedback.js";
 import { startSlackGrantRequestRunner, stopSlackGrantRequestRunner } from "./channels/slack/grant-request-adapter.js";
 import { createSlackOmieConversationAuthority } from "./channels/slack/omie-conversation-authority.js";
@@ -340,6 +341,7 @@ async function shutdown(signal: string, exitCode = 0) {
       },
       { name: "inbox", stop: stopInboxRunner },
       { name: "link-request", stop: stopLinkRequestWatcher },
+      { name: "authority-document", stop: stopAuthorityDocumentReader },
       { name: "slack-approval-feedback", stop: stopSlackApprovalClickFeedback },
       { name: "grant-request-sweeper", stop: stopGrantRequestSweeper },
       { name: "slack-grant-request", stop: stopSlackGrantRequestRunner },
@@ -672,6 +674,10 @@ export async function startDaemon() {
 
   await startLinkRequestWatcher();
   log.info("Link request watcher started");
+
+  // Reads and keeps the Console's authority document; nothing decides from it yet (spec cloud/authority).
+  await startAuthorityDocumentReader();
+  log.info("Authority document reader started");
 
   await startSlackApprovalClickFeedback();
   log.info("Slack approval click feedback started");
