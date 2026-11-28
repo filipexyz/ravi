@@ -219,6 +219,11 @@ export interface RuntimeHostStreamingSession {
   currentTurnYieldContinuationId?: string;
   /** Whether the current provider turn has started at least one tool. Used to block unsafe replay. */
   currentTurnToolStarted?: boolean;
+  /**
+   * Whether the provider emitted any event for the current physical turn. Until it does, nothing proves the
+   * provider received the turn's input, so a newer message that supersedes the turn carries that input with it.
+   */
+  currentTurnProviderAcknowledged?: boolean;
   /** Whether prompt-bearing provider control mutated the physical turn after its immutable handoff. */
   currentTurnInputMutated?: boolean;
   /** Whether tool effects are fenced durably before execution or only observed asynchronously. */

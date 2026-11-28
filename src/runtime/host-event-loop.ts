@@ -1719,6 +1719,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     streaming.currentTurnToolStarted = false;
     resetTurnToolContinuationLedger(turnToolContinuation);
     streaming.currentTurnInputMutated = false;
+    streaming.currentTurnProviderAcknowledged = false;
     streaming.internalAbortReason = input.reason;
     streaming.interrupted = true;
     streaming.done = true;
@@ -3369,6 +3370,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       if (streaming.done) {
         break;
       }
+      if (event.type !== "turn.interrupted") streaming.currentTurnProviderAcknowledged = true;
       if (event.type === "turn.complete") {
         const blockedComplete = resolveHostTurnCompleteAfterTools({
           provider: runtimeSession.provider,

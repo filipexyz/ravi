@@ -237,6 +237,27 @@ export function prepareRuntimeInterruptSuccessor(
   const interrupting = cohort[cohort.length - 1];
   if (!interrupting?.pendingId) return null;
 
+  // Superseding a turn drops its own input from replay on the assumption that the provider already has it.
+  // Until the provider emitted any event for that turn nothing proves it does: a message sent right before
+  // another one was lost when the second interrupted the first. Carry the unacknowledged input forward
+  // ahead of the successor, as long as it is the same compatible channel stream.
+  const unacknowledgedActive =
+    session.currentTurnProviderAcknowledged === true || !compatibilityKey
+      ? []
+      : session.pendingMessages.filter(
+          (message) =>
+            message.pendingId !== undefined &&
+            activePendingIds.has(message.pendingId) &&
+            // Handing a message to the provider stamps its delivery id; that does not make it a different stream.
+            channelSteeringCompatibilityKey({ ...message, clientMessageId: undefined }) === compatibilityKey,
+        );
+  const activeCount = session.pendingMessages.filter(
+    (message) => message.pendingId !== undefined && activePendingIds.has(message.pendingId),
+  ).length;
+  if (unacknowledgedActive.length > 0 && unacknowledgedActive.length === activeCount) {
+    cohort.unshift(...unacknowledgedActive);
+  }
+
   const merged = mergeRuntimeSteeringCohort(cohort, interrupting);
   const cohortSet = new Set(cohort);
   const active = session.pendingMessages.filter(
@@ -249,7 +270,8 @@ export function prepareRuntimeInterruptSuccessor(
 
   return {
     message: merged,
-    coalescedMessages: cohort.filter((message) => message !== interrupting),
+    // The carried-forward input still belongs to the interrupted turn, which terminalizes it itself.
+    coalescedMessages: cohort.filter((message) => message !== interrupting && !unacknowledgedActive.includes(message)),
   };
 }
 
@@ -922,6 +944,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTurnYieldContinuationId = undefined;
       session.currentTurnToolStarted = false;
       session.currentTurnInputMutated = false;
+      session.currentTurnProviderAcknowledged = false;
       session.durableTurnPreparationFailed = false;
       session.turnActive = true;
       session.interrupted = false;
@@ -1020,6 +1043,7 @@ export async function* createRuntimeMessageGenerator({
     session.turnActive = true;
     session.currentTurnToolStarted = false;
     session.currentTurnInputMutated = false;
+    session.currentTurnProviderAcknowledged = false;
     session.durableTurnPreparationFailed = false;
     if (session.idleSessionEvictionTimer) {
       clearTimeout(session.idleSessionEvictionTimer);
@@ -1082,6 +1106,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTurnSuperseded = false;
       session.currentTurnToolStarted = false;
       session.currentTurnInputMutated = false;
+      session.currentTurnProviderAcknowledged = false;
       session.currentTraceTurnId = undefined;
       session.currentTraceTurnStartedAt = undefined;
       session.currentTraceUserPromptSha256 = undefined;
