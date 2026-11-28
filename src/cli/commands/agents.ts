@@ -1678,17 +1678,17 @@ SOURCES
     })
     clearCapabilities?: boolean,
     @Option({
-      flags: "--execute",
-      description:
-        "Actually change the runtime permission profile; default is a dry-run that only shows the plan (exit 3)",
-    })
-    execute?: boolean,
-    @Option({
       flags: "--contact-sandbox <mode>",
       description:
         "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: operator terminal only",
     })
     contactSandboxInput?: string,
+    @Option({
+      flags: "--execute",
+      description:
+        "Actually change the runtime permission profile; default is a dry-run that only shows the plan (exit 3)",
+    })
+    execute?: boolean,
   ) {
     const agent = getAgent(id);
     if (!agent) {
