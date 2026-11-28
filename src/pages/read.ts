@@ -6,6 +6,7 @@ import { readActiveCloudAuthUserId, readCloudCredentials } from "../cloud-auth/s
 import { LEGACY_CLOUD_AUTH_USER_ID } from "../cloud-auth/types.js";
 import { accessActorFromTurn } from "../access/actor.js";
 import { resolveConnectorTurn, type ConnectorTurnDeps, type ConnectorTurnResult } from "../link/connector-turn.js";
+import { logger } from "../utils/logger.js";
 import { createAuthenticatedPagesContext, type PagesClientDeps, type PagesClientOptions } from "./client.js";
 import {
   downloadPageFiles,
@@ -187,36 +188,42 @@ export function normalizePageReadNumber(
  *   message in any chat, routines the operator owns). Reads with the
  *   `ravi login` session.
  * - `person`: a turn Ravi attributes to someone else (`resolveAccessActor`:
- *   the person who wrote, in a direct chat or a group, the person a thread
- *   works for, the contact who owns the cron job). The read names that
- *   contact (`x-ravi-actor-contact`) and Console answers with that person's
- *   own access through this installation's `ravi link`: no link, not a member
- *   or no access to the Page is a refusal, never the operator's access.
- * - `public_only`: anything else (an agent relaying, a routine nobody owns, a
- *   turn that cannot be attributed). Private Pages are refused.
- *
- * In a group the person who wrote reads with their own access, and what the
- * read returns stays in that session's transcript, where other participants
- * can ask about it later: sharing there is that person's choice, as it is for
- * the owner (owner decision, 26/11; spec pages/read).
+ *   the person who wrote, in a direct chat or a group, never the group; the
+ *   person a thread works for; the contact who owns the cron job). The read
+ *   names that contact (`x-ravi-actor-contact`) and Console answers with that
+ *   person's own access through this installation's `ravi link`: no link,
+ *   not a member or no access to the Page is a refusal, never the operator's
+ *   access. Whoever can read a private Page may read it in any conversation,
+ *   a group included: the team works together (owner decisions, 26/11 and
+ *   28/11).
+ * - `public_only`: anything else (an agent relaying, a routine nobody owns,
+ *   an unresolved speaker, a turn that cannot be classified). Private Pages
+ *   are refused, and the read names no contact, so a public Page never needs
+ *   or starts anyone's link.
  */
 export type PageReader = { kind: "operator" } | { kind: "person"; contactId: string } | { kind: "public_only" };
+
+const log = logger.child("pages-read");
 
 export function resolvePageReader(deps: PageReadDeps = {}): PageReader {
   if (deps.publicOnly !== undefined) return deps.publicOnly ? { kind: "public_only" } : { kind: "operator" };
   let result: ConnectorTurnResult;
   try {
     result = resolveTurnForActiveLogin(deps);
-  } catch {
-    // no-cause: a turn that cannot be classified reads public Pages only, never as the operator
+  } catch (error) {
+    log.debug("pages read: the turn could not be classified; reading public Pages only", {
+      error: error instanceof Error ? error.message : String(error),
+    });
     return { kind: "public_only" };
   }
   if (result.ok) return { kind: "operator" };
   let decision: ReturnType<typeof accessActorFromTurn>;
   try {
     decision = accessActorFromTurn(result);
-  } catch {
-    // no-cause: an actor that cannot be named reads public Pages only
+  } catch (error) {
+    log.debug("pages read: the turn's actor could not be named; reading public Pages only", {
+      error: error instanceof Error ? error.message : String(error),
+    });
     return { kind: "public_only" };
   }
   if (decision.kind === "contact" && decision.contactId.trim()) {
@@ -304,11 +311,17 @@ export async function readPage(options: PageReadOptions, deps: PageReadDeps = {}
   }
   const reader = resolvePageReader(deps);
   const publicOnly = reader.kind === "public_only";
-  // A person's read always names that person, from this same decision, so a
-  // private read can never go out as the operator for someone else's turn.
+  // The contact sent with the read comes from this same decision: a person's
+  // read always names that person, so a private read never goes out as the
+  // operator for someone else's turn; a public-only read names nobody, so
+  // reading a public Page never needs (or starts) anyone's link.
   const context = await createAuthenticatedPagesContext(
     options,
-    reader.kind === "person" ? { ...deps, actorContact: () => reader.contactId } : deps,
+    reader.kind === "person"
+      ? { ...deps, actorContact: () => reader.contactId }
+      : reader.kind === "public_only"
+        ? { ...deps, actorContact: () => null }
+        : deps,
   );
   const body = {
     url,
@@ -418,7 +431,7 @@ export function describePageReadFailure(error: unknown, url: string, reader?: Pa
     if (reason === "public_only") {
       return {
         code: "PAGE_ACCESS_DENIED",
-        message: `${url} is not public. Private Ravi Pages are read only on the operator's own turns (terminal, their direct chat, their routines) or for a person this turn is attributed to, with their own access through \`ravi link\`.`,
+        message: `${url} is not public. Private Ravi Pages are read only on the operator's own turns (terminal, their direct chat, their routines) or for a person this turn is attributed to, in any conversation, with their own access through \`ravi link\`.`,
         exitCode: 3,
         details: {
           reason,

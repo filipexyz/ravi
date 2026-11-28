@@ -54,7 +54,11 @@ nudges that send agents to the command.
      to the operator's access for a named person.
    - `public_only`: anything else (an agent relaying, a routine nobody owns,
      an unresolved speaker, a turn that cannot be classified):
-     `publicOnly: true`.
+     `publicOnly: true`, with no `x-ravi-actor-contact`, so reading a public
+     Page never needs or starts anyone's link. A classification failure is
+     logged at debug.
+   Whoever can read a private Page may read it in any conversation, a group
+   included (owner decisions, 26/11 and 28/11: the team works together).
    The operator's session never returns a private Page to another person's
    turn with the operator's own access.
 3. Without `--custom-domain`, only `*.ravi.page` hosts are sent to Console and
