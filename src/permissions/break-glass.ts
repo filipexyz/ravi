@@ -222,6 +222,28 @@ export function agentConfigBreakGlassReasons(
  * keeping power is never refused; the operator terminal is not refused. An
  * agent's own ceiling is out of this check (spec permissions/break-glass).
  */
+/**
+ * `contactSandbox: "agent"` hands an agent's disk to the people who talk to it. That power is not the
+ * agent's own, so the usual exits do not apply: an agent that already holds break-glass, or an agent
+ * changing itself, is still refused. Only the operator terminal or a running operator approval turns it on.
+ */
+export function assertContactSandboxChangeAllowed(
+  action: string,
+  targetAgentId: string,
+  before: AgentPermissionsConfigLike | null | undefined,
+  after: AgentPermissionsConfigLike | null | undefined,
+): void {
+  if (after?.contactSandbox !== "agent" || before?.contactSandbox === "agent") return;
+  if (approvalOpen()) return;
+  if (!callerIsAgentOrRemote()) return;
+  throw new CliExpectedError(
+    `${action}: contactSandbox agent on ${targetAgentId} gives the agent's disk to its contacts and is for the operator terminal; no agent turns it on, for itself or another agent.`,
+    "FULL_ACCESS_APPROVAL_REQUIRED",
+    3,
+    `Ask the operator to run, from a terminal: ravi agents permissions ${targetAgentId} --contact-sandbox agent --execute`,
+  );
+}
+
 export function assertAgentBreakGlassRaiseAllowed(
   action: string,
   targetAgentId: string,
@@ -229,6 +251,7 @@ export function assertAgentBreakGlassRaiseAllowed(
   after: AgentPermissionsConfigLike | null | undefined,
   options: { warnOperator?: boolean } = {},
 ): void {
+  assertContactSandboxChangeAllowed(action, targetAgentId, before, after);
   // An agent that already holds break-glass effectively keeps it; nothing to judge.
   if (agentConfigBreakGlassReasons(before, "effective").length > 0) return;
   // Refused: break-glass becomes effective (a raise, or a dormant one woken by a

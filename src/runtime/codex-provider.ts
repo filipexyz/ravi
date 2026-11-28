@@ -297,15 +297,20 @@ export function resolveCodexHeldBelowAgent(
   if (!id) return true;
   const read = () =>
     agentContactSandboxIsAgent(getAgentRuntimePermissionsConfigFromDefaults(getAgent(id)?.defaults ?? null));
-  try {
+  // A busy database fails one read now and then: two attempts, then the contact sandbox.
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       return !read();
-    } catch {
-      return !read();
+    } catch (error) {
+      lastError = error;
     }
-  } catch {
-    return true;
   }
+  log.warn("codex contactSandbox unreadable; keeping the contact sandbox", {
+    agentId: id,
+    error: lastError instanceof Error ? lastError.message : String(lastError),
+  });
+  return true;
 }
 
 /** The app-server `SandboxPolicy` for a sandbox mode. Sent on every turn: an override sticks to later turns. */

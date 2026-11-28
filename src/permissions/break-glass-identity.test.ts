@@ -234,6 +234,41 @@ describe("an agent never raises another agent to break-glass", () => {
     expect(JSON.stringify(dbGetAgent("cassia-like")?.defaults ?? {})).not.toContain("contactSandbox");
   });
 
+  it("refuses contactSandbox agent from any agent turn: full-access target, the agent itself, and the sink", () => {
+    dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
+    dbCreateAgent({ id: "full-target", cwd: "/tmp" });
+    const commands = new AgentsCommands();
+    // The operator terminal makes the target full-access first: holding break-glass is no exit.
+    commands.permissions("full-target", "full-access", undefined, true, undefined, undefined, true);
+    runWithContext(ADMIN_AGENT, () => {
+      expectBreakGlassDenied(() =>
+        commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true),
+      );
+      // The agent changing itself is refused too: the power goes to its contacts, not to it.
+      expectBreakGlassDenied(() =>
+        commands.permissions("xone-like", undefined, undefined, true, undefined, "agent", true),
+      );
+      // The storage sink refuses a direct write as well.
+      expectBreakGlassDenied(() =>
+        dbUpdateAgent("full-target", {
+          defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } },
+        }),
+      );
+    });
+    expect(JSON.stringify(dbGetAgent("full-target")?.defaults ?? {})).not.toContain("contactSandbox");
+    expect(JSON.stringify(dbGetAgent("xone-like")?.defaults ?? {})).not.toContain("contactSandbox");
+    // An approved operator request may turn it on from an agent turn.
+    runWithContext(ADMIN_AGENT, () =>
+      runApprovedBreakGlassGrant("test-approval", () =>
+        commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true),
+      ),
+    );
+    expect(dbGetAgent("full-target")?.defaults?.runtimePermissions).toEqual({
+      profile: "full-access",
+      contactSandbox: "agent",
+    });
+  });
+
   it("lets the operator terminal raise an agent and an agent narrow another", () => {
     dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
     dbCreateAgent({ id: "victim", cwd: "/tmp" });
