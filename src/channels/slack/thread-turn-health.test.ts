@@ -8,6 +8,10 @@ import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import {
   createRuntimeBootEpoch,
   createRuntimeTurnAttempt,
+  createRuntimeRecoveryRun,
+  recordRuntimeRecoveryCandidate,
+  acquireRuntimeRecoveryClaim,
+  buildRuntimeRecoveryCandidateKey,
   listRuntimeTurnAttempts,
   markRuntimeBootEpochGracefulStopped,
 } from "../../runtime/crash-recovery-store.js";
@@ -20,7 +24,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { listSlackThreadsForSession, reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
 import { closeSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import { getThreadTurnHealth } from "./thread-turn-health-store.js";
-import { THREAD_NO_SIGNAL_MS } from "./thread-turn-health.js";
+import { THREAD_NO_SIGNAL_MS, THREAD_OWNER_LOST_GRACE_MS } from "./thread-turn-health.js";
 import { admitThreadAttention } from "./thread-attention-admission.js";
 
 let stateDir: string | null = null;
@@ -265,6 +269,11 @@ describe("thread turn health reconciliation", () => {
   it("classifies real owner loss from attempt/boot leases, even with recent output", async () => {
     lease(now - 1);
     event("assistant.message", now - 100);
+    // Restart recovery gets its window before the loss is reported.
+    expect(await tick()).toMatchObject({ state: "running", reason: null });
+    now += THREAD_OWNER_LOST_GRACE_MS - 2;
+    expect(await tick()).toMatchObject({ state: "running", reason: null });
+    now += 1;
     expect(await tick()).toMatchObject({ state: "attention", reason: "owner_lost" });
   });
 
@@ -272,6 +281,65 @@ describe("thread turn health reconciliation", () => {
     const boot = lease(now + 120_000);
     markRuntimeBootEpochGracefulStopped({ bootEpoch: boot.bootEpoch, stoppedAt: now });
     noteRuntimeTurnSignal(childName, turnId, now);
+    event("assistant.message", now - 100);
+    expect(await tick()).toMatchObject({ state: "running", reason: null });
+    now += THREAD_OWNER_LOST_GRACE_MS;
+    expect(await tick()).toMatchObject({ state: "attention", reason: "owner_lost" });
+  });
+
+  it("never reports owner loss for an attempt that restart recovery already claimed", async () => {
+    lease(now - THREAD_OWNER_LOST_GRACE_MS * 2);
+    const attempt = listRuntimeTurnAttempts({ turnId, limit: 1 })[0]!;
+    // The boot that recovers it is a newer, live one.
+    const boot = createRuntimeBootEpoch({
+      instanceId: "health-test",
+      pid: process.pid,
+      startedAt: now - THREAD_OWNER_LOST_GRACE_MS,
+      lastHeartbeatAt: now,
+      leaseExpiresAt: now + 120_000,
+    });
+    const { recoveryRunId } = createRuntimeRecoveryRun({ mode: "apply", bootEpoch: boot.bootEpoch, startedAt: now });
+    recordRuntimeRecoveryCandidate({
+      recoveryRunId,
+      candidateType: "turn_attempt",
+      sessionKey: childKey,
+      sessionName: childName,
+      attemptId: attempt.attemptId,
+      turnId,
+      decision: "resume",
+      reasonCode: "verify_continue",
+      action: "publish_verify_continue",
+      recordedAt: now,
+    });
+    acquireRuntimeRecoveryClaim({
+      recoveryRunId,
+      candidateKey: buildRuntimeRecoveryCandidateKey({
+        candidateType: "turn_attempt",
+        sessionKey: childKey,
+        attemptId: attempt.attemptId,
+      }),
+      claimedByBootEpoch: boot.bootEpoch,
+      claimedAt: now,
+    });
+    expect(listRuntimeTurnAttempts({ turnId, limit: 1 })[0]!.recoveryClaimId).not.toBeNull();
+    expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+    expect(publishPrompt).not.toHaveBeenCalled();
+  });
+
+  it("gives a newer boot its recovery window before reporting an earlier boot's turn as lost", async () => {
+    // The previous boot lost the turn long ago; this boot just started.
+    lease(now - THREAD_OWNER_LOST_GRACE_MS * 2);
+    createRuntimeBootEpoch({
+      instanceId: "health-test",
+      pid: process.pid,
+      startedAt: now - 1000,
+      lastHeartbeatAt: now - 1000,
+      leaseExpiresAt: now + 120_000,
+    });
+    event("assistant.message", now - 100);
+    expect(await tick()).toMatchObject({ state: "running", reason: null });
+    expect(publishPrompt).not.toHaveBeenCalled();
+    now += THREAD_OWNER_LOST_GRACE_MS - 1000;
     expect(await tick()).toMatchObject({ state: "attention", reason: "owner_lost" });
   });
 
@@ -280,7 +348,7 @@ describe("thread turn health reconciliation", () => {
     expect(await tick()).toMatchObject({ reason: "no_signal" });
     const handle = mock(async () => {});
     await admitThreadAttention(parentKey, publishPrompt.mock.calls[0]?.[1] as RuntimeLaunchPrompt, handle);
-    now += 120_001;
+    now += 120_001 + THREAD_OWNER_LOST_GRACE_MS;
     expect(await tick()).toMatchObject({ reason: "owner_lost" });
     expect(publishPrompt).toHaveBeenCalledTimes(1);
     expect(handle).toHaveBeenCalledTimes(1);
@@ -465,7 +533,7 @@ describe("thread turn health reconciliation", () => {
     closeRouterDb();
     publishPrompt = mock(async () => {});
     now += 30_000;
-    lease(now - 1);
+    lease(now - THREAD_OWNER_LOST_GRACE_MS);
     expect(await tick()).toMatchObject({ state: "attention", reason: "owner_lost" });
     now += 269_999;
     await tick();

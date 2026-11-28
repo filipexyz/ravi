@@ -1,5 +1,9 @@
 import { getDb } from "../../router/router-db.js";
-import { getRuntimeBootEpoch, listRuntimeTurnAttempts } from "../../runtime/crash-recovery-store.js";
+import {
+  getRuntimeBootEpoch,
+  listRuntimeBootEpochs,
+  listRuntimeTurnAttempts,
+} from "../../runtime/crash-recovery-store.js";
 import { getRuntimeLiveState, type RuntimeLiveState } from "../../runtime/live-state.js";
 import { resolveToolInactivityTimeoutMs } from "../../runtime/tool-liveness.js";
 import { getRuntimeTurnProgress, RUNTIME_TURN_PROGRESS_INTERVAL_MS } from "../../runtime/turn-progress.js";
@@ -9,6 +13,14 @@ import type { ThreadTurnHealth, ThreadTurnReason, ThreadTurnState } from "./thre
 
 export const THREAD_NO_SIGNAL_MS = 15 * 60_000;
 export const THREAD_REPLY_GRACE_MS = 60_000;
+/**
+ * How long a turn may sit without a live owner before it is reported as lost.
+ * A restart's own recovery claims and resumes such a turn: at boot, or once the
+ * previous boot's lease (120 s) runs out. Reporting before that window closes
+ * flags a turn the core is about to resume (28/11: the parent re-sent work that
+ * was already resumed, and the thread ran it twice).
+ */
+export const THREAD_OWNER_LOST_GRACE_MS = 5 * 60_000;
 
 /** Only the daemon reconciliation tick calls this. CLI reads the stored result. */
 export function observeThreadTurn(
@@ -66,9 +78,22 @@ export function observeThreadTurn(
   }
 
   if (attempt?.status === "running") {
+    // Restart recovery already claimed this attempt: it resumes the turn or
+    // sends the session a notice. Nothing is left without an owner.
+    if (attempt.recoveryClaimId !== null) return result("interrupted");
     const boot = getRuntimeBootEpoch(attempt.bootEpoch);
     if (attempt.leaseExpiresAt <= now || !boot || boot.status !== "active" || boot.leaseExpiresAt <= now) {
-      return result("attention", "owner_lost");
+      const lostAt = Math.min(
+        attempt.leaseExpiresAt,
+        boot ? (boot.abandonedAt ?? boot.gracefulStoppedAt ?? boot.leaseExpiresAt) : attempt.leaseExpiresAt,
+      );
+      // A turn of an earlier boot is the current boot's recovery work: give
+      // that recovery the same window from the moment this boot started.
+      const currentBoot = listRuntimeBootEpochs({ status: "active", limit: 1 })[0];
+      const recoverableSince =
+        currentBoot && currentBoot.bootEpoch !== attempt.bootEpoch ? Math.max(lostAt, currentBoot.startedAt) : lostAt;
+      // Inside the window the turn is judged like any other: still running, or quiet.
+      if (now - recoverableSince >= THREAD_OWNER_LOST_GRACE_MS) return result("attention", "owner_lost");
     }
   }
 
