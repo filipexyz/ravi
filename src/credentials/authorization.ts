@@ -143,6 +143,24 @@ export function authorizeCredentialUse(input: {
   return provenance;
 }
 
+/**
+ * The host's own link message (`ravi link`): Ravi sends the turn's actor their single-use link,
+ * with fixed text, to that actor's own private chat (`identity-link/link-dm.ts`). Nobody else
+ * receives it and no caller chooses its content, so it never needs an approval card. The
+ * authority is host-only intent, never read from command arguments or gateway payloads.
+ */
+export function isIdentityLinkHostMessage(input: {
+  provider: string;
+  action: string;
+  authority?: CredentialBrokerAuthority;
+}): boolean {
+  return (
+    input.authority?.kind === "internal-service" &&
+    input.authority.service === "identity-link" &&
+    validHostIntent(input)
+  );
+}
+
 function validHostIntent(input: { provider: string; action: string; authority?: CredentialBrokerAuthority }): boolean {
   if (input.authority?.kind === "local-operator") return true;
   if (input.authority?.kind !== "internal-service" || input.provider !== "slack") return false;

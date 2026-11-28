@@ -957,6 +957,51 @@ describe("credential approval for a delivery into the turn's own conversation", 
   });
 });
 
+describe("Ravi's own link message to the turn's actor", () => {
+  const post = { permission: "execute", objectType: "slack", objectId: "chat.postMessage" };
+  const origin = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT", instanceId: "ravi-slack" };
+
+  function heldTurn() {
+    setLiveCapabilities([useCapability, post]);
+    return caller([useCapability, post], { source: origin });
+  }
+
+  function send(service: "identity-link" | "slack-delivery") {
+    return resolveCredentialSecret({
+      provider: "slack",
+      connection: "fixture",
+      action: "chat.postMessage",
+      authority: { kind: "internal-service", service },
+    });
+  }
+
+  // Convit, 28/11 18:12Z: `pages published` from a contact's turn sent the `ravi link` DM, the
+  // broker asked grantors to approve it, and the CLI gave up after 30 s with SERVER_UNAVAILABLE.
+  it("sends the identity-link DM inside a turn without an approval card, and audits it", async () => {
+    const approval = spyOn(approvalService, "requestCascadingApproval");
+    await asCaller(heldTurn(), () => send("identity-link"));
+    expect(approval).not.toHaveBeenCalled();
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(audits().at(-1)).toMatchObject({
+      action: "chat.postMessage",
+      decision: "allow",
+      approval_required: 1,
+      approval_status: "host_link_message",
+      result_status: "secret_resolved",
+    });
+  });
+
+  it("still asks for the card when another host service posts inside the turn", async () => {
+    const approval = spyOn(approvalService, "requestCascadingApproval").mockResolvedValue({
+      approved: false,
+      isDelegated: false,
+    } as never);
+    await expect(asCaller(heldTurn(), () => send("slack-delivery"))).rejects.toThrow();
+    expect(approval).toHaveBeenCalledTimes(1);
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+});
+
 describe("who may declare a delivery destination", () => {
   const origin = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" };
   const here = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" };

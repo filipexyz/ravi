@@ -283,3 +283,7 @@ built.
 - Let delivery complete after the caller or request-reply deadline: the gateway must still persist correlation and finalize terminal cards.
 - With no source or no delivery adapter, assert fixed safe diagnostics; caller invalidation must be `caller_invalid`.
 - Check schema readiness before any CLI/channel consumer; only daemon/isolated initialization adds approval linkage.
+- The `identity-link` link DM (`chat.postMessage`) inside a turn reads without
+  a card and is audited as `host_link_message`; a `slack-delivery` post in
+  the same turn still asks (`bun test src/credentials/broker-authorization.test.ts -t "link message"`;
+  mutants: exemption off; exemption for every host service).
