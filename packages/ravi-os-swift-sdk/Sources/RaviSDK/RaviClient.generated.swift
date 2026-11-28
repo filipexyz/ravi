@@ -905,6 +905,12 @@ public struct AuthorityNamespace: Sendable {
     self.transport = transport
   }
 
+  public func parity(_ options: AuthorityParityOptions = .init()) async throws -> AuthorityParityReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["authority"], command: "parity", body: requestBody, as: AuthorityParityReturn.self)
+  }
+
   public func status() async throws -> AuthorityStatusReturn {
     let requestBody: [String: RaviJSON] = [:]
     return try await transport.call(groupSegments: ["authority"], command: "status", body: requestBody, as: AuthorityStatusReturn.self)

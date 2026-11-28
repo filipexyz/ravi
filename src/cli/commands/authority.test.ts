@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import type { AuthorityStatusView } from "../../cloud-auth/authority-status.js";
-import { authorityStatusLines } from "./authority.js";
+import type { ParityReport } from "../../cloud-auth/authority-parity.js";
+import { authorityStatusLines, parityLines } from "./authority.js";
 
 const NOW = Date.parse("2026-11-28T17:00:00Z");
 const NOW_S = Math.floor(NOW / 1000);
@@ -67,6 +68,92 @@ describe("ravi authority status", () => {
   test("not reading: nothing more to show", () => {
     expect(authorityStatusLines({ state: "not_reading", expiresInSeconds: null, record: null }, NOW)).toEqual([
       "Authority document: not being read (the daemon is not running, or predates the reader)",
+    ]);
+  });
+});
+
+describe("ravi authority parity", () => {
+  test("the summary first, then each pair with its gains and losses, then the jobs that stop", () => {
+    const report: ParityReport = {
+      generatedAt: NOW,
+      days: 30,
+      document: { installationId: "inst", version: 7, epoch: 1, people: 2 },
+      documentError: null,
+      rows: [
+        {
+          contactId: "c-1",
+          contactName: "Ana",
+          agentId: "main",
+          chatId: "chat-1",
+          lastSeenAt: NOW - 1000,
+          linked: true,
+          consoleUserId: "u-1",
+          actions: ["ravi.exec"],
+          mode: "vinculado",
+          today: ["execute:group:cron", "use:tool:*"],
+          next: ["use:tool:*"],
+          gains: [],
+          losses: ["execute:group:cron"],
+        },
+        {
+          contactId: "c-2",
+          contactName: null,
+          agentId: "main",
+          chatId: "chat-2",
+          lastSeenAt: NOW - 2000,
+          linked: false,
+          consoleUserId: null,
+          actions: [],
+          mode: "vinculado",
+          today: ["use:tool:*"],
+          next: [],
+          gains: [],
+          losses: ["use:tool:*"],
+        },
+      ],
+      sessionsWithoutChat: 1,
+      jobs: [
+        {
+          kind: "cron",
+          id: "j1",
+          name: "daily",
+          enabled: true,
+          owner: "contact:c-2",
+          runsAfterCut: false,
+          reason: "owner_not_linked",
+        },
+        {
+          kind: "cron",
+          id: "j2",
+          name: "ok",
+          enabled: true,
+          owner: "operator",
+          runsAfterCut: true,
+          reason: "operator",
+        },
+      ],
+      summary: {
+        rows: 2,
+        people: 2,
+        linkedPeople: 1,
+        unlinkedPeople: ["c-2"],
+        rowsWithGains: 0,
+        rowsWithLosses: 2,
+        jobsStopping: 1,
+      },
+    };
+    expect(parityLines(report)).toEqual([
+      "Authority parity, last 30 days: document version 7 (epoch 1), 2 people linked in it",
+      "  2 people on 2 agent and chat pairs; 1 linked",
+      "  pairs that would gain power: 0; pairs that would lose power: 2",
+      "  jobs that stop running after the cut: 1",
+      "  sessions with no chat, not compared: 1",
+      "Ana (c-1), agent main, chat chat-1: linked: ravi.exec",
+      "  loses 1: execute:group:cron",
+      "c-2, agent main, chat chat-2: not linked",
+      "  loses 1: use:tool:*",
+      "Jobs that stop running after the cut:",
+      "  cron daily (j1): owner not linked, contact:c-2",
     ]);
   });
 });

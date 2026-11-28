@@ -56,6 +56,11 @@ describe("describeAuthorityStatus", () => {
     expect(describeAuthorityStatus(record({ document: null }), NOW).state).toBe("no_document");
   });
 
+  test("a status file written ahead of this clock is not trusted to be current", () => {
+    expect(describeAuthorityStatus(record({ writtenAt: NOW + 60_000 }), NOW).state).toBe("current");
+    expect(describeAuthorityStatus(record({ writtenAt: NOW + 5 * 60_000 + 1 }), NOW).state).toBe("not_reading");
+  });
+
   test("no login, and a reader that stopped writing", () => {
     expect(describeAuthorityStatus(record({ installationId: null, document: null }), NOW).state).toBe("no_login");
     const old = record({ writtenAt: NOW - AUTHORITY_STATUS_STALE_MS - 1 });

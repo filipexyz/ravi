@@ -14948,6 +14948,277 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let AuthorityParityInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "days": {
+        "description": "How many days back counts as active (default 30)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let AuthorityParityReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "days": {
+        "type": "number"
+      },
+      "document": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "epoch": {
+                "type": "number"
+              },
+              "installationId": {
+                "type": "string"
+              },
+              "people": {
+                "type": "number"
+              },
+              "version": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "installationId",
+              "version",
+              "epoch",
+              "people"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "documentError": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "generatedAt": {
+        "type": "number"
+      },
+      "jobs": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "cron",
+                "trigger"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "enum": [
+                "linked_owner",
+                "operator",
+                "owner_not_linked",
+                "no_owner",
+                "owner_not_a_person"
+              ],
+              "type": "string"
+            },
+            "runsAfterCut": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "name",
+            "enabled",
+            "owner",
+            "runsAfterCut",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "rows": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "actions": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "agentId": {
+              "type": "string"
+            },
+            "chatId": {
+              "type": "string"
+            },
+            "consoleUserId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "contactId": {
+              "type": "string"
+            },
+            "contactName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "gains": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "lastSeenAt": {
+              "type": "number"
+            },
+            "linked": {
+              "type": "boolean"
+            },
+            "losses": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "mode": {
+              "const": "vinculado",
+              "type": "string"
+            },
+            "next": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "today": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "contactId",
+            "contactName",
+            "agentId",
+            "chatId",
+            "lastSeenAt",
+            "linked",
+            "consoleUserId",
+            "actions",
+            "mode",
+            "today",
+            "next",
+            "gains",
+            "losses"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "sessionsWithoutChat": {
+        "type": "number"
+      },
+      "summary": {
+        "additionalProperties": false,
+        "properties": {
+          "jobsStopping": {
+            "type": "number"
+          },
+          "linkedPeople": {
+            "type": "number"
+          },
+          "people": {
+            "type": "number"
+          },
+          "rows": {
+            "type": "number"
+          },
+          "rowsWithGains": {
+            "type": "number"
+          },
+          "rowsWithLosses": {
+            "type": "number"
+          },
+          "unlinkedPeople": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows",
+          "people",
+          "linkedPeople",
+          "unlinkedPeople",
+          "rowsWithGains",
+          "rowsWithLosses",
+          "jobsStopping"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "generatedAt",
+      "days",
+      "document",
+      "documentError",
+      "rows",
+      "sessionsWithoutChat",
+      "jobs",
+      "summary"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let AuthorityStatusInputSchema = #"""
   {
     "additionalProperties": false,

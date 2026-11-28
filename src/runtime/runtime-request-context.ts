@@ -567,6 +567,7 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
 }): {
   capabilities: ContextCapability[];
   metadata: Record<string, unknown>;
+  agentIdentityCapabilities: ContextCapability[];
 } {
   const actorMetadata = resolveAuthorityActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
   const actorPrincipal = resolveActorPrincipal(actorMetadata);
@@ -595,6 +596,38 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
     consoleBinding,
     userOverlay,
   });
+}
+
+/**
+ * For the authority parity report (spec cloud/authority), which decides nothing: what a turn of `contactId` in the
+ * Ravi chat `chatId` gets from `agentId` today, computed as a live turn from that person is (agent identity, their chat
+ * grants, owner authority, break-glass), with no relay, automation or observation; and the agent identity's own
+ * capabilities there, the ceiling any person's power is cut by.
+ */
+export function contactTurnAuthority(input: {
+  agentId: string;
+  contactId: string;
+  chatId: string;
+  channel?: string;
+  accountId?: string;
+}): { today: ContextCapability[]; ceiling: ContextCapability[] } {
+  const prompt: RuntimeLaunchPrompt = {
+    prompt: "",
+    source: {
+      channel: input.channel ?? "",
+      accountId: input.accountId ?? "",
+      chatId: input.chatId,
+      canonicalChatId: input.chatId,
+      actorType: "contact",
+      contactId: input.contactId,
+    },
+  };
+  const result = buildAgentIdentityRuntimeContextInputForPrompt({
+    agentId: input.agentId,
+    prompt,
+    capabilities: buildRuntimeContextCapabilities(input.agentId),
+  });
+  return { today: result.capabilities, ceiling: result.agentIdentityCapabilities };
 }
 
 /**
@@ -640,6 +673,8 @@ function buildAgentIdentityRuntimeContextInput(options: {
 }): {
   capabilities: ContextCapability[];
   metadata: Record<string, unknown>;
+  /** The agent identity's own capabilities in this compartment: the ceiling a person's power is cut by. */
+  agentIdentityCapabilities: ContextCapability[];
 } {
   const observationCapabilities = parseObservationPermissionGrants(options.prompt._observation?.permissionGrants);
   const compartment = resolveAgentIdentityCompartment(options.prompt, options.actorPrincipal, options.surfacePrincipal);
@@ -723,6 +758,7 @@ function buildAgentIdentityRuntimeContextInput(options: {
 
   return {
     capabilities: turnScopedCapabilities,
+    agentIdentityCapabilities,
     metadata: {
       authorityMode: AGENT_IDENTITY_AUTHORITY_MODE,
       authorityResolver: AGENT_IDENTITY_AUTHORITY_RESOLVER,
