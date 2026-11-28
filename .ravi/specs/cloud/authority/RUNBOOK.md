@@ -27,3 +27,14 @@ owners:
 - Reason `older_version`: the Console served a lower version than the one held. After a restore from backup the
   Console must raise the epoch. Do not delete the kept copy to get past it unless the Console's epoch was checked.
 - `AUTH_REQUIRED`: no `ravi login` on this machine.
+
+## Parity Report (before the cut)
+
+- Run `ravi authority parity` on every installation (the operator's machine and each client), once the Console has a
+  signing key and the reader holds a document (`ravi authority status` says `current`). With `--json` the full rows
+  come out, including every capability today and after.
+- Read the summary first: pairs that would gain power must be 0. Any gain means the map (rule 10) or a role is wrong:
+  fix that, never accept a gain.
+- The losses and the people with no link go to Luís. Whoever must keep their power runs `ravi link` before the cut.
+- The jobs that stop need an owner with a link before the cut (the owner of a job is whoever last changed what it
+  runs), or are retired.

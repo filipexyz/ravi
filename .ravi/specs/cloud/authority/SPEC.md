@@ -14,6 +14,9 @@ applies_to:
   - src/cloud-auth/authority-reader.ts
   - src/cloud-auth/authority-status.ts
   - src/cli/commands/authority.ts
+  - src/cloud-auth/authority-capabilities.ts
+  - src/cloud-auth/authority-parity.ts
+  - src/runtime/runtime-request-context.ts
   - src/cloud-auth/client.ts
   - src/daemon.ts
 owners:
@@ -81,6 +84,21 @@ after the parity report is accepted and after `ravi link` points at the installa
    `not_reading` (no file; none written for ten minutes, which covers the longest backoff and one slow read; or one
    written more than five minutes ahead of this clock: the daemon is down or predates the reader). It decides nothing.
    A failed write of the status or of the copy leaves no temporary file behind.
+
+10. The map from the Console's Ravi actions to capabilities is fixed in code (`authority-capabilities.ts`, version 0).
+    After the cut a linked person's power on a turn will be the capabilities of their actions cut by the agent's
+    ceiling in that chat, the intersection the runtime already applies to chat grants. `ravi.exec` makes the agent act
+    (tools, skills, the baseline command groups and Bases reads) with no system admin and no arbitrary command; each
+    `.manage` action opens its own command groups; only `ravi.admin` holds system admin and arbitrary commands.
+11. `ravi authority parity [--days 30] [--json]` is read-only: it writes nothing. In the daemon it compares against
+    the reader's document; from the operator's terminal, which runs commands in its own process, against the copy the
+    daemon keeps, verified now against keys fetched from the Console (an expired or unverifiable copy is no document,
+    and the report says why). For every contact seen in a session in that window, on each agent and chat, it compares
+    the capabilities a live turn of that person gets today (`contactTurnAuthority`, the same computation as a live
+    turn, with no relay, automation or observation) with what rule 10 gives them from that document: nothing when the
+    person is not linked. It lists gains (allowed after, not today), losses, the active people with no link, and the
+    crons and triggers whose owner could not run them after the cut (no owner, an owner that is not a person, or a
+    person with no link). The cut requires no gain, and the losses accepted by Luís.
 
 ## Boundaries
 

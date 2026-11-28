@@ -4,7 +4,17 @@
 
 import "reflect-metadata";
 import { Command, CommandAccess, Group, Option } from "../decorators.js";
+import { fail } from "../context.js";
 import { declareCommandReturns } from "./operational-return-schemas.js";
+import {
+  AUTHORITY_PARITY_DEFAULT_DAYS,
+  type ParityDeps,
+  type ParityJob,
+  type ParityReport,
+  authorityParityReportSchema,
+  buildParityReport,
+} from "../../cloud-auth/authority-parity.js";
+import type { AuthorityDocument } from "../../cloud-auth/authority-document.js";
 import {
   type AuthorityState,
   type AuthorityStatusView,
@@ -38,9 +48,110 @@ export class AuthorityCommands {
     else for (const line of authorityStatusLines(view, now)) console.log(line);
     return view;
   }
+
+  @Command({
+    name: "parity",
+    description:
+      "Compare what each person active here can do today with what the authority document would give them (read-only)",
+  })
+  @CommandAccess({ kind: "read", resource: "authority", action: "parity", risk: "low" })
+  async parity(
+    @Option({ flags: "--days <days>", description: "How many days back counts as active (default 30)" }) days?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+  ): Promise<ParityReport> {
+    const report = buildParityReport(await defaultParityDeps(), parseDays(days));
+    if (asJson) console.log(JSON.stringify(report, null, 2));
+    else for (const line of parityLines(report)) console.log(line);
+    return report;
+  }
 }
 
-declareCommandReturns(AuthorityCommands, { status: authorityStatusViewSchema });
+declareCommandReturns(AuthorityCommands, { status: authorityStatusViewSchema, parity: authorityParityReportSchema });
+
+function parseDays(value: string | undefined): number {
+  if (value === undefined) return AUTHORITY_PARITY_DEFAULT_DAYS;
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1 || days > 365) fail(`Invalid --days: ${value}. Expected 1 to 365.`);
+  return days;
+}
+
+/** The live sources: the daemon's database, the runtime's turn authority and the reader's document. */
+async function defaultParityDeps(): Promise<ParityDeps> {
+  const [router, runtime, reader, contacts, cron, triggers] = await Promise.all([
+    import("../../router/router-db.js"),
+    import("../../runtime/runtime-request-context.js"),
+    import("../../cloud-auth/authority-reader.js"),
+    import("../../contacts.js"),
+    import("../../cron/cron-db.js"),
+    import("../../triggers/triggers-db.js"),
+  ]);
+  // In the daemon, the reader holds the document; the operator's terminal runs commands in its own process and reads
+  // the copy the daemon keeps, verified now against keys fetched from the Console.
+  const held = reader.authorityDocumentReaderStatus()?.document ?? null;
+  let source: { document: AuthorityDocument | null; error: string | null } = { document: held, error: null };
+  if (!held) {
+    try {
+      source = { document: await reader.readVerifiedStoredAuthorityDocument(), error: null };
+    } catch (error) {
+      // no-cause: the report says why it has no document and goes on without one.
+      source = { document: null, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  return {
+    now: Date.now,
+    listActiveContactSessions: router.dbListActiveContactSessions,
+    sessionChatId: router.dbGetSessionDefaultChatId,
+    contactTurnAuthority: runtime.contactTurnAuthority,
+    document: () => source,
+    contactName: (contactId) => contacts.getContactById(contactId)?.name ?? null,
+    listCronJobs: () => cron.dbListCronJobs(),
+    listTriggers: () => triggers.dbListTriggers(),
+  };
+}
+
+const JOB_REASON_TEXT: Record<ParityJob["reason"], string> = {
+  linked_owner: "owner linked",
+  operator: "the operator's",
+  owner_not_linked: "owner not linked",
+  no_owner: "no owner",
+  owner_not_a_person: "owner is not a person",
+};
+
+export function parityLines(report: ParityReport): string[] {
+  const { summary } = report;
+  const document = report.document
+    ? `document version ${report.document.version} (epoch ${report.document.epoch}), ${report.document.people} people linked in it`
+    : `no valid authority document (${report.documentError ?? "unknown"}): nobody counts as linked`;
+  const lines = [
+    `Authority parity, last ${report.days} days: ${document}`,
+    `  ${summary.people} people on ${summary.rows} agent and chat pairs; ${summary.linkedPeople} linked`,
+    `  pairs that would gain power: ${summary.rowsWithGains}; pairs that would lose power: ${summary.rowsWithLosses}`,
+    `  jobs that stop running after the cut: ${summary.jobsStopping}`,
+  ];
+  if (report.sessionsWithoutChat > 0) {
+    lines.push(`  sessions with no chat, not compared: ${report.sessionsWithoutChat}`);
+  }
+  for (const row of report.rows) {
+    const who = row.contactName ? `${row.contactName} (${row.contactId})` : row.contactId;
+    const link = row.linked ? `linked: ${row.actions.join(", ") || "no Ravi action"}` : "not linked";
+    lines.push(`${who}, agent ${row.agentId}, chat ${row.chatId}: ${link}`);
+    if (row.gains.length > 0) lines.push(`  GAINS: ${row.gains.join(", ")}`);
+    if (row.losses.length > 0) {
+      const shown = row.losses.slice(0, 6).join(", ");
+      lines.push(`  loses ${row.losses.length}: ${shown}${row.losses.length > 6 ? ", ..." : ""}`);
+    }
+  }
+  const stopping = report.jobs.filter((job) => job.enabled && !job.runsAfterCut);
+  if (stopping.length > 0) {
+    lines.push("Jobs that stop running after the cut:");
+    for (const job of stopping) {
+      lines.push(
+        `  ${job.kind} ${job.name} (${job.id}): ${JOB_REASON_TEXT[job.reason]}${job.owner ? `, ${job.owner}` : ""}`,
+      );
+    }
+  }
+  return lines;
+}
 
 export function authorityStatusLines(view: AuthorityStatusView, now: number): string[] {
   const lines = [`Authority document: ${STATE_TEXT[view.state]}`];
