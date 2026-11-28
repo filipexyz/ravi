@@ -166,6 +166,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/runtime/": [
     "src/runtime/delivery-queue-pending-approval.test.ts",
     "src/runtime/agent-instructions.test.ts",
+    // A native background task cut off by a restart wakes its session once at boot.
+    "src/runtime/restart-background-tasks.test.ts",
     "src/runtime/ravi-rules.test.ts",
     // Person credentials: a relay made with one person's key is that person's turn, never the agent's.
     "src/runtime/person-credential.test.ts",
