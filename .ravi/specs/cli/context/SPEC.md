@@ -144,8 +144,9 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   the thread it opens, never in `danger-full-access`. The Bash hook gates
   `shell`, but `apply_patch` and the sandbox are Codex's own, so the sandbox is
   what bounds that person: files may be edited only inside the turn's cwd (not
-  the shared tmp, no extra roots), and the shell never reaches the network
-  (owner decision 28/11: held people must be able to edit). Codex's native `web_search` and `view_image` run
+  the shared tmp, no extra roots). There is no escalation or approval flow:
+  `ravi` runs directly and the gateway authorizes each command as that person
+  (owner decision 28/11: held people must be able to edit; keep it simple). Codex's native `web_search` and `view_image` run
   outside that sandbox, so the thread a held turn opens also turns them off
   (the restricted switches); the next turn without the mark reopens the thread
   with the agent's own config (a restricted agent profile keeps them off). Only a grant of `execute:executable:*` (or break-glass) keeps the
