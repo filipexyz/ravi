@@ -113,7 +113,11 @@ export function buildParityReport(deps: ParityDeps, days: number = AUTHORITY_PAR
     const next = person
       ? buildEffectiveCapabilities({ agentCapabilities: ceiling, actorCapabilities: capabilitiesForActions(actions) })
       : [];
-    const grants = today.filter((entry) => !entry.permission.startsWith("deny_"));
+    // What today actually allows: a capability the agent carries but a `deny_*` of this turn withholds (break-glass)
+    // is not the person's, so it is neither listed for today nor reported as a loss.
+    const grants = today.filter(
+      (entry) => !entry.permission.startsWith("deny_") && capabilitySetCovers(today, [entry]),
+    );
     return {
       ...triple,
       contactName: deps.contactName(triple.contactId),
