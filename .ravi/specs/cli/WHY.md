@@ -62,5 +62,6 @@ secret absence. Mocked Slack delivery and the TypeScript SDK are explicit
 sinks; native SDK shape tests do not prove identical redaction algorithms.
 
 The pattern set is finite and reviewable. Novel credential encodings require
-new corpus evidence and a shared redactor change. See the generated
-`design/error-cause-inventory.md` for current totals and remaining sites.
+new corpus evidence and a shared redactor change. For current totals and
+remaining sites, run `bun scripts/error-cause-scan.ts` and read the generated (not
+versioned) `design/error-cause-inventory.md`, or the CI `error-cause-inventory` artifact.
