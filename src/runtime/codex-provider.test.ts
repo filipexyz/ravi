@@ -16,6 +16,7 @@ import {
   resolveCodexTurnSandbox,
   resolveCodexTurnSecurity,
   restrictedCodexApprovalCommand,
+  restrictedCodexApprovalShell,
   restrictedCodexApprovalPolicy,
   toCodexSandboxPolicy,
 } from "./codex-provider.js";
@@ -4739,6 +4740,19 @@ describe("held turn approval envelope for the Ravi CLI", () => {
     );
     expect(restrictedCodexApprovalCommand("/usr/bin/curl https://example.com")).toBeNull();
     expect(restrictedCodexApprovalCommand("/usr/local/bin/ravi-evil pages published")).toBeNull();
+  });
+
+  it("names the shell the envelope will run in, so a bare ravi is resolved there", () => {
+    expect(restrictedCodexApprovalShell(["/bin/bash", "-lc", "ravi pages published --json"])).toEqual({
+      path: "/bin/bash",
+      login: true,
+    });
+    expect(restrictedCodexApprovalShell("/bin/zsh -c 'ravi pages published --json'")).toEqual({
+      path: "/bin/zsh",
+      login: false,
+    });
+    expect(restrictedCodexApprovalShell("ravi pages published --json")).toBeUndefined();
+    expect(restrictedCodexApprovalShell(["/tmp/sh", "-lc", "ravi pages published"])).toBeUndefined();
   });
 
   it("never opens on-request for a turn that is not held or has no context key", () => {

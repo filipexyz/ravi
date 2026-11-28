@@ -1669,7 +1669,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         const command = restrictedCodexApprovalCommand(params.command);
         const sameTurn = params.threadId === activeTurn.threadId && params.turnId === activeTurn.turnId;
         const sameCwd = params.cwd === undefined || params.cwd === activeTurn.cwd;
-        const options = { cwd: activeTurn.cwd, env: activeTurn.heldEnv };
+        const shell = restrictedCodexApprovalShell(params.command);
+        const options = { cwd: activeTurn.cwd, env: activeTurn.heldEnv, ...(shell ? { shell } : {}) };
         const appResult =
           sameTurn && sameCwd && request.kind === "command_execution" && command
             ? authorizeRestrictedAppCommand(command, context, options)
@@ -4410,6 +4411,8 @@ function normalizeCodexGoal(value: unknown): RuntimeGoal | null {
   };
 }
 
+const CODEX_APPROVAL_SHELLS = ["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh"];
+
 /** Accept only the native command string or an exact system-shell -c/-lc argv envelope. */
 export function restrictedCodexApprovalCommand(value: unknown): string | null {
   const original = typeof value === "string" ? value : null;
@@ -4421,8 +4424,16 @@ export function restrictedCodexApprovalCommand(value: unknown): string | null {
     if (Array.isArray(value) && String(value[0]).split("/").pop() === "ravi") return original;
   }
   if (!Array.isArray(value) || value.length !== 3 || !value.every((v) => typeof v === "string")) return null;
-  if (!["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh"].includes(value[0])) return null;
+  if (!CODEX_APPROVAL_SHELLS.includes(value[0])) return null;
   return ["-c", "-lc"].includes(value[1]) ? value[2] : null;
+}
+
+/** The shell an approval envelope names (`/bin/bash -lc '...'`), so a bare `ravi` is resolved where it will run. */
+export function restrictedCodexApprovalShell(value: unknown): { path: string; login: boolean } | undefined {
+  const argv = typeof value === "string" ? restrictedLiteralArgv(value) : value;
+  if (!Array.isArray(argv) || argv.length !== 3 || !argv.every((v) => typeof v === "string")) return undefined;
+  if (!CODEX_APPROVAL_SHELLS.includes(argv[0]) || !["-c", "-lc"].includes(argv[1])) return undefined;
+  return { path: argv[0], login: argv[1] === "-lc" };
 }
 
 export function restrictedCodexApprovalPolicy(

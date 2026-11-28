@@ -1,5 +1,6 @@
 import { resolveCanonicalRaviCliPath } from "../runtime/ravi-cli-path.js";
 /** One literal app invocation may cross a held turn's sandbox; this never grants shell authority. */
+import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import { parse as parseShell } from "shell-quote";
@@ -18,6 +19,29 @@ export interface RestrictedAppOptions {
   env?: NodeJS.ProcessEnv;
   /** Host-owned entrypoint, never read from the tool input. */
   raviBin?: string;
+  /** The shell Codex will run the approved command in (from its envelope); defaults to the turn's $SHELL as a login shell. */
+  shell?: { path: string; login: boolean };
+}
+
+/**
+ * Where the shell Codex will use resolves a bare `ravi`. Codex runs an approved
+ * command through that shell, often as a login shell whose profile may rebuild
+ * PATH, so the turn's PATH alone does not say which executable will run.
+ */
+export function resolveShellRaviPath(options: RestrictedAppOptions = {}): string | null {
+  const envShell = options.env?.SHELL?.trim();
+  const shell = options.shell ?? { path: envShell && isAbsolute(envShell) ? envShell : "/bin/sh", login: true };
+  if (!isAbsolute(shell.path)) return null;
+  const run = spawnSync(shell.path, [shell.login ? "-lc" : "-c", "command -v ravi"], {
+    cwd: options.cwd,
+    env: options.env,
+    encoding: "utf8",
+    timeout: 3000,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (run.status !== 0 || typeof run.stdout !== "string") return null;
+  const found = run.stdout.trim().split("\n").pop()?.trim();
+  return found && isAbsolute(found) ? found : null;
 }
 
 /** Decode literal argv only. shell-quote handles words; this guard excludes active expansion. */
@@ -90,13 +114,20 @@ export function restrictedRaviCliArgv(command: string, options: RestrictedAppOpt
     const parsed = parseBashCommand(command);
     if (!parsed.success || parsed.commands?.length !== 1 || parsed.assignments?.length) return null;
     const [word, group] = argv;
-    // Absolute only: Codex runs an approved command through a login shell, whose
-    // profile may change PATH after this check. A bare `ravi` is not stable.
-    if (!word || !isAbsolute(word) || basename(word) !== "ravi" || !group || group === "apps") return null;
-    if (!/^[a-z][a-z0-9-]*$/.test(group)) return null;
-    const checked = checkExecutablePath(word, { cwd: options.cwd, pathEnv: options.env?.PATH });
+    // An absolute path, or exactly `ravi`; never a relative path such as ./ravi.
+    if (!word || (word !== "ravi" && !isAbsolute(word)) || basename(word) !== "ravi") return null;
+    if (!group || group === "apps" || !/^[a-z][a-z0-9-]*$/.test(group)) return null;
     const expected = options.raviBin ?? resolveCanonicalRaviCliPath();
-    if (!checked.ok || !checked.realPath || !expected || checked.realPath !== realpathSync(expected)) return null;
+    if (!expected) return null;
+    const canonical = realpathSync(expected);
+    const checked = checkExecutablePath(word, { cwd: options.cwd, pathEnv: options.env?.PATH });
+    if (!checked.ok || !checked.realPath || checked.realPath !== canonical) return null;
+    // A bare `ravi` must also resolve to the host's CLI in the shell Codex will
+    // actually run it in (login profile included), not only in the turn's PATH.
+    if (word === "ravi") {
+      const viaShell = resolveShellRaviPath(options);
+      if (!viaShell || realpathSync(viaShell) !== canonical) return null;
+    }
     return argv;
   } catch {
     // no-cause: unsupported syntax or an unresolved executable is never a sandbox exception.
@@ -131,8 +162,7 @@ export function authorizeRestrictedRaviCommand(
     ? { approved: true }
     : {
         approved: false,
-        reason:
-          "Restricted turns may escalate only one literal call to the host's Ravi CLI by its absolute path (not apps).",
+        reason: "Restricted turns may escalate only one literal call to the host's Ravi CLI (not apps).",
       };
 }
 

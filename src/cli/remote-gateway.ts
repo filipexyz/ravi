@@ -299,8 +299,8 @@ export function isProviderSandboxBlockingGateway(env: NodeJS.ProcessEnv = proces
 
 function sandboxEscalationAction(): string {
   const bin = resolveCanonicalRaviCliPath();
-  const how = bin && isAbsolute(bin) ? `by its absolute path (${bin} <same arguments>)` : "by its absolute path";
-  return `Nothing was run. Ask once to run the same literal ravi command ${how} with escalated permissions, outside the sandbox; the daemon still checks it against your access. If that escalation is refused, report the block and do not repeat the command.`;
+  const fallback = bin && isAbsolute(bin) ? ` (if a bare ravi is refused, use its absolute path: ${bin})` : "";
+  return `Nothing was run. Ask once to run the same literal ravi command with escalated permissions, outside the sandbox${fallback}; the daemon still checks it against your access. If that escalation is refused, report the block and do not repeat the command.`;
 }
 
 export function gatewayRequiredError(

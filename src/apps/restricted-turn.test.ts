@@ -7,6 +7,7 @@ import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextRecord } fro
 import {
   authorizeRestrictedAppCommand,
   authorizeRestrictedRaviCommand,
+  resolveShellRaviPath,
   hasCallableRestrictedApp,
   restrictedAppArgv,
 } from "./restricted-turn.js";
@@ -295,12 +296,50 @@ describe("restricted Ravi CLI sandbox exception", () => {
     expect(cli(`${raviBin} pages read 'https://x.ravi.page/a b'`).approved).toBe(true);
   });
 
-  it("refuses a bare ravi even when PATH resolves it to the host's CLI", () => {
-    // Codex runs the approved command through a login shell whose profile may
-    // change PATH after this check; only the absolute path is stable.
-    expect(cli("ravi pages published --json").approved).toBe(false);
-    expect(cli("ravi sessions list").approved).toBe(false);
-    expect(cli("./ravi pages published", context).approved).toBe(false);
+  /** A shell that answers `command -v ravi` with `answer`, only when invoked with `flag`. */
+  function fakeShell(name: string, answer: string, flag = "-lc"): string {
+    mkdirSync(join(dir, "shells"), { recursive: true });
+    const path = join(dir, "shells", name);
+    writeFileSync(
+      path,
+      `#!/bin/sh\n[ "$1" = "${flag}" ] && [ "$2" = "command -v ravi" ] && echo '${answer}' && exit 0\nexit 1\n`,
+    );
+    chmodSync(path, 0o700);
+    return path;
+  }
+
+  it("approves the exact bare command a held agent runs when its login shell resolves ravi to the host's CLI", () => {
+    // Cassia (Convit) runs `ravi pages published --json`, never an absolute path.
+    const SHELL = fakeShell("login-ok", raviBin);
+    expect(cli("ravi pages published --json", context, { SHELL }).approved).toBe(true);
+    expect(cli("ravi sessions list", context, { SHELL }).approved).toBe(true);
+  });
+
+  it("refuses a bare ravi when the shell Codex will use resolves it elsewhere or not at all", () => {
+    // PATH alone points at the host's CLI here; the login profile decides what actually runs.
+    mkdirSync(join(dir, "other"));
+    const other = join(dir, "other/ravi");
+    writeFileSync(other, "#!/bin/sh\nexit 0\n");
+    chmodSync(other, 0o700);
+    expect(cli("ravi pages published --json", context, { SHELL: fakeShell("login-other", other) }).approved).toBe(
+      false,
+    );
+    expect(cli("ravi pages published --json", context, { SHELL: fakeShell("login-none", "") }).approved).toBe(false);
+    expect(cli("ravi pages published --json", context, { SHELL: fakeShell("login-rel", "ravi") }).approved).toBe(false);
+    expect(cli("./ravi pages published", context, { SHELL: fakeShell("login-ok2", raviBin) }).approved).toBe(false);
+  });
+
+  it("resolves a bare ravi in the shell the Codex envelope names, login or not", () => {
+    const options = (shell: { path: string; login: boolean }) => ({ cwd: dir, env, raviBin, shell });
+    const nonLogin = fakeShell("plain", raviBin, "-c");
+    expect(resolveShellRaviPath(options({ path: nonLogin, login: false }))).toBe(raviBin);
+    expect(resolveShellRaviPath(options({ path: nonLogin, login: true }))).toBeNull();
+    // A real shell, without a profile: PATH holds only the host's CLI.
+    expect(resolveShellRaviPath(options({ path: "/bin/sh", login: false }))).toBe(raviBin);
+    expect(
+      authorizeRestrictedRaviCommand("ravi pages published --json", context, options({ path: "/bin/sh", login: false }))
+        .approved,
+    ).toBe(true);
   });
 
   for (const command of [
@@ -375,6 +414,10 @@ it("Bash hook makes only the exact trusted call usable without granting Bash", a
 
 it("Codex transport approves once, keeps read-only, and refuses unrelated requests even with a permissive fallback", async () => {
   trustApp(record(), env);
+  // The held turn's login shell resolves a bare `ravi` to the host's CLI.
+  const loginShell = join(dir, "login-sh");
+  writeFileSync(loginShell, `#!/bin/sh\n[ "$2" = "command -v ravi" ] && echo '${raviBin}' && exit 0\nexit 1\n`);
+  chmodSync(loginShell, 0o700);
   const command = join(dir, "fake-app-server.mjs");
   const transcript = join(dir, "rpc.json");
   const node = which("node")!;
@@ -419,7 +462,13 @@ createInterface({input:process.stdin}).on('line', line => {
   const session = createCodexRuntimeProvider({ command }).startSession({
     model: "gpt-5",
     cwd: dir,
-    env: { ...env, RAVI_CODEX_TRANSPORT: "stdio", RAVI_TURN_HELD_BELOW_AGENT: "1", TEST_CWD_JSON: JSON.stringify(dir) },
+    env: {
+      ...env,
+      SHELL: loginShell,
+      RAVI_CODEX_TRANSPORT: "stdio",
+      RAVI_TURN_HELD_BELOW_AGENT: "1",
+      TEST_CWD_JSON: JSON.stringify(dir),
+    },
     prompt: (async function* () {
       yield {
         type: "user" as const,
@@ -442,7 +491,7 @@ createInterface({input:process.stdin}).on('line', line => {
   expect(rpc.results.app.decision).toBe("accept");
   expect(rpc.results.array.decision).toBe("accept");
   expect(rpc.results.cli.decision).toBe("accept");
-  for (const id of ["compound", "other", "bare", "trust", "file", "cwd", "turn"])
-    expect(rpc.results[id].decision).toBe("deny");
+  expect(rpc.results.bare.decision).toBe("accept");
+  for (const id of ["compound", "other", "trust", "file", "cwd", "turn"]) expect(rpc.results[id].decision).toBe("deny");
   expect(rpc.results.permissions.permissions).toEqual({});
 }, 20_000);
