@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { openHandoff } from "../../handoffs/store.js";
-import { dbSetSetting } from "../../router/router-db.js";
+import { dbSetSetting, getDb } from "../../router/router-db.js";
 import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
@@ -116,6 +116,8 @@ describe("thread wait settings", () => {
   let stateDir: string | null = null;
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-thread-wait-settings-");
+    // Open (and migrate) the state database here, not inside the timed test body.
+    getDb();
   });
   afterEach(async () => {
     closeSessionStore();
