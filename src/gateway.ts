@@ -838,6 +838,19 @@ export class Gateway {
   }
 
   /**
+   * A terminal event that names a queued prompt (it failed before the runtime picked it up) removes
+   * only that prompt. Returns true when other prompts are still queued, so presence stays on for them.
+   */
+  private endQueuedPromptKeepingOthers(sessionName: string, source: PresenceTarget | undefined): boolean {
+    const id = source?.sourceMessageId;
+    const queued = this.queuedPromptMessages.get(sessionName);
+    if (!id || !queued?.delete(id)) return false;
+    if (queued.size > 0) return true;
+    this.queuedPromptMessages.delete(sessionName);
+    return false;
+  }
+
+  /**
    * True when a terminal event ends a turn that started before the queued message: the queued
    * message is waiting for the runtime and the terminal event does not name it.
    */
@@ -1103,6 +1116,7 @@ export class Gateway {
     sessionName: string,
     target: PresenceTarget,
     reason = "post-delivery-renew",
+    resolveTargetAtFire?: () => PresenceTarget | undefined,
   ): void {
     if (this.isPresenceSuppressed(target)) return;
     if (!this.activeRuntimeSessions.has(sessionName)) return;
@@ -1114,8 +1128,10 @@ export class Gateway {
       if (!this.running || !this.activeRuntimeSessions.has(sessionName)) return;
       if (this.terminalRuntimeSessions.has(sessionName)) return;
       if ((this.runtimeActivitySequences.get(sessionName) ?? 0) <= scheduledAfterActivity) return;
+      const renewTarget = resolveTargetAtFire ? resolveTargetAtFire() : target;
+      if (!renewTarget) return;
       this.workDrain
-        .runContinuation("presence-post-delivery-renew", () => this.forceRenewTyping(sessionName, target, reason))
+        .runContinuation("presence-post-delivery-renew", () => this.forceRenewTyping(sessionName, renewTarget, reason))
         .catch((error) => {
           this.workDrain.recordFailure("presence-post-delivery-renew");
           log.debug("Post-delivery presence renewal failed", { sessionName, error });
@@ -1171,7 +1187,14 @@ export class Gateway {
     if (deliveryResponsePhase(data) === "chat_action") {
       // Still renew on the person's message after the card is posted, as any delivery did.
       const turnTarget = this.nativePresenceTurns.get(sessionName)?.activeTarget;
-      if (turnTarget) this.schedulePostDeliveryPresenceRenewal(sessionName, turnTarget, "native-chat-action-renew");
+      if (turnTarget) {
+        // Resolve the turn's target again when the renewal fires: if a newer message took over the
+        // indicator meanwhile, renewing the captured one would turn the old anchor back on.
+        this.schedulePostDeliveryPresenceRenewal(sessionName, turnTarget, "native-chat-action-renew", () => {
+          const current = this.nativePresenceTurns.get(sessionName)?.activeTarget;
+          return current && this.targetsMatch(current, turnTarget) ? current : undefined;
+        });
+      }
       return;
     }
     const outboundTarget = withOutboundStatusAnchor(target, data);
@@ -2115,6 +2138,13 @@ export class Gateway {
     }
 
     if (this.isTerminalRuntimeEvent(data.type, data.status, data.nativeEvent)) {
+      if (this.endQueuedPromptKeepingOthers(sessionName, data._source)) {
+        // A queued prompt failed before pickup (dropped, start rejected): only it leaves the queue,
+        // and the prompts still queued keep their indicator and deadline.
+        log.debug("Queued prompt ended before pickup; other queued prompts keep presence", { sessionName });
+        this.scheduleQueuedPromptStop(sessionName, data._source);
+        return;
+      }
       if (this.terminalBelongsToEarlierTurn(sessionName, data._source)) {
         // A message published while this turn ran is queued behind it: keep its indicator on.
         log.debug("Keeping presence for the queued prompt after an earlier turn ended", { sessionName });
