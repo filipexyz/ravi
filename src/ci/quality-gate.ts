@@ -165,6 +165,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
     "src/runtime/agent-instructions.test.ts",
+    "src/runtime/delivery-queue.test.ts",
     "src/runtime/ravi-rules.test.ts",
     // Person credentials: a relay made with one person's key is that person's turn, never the agent's.
     "src/runtime/person-credential.test.ts",
