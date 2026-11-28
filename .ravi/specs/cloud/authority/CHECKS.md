@@ -18,7 +18,8 @@ owners:
   an unpublished key, a wrong `typ` or issuer, an expired document and one valid for more than an hour are refused.
 - A document with `subject` is refused as `subject_document`.
 - Unknown fields in the content or in a person are refused; `ver` and `epoch` must be positive integers.
-- A document issued more than five minutes ahead of the daemon's clock is refused (`issued_in_future`).
+- A document issued more than five minutes ahead of the daemon's clock is refused (`issued_in_future`). Its message names
+  the gap and asks to check this machine's clock.
 - `compareWithHeld`: a higher version or epoch replaces; a lower version only with a higher epoch; the same version
   with other content is `version_reused`; a re-signature replaces only with a later expiry.
 
@@ -38,6 +39,8 @@ owners:
 - After a restart the copy on disk counts for nothing until the Console's keys are fetched; then it is adopted.
 - Without a `ravi login` the reader looks again every 30 seconds and makes no request.
 - A write still pending is tried again before the login moves to another installation.
+- An older document kept on disk with the current ETag gets no 304: the first read after adopting a copy sends no
+  `If-None-Match`; later reads send the ETag the Console sent.
 
 ## Status (`authority-status.test.ts`, `authority.test.ts`)
 

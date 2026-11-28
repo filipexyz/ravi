@@ -60,7 +60,8 @@ after the parity report is accepted and after `ravi link` points at the installa
    restart, or a login to another installation, the copy counts for nothing (not as the document, not as the version
    floor) until it verifies against keys fetched from the Console: nothing kept on disk is a trust anchor, and a key
    kept next to the copy by format 1 is ignored. Once verified, an expired copy is never used to decide, but it keeps
-   the version floor of rule 3. A failed write fails the read and is retried on every later read, a 304 included,
+   the version floor of rule 3. The ETag kept with the copy is not signed and is never sent: the first read
+   after adopting a copy sends no `If-None-Match`, and only an ETag the Console sent to this process is sent back. A failed write fails the read and is retried on every later read, a 304 included,
    until it lands, so the floor on disk never stays behind what the daemon accepted.
 5. When the login moves to another installation, a write still pending for the previous one is tried once more, then
    what was held for it is dropped and the backoff starts over.
@@ -88,5 +89,12 @@ after the parity report is accepted and after `ravi link` points at the installa
   Console did not sign.
 - With the Console down since the daemon started, the reader holds nothing, even with a valid copy on disk. Whether
   the cut may use that copy offline, and for how long, is decided in the design of the cut, not here.
+- A daemon whose clock is more than five minutes behind the Console refuses every document (`issued_in_future`,
+  whose message names the gap and asks to check the clock). The tolerance is decided with the offline policy, before
+  the cut.
+- A key rotation that stops publishing a key before the copies it signed expire drops those copies after a restart,
+  and their version floor with them. The rotation procedure of the Console's key keeps the retired key published for an
+  hour after the switch, the validity of a document, so only expired copies lose their floor. The rotation policy is
+  written down with the offline policy, before the cut.
 - An installation whose `ravi login` session lacks `ravi.admin` gets only per-person documents, which are refused: its
   reader holds nothing.

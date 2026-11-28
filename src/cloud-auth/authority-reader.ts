@@ -208,6 +208,8 @@ export class AuthorityDocumentReader {
       );
     }
     if (decision === "keep") {
+      // The same document as held: later reads may name the ETag the Console just sent.
+      if (this.held) this.held = { ...this.held, etag: served.etag };
       this.persist();
       return;
     }
@@ -252,7 +254,10 @@ export class AuthorityDocumentReader {
       return;
     }
     this.stored = null;
-    this.held = { document, etag: stored.etag };
+    // The ETag kept on disk is not signed: a writer of the file could pair an older document with the current ETag and
+    // get a 304 that keeps the older one. The first read after adopting a copy sends no `If-None-Match`; only an ETag
+    // the Console sent to this process is ever sent back.
+    this.held = { document, etag: null };
   }
 
   private async verify(
