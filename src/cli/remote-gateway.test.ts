@@ -37,6 +37,7 @@ import {
 } from "./media-send-auth.js";
 import {
   CALLER_CWD_HEADER,
+  cliOnlyCommandError,
   dispatchRemote,
   gatewayRequiredError,
   remoteNextStepLine,
@@ -2421,7 +2422,39 @@ describe("gateway requirement for runtime context keys", () => {
     expect(error.code).toBe("GATEWAY_REQUIRED");
     expect(error.exitCode).toBe(1);
     expect(error.details.retryable).toBe(true);
+    expect(error.details.transient).toBe(true);
+    expect(error.details.suggestedAction).toStartWith("Retry the command; nothing was run.");
     expect(error.message).not.toContain("rctx_");
+  });
+
+  it("tells an agent reading text output that GATEWAY_REQUIRED is transient, not a restriction", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayRequiredError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    const text = lines.join("\n");
+    expect(text).toContain("GATEWAY_REQUIRED: transient Ravi failure. Retry the command");
+    expect(text).toContain("It is not a permission, read-only mode or unavailable service.");
+  });
+
+  it("does not print the transient notice for an error that is not transient", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(cliOnlyCommandError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).not.toContain("transient Ravi failure");
   });
 
   it("probes only the account home, never $HOME", async () => {

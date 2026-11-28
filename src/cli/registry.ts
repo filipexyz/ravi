@@ -485,6 +485,7 @@ async function dispatchRemoteCommand(input: DispatchRemoteCommandInput): Promise
       ...errorDiagnostic(caughtError, { operation: op }),
       ...{
         retryable: true,
+        transient: true,
         suggestedAction: "Check gateway availability and retry",
       },
     });

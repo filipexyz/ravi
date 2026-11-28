@@ -46,6 +46,12 @@ export type ContractFailureOutcome = "blocked" | "usage_error" | "denied" | "fai
 
 export interface ContractErrorDetails {
   retryable?: boolean;
+  /**
+   * A Ravi infrastructure failure (daemon restarting, gateway unreachable),
+   * not a decision about the caller. Agents report it as such and retry; they
+   * must not describe it as a permission, read-only mode or missing service.
+   */
+  transient?: boolean;
   suggestedAction?: string;
   suggestions?: string[];
   acceptedFlags?: string[];
@@ -78,6 +84,7 @@ export interface ContractErrorEnvelope {
 /** Existing control contracts are explicit; arbitrary exception properties are not controls. */
 const CONTROL_FIELDS = [
   "retryable",
+  "transient",
   "suggestedAction",
   "suggestions",
   "acceptedFlags",
@@ -720,6 +727,15 @@ export function wasContractErrorRendered(error: ContractError): boolean {
   return renderedContractErrors.has(error);
 }
 
+/**
+ * Text-mode line for a transient failure. The plain renderer prints only the
+ * message, so without it an agent never sees the code nor that a retry is the
+ * answer, and fills the gap with an invented restriction.
+ */
+export function transientFailureNotice(code: string): string {
+  return `${code}: transient Ravi failure. Retry the command; if it keeps failing, report this code as is. It is not a permission, read-only mode or unavailable service.`;
+}
+
 export function renderContractError(error: ContractError, asJson: boolean | undefined): void {
   if (getContext({ localOnly: true })?.suppressCliOutput === true) return;
   renderedContractErrors.add(error);
@@ -729,6 +745,7 @@ export function renderContractError(error: ContractError, asJson: boolean | unde
     return;
   }
   console.error(envelope.error.message);
+  if (envelope.error.transient === true) console.error(transientFailureNotice(envelope.error.code));
   if (typeof envelope.error.cause === "string" && envelope.error.cause !== envelope.error.message) {
     console.error(`Cause: ${envelope.error.cause}`);
   }

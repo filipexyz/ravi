@@ -304,7 +304,8 @@ export function gatewayRequiredError(op: string, installedOperator = false): Con
     ...errorDiagnostic(message, { operation: op }),
     ...{
       retryable: true,
-      suggestedAction: `Start the Ravi daemon so its host CLI gateway socket is available, or set ${REMOTE_GATEWAY_URL_ENV}`,
+      transient: true,
+      suggestedAction: `Retry the command; nothing was run. Operator: start the Ravi daemon so its host CLI gateway socket is available, or set ${REMOTE_GATEWAY_URL_ENV}`,
     },
   });
 }
