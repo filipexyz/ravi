@@ -4,6 +4,7 @@ import {
   actorHoldsCredentialAction,
   authorizeCredentialUse,
   deliversToTurnOrigin,
+  isIdentityLinkHostMessage,
   mayDeclareDeliveryDestination,
   type CredentialBrokerAuthority,
   type CredentialDeliveryDestination,
@@ -110,6 +111,10 @@ export async function resolveCredentialSecret(input: {
       // The action only delivers into the conversation this turn came from,
       // where the agent's text reply already goes without a card.
       approvalStatus = "turn_origin_delivery";
+    } else if (policy.approval.required && authorization.context && isIdentityLinkHostMessage(input)) {
+      // Ravi's own link message to the turn's actor, in their private chat: a card would make
+      // grantors approve the person's own sign-in link, and it held the caller until it timed out.
+      approvalStatus = "host_link_message";
     } else if (policy.approval.required && authorization.context) {
       decision = "needs_approval";
       approvalStatus = "pending";
