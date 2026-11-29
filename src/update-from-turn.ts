@@ -15,7 +15,7 @@
  * that asked dies in that restart, so its session learns the outcome from
  * `UpdateOutcomeReporter`: the request records the session (`origin`), and the
  * daemon (the new one, or the old one when the update failed before the stop)
- * hands the result to that session as a `[System] Inform`, once.
+ * hands the result to that session as a `[System] Inform`, at least once.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -212,7 +212,7 @@ export const UPDATE_OUTCOME_UNKNOWN_AFTER_MS = 2 * 60 * 60 * 1000;
 
 /**
  * Hands each finished update that a turn asked for to the session that asked,
- * once. Runs without `origin` (a terminal update) are left alone. A publish that
+ * at least once (until `reported.json` is written). Runs without `origin` (a terminal update) are left alone. A publish that
  * fails leaves the run for the next pass.
  */
 export async function reportUpdateOutcomes(input: UpdateOutcomeScanInput): Promise<UpdateOutcomeReport[]> {

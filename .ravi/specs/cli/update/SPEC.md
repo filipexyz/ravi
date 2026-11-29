@@ -418,7 +418,7 @@ CLI that run installed.
 - The run's `request.json` MUST record the session that asked (`origin`:
   `sessionName`, `sessionKey`, the operator's `actorPrincipal`,
   `requestedAt`). The daemon MUST hand each such run's outcome to that session
-  as a `[System] Inform` once (`reported.json` next to the result, written
+  as a `[System] Inform` at least once (`reported.json` next to the result, written
   after the publish; the publish carries `update-outcome:<runId>` as its stream
   message id). Delivery is at least once: a lost outcome is worse than a
   repeated one, so a daemon that stops between the publish and
