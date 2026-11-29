@@ -963,6 +963,20 @@ async function* runPiTurns(
     return true;
   };
 
+  // The binary can disappear between turns. Recovery must not throw from the turn's
+  // cleanup: keep the session alive and let the next prompt re-run the start, which
+  // fails that turn with the typed error.
+  const restartTransportOrMarkUnavailable = async (): Promise<boolean> => {
+    try {
+      return await restartTransport();
+    } catch (error) {
+      if (!(error instanceof RuntimeProviderUnavailableError)) throw error;
+      log.warn("Pi runtime binary unavailable during recovery respawn", { reason: error.reason });
+      transportNeedsReplacement = true;
+      return false;
+    }
+  };
+
   // Codex-parity ensure: compare against the last *successful* spawn, rematerialize
   // hooks, and respawn when managed RAVI_* (including RAVI_CONTEXT_KEY) changed.
   const ensurePiRpcReady = async (): Promise<boolean> => {
@@ -1304,7 +1318,7 @@ async function* runPiTurns(
           const idle = await recoverPiAfterInterrupt(transport, state);
           state.ignoreStaleTerminals = true;
           context.ignoreStaleTerminals = true;
-          if (!idle && (await restartTransport())) {
+          if (!idle && (await restartTransportOrMarkUnavailable())) {
             state.ignoreStaleTerminals = false;
             context.ignoreStaleTerminals = false;
           }

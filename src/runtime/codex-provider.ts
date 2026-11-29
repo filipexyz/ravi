@@ -1545,10 +1545,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     };
 
     const transportKind: CodexTransportKind = resolveCodexTransportKind(input.env);
-    // Failures before the channel is ready (spawn errors such as a missing
-    // executable, a listener that never appears) are setup problems and keep
-    // failing the turn as thrown errors; only a ready connection that drops is
-    // a recoverable transport failure.
+    // Failures before the channel is ready (spawn errors, a listener that never
+    // appears) are setup problems and are not recoverable transport failures: a
+    // missing or non-executable binary becomes the typed RUNTIME_PROVIDER_UNAVAILABLE
+    // turn failure, anything else fails the turn as a thrown error. Only a ready
+    // connection that drops is a recoverable transport failure.
     let channelReady = false;
     const newTransport = createCodexTransport(transportKind, {
       command,

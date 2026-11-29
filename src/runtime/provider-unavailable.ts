@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { basename, delimiter, isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 
 export const RUNTIME_PROVIDER_UNAVAILABLE = "RUNTIME_PROVIDER_UNAVAILABLE";
 
@@ -35,29 +35,27 @@ export class RuntimeProviderUnavailableError extends Error {
   }
 }
 
-/** A spawn ENOENT can also mean a missing cwd; when the failed path is known it must be the command. */
-function failedPathIsCommand(error: unknown, command: string | undefined): boolean {
-  if (!command) return true;
-  const failed = (error as { path?: unknown; spawnfile?: unknown } | null)?.path;
-  if (typeof failed !== "string" || failed === "") return true;
-  return basename(failed) === basename(command);
-}
-
 /** Maps a failed process spawn to the typed error; anything else returns null. */
 export function toRuntimeProviderUnavailableError(
   error: unknown,
   provider: string,
-  command?: string,
 ): RuntimeProviderUnavailableError | null {
   if (error instanceof RuntimeProviderUnavailableError) return error;
   const code = (error as NodeJS.ErrnoException | null)?.code;
-  if (code === "ENOENT" && !failedPathIsCommand(error, command)) return null;
   if (code === "ENOENT")
     return new RuntimeProviderUnavailableError({ provider, reason: "binary_not_found", cause: error });
   if (code === "EACCES" || code === "EPERM" || code === "ENOEXEC") {
     return new RuntimeProviderUnavailableError({ provider, reason: "binary_not_executable", cause: error });
   }
   return null;
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 const DEFAULT_SPAWN_PATH = "/usr/bin:/bin";
@@ -91,7 +89,7 @@ export function preflightProviderBinary(
   const searchPath = env ? (env.PATH ?? DEFAULT_SPAWN_PATH) : (process.env.PATH ?? DEFAULT_SPAWN_PATH);
   const candidates = hasDirectory
     ? [isAbsolute(command) ? command : join(base, command)]
-    : searchPath.split(delimiter).map((dir) => join(dir === "" ? base : dir, command));
+    : searchPath.split(delimiter).map((dir) => join(isAbsolute(dir) ? dir : join(base, dir), command));
   let denied = false;
   for (const candidate of candidates) {
     const state = isExecutableFile(candidate);
@@ -115,6 +113,10 @@ export function spawnProviderProcess(
   args: readonly string[],
   options: SpawnOptions,
 ): ChildProcess {
+  if (options.cwd !== undefined && !isDirectory(String(options.cwd))) {
+    // Not a missing binary: spawn reports a missing cwd as ENOENT too, so say what it is.
+    throw new Error("Cannot start the runtime process: its working directory does not exist.");
+  }
   preflightProviderBinary(provider, command, options.env, options.cwd ? String(options.cwd) : undefined);
   let child: ChildProcess;
   try {

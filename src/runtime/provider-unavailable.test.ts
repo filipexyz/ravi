@@ -83,10 +83,26 @@ describe("provider unavailable mapping", () => {
     ).toBeGreaterThan(0);
   });
 
-  it("does not classify an ENOENT for another path (missing cwd) as a missing binary", () => {
-    const cwdError = Object.assign(new Error("ENOENT"), { code: "ENOENT", path: "/work/missing-dir" });
-    expect(toRuntimeProviderUnavailableError(cwdError, "codex", "codex")).toBeNull();
-    const binError = Object.assign(new Error("ENOENT"), { code: "ENOENT", path: "/bin/codex" });
-    expect(toRuntimeProviderUnavailableError(binError, "codex", "codex")?.reason).toBe("binary_not_found");
+  it("does not report a missing cwd as a missing binary", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-provider-unavailable-"));
+    let thrown: unknown;
+    try {
+      spawnProviderProcess("codex", "sh", ["-c", "exit 0"], { cwd: join(dir, "gone"), stdio: "ignore" });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).not.toBeInstanceOf(RuntimeProviderUnavailableError);
+  });
+
+  it("resolves relative PATH entries against the spawn cwd", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-provider-unavailable-"));
+    mkdirSync(join(dir, "tools"));
+    writeFileSync(join(dir, "tools", "rel-tool"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(dir, "tools", "rel-tool"), 0o755);
+    expect(() => preflightProviderBinary("codex", "rel-tool", { PATH: "tools" }, dir)).not.toThrow();
+    expect(() => preflightProviderBinary("codex", "rel-tool", { PATH: "tools" }, tmpdir())).toThrow(
+      RuntimeProviderUnavailableError,
+    );
   });
 });
