@@ -132,8 +132,8 @@ Runtime context keys are opaque credentials that connect provider turns, Ravi to
   query and is not a defect. A child holding its key does not learn the shape
   of its ceiling for free: the parent grants introspection explicitly. Tools
   that only need to know who they are use `self whoami`.
-- A discovery command that filters by `use:app:<id>` (`ravi apps list`) and runs
-  under the `apps` app's own child credential MUST judge visibility by the live
+- Every `use` decision of the `apps` app's own child credential (`ravi apps list`
+  and whether a non-mutating operation may run) MUST be judged by the live
   parent context while the child itself is still live (a revoked or expired
   child falls back to its own grants), never by the child's `execute:group:apps`; otherwise
   `apps.list` returns an empty list for a caller that sees apps directly. Other

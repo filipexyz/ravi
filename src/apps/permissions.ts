@@ -44,8 +44,9 @@ export function canAccessApp(appId: string, relation: "use" | "execute"): boolea
 /**
  * The `apps` app answers "which apps exist" by running `ravi apps list` under a child credential that holds only its
  * own `context.allow` (`execute:group:apps`). Judged by that credential, no app passes `use:app:<id>` and the listing
- * is empty. Discovery is therefore judged by the caller that asked: the live parent context. The child never holds
- * more than its parent (issue refuses that), so this widens nothing; a gone or revoked parent falls back to the child.
+ * is empty. Every `use` decision of that child (the listing, and whether a non-mutating operation may run) is therefore
+ * judged by the caller that asked: the live parent context. `execute` is never lent. The child never holds more than
+ * its parent (issue refuses that), so this widens nothing; a gone or revoked parent falls back to the child.
  */
 function visibilityContext(context: ContextRecord | undefined): ContextRecord | undefined {
   if (!context || context.kind !== "app-runtime" || context.metadata?.appId !== "apps") return context;

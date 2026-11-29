@@ -136,22 +136,48 @@ describe("app permission gate", () => {
     });
   });
 
-  it("does not widen another app's child credential through the apps rule", () => {
-    const parent = createRuntimeContext({
-      kind: "test-runtime",
-      agentId: "main",
-      capabilities: [appCapability("use", "alpha")],
+  describe("the apps-child rule borrows only `use`, only for the apps app's app-runtime child", () => {
+    const groupApps = { permission: "execute", objectType: "group", objectId: "apps" };
+
+    function parentWithBetaAndAlpha() {
+      return createRuntimeContext({
+        kind: "test-runtime",
+        agentId: "main",
+        capabilities: [appCapability("use", "beta"), appCapability("execute", "alpha"), groupApps],
+      });
+    }
+
+    function childOf(parent: ContextRecord, kind: string, appId: string) {
+      return issueRuntimeContext({
+        parent,
+        cliName: `app:${appId}`,
+        kind,
+        capabilities: [groupApps],
+        inheritCapabilities: false,
+        metadata: { appId, operationId: `${appId}.run`, source: "app-router" },
+      });
+    }
+
+    it("does not lend the parent to another app's child", () => {
+      const child = childOf(parentWithBetaAndAlpha(), "app-runtime", "other");
+      runWithContext({ agentId: "main", context: child }, () => {
+        expect(canUseApp("beta")).toBe(false);
+      });
     });
-    const child = issueRuntimeContext({
-      parent,
-      cliName: "app:other",
-      kind: "app-runtime",
-      capabilities: [appCapability("use", "alpha")],
-      inheritCapabilities: false,
-      metadata: { appId: "other", operationId: "other.run", source: "app-router" },
+
+    it("does not lend the parent to a non-app-runtime child that names the apps app", () => {
+      const child = childOf(parentWithBetaAndAlpha(), "cli-runtime", "apps");
+      runWithContext({ agentId: "main", context: child }, () => {
+        expect(canUseApp("beta")).toBe(false);
+      });
     });
-    runWithContext({ agentId: "main", context: child }, () => {
-      expect(canUseApp("alpha")).toBe(true);
+
+    it("lends `use` to the apps child and never `execute`", () => {
+      const child = childOf(parentWithBetaAndAlpha(), "app-runtime", "apps");
+      runWithContext({ agentId: "main", context: child }, () => {
+        expect(canUseApp("beta")).toBe(true);
+        expect(canExecuteApp("alpha")).toBe(false);
+      });
     });
   });
 
