@@ -31,6 +31,8 @@ normative: true
 
 # Threads
 
+> Superseded in part by `tasks/attempts` (draft target model, 29/11/2026). "Thread" stops naming a core object: the record described here becomes the task's journal (entries, links, brief deliveries), a subject without execution becomes a task with zero attempts (phase 9), and `thread_handoffs` becomes the brief delivery of an attempt. `ravi threads` MAY stay as a read alias. Every rule below stands until the phase that replaces it lands.
+
 ## Intent
 
 Threads are lightweight, portable conversation contexts.
@@ -80,7 +82,7 @@ Claude, Codex, Pi, Slack, Discord, and other systems may expose their own thread
 - A thread MUST have a stable Ravi id independent of title, slug, chat id, session key, contact id, or provider-native thread id.
 - Thread slugs SHOULD be human-readable, lowercase, and stable enough for CLI use, but slug changes MUST NOT change identity.
 - A thread MAY exist without an agent, chat, contact, or session.
-- A task-owned Thread MUST follow `tasks/threads`: the task runtime owns lifecycle transitions and atomically persists successful closure and result; generic status commands MUST refuse that Thread.
+- A task-owned Thread MUST follow `tasks/threads`: the task runtime owns lifecycle transitions and atomically persists successful closure and result; generic status commands MUST refuse that Thread. (Superseded by `tasks/attempts` phase 6: the journal stops mirroring task status; the `resolved` value written today is outside the Lifecycle enum below and will be rewritten to `closed`.)
 - A thread MAY link to multiple sessions and multiple chats.
 - A chat MAY have multiple Ravi threads. A chat-scoped thread MUST remain a thread, not a chat or provider-native thread.
 - A thread MAY involve multiple contacts and agents.

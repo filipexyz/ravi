@@ -35,6 +35,8 @@ normative: true
 
 Slack threads are native branch points for Ravi sessions.
 
+> Superseded in part by `tasks/attempts` (draft target model, 29/11/2026): a Slack thread becomes the Slack adapter's surface for an attempt (`adapter` + opaque `surface_ref`), and opening one creates an implicit task and attempt #1. The execution facts recorded in `slack_thread_lifecycle` (open/closed, return, parent) move to the attempt; the lifecycle row keeps only Slack delivery state. Slack stays the first adapter, not the model. Every rule below stands until migration phase 2 lands.
+
 When a user replies in a Slack thread, Ravi MUST create or reuse a dedicated child session for that Slack `thread_ts`. The child session MUST remain separate from the channel-root session while inheriting the same agent, route, source identity, capabilities and permission boundary.
 
 ## Invariants

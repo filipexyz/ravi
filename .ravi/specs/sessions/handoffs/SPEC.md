@@ -30,6 +30,8 @@ normative: true
 
 A handoff is the stored fact "this child session (a thread) waits for its parent session to act". Before it, the wait lived only in the text of a report: a thread that ended its turn and waited was healthy for every turn-health check, so an orchestrating parent that stopped acting was noticed only when a human asked why everything was stopped.
 
+> Superseded in part by `tasks/attempts` (draft target model, 29/11/2026): this wait becomes the attempt's wait (at most one open per attempt, keyed by attempt instead of child session), and "handoff" stops naming it, to end the collision with `thread_handoffs`. Every rule below stands until migration phase 4 lands.
+
 ## Rules
 
 - A child declares a handoff with `ravi sessions report --awaiting <review|decision|merge|dispatch|instruction> [--ref <sha|pr>] "<message>"`. The report text carries the handoff id.
