@@ -17,6 +17,7 @@ import {
   dbGetChat,
   dbGetSessionOutputAttachment,
   dbGetInstanceByInstanceId,
+  dbListRoutesBySessionName,
   dbListSessionChatSubscriptions,
   dbRenameRouteSessionName,
   dbSetSessionOutputAttachment,
@@ -1099,6 +1100,8 @@ export interface RenameSessionNameResult {
   newName: string;
   changed: boolean;
   routeReferencesUpdated: number;
+  /** `<instance>:<pattern>` of every route whose forced session name followed the rename. */
+  routePatternsUpdated: string[];
 }
 
 /**
@@ -1142,10 +1145,16 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
       newName,
       changed: false,
       routeReferencesUpdated: 0,
+      routePatternsUpdated: [],
     };
   }
 
   const db = getDb();
+  // Routes force a session by NAME, not key: a route written for another session
+  // under the same name follows this rename silently. Report which ones moved.
+  const routePatternsUpdated = oldName
+    ? dbListRoutesBySessionName(oldName).map((route) => `${route.accountId}:${route.pattern}`)
+    : [];
   const routeReferencesUpdated = executeWrite(
     db,
     () => {
@@ -1186,6 +1195,7 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
     oldName,
     newName,
     routeReferencesUpdated,
+    routePatternsUpdated,
   });
 
   return {
@@ -1195,6 +1205,7 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
     newName,
     changed: true,
     routeReferencesUpdated,
+    routePatternsUpdated,
   };
 }
 

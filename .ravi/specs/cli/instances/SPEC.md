@@ -100,6 +100,11 @@ bundle/database.
     of creating one, and every DM on the route then re-attaches its chat to it.
     `--dm-scope per-peer` (own session) or `--dm-scope main` (rename on purpose)
     makes the choice explicit. Groups and threads are exempt.
+14. `ravi sessions rename` MUST report which routes followed the rename
+    (`routePatternsUpdated`, `<instance>:<pattern>`), because routes force a
+    session by name: a route written for another session under the old name is
+    silently repointed (29/11: renaming `agent:main:main` from `luis-dm` back to
+    `main` repointed the DM routes and sent the DM to the main session).
 
 ## Write classification (brake decision per op)
 
