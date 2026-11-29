@@ -1978,6 +1978,22 @@ export const daemonMutationReturnSchema = z
   })
   .passthrough();
 
+export const daemonUpdateReturnSchema = z
+  .object({
+    action: z.literal("update"),
+    changed: z.literal(true),
+    success: z.literal(true),
+    mode: z.literal("handoff"),
+    package: z.string(),
+    requested: z.string(),
+    runId: z.string(),
+    logPath: z.string(),
+    resultPath: z.string(),
+    message: z.string(),
+    origin: z.object({ sessionName: z.string() }),
+  })
+  .strict();
+
 export const daemonLogsReturnSchema = z
   .object({
     action: z.string(),

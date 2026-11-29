@@ -13033,6 +13033,32 @@ export type DaemonUninstallReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `daemon.update`. */
+export type DaemonUpdateInput = {
+  expectedIntegrity?: string;
+  next?: boolean;
+  runningRelease?: string;
+  stable?: boolean;
+  version?: string;
+};
+
+/** Return shape for `daemon.update`. */
+export type DaemonUpdateReturn = {
+  action: "update";
+  changed: true;
+  logPath: string;
+  message: string;
+  mode: "handoff";
+  origin: {
+    sessionName: string;
+  };
+  package: string;
+  requested: string;
+  resultPath: string;
+  runId: string;
+  success: true;
+};
+
 /** Input shape for `decisions.answer`. */
 export type DecisionsAnswerInput = {
   by?: string;

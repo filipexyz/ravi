@@ -3312,6 +3312,12 @@ public struct DaemonNamespace: Sendable {
     let requestBody: [String: RaviJSON] = [:]
     return try await transport.call(groupSegments: ["daemon"], command: "uninstall", body: requestBody, as: DaemonUninstallReturn.self)
   }
+
+  public func update(_ options: DaemonUpdateOptions = .init()) async throws -> DaemonUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["daemon"], command: "update", body: requestBody, as: DaemonUpdateReturn.self)
+  }
 }
 
 public struct DecisionsNamespace: Sendable {
