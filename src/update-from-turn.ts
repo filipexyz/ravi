@@ -97,7 +97,7 @@ export async function startUpdateFromTurn(
   return { ...handoff, origin: { sessionName } };
 }
 
-/** Written next to `result.json` once the session that asked was told; a run is reported at most once. */
+/** Written next to `result.json` once the session that asked was told; while it is missing the run is published again (at least once). */
 export function updateRunReportedPath(runDir: string): string {
   return join(runDir, "reported.json");
 }
