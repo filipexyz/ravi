@@ -12,6 +12,9 @@
   with no materialized tool, executable, CLI, session, or contact authority.
 - Daemon bootstrap admin detection MUST only consider `admin-bootstrap`
   contexts.
+- `bun test src/apps/permissions.test.ts` MUST show the `apps` child listing what its caller can see; `bun test
+  src/cli/agent-contract.test.ts` MUST show `STATE_SCHEMA_BUSY` as its own code; a child without
+  `read:context:capabilities` MUST be denied `context capabilities`.
 - `bun test src/runtime/context-registry.test.ts src/runtime/runtime-request-context.test.ts src/cli/commands/context.test.ts`
   SHOULD pass after changing context-key behavior.
 - `bun test src/runtime/runtime-request-context-lifetime.test.ts src/runtime/runtime-request-builder.context-key.test.ts`

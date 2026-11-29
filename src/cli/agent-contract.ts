@@ -648,11 +648,39 @@ export function stateNotReadyToContractError(op: string, error: unknown): Contra
   });
 }
 
+/**
+ * Another process (usually the running daemon) holds the state schema lock. It is a condition the operator resolves,
+ * not an internal failure: `daemon init-admin-key` and every command that needs the schema to itself land here.
+ */
+export function stateSchemaBusyToContractError(op: string, error: unknown): ContractError | null {
+  let source: unknown = error;
+  for (let depth = 0; depth < 8 && source; depth += 1) {
+    if ((source as { code?: unknown }).code === "STATE_SCHEMA_BUSY") break;
+    source = (source as { cause?: unknown }).cause;
+  }
+  if (!source || (source as { code?: unknown }).code !== "STATE_SCHEMA_BUSY") return null;
+  return new ContractError(
+    op,
+    "STATE_SCHEMA_BUSY",
+    "Another process owns the state schema (usually the running daemon), so this command cannot run now.",
+    CONTRACT_EXIT_ERROR,
+    {
+      ...errorDiagnostic(error, { operation: op }),
+      ...{
+        retryable: true,
+        suggestedAction:
+          "Stop the daemon with `ravi daemon stop`, run the command again, then `ravi daemon start`. If no daemon is running, wait for the other process to exit and retry. Never delete the lock file.",
+      },
+    },
+  );
+}
+
 export function mapExecutionErrorToContractError(op: string, error: unknown): ContractError {
   return (
     expectedErrorToContractError(op, error) ??
     runtimeContextErrorToContractError(op, error) ??
     stateNotReadyToContractError(op, error) ??
+    stateSchemaBusyToContractError(op, error) ??
     sqliteCapacityToContractError(op, error) ??
     unexpectedErrorToContractError(op, error)
   );

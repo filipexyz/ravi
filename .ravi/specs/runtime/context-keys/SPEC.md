@@ -120,6 +120,27 @@ Runtime context keys are opaque credentials that connect provider turns, Ravi to
   imported with `RAVI_BOOTSTRAP_KEY`/`--from-env` is only as strong as the value
   given, because the hash is unsalted. Files outside the database
   (`credentials.json`, `.env`) are not covered.
+- Introspecting a context is a capability, not a right of holding the key.
+  `ravi context capabilities` (and `context visibility`) are `read` commands on
+  resource `context`. The least-privilege grant is `read:context:capabilities`
+  (resp. `read:context:visibility`): a direct permission query for it MUST be
+  false for a child issued with `inheritCapabilities: false` (an app's own
+  `context.allow`, a CLI generator's grant) that was not given it. The command
+  gate also honors the equivalent legacy command grants the command retains
+  (for example `execute:group:context_capabilities`), so a live child holding
+  one of those passes the command; that is a different path from the direct
+  query and is not a defect. A child holding its key does not learn the shape
+  of its ceiling for free: the parent grants introspection explicitly. Tools
+  that only need to know who they are use `self whoami`.
+- Every `use` decision of the `apps` app's own child credential (`ravi apps list`
+  and whether a non-mutating operation may run) MUST be judged by the live
+  parent context while the child itself is still live (a revoked or expired
+  child falls back to its own grants), never by the child's `execute:group:apps`; otherwise
+  `apps.list` returns an empty list for a caller that sees apps directly. Other
+  apps' children and the `execute` relation are not widened.
+- A command that needs the state schema to itself (`daemon init-admin-key`)
+  MUST report a held schema lock as `STATE_SCHEMA_BUSY` (retryable, advising
+  `ravi daemon stop`), never as `UNHANDLED_ERROR`.
 
 ## Acceptance
 
