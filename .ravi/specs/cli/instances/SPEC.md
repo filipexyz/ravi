@@ -94,6 +94,12 @@ bundle/database.
     `caveat` instead of presenting `verified` as proof of the live inbound.
     Origin: 29/11, a `lid:` route reported `verified` while the live DM, resolved
     to its phone, fell through to the instance default.
+13. `routes add` / `routes set session` MUST refuse a forced `--session` on a DM
+    pattern when no `--dm-scope` is given and the agent's scope resolves to
+    `main`: the forced name renames the shared `agent:<id>:main` session instead
+    of creating one, and every DM on the route then re-attaches its chat to it.
+    `--dm-scope per-peer` (own session) or `--dm-scope main` (rename on purpose)
+    makes the choice explicit. Groups and threads are exempt.
 
 ## Write classification (brake decision per op)
 
