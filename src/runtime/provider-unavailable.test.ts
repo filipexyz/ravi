@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { publicRuntimeFailureDetail } from "./public-failure.js";
@@ -54,5 +54,17 @@ describe("provider unavailable mapping", () => {
     chmodSync(tool, 0o755);
     const child = spawnProviderProcess("codex", "fake-tool", [], { env, stdio: "ignore" });
     expect(child.pid).toBeGreaterThan(0);
+  });
+
+  it("resolves a relative command against the spawn cwd, not the daemon cwd", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-provider-unavailable-"));
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin", "provider"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(dir, "bin", "provider"), 0o755);
+    const child = spawnProviderProcess("codex", "./bin/provider", [], { cwd: dir, stdio: "ignore" });
+    expect(child.pid).toBeGreaterThan(0);
+    expect(() => spawnProviderProcess("codex", "./bin/provider", [], { cwd: tmpdir() })).toThrow(
+      RuntimeProviderUnavailableError,
+    );
   });
 });

@@ -65,11 +65,16 @@ function isExecutableFile(path: string): "ok" | "missing" | "denied" {
  * async exit code (-2) instead of a typed error, and Node as an `error` event;
  * resolving it up front gives every runtime and platform the same answer.
  */
-export function preflightProviderBinary(provider: string, command: string, env?: NodeJS.ProcessEnv): void {
+export function preflightProviderBinary(
+  provider: string,
+  command: string,
+  env?: NodeJS.ProcessEnv,
+  cwd?: string,
+): void {
   if (process.platform === "win32") return;
   const hasDirectory = command.includes("/");
   const candidates = hasDirectory
-    ? [isAbsolute(command) ? command : join(process.cwd(), command)]
+    ? [isAbsolute(command) ? command : join(cwd ?? process.cwd(), command)]
     : (env?.PATH ?? process.env.PATH ?? "")
         .split(delimiter)
         .filter(Boolean)
@@ -97,7 +102,7 @@ export function spawnProviderProcess(
   args: readonly string[],
   options: SpawnOptions,
 ): ChildProcess {
-  preflightProviderBinary(provider, command, options.env);
+  preflightProviderBinary(provider, command, options.env, options.cwd ? String(options.cwd) : undefined);
   let child: ChildProcess;
   try {
     child = spawn(command, args, options);
