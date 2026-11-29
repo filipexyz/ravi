@@ -418,7 +418,12 @@ CLI that run installed.
 - The run's `request.json` MUST record the session that asked (`origin`:
   `sessionName`, `sessionKey`, the operator's `actorPrincipal`,
   `requestedAt`). The daemon MUST hand each such run's outcome to that session
-  as a `[System] Inform` at most once (`reported.json` next to the result): at
+  as a `[System] Inform` once (`reported.json` next to the result, written
+  after the publish; the publish carries `update-outcome:<runId>` as its stream
+  message id). Delivery is at least once: a lost outcome is worse than a
+  repeated one, so a daemon that stops between the publish and
+  `reported.json` publishes it again, collapsed by the stream's duplicate
+  window and repeated once only past it. It runs at
   boot and then every 30 s, so both the new daemon after a rebind and the old
   one after a failure before the stop report it. A run with no result after
   2 h MUST be reported as unknown, pointing to its log. A failed hand-off MUST
