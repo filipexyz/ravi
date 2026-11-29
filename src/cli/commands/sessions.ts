@@ -4239,6 +4239,7 @@ export class SessionCommands {
         newName: result.newName,
         routeReferencesUpdated: result.routeReferencesUpdated,
         routePatternsUpdated: result.routePatternsUpdated,
+        routePatternsSkipped: result.routePatternsSkipped,
         sessionKeyChanged: false,
       });
       return returnStructuredResult(payload, asJson);
@@ -4252,8 +4253,11 @@ export class SessionCommands {
     console.log(`Renamed session: ${result.oldName ?? s.sessionKey} -> ${result.newName}`);
     if (result.routeReferencesUpdated > 0) {
       console.log(`Updated ${result.routeReferencesUpdated} route session reference(s).`);
+      console.log(`  Routes now forcing "${result.newName}": ${result.routePatternsUpdated.join(", ")}.`);
+    }
+    if (result.routePatternsSkipped.length > 0) {
       console.log(
-        `  Routes now forcing "${result.newName}": ${result.routePatternsUpdated.join(", ")}. A route written for another session under the old name follows this rename; check them with: ravi routes list`,
+        `Left ${result.routePatternsSkipped.length} route(s) forcing "${result.oldName}" alone (they target another session): ${result.routePatternsSkipped.join(", ")}.`,
       );
     }
     console.log(`Session key unchanged: ${s.sessionKey}`);

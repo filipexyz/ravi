@@ -489,6 +489,36 @@ describe("RoutesCommands", () => {
     ).not.toThrow();
   });
 
+  it("guards routes set agent and dmScope clear when a forced session would rename the shared main session", () => {
+    routerConfigOverride = {
+      defaultDmScope: "main",
+      agents: { main: { id: "main" }, sales: { id: "sales", dmScope: "per-peer" } },
+    };
+    routes = [
+      {
+        id: 1,
+        accountId: "main",
+        pattern: "5511947879044",
+        agent: "sales",
+        priority: 0,
+        dmScope: "per-peer",
+        session: "luis-dm",
+      },
+    ];
+    const set = (key: string, value: string) =>
+      new InstancesRoutesCommands().set("main", "5511947879044", key, value, undefined, true);
+
+    // N1: clearing the explicit scope falls back to a main-scoped agent default
+    routes[0] = { ...routes[0], agent: "main" };
+    expect(() => set("dmScope", "-")).toThrow("would rename main's shared main session");
+    // N1: moving the route to a main-scoped agent while keeping the forced session
+    routes[0] = { ...routes[0], agent: "sales", dmScope: undefined };
+    expect(() => set("agent", "main")).toThrow("would rename main's shared main session");
+    // explicit per-peer scope keeps it fine
+    routes[0] = { ...routes[0], agent: "sales", dmScope: "per-peer" };
+    expect(() => captureJson(() => set("agent", "main"))).not.toThrow();
+  });
+
   it("prints route mutation results in --json mode", () => {
     pendingEntries = [
       {
