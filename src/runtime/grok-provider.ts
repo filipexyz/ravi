@@ -2,7 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   providerUnavailableTerminalInput,
   spawnProviderProcess,
-  toRuntimeProviderUnavailableError,
+  RuntimeProviderUnavailableError,
 } from "./provider-unavailable.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -1007,7 +1007,7 @@ async function* runGrokTurns(
       await transport.start({ ...startInput });
       await initializeGrokSession(transport, input, state);
     } catch (error) {
-      const unavailable = toRuntimeProviderUnavailableError(error, "grok");
+      const unavailable = error instanceof RuntimeProviderUnavailableError ? error : null;
       if (!unavailable) throw error;
       // Missing or non-executable binary: one typed terminal failure, not a thrown error.
       log.warn("Grok runtime binary unavailable", { reason: unavailable.reason, error });
@@ -1042,7 +1042,16 @@ async function* runGrokTurns(
       const turnEffort = promptMessage.runtimeOptions ? promptMessage.runtimeOptions.effort : input.effort;
       const turnSpawnSignature = buildGrokSpawnSignature(startInput.env, turnModel, turnEffort);
       if (turnSpawnSignature !== appliedSpawnSignature) {
-        await respawnForTurn(turnModel, turnEffort, turnSpawnSignature);
+        try {
+          await respawnForTurn(turnModel, turnEffort, turnSpawnSignature);
+        } catch (error) {
+          const unavailable = error instanceof RuntimeProviderUnavailableError ? error : null;
+          if (!unavailable) throw error;
+          log.warn("Grok runtime binary unavailable", { reason: unavailable.reason, error });
+          const terminal = createRuntimeTerminalEventTracker().fail(providerUnavailableTerminalInput(unavailable));
+          if (terminal) yield terminal;
+          return;
+        }
         // An abort or reset during the reload must not start this turn.
         if (abortSignal.aborted || state.interrupted) {
           break;

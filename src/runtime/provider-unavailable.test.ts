@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { publicRuntimeFailureDetail } from "./public-failure.js";
 import {
   RUNTIME_PROVIDER_UNAVAILABLE,
+  preflightProviderBinary,
   RuntimeProviderUnavailableError,
   spawnProviderProcess,
   toRuntimeProviderUnavailableError,
@@ -66,5 +67,26 @@ describe("provider unavailable mapping", () => {
     expect(() => spawnProviderProcess("codex", "./bin/provider", [], { cwd: tmpdir() })).toThrow(
       RuntimeProviderUnavailableError,
     );
+  });
+
+  it("keeps empty PATH entries as the cwd and falls back to a default PATH without one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-provider-unavailable-"));
+    writeFileSync(join(dir, "local-tool"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(dir, "local-tool"), 0o755);
+    expect(() => preflightProviderBinary("codex", "local-tool", { PATH: ":/usr/bin" }, dir)).not.toThrow();
+    expect(() => preflightProviderBinary("codex", "local-tool", { PATH: "/usr/bin" }, dir)).toThrow(
+      RuntimeProviderUnavailableError,
+    );
+    // env without PATH uses the default search path, not the daemon PATH.
+    expect(
+      spawnProviderProcess("codex", "sh", ["-c", "exit 0"], { cwd: dir, env: {}, stdio: "ignore" }).pid,
+    ).toBeGreaterThan(0);
+  });
+
+  it("does not classify an ENOENT for another path (missing cwd) as a missing binary", () => {
+    const cwdError = Object.assign(new Error("ENOENT"), { code: "ENOENT", path: "/work/missing-dir" });
+    expect(toRuntimeProviderUnavailableError(cwdError, "codex", "codex")).toBeNull();
+    const binError = Object.assign(new Error("ENOENT"), { code: "ENOENT", path: "/bin/codex" });
+    expect(toRuntimeProviderUnavailableError(binError, "codex", "codex")?.reason).toBe("binary_not_found");
   });
 });

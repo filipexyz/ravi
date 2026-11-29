@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { basename, delimiter, isAbsolute, join } from "node:path";
 
 export const RUNTIME_PROVIDER_UNAVAILABLE = "RUNTIME_PROVIDER_UNAVAILABLE";
 
@@ -35,13 +35,23 @@ export class RuntimeProviderUnavailableError extends Error {
   }
 }
 
+/** A spawn ENOENT can also mean a missing cwd; when the failed path is known it must be the command. */
+function failedPathIsCommand(error: unknown, command: string | undefined): boolean {
+  if (!command) return true;
+  const failed = (error as { path?: unknown; spawnfile?: unknown } | null)?.path;
+  if (typeof failed !== "string" || failed === "") return true;
+  return basename(failed) === basename(command);
+}
+
 /** Maps a failed process spawn to the typed error; anything else returns null. */
 export function toRuntimeProviderUnavailableError(
   error: unknown,
   provider: string,
+  command?: string,
 ): RuntimeProviderUnavailableError | null {
   if (error instanceof RuntimeProviderUnavailableError) return error;
   const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === "ENOENT" && !failedPathIsCommand(error, command)) return null;
   if (code === "ENOENT")
     return new RuntimeProviderUnavailableError({ provider, reason: "binary_not_found", cause: error });
   if (code === "EACCES" || code === "EPERM" || code === "ENOEXEC") {
@@ -49,6 +59,8 @@ export function toRuntimeProviderUnavailableError(
   }
   return null;
 }
+
+const DEFAULT_SPAWN_PATH = "/usr/bin:/bin";
 
 function isExecutableFile(path: string): "ok" | "missing" | "denied" {
   try {
@@ -73,12 +85,13 @@ export function preflightProviderBinary(
 ): void {
   if (process.platform === "win32") return;
   const hasDirectory = command.includes("/");
+  const base = cwd ?? process.cwd();
+  // Unix spawn falls back to a default search path when the env has no PATH, and an
+  // empty PATH component means the working directory.
+  const searchPath = env ? (env.PATH ?? DEFAULT_SPAWN_PATH) : (process.env.PATH ?? DEFAULT_SPAWN_PATH);
   const candidates = hasDirectory
-    ? [isAbsolute(command) ? command : join(cwd ?? process.cwd(), command)]
-    : (env?.PATH ?? process.env.PATH ?? "")
-        .split(delimiter)
-        .filter(Boolean)
-        .map((dir) => join(dir, command));
+    ? [isAbsolute(command) ? command : join(base, command)]
+    : searchPath.split(delimiter).map((dir) => join(dir === "" ? base : dir, command));
   let denied = false;
   for (const candidate of candidates) {
     const state = isExecutableFile(candidate);

@@ -92,7 +92,7 @@ import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_pr
 import {
   providerUnavailableTerminalInput,
   spawnProviderProcess,
-  toRuntimeProviderUnavailableError,
+  RuntimeProviderUnavailableError,
 } from "./provider-unavailable.js";
 import { createRuntimeTerminalEventTracker, type RuntimeFailedTerminalInput } from "./terminality.js";
 import { materializeRuntimeModelBroker } from "./model-broker-materializer.js";
@@ -1232,7 +1232,7 @@ async function* normalizeCodexEvents(
           continue;
         }
 
-        const unavailable = state.interrupted ? null : toRuntimeProviderUnavailableError(error, "codex");
+        const unavailable = !state.interrupted && error instanceof RuntimeProviderUnavailableError ? error : null;
         if (unavailable) {
           // Missing or non-executable binary: a typed, non-recoverable turn failure,
           // never a thrown error that leaves the host stream or process in limbo.
