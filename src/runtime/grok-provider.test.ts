@@ -1883,3 +1883,33 @@ function createTestQueue<T>(): TestQueue<T> {
     },
   };
 }
+
+describe("grok provider with a missing binary", () => {
+  it("fails the turn with the typed provider-unavailable error and no uncaught exception", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-grok-missing-bin-"));
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const provider = createGrokRuntimeProvider({ command: join(dir, "no-such-grok-binary") });
+      const events = await collectRuntimeEvents(provider.startSession(createStartRequest("hi", { cwd: dir })).events);
+      const failed = events.filter((event) => event.type === "turn.failed");
+      expect(failed).toHaveLength(1);
+      const failure = failed[0] as unknown as {
+        error: string;
+        code?: string;
+        suggestedAction?: string;
+        recoverable?: boolean;
+      };
+      expect(failure.code).toBe("RUNTIME_PROVIDER_UNAVAILABLE");
+      expect(failure.recoverable).toBe(false);
+      expect(failure.suggestedAction).toContain("grok");
+      expect(failure.error).not.toContain(dir);
+      expect(failure.error).not.toContain("ENOENT");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  }, 20_000);
+});

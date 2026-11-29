@@ -1,4 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  providerUnavailableTerminalInput,
+  spawnProviderProcess,
+  toRuntimeProviderUnavailableError,
+} from "./provider-unavailable.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -543,7 +548,7 @@ export function createGrokAcpSubprocessTransport(
       closed = false;
       intentionalClose = false;
       interrupted = false;
-      child = spawn(command, args, {
+      child = spawnProviderProcess("grok", command, args, {
         cwd: input.cwd,
         env: buildGrokAcpSpawnEnv(input),
         stdio: ["pipe", "pipe", "pipe"],
@@ -998,8 +1003,18 @@ async function* runGrokTurns(
   };
 
   try {
-    await transport.start({ ...startInput });
-    await initializeGrokSession(transport, input, state);
+    try {
+      await transport.start({ ...startInput });
+      await initializeGrokSession(transport, input, state);
+    } catch (error) {
+      const unavailable = toRuntimeProviderUnavailableError(error, "grok");
+      if (!unavailable) throw error;
+      // Missing or non-executable binary: one typed terminal failure, not a thrown error.
+      log.warn("Grok runtime binary unavailable", { reason: unavailable.reason, error });
+      const terminal = createRuntimeTerminalEventTracker().fail(providerUnavailableTerminalInput(unavailable));
+      if (terminal) yield terminal;
+      return;
+    }
 
     if (state.sessionId) {
       yield {

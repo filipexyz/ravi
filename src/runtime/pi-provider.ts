@@ -1,4 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  providerUnavailableTerminalInput,
+  spawnProviderProcess,
+  toRuntimeProviderUnavailableError,
+} from "./provider-unavailable.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -602,7 +607,7 @@ export function createPiRpcSubprocessTransport(options: CreatePiRpcSubprocessTra
       closed = false;
       intentionalClose = false;
       stdinWrites = Promise.resolve();
-      child = spawn(command, args, {
+      child = spawnProviderProcess("pi", command, args, {
         cwd: input.cwd,
         env: buildPiRpcSpawnEnv(input),
         stdio: ["pipe", "pipe", "pipe"],
@@ -1057,6 +1062,14 @@ async function* runPiTurns(
           };
           if (transportNeedsReplacement && !options.canRestartTransport) return;
           continue;
+        }
+        const unavailable = toRuntimeProviderUnavailableError(error, "pi");
+        if (unavailable) {
+          // Missing or non-executable binary: one typed, final turn failure instead of a thrown error.
+          log.warn("Pi runtime binary unavailable", { reason: unavailable.reason, error });
+          const terminal = createRuntimeTerminalEventTracker().fail(providerUnavailableTerminalInput(unavailable));
+          if (terminal) yield terminal;
+          return;
         }
         const firstStart = appliedManagedEnvSignature === undefined;
         if (!isPiPermissionBridgeError(error) && firstStart) {

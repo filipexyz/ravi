@@ -1,0 +1,58 @@
+import { describe, expect, it } from "bun:test";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { publicRuntimeFailureDetail } from "./public-failure.js";
+import {
+  RUNTIME_PROVIDER_UNAVAILABLE,
+  RuntimeProviderUnavailableError,
+  spawnProviderProcess,
+  toRuntimeProviderUnavailableError,
+} from "./provider-unavailable.js";
+
+function errno(code: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(`${code}: spawn '/secret/home/bin/tool'`), { code });
+}
+
+describe("provider unavailable mapping", () => {
+  it("maps ENOENT and EACCES to typed errors with a suggested action and no path", () => {
+    const missing = toRuntimeProviderUnavailableError(errno("ENOENT"), "grok");
+    const denied = toRuntimeProviderUnavailableError(errno("EACCES"), "pi");
+    expect(missing).toBeInstanceOf(RuntimeProviderUnavailableError);
+    expect(missing?.code).toBe(RUNTIME_PROVIDER_UNAVAILABLE);
+    expect(missing?.reason).toBe("binary_not_found");
+    expect(denied?.reason).toBe("binary_not_executable");
+    for (const error of [missing, denied]) {
+      expect(error?.suggestedAction.length).toBeGreaterThan(20);
+      expect(`${error?.message} ${error?.suggestedAction}`).not.toContain("/secret");
+      expect(publicRuntimeFailureDetail(error?.message ?? "")).toBe(error?.message ?? "");
+    }
+    expect(toRuntimeProviderUnavailableError(new Error("boom"), "codex")).toBeNull();
+    expect(toRuntimeProviderUnavailableError(errno("EMFILE"), "codex")).toBeNull();
+  });
+
+  it("spawnProviderProcess throws the typed error for a missing binary", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-provider-unavailable-"));
+    expect(() => spawnProviderProcess("codex", join(dir, "nope"), [], {})).toThrow(RuntimeProviderUnavailableError);
+  });
+
+  it("resolves a bare command through the spawn PATH and tells missing from non-executable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-provider-unavailable-"));
+    const tool = join(dir, "fake-tool");
+    writeFileSync(tool, "#!/bin/sh\nexit 0\n");
+    chmodSync(tool, 0o644);
+    const env = { PATH: dir };
+    let denied: unknown;
+    try {
+      spawnProviderProcess("codex", "fake-tool", [], { env });
+    } catch (error) {
+      denied = error;
+    }
+    expect(denied).toBeInstanceOf(RuntimeProviderUnavailableError);
+    expect((denied as RuntimeProviderUnavailableError).reason).toBe("binary_not_executable");
+    expect(() => spawnProviderProcess("codex", "absent-tool", [], { env })).toThrow(RuntimeProviderUnavailableError);
+    chmodSync(tool, 0o755);
+    const child = spawnProviderProcess("codex", "fake-tool", [], { env, stdio: "ignore" });
+    expect(child.pid).toBeGreaterThan(0);
+  });
+});

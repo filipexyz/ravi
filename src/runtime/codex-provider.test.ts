@@ -1833,17 +1833,13 @@ process.on("SIGTERM", () => {
       makeStartRequest(["oi"], { cwd, env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "websocket" } }),
     );
 
-    const events: RuntimeEvent[] = [];
-    let thrown: unknown;
-    try {
-      for await (const event of session.events) events.push(event);
-    } catch (error) {
-      thrown = error;
-    }
+    const events = await collectEvents(session.events);
+    const failures = findEventsByType(events, "turn.failed");
 
-    expect(thrown).toBeInstanceOf(Error);
-    expect(thrown).not.toBeInstanceOf(CodexAppServerTransportError);
-    expect(findEventsByType(events, "turn.failed").filter((event) => event.failureKind === "transport")).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.code).toBe("RUNTIME_PROVIDER_UNAVAILABLE");
+    expect(failures[0]?.recoverable).toBe(false);
+    expect(failures[0]?.failureKind).toBeUndefined();
   });
 
   it("strips terminal escapes from the stderr diagnostic and keeps its tail", () => {
@@ -4785,4 +4781,30 @@ describe("held turn approval envelope for the Ravi CLI", () => {
     expect(restrictedCodexApprovalPolicy(false, { RAVI_CONTEXT_KEY: "rctx_x" }, "/tmp")).toBe("never");
     expect(restrictedCodexApprovalPolicy(true, {}, "/tmp")).toBe("never");
   });
+});
+
+describe("codex provider with a missing binary", () => {
+  it("fails the turn with a typed provider-unavailable error instead of an uncaught exception", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-missing-bin-"));
+    const command = join(cwd, "no-such-codex-binary");
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+      const session = provider.startSession(makeStartRequest(["hi"], { cwd }));
+      const events = await collectEvents(session.events);
+      const failed = findEventsByType(events, "turn.failed");
+      expect(failed).toHaveLength(1);
+      const failure = failed[0] as unknown as { error: string; code?: string; suggestedAction?: string };
+      expect(failure.code).toBe("RUNTIME_PROVIDER_UNAVAILABLE");
+      expect(failure.suggestedAction).toContain("codex");
+      expect(failure.error).not.toContain(cwd);
+      expect(failure.error).not.toContain("ENOENT");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  }, 20_000);
 });
