@@ -410,15 +410,22 @@ CLI that run installed.
   another agent, the operator in a group, and a turn that cannot be classified
   MUST be refused with `UPDATE_NOT_OPERATOR`. Who asked comes from the verified
   sender of the turn, never from the message text, and the check MUST NOT name
-  a channel.
+  a channel. A gateway caller holding the operator's admin key counts as the
+  terminal (the same key already restarts the daemon).
+- One update at a time: while a turn's earlier run has no result (and is
+  younger than the 2 h limit) or the update supervisor holds `update.lock`, a
+  new request MUST be refused with `UPDATE_IN_PROGRESS` before any
+  `request.json` is written or a worker starts.
 - The install MUST be the detached run above, never inline in the daemon, and
   `--rollback` MUST be refused (`USAGE_ERROR`): it stops the daemon without the
   worker's convergence check. A turn without a session to report to MUST be
   refused with `UPDATE_ORIGIN_UNKNOWN`.
 - The run's `request.json` MUST record the session that asked (`origin`:
   `sessionName`, `sessionKey`, the operator's `actorPrincipal`,
-  `requestedAt`). The daemon MUST hand each such run's outcome to that session
-  as a `[System] Inform` at least once (`reported.json` next to the result, written
+  `requestedAt`). The daemon MUST hand each such run's outcome to the session
+  with the recorded `sessionKey`, under its current name (a session can be
+  renamed meanwhile), falling back to the recorded name only when the key is
+  unknown, as a `[System] Inform` at least once (`reported.json` next to the result, written
   after the publish; the publish carries `update-outcome:<runId>` as its stream
   message id). Delivery is at least once: a lost outcome is worse than a
   repeated one, so a daemon that stops between the publish and
@@ -429,5 +436,8 @@ CLI that run installed.
   one after a failure before the stop report it. A run with no result after
   2 h MUST be reported as unknown, pointing to its log. A failed hand-off MUST
   leave the run for the next pass. A run without `origin` (a terminal update)
-  MUST NOT be reported. A failed update's Inform MUST NOT suggest restarting
-  the daemon or the channels by hand.
+  MUST NOT be reported. A run reported as unknown is closed: a result written
+  after that is not reported again. A failed update's Inform MUST NOT suggest
+  restarting the daemon or the channels by hand. Recorded text (a failure
+  message, the warnings) MUST go into the Inform on one line and within 500
+  characters.

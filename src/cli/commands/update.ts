@@ -34,7 +34,7 @@ import { CHANNELS_PM2_PROCESS_NAME, getPm2Processes, PM2_PROCESS_NAME, type Pm2P
 import type { ChannelConfig } from "../../router/router-db.js";
 import { getRaviStateDir } from "../../utils/paths.js";
 import { CONTRACT_EXIT_USAGE, ContractError, contractDryRun, contractFail } from "../agent-contract.js";
-import type { UpdateOrigin } from "../../update-from-turn.js";
+import { pendingTurnUpdateRun, type UpdateOrigin } from "../../update-from-turn.js";
 import {
   type DaemonTreePosition,
   locateInDaemonProcessTree,
@@ -970,8 +970,33 @@ export async function handOffUpdateFromTurn(
       },
     );
   }
+  const env = deps.env ?? process.env;
+  const daemonCwd = deps.daemonCwd ?? process.cwd();
+  let stateDir: string;
   try {
-    return await handOffUpdate(options, deps, deps.daemonCwd ?? process.cwd(), origin);
+    stateDir = resolveDetachedUpdateStateDir(env, daemonCwd) ?? getRaviStateDir(env);
+  } catch {
+    // no-cause: handOffUpdate below reports the same unresolvable state directory with its own refusal and cause.
+    stateDir = "";
+  }
+  // One update at a time: a second request while one runs is refused here, before any request is written or a
+  // second worker starts (it would only fail inside and send a second, contradictory outcome).
+  const pending = stateDir ? pendingTurnUpdateRun(stateDir) : null;
+  if (stateDir && (pending || updateSupervisorRunning(stateDir))) {
+    const message =
+      `${UPDATE_IN_PROGRESS}: an update is already under way` +
+      (pending
+        ? ` (run ${pending}; its outcome comes back to the session that asked)`
+        : " (the update supervisor holds the lock)") +
+      ". Nothing was started.";
+    throw new ContractError("ravi update", UPDATE_IN_PROGRESS, message, 1, {
+      ...errorDiagnostic(message, { operation: "ravi update" }),
+      retryable: true,
+      suggestedAction: "Wait for the outcome of the update that is running, then ask again if needed.",
+    });
+  }
+  try {
+    return await handOffUpdate(options, deps, daemonCwd, origin);
   } catch (error) {
     if (!(error instanceof UpdateFailure)) throw error;
     throw new ContractError("ravi update", error.code, error.message, error.exitCode === 2 ? 2 : 1, {

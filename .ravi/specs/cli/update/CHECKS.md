@@ -214,8 +214,15 @@
   a turn without a session is refused with `UPDATE_ORIGIN_UNKNOWN`; the
   handoff records `origin` and starts a worker without the turn's context;
   `--rollback` is refused; the outcome (succeeded, failed, unknown after 2 h)
-  reaches the session that asked once, is retried after a failed hand-off,
+  reaches the session that asked at least once (stable message id), is retried after a failed hand-off,
   and terminal runs are left alone.
 - `bun test src/cli/root-commands-runtime-gate.test.ts` MUST prove that
   `ravi update` in a runtime context goes to `ravi daemon update` through the
   gateway and that `ravi update --rollback` is refused with `CLI_ONLY_COMMAND`.
+- `bun test src/update-from-turn.test.ts` MUST also prove the review
+  follow-ups of #1099: the outcome goes to the session with the recorded key
+  under its current name after a rename, and to the recorded name when the key
+  is unknown; a second request while a turn's run has no result is refused
+  with `UPDATE_IN_PROGRESS` before anything is written or started, and starts
+  once that run has a result; recorded text reaches the Inform on one line and
+  within the limit.
