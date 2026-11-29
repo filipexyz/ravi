@@ -111,6 +111,10 @@ bundle/database.
     left alone.
 15. `routes set <pattern> agent|dmScope -` MUST apply the same refusal as rule 13
     when the route keeps a forced session and the resulting scope is `main`.
+    `routes set <pattern> dmScope main` on a route that forces a session MUST
+    print a warning (it is the explicit, on-purpose rename of the shared main
+    session, so it is allowed). Rule 14 resolves a `lid:` route through its
+    contact to the phone its DMs key their session on (since #1093).
 
 ## Write classification (brake decision per op)
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { createContact, linkContactIdentity } from "../contacts.js";
 import { dbCreateRoute, dbListRoutesBySessionName } from "./router-db.js";
 import {
   getOrCreateSession,
@@ -102,6 +103,22 @@ describe("Session canonical rename", () => {
     expect(result.routePatternsSkipped).toEqual(["main:5511947879044", "main:lid:178035101794451"]);
     expect(dbListRoutesBySessionName("luis-dm")).toHaveLength(2);
     expect(dbListRoutesBySessionName("main")).toHaveLength(0);
+  });
+
+  it("moves the phone route and its lid: sibling together when they target the renamed per-peer session", () => {
+    const contact = createContact({ phone: "5511947879044", name: "Luis" });
+    linkContactIdentity(contact.id, { channel: "whatsapp", platformUserId: "lid:178035101794451", instanceId: "" });
+    const dm = getOrCreateSession("agent:main:dm:5511947879044", "main", "/tmp/main", { name: "luis-dm" });
+    for (const pattern of ["5511947879044", "lid:178035101794451"]) {
+      dbCreateRoute({ pattern, accountId: "main", agent: "main", dmScope: "per-peer", session: "luis-dm" });
+    }
+
+    const result = renameSessionName(dm.sessionKey, "luis-dm-2");
+
+    expect(result.routePatternsUpdated).toEqual(["main:5511947879044", "main:lid:178035101794451"]);
+    expect(result.routePatternsSkipped).toEqual([]);
+    expect(dbListRoutesBySessionName("luis-dm")).toHaveLength(0);
+    expect(dbListRoutesBySessionName("luis-dm-2")).toHaveLength(2);
   });
 
   it("follows a dmScope main route that does resolve to the renamed main session", () => {
