@@ -269,3 +269,8 @@ test identity and platform evidence, not only totals.
 - `bun test src/cli/remote-gateway.test.ts src/sdk/gateway/error-contract.test.ts`
   proves cause/context survive the daemon-to-CLI relay and permission reasons
   retain actor/operation while real credential values are redacted.
+- Postcondition contract: `bun test src/cli/commands/sessions.test.ts -t "already closed|detach fails"`
+  proves a dropped `close-thread --return` is `THREAD_CLOSED` and a detach that
+  leaves the chat attached is `DETACH_NOT_APPLIED`; `bun test src/hooks/gh-pr-publish.test.ts -t "names"`
+  proves the publication checks name each mismatched field. Removing any of
+  the guards makes its test fail.

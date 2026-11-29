@@ -41,19 +41,57 @@ export interface GhPrPublicationDeps {
 }
 
 function assertPublishedHead(pr: PullRequest, input: GhPrPublication): void {
-  if (
-    pr.state !== "open" ||
-    pr.head.sha !== input.sha ||
-    pr.head.ref !== input.head ||
-    pr.head.repo.full_name.toLowerCase() !== input.repo.toLowerCase() ||
-    pr.base.ref !== input.base ||
-    pr.base.repo.full_name.toLowerCase() !== input.repo.toLowerCase() ||
-    pr.html_url !== `https://github.com/${input.repo}/pull/${pr.number}`
-  )
+  const mismatches = publishedHeadMismatches(pr, input);
+  if (mismatches.length)
     throw prError(
       "PR_PUBLICATION_INCOMPLETE",
-      "PR does not match the verified repository, branches and head SHA; publication incomplete",
+      `PR does not match the verified repository, branches and head SHA (${mismatches.join(", ")}); publication incomplete`,
     );
+}
+
+/** Each field of the PR GitHub returned that differs from the publication that was verified, by name. */
+export function publishedHeadMismatches(pr: PullRequest, input: GhPrPublication): string[] {
+  const out: string[] = [];
+  if (pr.state !== "open") out.push(`state=${pr.state}`);
+  if (pr.head.sha !== input.sha) out.push("head.sha");
+  if (pr.head.ref !== input.head) out.push("head.ref");
+  if (pr.head.repo.full_name.toLowerCase() !== input.repo.toLowerCase()) out.push("head.repo");
+  if (pr.base.ref !== input.base) out.push("base.ref");
+  if (pr.base.repo.full_name.toLowerCase() !== input.repo.toLowerCase()) out.push("base.repo");
+  if (pr.html_url !== `https://github.com/${input.repo}/pull/${pr.number}`) out.push("html_url");
+  return out;
+}
+
+/** Each condition of a complete CI follow that the stored watch and trigger fail, by name. */
+export function followMismatches(
+  input: Pick<GhPrPublication, "repo">,
+  watch: ReturnType<typeof getWatch> | null,
+  trigger: ReturnType<typeof dbGetTrigger> | null,
+  desired: ReturnType<typeof buildGhFollowTriggerInput>,
+  desiredReplySource: string | null | undefined,
+): string[] {
+  const out: string[] = [];
+  if (!watch) out.push("ci watch missing");
+  else {
+    if (watch.status !== "active") out.push(`watch.status=${watch.status}`);
+    if (watch.placement !== "local") out.push(`watch.placement=${watch.placement}`);
+    if (watch.provider !== "github") out.push(`watch.provider=${watch.provider}`);
+    if (watch.resourceRef !== input.repo) out.push("watch.resourceRef");
+    if (!watch.eventTypes.includes("workflow_run.completed")) out.push("watch.eventTypes");
+  }
+  if (!trigger) out.push("trigger missing");
+  else {
+    if (!trigger.enabled) out.push("trigger disabled");
+    if (trigger.cooldownMs !== desired.cooldownMs) out.push("trigger.cooldownMs");
+    if ((trigger.debounceMs ?? 0) !== (desired.debounceMs ?? 0)) out.push("trigger.debounceMs");
+    if (!desiredReplySource) out.push("reply source unresolved");
+    else if (serializeReplySource(trigger.replySource) !== desiredReplySource) out.push("trigger.replySource");
+    for (const key of ["topic", "filter", "agentId", "replySession", "session", "accountId"] as const) {
+      if (JSON.stringify(trigger[key as keyof typeof trigger]) !== JSON.stringify(desired[key as keyof typeof desired]))
+        out.push(`trigger.${key}`);
+    }
+  }
+  return out;
 }
 
 export async function verifyPublicationFollow(
@@ -66,26 +104,12 @@ export async function verifyPublicationFollow(
   const trigger = follow.triggerId ? (deps.trigger ?? dbGetTrigger)(follow.triggerId) : null;
   const desired = buildGhFollowTriggerInput(input.repo, prNumber, resolvePublicationFollowContext(input.context));
   const desiredReplySource = serializeReplySource(desired.replySource);
-  if (
-    !watch ||
-    watch.status !== "active" ||
-    watch.placement !== "local" ||
-    watch.provider !== "github" ||
-    watch.resourceRef !== input.repo ||
-    !watch.eventTypes.includes("workflow_run.completed") ||
-    !trigger?.enabled ||
-    trigger.cooldownMs !== desired.cooldownMs ||
-    (trigger.debounceMs ?? 0) !== (desired.debounceMs ?? 0) ||
-    !desiredReplySource ||
-    serializeReplySource(trigger.replySource) !== desiredReplySource ||
-    ["topic", "filter", "agentId", "replySession", "session", "accountId"].some(
-      (key) =>
-        JSON.stringify(trigger[key as keyof typeof trigger]) !== JSON.stringify(desired[key as keyof typeof desired]),
-    )
-  )
+  const mismatches = followMismatches(input, watch, trigger, desired, desiredReplySource);
+  if (mismatches.length || !trigger)
     throw prError(
       "PR_PUBLICATION_INCOMPLETE",
-      "PR exists but CI follow is incomplete; rerun publication to reconcile.",
+      // Name what the verification read: a bare "incomplete" sent every caller to rerun blind (29/11 study).
+      `PR exists but CI follow is incomplete (${mismatches.join(", ")}); rerun publication to reconcile.`,
       { retryable: true },
     );
   await (deps.runtime ?? requireFollowRuntime)(trigger);
