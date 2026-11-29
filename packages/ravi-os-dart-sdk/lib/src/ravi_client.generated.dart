@@ -4546,6 +4546,17 @@ class DaemonNamespace {
       decode: daemonUninstallReturnFromJson,
     );
   }
+
+  Future<DaemonUpdateReturn> update([DaemonUpdateOptions options = const DaemonUpdateOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["daemon"],
+      command: "update",
+      body: requestBody,
+      decode: daemonUpdateReturnFromJson,
+    );
+  }
 }
 
 class DecisionsNamespace {

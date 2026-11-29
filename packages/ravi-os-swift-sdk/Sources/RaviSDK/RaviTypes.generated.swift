@@ -16397,6 +16397,90 @@ public struct DaemonUninstallReturn: Codable, Sendable {
   }
 }
 
+public struct DaemonUpdateOptions: Codable, Sendable {
+  public var expectedIntegrity: String?
+  public var next: Bool?
+  public var runningRelease: String?
+  public var stable: Bool?
+  public var version: String?
+
+  public init(expectedIntegrity: String? = nil, next: Bool? = nil, runningRelease: String? = nil, stable: Bool? = nil, version: String? = nil) {
+    self.expectedIntegrity = expectedIntegrity
+    self.next = next
+    self.runningRelease = runningRelease
+    self.stable = stable
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case expectedIntegrity = "expectedIntegrity"
+    case next = "next"
+    case runningRelease = "runningRelease"
+    case stable = "stable"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.expectedIntegrity {
+      body["expectedIntegrity"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.next {
+      body["next"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.runningRelease {
+      body["runningRelease"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.stable {
+      body["stable"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DaemonUpdateReturn: Codable, Sendable {
+  public var action: String
+  public var changed: Bool
+  public var logPath: String
+  public var message: String
+  public var mode: String
+  public var origin: RaviJSON
+  public var package: String
+  public var requested: String
+  public var resultPath: String
+  public var runId: String
+  public var success: Bool
+
+  public init(action: String, changed: Bool, logPath: String, message: String, mode: String, origin: RaviJSON, package: String, requested: String, resultPath: String, runId: String, success: Bool) {
+    self.action = action
+    self.changed = changed
+    self.logPath = logPath
+    self.message = message
+    self.mode = mode
+    self.origin = origin
+    self.package = package
+    self.requested = requested
+    self.resultPath = resultPath
+    self.runId = runId
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case action = "action"
+    case changed = "changed"
+    case logPath = "logPath"
+    case message = "message"
+    case mode = "mode"
+    case origin = "origin"
+    case package = "package"
+    case requested = "requested"
+    case resultPath = "resultPath"
+    case runId = "runId"
+    case success = "success"
+  }
+}
+
 public struct DecisionsAnswerOptions: Codable, Sendable {
   public var by: String?
   public var execute: Bool?

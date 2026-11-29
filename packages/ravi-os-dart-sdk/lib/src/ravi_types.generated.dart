@@ -13975,6 +13975,72 @@ class DaemonUninstallReturn {
 
 DaemonUninstallReturn daemonUninstallReturnFromJson(Object? json) => DaemonUninstallReturn.fromJsonValue(json);
 
+class DaemonUpdateOptions {
+  const DaemonUpdateOptions({this.expectedIntegrity, this.next, this.runningRelease, this.stable, this.version});
+
+  final String? expectedIntegrity;
+  final bool? next;
+  final String? runningRelease;
+  final bool? stable;
+  final String? version;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (expectedIntegrity != null) {
+      into["expectedIntegrity"] = RaviJson.from(expectedIntegrity);
+    }
+    if (next != null) {
+      into["next"] = RaviJson.from(next);
+    }
+    if (runningRelease != null) {
+      into["runningRelease"] = RaviJson.from(runningRelease);
+    }
+    if (stable != null) {
+      into["stable"] = RaviJson.from(stable);
+    }
+    if (version != null) {
+      into["version"] = RaviJson.from(version);
+    }
+  }
+}
+
+class DaemonUpdateReturn {
+  const DaemonUpdateReturn({required this.action, required this.changed, required this.logPath, required this.message, required this.mode, required this.origin, required this.package, required this.requested, required this.resultPath, required this.runId, required this.success});
+
+  final String action;
+  final bool changed;
+  final String logPath;
+  final String message;
+  final String mode;
+  final RaviJson origin;
+  final String package;
+  final String requested;
+  final String resultPath;
+  final String runId;
+  final bool success;
+
+  factory DaemonUpdateReturn.fromJson(Map<String, Object?> json) {
+    return DaemonUpdateReturn(
+      action: raviJsonAsString(json["action"]),
+      changed: raviJsonAsBool(json["changed"]),
+      logPath: raviJsonAsString(json["logPath"]),
+      message: raviJsonAsString(json["message"]),
+      mode: raviJsonAsString(json["mode"]),
+      origin: RaviJson.from(json["origin"]),
+      package: raviJsonAsString(json["package"]),
+      requested: raviJsonAsString(json["requested"]),
+      resultPath: raviJsonAsString(json["resultPath"]),
+      runId: raviJsonAsString(json["runId"]),
+      success: raviJsonAsBool(json["success"]),
+    );
+  }
+
+  static DaemonUpdateReturn fromJsonValue(Object? json) {
+    return DaemonUpdateReturn.fromJson(raviJsonObject(json, "DaemonUpdateReturn"));
+  }
+}
+
+DaemonUpdateReturn daemonUpdateReturnFromJson(Object? json) => DaemonUpdateReturn.fromJsonValue(json);
+
 class DecisionsAnswerOptions {
   const DecisionsAnswerOptions({this.by, this.execute, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
 

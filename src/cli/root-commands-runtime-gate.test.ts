@@ -36,7 +36,7 @@ describe("root commands inside a runtime context", () => {
     ["logout", "--json"],
     ["login", "--json", "--no-open"],
     ["whoami", "--json"],
-    ["update", "--json"],
+    ["update", "--rollback", "--json"],
   ]) {
     it(`refuses ravi ${args[0]} with CLI_ONLY_COMMAND`, () => {
       const result = runCli(args, "rctx_dummy_root_gate");
@@ -44,6 +44,15 @@ describe("root commands inside a runtime context", () => {
       expect(JSON.parse(result.stdout).error.code).toBe("CLI_ONLY_COMMAND");
     });
   }
+
+  it("sends ravi update through the gateway (ravi daemon update), never installing in-process", () => {
+    const result = runCli(["update", "--next", "--json"], "rctx_dummy_root_gate");
+    expect(result.status).toBe(1);
+    const envelope = JSON.parse(result.stdout);
+    // No gateway in this test: the request never ran, and it was the daemon's command it tried to reach.
+    expect(envelope.error.code).toBe("GATEWAY_REQUIRED");
+    expect(envelope.op).toBe("daemon update");
+  });
 
   it("refuses ravi stream before subscribing to anything", () => {
     const result = runCli(["stream", "--topic", ">"], "rctx_dummy_root_gate");

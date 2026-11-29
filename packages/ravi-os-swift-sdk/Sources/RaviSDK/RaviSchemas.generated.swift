@@ -69530,6 +69530,103 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let DaemonUpdateInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "expectedIntegrity": {
+        "description": "Require the npm sha512 SRI for an exact release",
+        "type": "string"
+      },
+      "next": {
+        "description": "Switch to dev builds (npm @next tag)",
+        "type": "boolean"
+      },
+      "runningRelease": {
+        "description": "The release the running daemon was started with, when it wrote no boot record",
+        "type": "string"
+      },
+      "stable": {
+        "description": "Switch to stable releases (npm @latest tag)",
+        "type": "boolean"
+      },
+      "version": {
+        "description": "Install one exact Ravi release",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let DaemonUpdateReturnSchema = #"""
+  {
+    "additionalProperties": {},
+    "properties": {
+      "action": {
+        "const": "update",
+        "type": "string"
+      },
+      "changed": {
+        "const": true,
+        "type": "boolean"
+      },
+      "logPath": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      },
+      "mode": {
+        "const": "handoff",
+        "type": "string"
+      },
+      "origin": {
+        "additionalProperties": false,
+        "properties": {
+          "sessionName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionName"
+        ],
+        "type": "object"
+      },
+      "package": {
+        "type": "string"
+      },
+      "requested": {
+        "type": "string"
+      },
+      "resultPath": {
+        "type": "string"
+      },
+      "runId": {
+        "type": "string"
+      },
+      "success": {
+        "const": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "action",
+      "changed",
+      "success",
+      "mode",
+      "package",
+      "requested",
+      "runId",
+      "logPath",
+      "resultPath",
+      "message",
+      "origin"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let DecisionsAnswerInputSchema = #"""
   {
     "additionalProperties": false,

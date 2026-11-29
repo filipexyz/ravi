@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "e127eaa7ec83297b"
+    "version": "5962cdf57b76329d"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -76541,6 +76541,139 @@
           }
         ],
         "summary": "Remove ravi from PM2 and clean up",
+        "tags": [
+          "daemon"
+        ]
+      }
+    },
+    "/api/v1/daemon/update": {
+      "post": {
+        "operationId": "daemon.update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedIntegrity": {
+                    "description": "Require the npm sha512 SRI for an exact release",
+                    "type": "string"
+                  },
+                  "next": {
+                    "description": "Switch to dev builds (npm @next tag)",
+                    "type": "boolean"
+                  },
+                  "runningRelease": {
+                    "description": "The release the running daemon was started with, when it wrote no boot record",
+                    "type": "string"
+                  },
+                  "stable": {
+                    "description": "Switch to stable releases (npm @latest tag)",
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "description": "Install one exact Ravi release",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "properties": {
+                    "action": {
+                      "const": "update",
+                      "type": "string"
+                    },
+                    "changed": {
+                      "const": true,
+                      "type": "boolean"
+                    },
+                    "logPath": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "const": "handoff",
+                      "type": "string"
+                    },
+                    "origin": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "sessionName": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sessionName"
+                      ],
+                      "type": "object"
+                    },
+                    "package": {
+                      "type": "string"
+                    },
+                    "requested": {
+                      "type": "string"
+                    },
+                    "resultPath": {
+                      "type": "string"
+                    },
+                    "runId": {
+                      "type": "string"
+                    },
+                    "success": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "changed",
+                    "success",
+                    "mode",
+                    "package",
+                    "requested",
+                    "runId",
+                    "logPath",
+                    "resultPath",
+                    "message",
+                    "origin"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Update Ravi from the operator's own turn: a detached worker installs the release and rebinds daemon and channels; the session that asked hears the outcome after the restart",
         "tags": [
           "daemon"
         ]

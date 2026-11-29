@@ -78,6 +78,7 @@ import { startSyncRunner, stopSyncRunner } from "./sync/index.js";
 import { startLibraryPinRunner, stopLibraryPinRunner } from "./library/pin-runner.js";
 import { startAppStoreRunner, stopAppStoreRunner } from "./apps/store/runner.js";
 import { startLibraryRequestRunner, stopLibraryRequestRunner } from "./library/request-runner.js";
+import { UpdateOutcomeReporter } from "./update-from-turn.js";
 import { startCloudTaskWatcher, stopCloudTaskWatcher } from "./cloud-agents/task-watcher.js";
 import { startCloudWorkerRunner, stopCloudWorkerRunner } from "./cloud-agents/worker-runner.js";
 import { startCloudApprovalClicks, stopCloudApprovalClicks } from "./cloud-agents/chat-routing.js";
@@ -271,6 +272,7 @@ let humanBridge: { stop(): Promise<void> } | null = null;
 let bot: RaviBot | null = null;
 let gateway: ReturnType<typeof createGateway> | null = null;
 let handoffPullRequestListener: { stop(): Promise<void> } | null = null;
+let updateOutcomeReporter: UpdateOutcomeReporter | null = null;
 let sessionAdapterBus: ReturnType<typeof createSessionAdapterBus> | null = null;
 let shuttingDown = false;
 let omniConsumer: OmniConsumer | null = null;
@@ -350,6 +352,7 @@ async function shutdown(signal: string, exitCode = 0) {
       { name: "library-pin", stop: stopLibraryPinRunner },
       { name: "app-store", stop: stopAppStoreRunner },
       { name: "library-request", stop: stopLibraryRequestRunner },
+      { name: "update-outcome", stop: () => updateOutcomeReporter?.stop() },
       { name: "cloud-task", stop: stopCloudTaskWatcher },
       { name: "cloud-worker", stop: stopCloudWorkerRunner },
       { name: "cloud-delivery", stop: stopCloudDeliveryRunner },
@@ -706,6 +709,19 @@ export async function startDaemon() {
 
   await startLibraryRequestRunner();
   log.info("Library request runner started");
+
+  // An update asked from a turn restarts this daemon; the session that asked hears the outcome from here.
+  updateOutcomeReporter = new UpdateOutcomeReporter({
+    stateDir: () => getRaviStateDir(),
+    publish: (sessionName, prompt) =>
+      publishSessionPrompt(sessionName, {
+        prompt,
+        deliveryBarrier: "after_response",
+        deliveryBarrierSource: "default",
+      }),
+  });
+  updateOutcomeReporter.start();
+  log.info("Update outcome reporter started");
 
   await startCloudTaskWatcher();
   log.info("Cloud task watcher started");
