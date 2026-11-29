@@ -13057,7 +13057,6 @@ export type DaemonUpdateReturn = {
   resultPath: string;
   runId: string;
   success: true;
-  [k: string]: unknown;
 };
 
 /** Input shape for `decisions.answer`. */

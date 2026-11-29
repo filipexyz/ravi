@@ -69561,7 +69561,7 @@ class RaviSchemas {
 
   static const daemonUpdateReturnSchema = r'''
 {
-  "additionalProperties": {},
+  "additionalProperties": false,
   "properties": {
     "action": {
       "const": "update",

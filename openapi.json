@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "5962cdf57b76329d"
+    "version": "53751342fcc565e3"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -76587,7 +76587,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {},
+                  "additionalProperties": false,
                   "properties": {
                     "action": {
                       "const": "update",

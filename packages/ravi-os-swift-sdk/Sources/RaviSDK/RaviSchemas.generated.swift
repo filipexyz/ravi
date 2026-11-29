@@ -69561,7 +69561,7 @@ public enum RaviSchemas {
 
   public static let DaemonUpdateReturnSchema = #"""
   {
-    "additionalProperties": {},
+    "additionalProperties": false,
     "properties": {
       "action": {
         "const": "update",

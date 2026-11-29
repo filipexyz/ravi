@@ -1992,7 +1992,7 @@ export const daemonUpdateReturnSchema = z
     message: z.string(),
     origin: z.object({ sessionName: z.string() }),
   })
-  .passthrough();
+  .strict();
 
 export const daemonLogsReturnSchema = z
   .object({

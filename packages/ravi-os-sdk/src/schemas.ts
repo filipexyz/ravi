@@ -68895,7 +68895,7 @@ export const DaemonUpdateInputSchema = {
 
 /** JSON Schema for the return shape of `daemon.update`. */
 export const DaemonUpdateReturnSchema = {
-  "additionalProperties": {},
+  "additionalProperties": false,
   "properties": {
     "action": {
       "const": "update",
