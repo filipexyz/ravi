@@ -7849,6 +7849,16 @@ export class SessionCommands {
       return;
     }
     const result = detachChatFromSession(session.sessionKey, chat.id, session.name);
+    // The promise is "this chat no longer feeds this session", read back from the store, not from the
+    // write's row count: a detach that leaves the chat attached is a failure, not `detached: false`.
+    if (listSessionSubscriptions(session.sessionKey).some((subscription) => subscription.chatId === chat.id)) {
+      throw new CliExpectedError(
+        `Chat ${chat.id} is still attached to ${session.name ?? session.sessionKey} after the detach`,
+        "DETACH_NOT_APPLIED",
+        1,
+        `Inspect ravi sessions subscriptions ${session.name ?? session.sessionKey} --json and retry the detach.`,
+      );
+    }
     if (shouldReturnStructuredResult(asJson)) {
       return returnStructuredResult(result, asJson);
     }
@@ -8308,6 +8318,17 @@ export class SessionCommands {
         : await closeSlackThreadRecord(orphan!, normalizedReturn);
     } catch (error) {
       rethrowSlackThreadError(error);
+    }
+    // Never report a return as delivered when this call dropped it: a thread that was already closed keeps
+    // the return of the close that closed it. Only a retry of that very return is the same close. The same
+    // rule the automation-run path applies above (THREAD_CLOSED).
+    if (normalizedReturn !== undefined && !result.changed && result.record.closeResult !== normalizedReturn) {
+      throw new CliExpectedError(
+        `Thread ${result.record.childSessionName ?? target} was already closed; this return was not delivered to ${result.record.parentSessionName}`,
+        "THREAD_CLOSED",
+        1,
+        `Send it with ravi sessions report --session ${result.record.childSessionName ?? target} "<result>", or ask the parent session to relay it.`,
+      );
     }
     const payload = {
       status: result.record.status,

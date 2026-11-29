@@ -56,6 +56,8 @@ let chatHistoryByChat: Array<Record<string, unknown>> = [];
 let messageMetadataRows: Array<Record<string, unknown>> = [];
 const chatRecords = new Map<string, Record<string, unknown>>();
 let sessionSubscriptions: Array<Record<string, unknown>> = [];
+/** When true, the detach write reports success but leaves the subscription in place. */
+let detachLeavesSubscription = false;
 const sessionTurnUsageSummaries = new Map<string, Record<string, unknown>>();
 let agentChatMessagesPage: {
   total: number;
@@ -81,6 +83,8 @@ let blindLifecycleLookups = 0;
 const recentSlackThreadRequestQueries: Array<Record<string, any>> = [];
 let recentSlackThreadRequest: Record<string, unknown> | null = null;
 let closeThreadError: unknown = null;
+/** When set, the thread was already closed: the close changes nothing and keeps this stored return. */
+let alreadyClosedThread: { closeResult?: string } | null = null;
 let reportSlackThreadError: unknown = null;
 let sendSlackThreadError: unknown = null;
 const closedSlackThreads: Array<{ session: Record<string, unknown>; returnResult?: string }> = [];
@@ -385,6 +389,26 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
   }),
   closeSlackThread: async (session: Record<string, unknown>, returnResult?: string) => {
     if (closeThreadError !== null) throw closeThreadError;
+    if (alreadyClosedThread) {
+      const stored = alreadyClosedThread.closeResult;
+      return {
+        changed: false,
+        parentReturnDelivered: false,
+        record: {
+          requestId: "slack-thread:req-1",
+          status: "closed",
+          parentSessionKey: "agent:dev:slack:ravi-slack:C123",
+          parentSessionName: "dev-slack",
+          childSessionKey: session.sessionKey,
+          childSessionName: session.name,
+          platformChatId: "C123",
+          providerThreadId: "1713000000.000100",
+          closeSequence: 1,
+          parentReturnRequested: Boolean(stored),
+          ...(stored ? { closeResult: stored, parentNotifiedAt: Date.now() } : {}),
+        },
+      };
+    }
     closedSlackThreads.push({ session, ...(returnResult ? { returnResult } : {}) });
     return {
       changed: true,
@@ -433,6 +457,13 @@ mock.module("../../router/sessions.js", () => ({
     sessionTurnUsageSummaries.get(sessionKey) ?? defaultTurnUsageSummary(),
   listSessionSubscriptions: (sessionKey: string) =>
     sessionSubscriptions.filter((subscription) => subscription.sessionKey === sessionKey),
+  detachChatFromSession: (sessionKey: string, chatId: string) => {
+    const attached = sessionSubscriptions.some((s) => s.sessionKey === sessionKey && s.chatId === chatId);
+    if (attached && !detachLeavesSubscription) {
+      sessionSubscriptions = sessionSubscriptions.filter((s) => !(s.sessionKey === sessionKey && s.chatId === chatId));
+    }
+    return { detached: attached, outputDetached: false, sessionKey, chatId, attached: false };
+  },
   getOrCreateSession: () => null,
   findSessionByChatId: () => null,
   updateSessionDisplayName: (sessionKey: string, displayName: string) => {
@@ -780,6 +811,7 @@ beforeEach(() => {
   messageMetadataRows = [];
   chatRecords.clear();
   sessionSubscriptions = [];
+  detachLeavesSubscription = false;
   agentChatMessagesPage = { total: 0, limit: 10, offset: 0, items: [] };
   lastAgentChatMessagesQuery = null;
   lastAgentMessageLookup = null;
@@ -795,6 +827,7 @@ beforeEach(() => {
   recentSlackThreadRequest = null;
   closedSlackThreads.length = 0;
   closeThreadError = null;
+  alreadyClosedThread = null;
   reportSlackThreadError = null;
   sendSlackThreadError = null;
   reportedSlackThreads.length = 0;
@@ -3148,6 +3181,67 @@ describe("SessionCommands attach hints", () => {
         returnResult: "The branch is fixed",
       },
     ]);
+  });
+
+  it("detach fails when the chat is still attached afterwards, and stays a no-op when it was never attached", async () => {
+    resolvedSession = { sessionKey: "agent:main:main", name: "main", agentId: "main", agentCwd: "/tmp/main" };
+    chatRecords.set("chat_dm", {
+      id: "chat_dm",
+      title: "dm",
+      channel: "whatsapp",
+      instanceId: "main",
+      platformChatId: "1@lid",
+    });
+    sessionSubscriptions = [{ sessionKey: "agent:main:main", chatId: "chat_dm", role: "input" }];
+
+    // The write said it detached, the store still has the row: the promise did not hold.
+    detachLeavesSubscription = true;
+    expect(() => new SessionCommands().detach("main", "chat_dm", true)).toThrow(
+      expect.objectContaining({ code: "DETACH_NOT_APPLIED", exitCode: 1 }),
+    );
+
+    detachLeavesSubscription = false;
+    expect(new SessionCommands().detach("main", "chat_dm", true)).toMatchObject({ detached: true, attached: false });
+    expect(sessionSubscriptions).toHaveLength(0);
+
+    // Nothing attached: the chat is already off the session, which is what was asked.
+    expect(new SessionCommands().detach("main", "chat_dm", true)).toMatchObject({ detached: false, attached: false });
+  });
+
+  it("refuses a new return on a thread that was already closed instead of reporting it delivered", async () => {
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000100";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000100",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000100" };
+
+    // Closed earlier with another return: the new text is dropped, so the command fails and says so.
+    alreadyClosedThread = { closeResult: "first result" };
+    await expect(new SessionCommands().closeThread("second result", undefined, true)).rejects.toMatchObject({
+      code: "THREAD_CLOSED",
+      exitCode: 1,
+      message: expect.stringContaining("this return was not delivered to dev-slack"),
+    });
+
+    // Closed earlier without any return: the same.
+    alreadyClosedThread = {};
+    await expect(new SessionCommands().closeThread("late result", undefined, true)).rejects.toMatchObject({
+      code: "THREAD_CLOSED",
+    });
+
+    // A retry of the very return that closed it is the same close, not a dropped one.
+    alreadyClosedThread = { closeResult: "first result" };
+    const retried = (await new SessionCommands().closeThread("first result", undefined, true)) as Record<string, any>;
+    expect(retried).toMatchObject({ changed: false, parentReturn: { requested: true, delivered: true } });
+
+    // No return asked: closing a closed thread stays a no-op.
+    alreadyClosedThread = {};
+    const noop = (await new SessionCommands().closeThread(undefined, undefined, true)) as Record<string, any>;
+    expect(noop).toMatchObject({ changed: false, closed: true });
+    expect(closedSlackThreads).toHaveLength(0);
   });
 
   it("reports progress from a Slack thread child and refuses outside one", async () => {

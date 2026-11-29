@@ -2,6 +2,7 @@ import { runThreadMutation } from "../threads/schema-fence.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   publishGhPr,
+  publishedHeadMismatches,
   verifyPublicationFollow,
   type GhPrPublication,
   type GhPublicationRequest,
@@ -378,6 +379,35 @@ describe("Git Data API publication boundary", () => {
       throw new Error("offline");
     };
     await expect(publishGhPr(input, missingWatch.deps)).rejects.toThrow("CI follow is incomplete");
+  });
+
+  it("names what the follow verification found wrong instead of a bare 'incomplete'", async () => {
+    const f = fixture();
+    const published = await publishGhPr(input, f.deps);
+    const verify = () => f.deps.verifyFollow(input, published.follow, published.number);
+    await expect(verify()).resolves.toBeUndefined();
+
+    f.triggers[0]!.enabled = false;
+    await expect(verify()).rejects.toThrow(/CI follow is incomplete \(trigger disabled\)/);
+    f.triggers[0]!.enabled = true;
+
+    const watch = f.watches.find((value) => value.id === published.follow.ciWatchId)!;
+    const status = watch.status;
+    watch.status = "disabled";
+    await expect(verify()).rejects.toThrow(/CI follow is incomplete \(watch\.status=disabled\)/);
+    watch.status = status;
+
+    const cooldown = f.triggers[0]!.cooldownMs;
+    f.triggers[0]!.cooldownMs = (cooldown ?? 0) + 1;
+    await expect(verify()).rejects.toThrow(/\(trigger\.cooldownMs\)/);
+  });
+
+  it("names each field of the returned PR that differs from the verified publication", () => {
+    expect(publishedHeadMismatches(makePr() as never, input)).toEqual([]);
+    const drifted = { ...makePr(), state: "closed", head: { ...makePr().head, sha: "c".repeat(40) } };
+    expect(publishedHeadMismatches(drifted as never, input)).toEqual(["state=closed", "head.sha"]);
+    const rebased = { ...makePr(), base: { ref: "main", repo: { full_name: input.repo } } };
+    expect(publishedHeadMismatches(rebased as never, input)).toEqual(["base.ref"]);
   });
 
   it("fails before mutation without an owner or on remote SHA mismatch", async () => {
