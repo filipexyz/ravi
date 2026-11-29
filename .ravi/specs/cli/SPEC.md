@@ -216,7 +216,9 @@ violation, not a softer success.
   CI-follow checks list each mismatched field in the message, so the caller
   never reruns blind on a bare `PR_PUBLICATION_INCOMPLETE`.
 - A truncated listing says so (`pagination.hasMore`, `total`), never a page
-  presented as the whole.
+  presented as the whole. `sessions list` and `pages published` do this today.
+  Not yet implemented for `sessions threads --json`, which returns at most 50
+  threads with no `pagination` field (follow-up).
 
 Each guard has a test that fails when the guard is removed (mutant check).
 
