@@ -665,7 +665,7 @@ export function stateSchemaBusyToContractError(op: string, error: unknown): Cont
     "Another process owns the state schema (usually the running daemon), so this command cannot run now.",
     CONTRACT_EXIT_ERROR,
     {
-      ...errorDiagnostic(source, { operation: op }),
+      ...errorDiagnostic(error, { operation: op }),
       ...{
         retryable: true,
         suggestedAction:
