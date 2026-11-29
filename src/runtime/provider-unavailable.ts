@@ -53,8 +53,10 @@ export function toRuntimeProviderUnavailableError(
 function isDirectory(path: string): boolean {
   try {
     return statSync(path).isDirectory();
-  } catch {
-    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw new Error("Cannot inspect the runtime working directory.", { cause: error });
   }
 }
 
