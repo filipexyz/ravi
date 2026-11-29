@@ -207,3 +207,15 @@
 - `bun test src/update-preflight.test.ts` MUST also prove a second supervisor
   refused with `UPDATE_IN_PROGRESS`, before its rebind, while another process
   holds the update lock, and running once that process is gone.
+- `bun test src/update-from-turn.test.ts` MUST prove the update from a turn:
+  the operator's own direct chat and relay pass; a contact (known or new), a
+  heartbeat, a cron, a trigger, another agent, the operator in a group and an
+  unresolved turn are refused with `UPDATE_NOT_OPERATOR` and hand nothing off;
+  a turn without a session is refused with `UPDATE_ORIGIN_UNKNOWN`; the
+  handoff records `origin` and starts a worker without the turn's context;
+  `--rollback` is refused; the outcome (succeeded, failed, unknown after 2 h)
+  reaches the session that asked once, is retried after a failed hand-off,
+  and terminal runs are left alone.
+- `bun test src/cli/root-commands-runtime-gate.test.ts` MUST prove that
+  `ravi update` in a runtime context goes to `ravi daemon update` through the
+  gateway and that `ravi update --rollback` is refused with `CLI_ONLY_COMMAND`.
