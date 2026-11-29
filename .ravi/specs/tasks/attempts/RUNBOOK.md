@@ -9,7 +9,13 @@ Before writing code for any migration phase:
 3. A phase that migrates data ships with an operator-approved backup and an idempotent migration that fails on conflicts. It runs in production only through the installed runtime.
 4. When the phase lands, update the old spec: move the superseded rule to its history and keep the pointer here.
 
-While the pending decisions (a), (b) and (c) are open, do not implement the rules that depend on them: implicit task visibility (K.9), review as attempt or sibling task, and reopening a finished task. Rule 0, attempt numbering, waits, inbound policy and decisions on the task do not depend on them.
+While the pending decisions (a), (b) and (c) are open, do not implement the rules that depend on them:
+
+- (a), implicit task: K.7, K.8, K.9, K.11, D.1 (a decision needs a task, implicit or not), the implicit task creation in phase 2 and the implicit task creation in phase 3.
+- (b), PR review: whether a review is an attempt of the author's task or a sibling task.
+- (c), reopening: what happens to a finished task when a human replies on its surface.
+
+These do not depend on them and can start: Rule 0, the core `attempts` and `attempt_surfaces` tables (A.0), attempt numbering, deadlines, waits, human input events and the inbound policy.
 
 To inspect today's state read-only:
 

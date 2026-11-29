@@ -5,7 +5,7 @@ Ravi is the operating system of the work: its core owns what was committed, ever
 What the code had become (read-only study, 29/11/2026, `origin/dev` @ `af835851a`):
 
 - Real work moved to Slack threads: 761 were opened in 30 days against 42 tasks, and no task was created after 20/11. 740 of those threads have no link to any task, because there is no key between the two objects.
-- "Thread" named two unrelated objects. The 2,043 canonical Threads are all task-owned and mirror task status one to one; the 828 Slack threads live only in `slack_thread_lifecycle`. A decision with origin `thread` points at the Slack lifecycle, not at a Thread.
+- "Thread" named two unrelated objects. 2,043 of the 2,044 canonical Threads are task-owned, and every one of them carries a status derived from its task's (`dispatched` and `in_progress` both become `active`, `done` becomes `resolved`); the 828 Slack threads live only in `slack_thread_lifecycle`. A decision with origin `thread` points at the Slack lifecycle, not at a Thread.
 - "Handoff" also named two objects: a brief audit (`thread_handoffs`) and a parent wait (`session_handoffs`).
 - Three tables recorded executions in parallel (`task_assignments`, `slack_thread_lifecycle`, `automation_child_runs`), each with its own vocabulary. Task status copied execution state, so the same fact lived in two places and could disagree: a Slack thread closed with its task still `in_progress`, or a task `done` with its thread open.
 
