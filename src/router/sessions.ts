@@ -17,6 +17,7 @@ import {
   dbGetChat,
   dbGetSessionOutputAttachment,
   dbGetInstanceByInstanceId,
+  dbListRoutesBySessionName,
   dbListSessionChatSubscriptions,
   dbRenameRouteSessionName,
   dbSetSessionOutputAttachment,
@@ -1099,6 +1100,8 @@ export interface RenameSessionNameResult {
   newName: string;
   changed: boolean;
   routeReferencesUpdated: number;
+  /** `<instance>:<pattern>` of every route whose forced session name followed the rename. */
+  routePatternsUpdated: string[];
 }
 
 /**
@@ -1142,10 +1145,15 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
       newName,
       changed: false,
       routeReferencesUpdated: 0,
+      routePatternsUpdated: [],
     };
   }
 
   const db = getDb();
+  // Routes force a session by NAME, not key: a route written for another session
+  // under the same name follows this rename silently. Report which ones moved.
+  // Captured inside the same write as the UPDATE so the report matches what moved.
+  let routePatternsUpdated: string[] = [];
   const routeReferencesUpdated = executeWrite(
     db,
     () => {
@@ -1171,7 +1179,9 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
       if (oldName && db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_inbox'").get()) {
         db.query("UPDATE session_inbox SET target_session_name=? WHERE target_session_name=?").run(newName, oldName);
       }
-      return oldName ? dbRenameRouteSessionName(oldName, newName) : 0;
+      if (!oldName) return 0;
+      routePatternsUpdated = dbListRoutesBySessionName(oldName).map((route) => `${route.accountId}:${route.pattern}`);
+      return dbRenameRouteSessionName(oldName, newName);
     },
     { label: "router:renameSessionCanonical" },
   );
@@ -1186,6 +1196,7 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
     oldName,
     newName,
     routeReferencesUpdated,
+    routePatternsUpdated,
   });
 
   return {
@@ -1195,6 +1206,7 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
     newName,
     changed: true,
     routeReferencesUpdated,
+    routePatternsUpdated,
   };
 }
 

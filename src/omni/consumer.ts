@@ -788,6 +788,9 @@ export class OmniConsumer {
     const chatJid = payload.chatId;
     const inboundChannel = channelType.replace(/-baileys$/, "");
     let routePhone: string;
+    // A WhatsApp LID DM may resolve to a phone; routes written as `lid:<id>`
+    // must keep matching it, so the LID stays a routing alias (not the key).
+    let routePhoneAliases: string[] | undefined;
     if (isGroup) {
       routePhone = chatJid;
     } else if (inboundChannel === "whatsapp" && isWhatsAppLidSender(payload.from)) {
@@ -799,6 +802,8 @@ export class OmniConsumer {
         !isWhatsAppLidSender(explicitResolvedPhone) &&
         !explicitResolvedPhone.trim().toLowerCase().startsWith("lid:");
       routePhone = canonicalizeRouteIdentity(resolvedIsPhone ? explicitResolvedPhone : payload.from);
+      const lidRouteIdentity = canonicalizeRouteIdentity(payload.from);
+      if (lidRouteIdentity !== routePhone) routePhoneAliases = [lidRouteIdentity];
     } else if (inboundChannel === "whatsapp") {
       routePhone = canonicalizeRouteIdentity(resolvedSenderPhone || payload.from);
     } else {
@@ -1252,6 +1257,7 @@ export class OmniConsumer {
     // unified-model: identity → policy → route resolution → persist).
     let matched = matchRoute(routerConfig, {
       phone: routePhone,
+      ...(routePhoneAliases ? { phoneAliases: routePhoneAliases } : {}),
       channel: sessionChannel,
       accountId: effectiveAccountId,
       isGroup,

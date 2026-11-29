@@ -69,6 +69,7 @@ describe("Session canonical rename", () => {
     expect(result.oldName).toBe("main-dm-615153");
     expect(result.newName).toBe("main-dm-luis");
     expect(result.routeReferencesUpdated).toBe(1);
+    expect(result.routePatternsUpdated).toEqual(["main:5511*"]);
     expect(result.after.sessionKey).toBe("agent:main:dm:615153");
     expect(getSession(session.sessionKey)?.name).toBe("main-dm-luis");
     expect(getSession(session.sessionKey)?.displayName).toBe("Luis DM");

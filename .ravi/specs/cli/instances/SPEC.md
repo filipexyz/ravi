@@ -86,6 +86,25 @@ bundle/database.
     consumed the pending entry. Approval MUST NOT infer the original chat from
     a truncated numeric route, rename it or delete it automatically. Existing
     ambiguous routes require an explicit, evidence-backed repair and removal.
+12. A WhatsApp LID DM whose sender resolved to a phone MUST be routed on the
+    phone AND on `lid:<id>`: a route written as `lid:<id>` MUST keep matching
+    it, with channel-then-priority ordering unchanged (an alias never outranks
+    a higher-priority route). `routes explain` / the `liveEffect` echo only
+    knows the pattern it was given, so for `lid:` patterns it MUST carry a
+    `caveat` instead of presenting `verified` as proof of the live inbound.
+    Origin: 29/11, a `lid:` route reported `verified` while the live DM, resolved
+    to its phone, fell through to the instance default.
+13. `routes add` / `routes set session` MUST refuse a forced `--session` on a DM
+    pattern when no `--dm-scope` is given and the agent's scope resolves to
+    `main`: the forced name renames the shared `agent:<id>:main` session instead
+    of creating one, and every DM on the route then re-attaches its chat to it.
+    `--dm-scope per-peer` (own session) or `--dm-scope main` (rename on purpose)
+    makes the choice explicit. Groups and threads are exempt.
+14. `ravi sessions rename` MUST report which routes followed the rename
+    (`routePatternsUpdated`, `<instance>:<pattern>`), because routes force a
+    session by name: a route written for another session under the old name is
+    silently repointed (29/11: renaming `agent:main:main` from `luis-dm` back to
+    `main` repointed the DM routes and sent the DM to the main session).
 
 ## Write classification (brake decision per op)
 

@@ -97,6 +97,7 @@ export function loadRouterConfig(): RouterConfig {
       session: r.session,
       priority: r.priority,
       policy: r.policy,
+      ...(r.channel ? { channel: r.channel } : {}),
     })),
     defaultAgent: getDefaultAgentId(),
     defaultDmScope: getDefaultDmScope(),

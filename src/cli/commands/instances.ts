@@ -232,6 +232,39 @@ function isExactSimulatedRoutePattern(pattern: string): boolean {
   return canonical.startsWith("group:") || canonical.startsWith("lid:") || /^\d+$/.test(canonical);
 }
 
+/**
+ * A route-forced session name RENAMES the session its dmScope resolves to. For a
+ * DM pattern on an agent whose scope is `main`, that is the agent's shared main
+ * session, so `--session luis-dm` silently renamed `agent:main:main` and every
+ * DM on the route landed in (and re-attached its chat to) it. Refuse unless the
+ * operator picks a scope explicitly.
+ */
+function assertForcedSessionDoesNotRenameMain(input: {
+  op: string;
+  pattern: string;
+  agent: string;
+  session?: string | null;
+  dmScope?: string | null;
+  asJson?: boolean;
+}): void {
+  if (!input.session?.trim() || input.dmScope) return;
+  const canonical = canonicalizeRoutePatternArg(input.pattern);
+  if (canonical.startsWith("group:") || canonical.startsWith("thread:")) return;
+  const config = loadRouterConfig();
+  const effectiveScope = config.agents?.[input.agent]?.dmScope ?? config.defaultDmScope;
+  if (effectiveScope !== "main") return;
+  const message = `Route session "${input.session}" would rename ${input.agent}'s shared main session (dmScope resolves to "main"), not create a new one.`;
+  contractFail(input.op, "USAGE_ERROR", message, {
+    asJson: input.asJson,
+    exitCode: 2,
+    details: {
+      suggestedAction:
+        "Pass --dm-scope per-peer to give this DM its own session, or --dm-scope main to rename the shared session on purpose.",
+    },
+    diagnostic: errorDiagnostic(message, { operation: input.op }),
+  });
+}
+
 function inspectRouteLiveWinner(
   name: string,
   pattern: string,
@@ -297,6 +330,12 @@ function getRouteLiveEffect(name: string, pattern: string, expectedAgent?: strin
     verified,
     winningPattern: winner.winningPattern,
     winningAgent: winner.winningAgent,
+    // A WhatsApp LID DM that resolved to a phone is matched live as the phone AND
+    // as `lid:<id>`; this check only knows the pattern it was given, so a route on
+    // the resolved phone with higher priority can still win the real inbound.
+    ...(canonicalizeRoutePatternArg(pattern).startsWith("lid:")
+      ? { caveat: "live LID DMs also match their resolved phone; a higher-priority phone route can still win" }
+      : {}),
   };
 }
 
@@ -1880,6 +1919,7 @@ export class InstancesRoutesCommands {
     }
     const pri = priority !== undefined ? parseInt(priority, 10) : 0;
     if (Number.isNaN(pri)) fail(`Invalid priority: ${priority}`);
+    assertForcedSessionDoesNotRenameMain({ op: "instances routes add", pattern, agent, session, dmScope, asJson });
     assertInstanceMutationRuntime(name, allowRuntimeMismatch);
     const storedPattern = canonicalizeRoutePatternArg(pattern);
 
@@ -2114,6 +2154,17 @@ export class InstancesRoutesCommands {
       }
       updates.dmScope = clear ? null : value;
     } else if (key === "session") {
+      if (!clear) {
+        const existingRoute = dbGetRoute(routePattern, name);
+        assertForcedSessionDoesNotRenameMain({
+          op: "instances routes set",
+          asJson,
+          pattern: routePattern,
+          agent: existingRoute?.agent ?? "",
+          session: value,
+          dmScope: existingRoute?.dmScope ?? null,
+        });
+      }
       updates.session = clear ? null : value;
     } else if (key === "policy") {
       updates.policy = clear ? null : value;
