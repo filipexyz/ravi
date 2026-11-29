@@ -713,6 +713,8 @@ export async function startDaemon() {
   // An update asked from a turn restarts this daemon; the session that asked hears the outcome from here.
   updateOutcomeReporter = new UpdateOutcomeReporter({
     stateDir: () => getRaviStateDir(),
+    // By key: the session may have been renamed between the request and the outcome.
+    sessionNameForKey: (sessionKey) => getSession(sessionKey)?.name ?? null,
     publish: (sessionName, prompt, messageId) =>
       publishSessionPrompt(
         sessionName,

@@ -152,6 +152,18 @@ export function parseUpdateOrigin(value: unknown): UpdateOrigin | null {
   return { sessionName, sessionKey: text(record.sessionKey), actorPrincipal, requestedAt };
 }
 
+/** Longest piece of recorded text (a failure message, the warnings) that goes into the Inform. */
+export const UPDATE_OUTCOME_TEXT_MAX = 500;
+
+/**
+ * Recorded text on one line and within `UPDATE_OUTCOME_TEXT_MAX`: it is quoted inside a `[System] Inform` line, so it
+ * must not start lines of its own (defense in depth; today the update's own messages are fixed local strings).
+ */
+export function oneLineOutcomeText(value: string, max = UPDATE_OUTCOME_TEXT_MAX): string {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+}
+
 /** The Inform the session that asked gets. Local output of this machine's own update, not another party's text. */
 export function buildUpdateOutcomeInform(input: {
   runId: string;
@@ -173,12 +185,12 @@ export function buildUpdateOutcomeInform(input: {
     const runtimeLine = runtime
       ? ` Daemon and channel runner are on ${runtime} (checked by the update).`
       : " No PM2-managed daemon was rebound.";
-    const warningLine = warnings.length ? ` Warnings: ${warnings.join(" | ")}` : "";
+    const warningLine = warnings.length ? ` Warnings: ${oneLineOutcomeText(warnings.join(" | "))}` : "";
     return `${head} finished: Ravi ${previous} -> ${current}.${runtimeLine}${warningLine} ${tell}`;
   }
   if (input.status === "failed") {
-    const code = text(input.result?.code) ?? "UPDATE_FAILED";
-    const message = text(input.result?.message) ?? "no message recorded";
+    const code = oneLineOutcomeText(text(input.result?.code) ?? "UPDATE_FAILED", 64);
+    const message = oneLineOutcomeText(text(input.result?.message) ?? "no message recorded");
     return (
       `${head} failed (${code}): ${message} Log: ${input.logPath}. ` +
       `Do not restart the daemon or the channels by hand to get around it. ${tell}`
@@ -203,6 +215,11 @@ export interface UpdateOutcomeScanInput {
    * publishes it again.
    */
   publish: (sessionName: string, prompt: string, messageId: string) => Promise<void>;
+  /**
+   * The current name of the session that asked, found by its key (a session can be renamed between the request and
+   * the outcome). Null when the key is unknown; the name recorded in the request is then the fallback.
+   */
+  sessionNameForKey?: (sessionKey: string) => string | null;
   now?: () => number;
   /** A run without a result after this long is reported as unknown (default 2 h). */
   unknownAfterMs?: number;
@@ -246,25 +263,70 @@ export async function reportUpdateOutcomes(input: UpdateOutcomeScanInput): Promi
     if (!status) continue;
 
     const prompt = buildUpdateOutcomeInform({ runId, status, result, logPath: paths.log, waitedMinutes });
+    const target = resolveOutcomeSession(origin, input.sessionNameForKey);
     try {
-      await input.publish(origin.sessionName, prompt, updateOutcomeMessageId(runId));
+      await input.publish(target, prompt, updateOutcomeMessageId(runId));
     } catch (cause) {
       log.warn("Could not hand the update outcome to the session that asked; retrying on the next pass", {
         runId,
-        sessionName: origin.sessionName,
+        sessionName: target,
         error: errorDiagnostic(cause, { operation: "ravi update: report outcome" }).cause,
       });
       continue;
     }
     writeUpdateRunFile(reported, {
       runId,
-      sessionName: origin.sessionName,
+      sessionName: target,
       status,
       reportedAt: new Date(now()).toISOString(),
     });
-    reports.push({ runId, sessionName: origin.sessionName, status });
+    reports.push({ runId, sessionName: target, status });
   }
   return reports;
+}
+
+/** The session the outcome goes to: the one with the recorded key, under its current name; the recorded name otherwise. */
+export function resolveOutcomeSession(
+  origin: UpdateOrigin,
+  sessionNameForKey?: (sessionKey: string) => string | null,
+): string {
+  if (origin.sessionKey && sessionNameForKey) {
+    try {
+      const current = sessionNameForKey(origin.sessionKey)?.trim();
+      if (current) return current;
+    } catch (cause) {
+      log.warn("Could not look up the session that asked by its key; using the recorded name", {
+        sessionKey: origin.sessionKey,
+        error: errorDiagnostic(cause, { operation: "ravi update: report outcome" }).cause,
+      });
+    }
+  }
+  return origin.sessionName;
+}
+
+/**
+ * An update a turn asked for that has not finished yet: a request with `origin`, no result, not reported, younger
+ * than the unknown limit. A second request meanwhile is refused (`UPDATE_IN_PROGRESS`) instead of starting a second
+ * worker that would only fail inside.
+ */
+export function pendingTurnUpdateRun(
+  stateDir: string,
+  now: number = Date.now(),
+  unknownAfterMs = UPDATE_OUTCOME_UNKNOWN_AFTER_MS,
+): string | null {
+  const root = join(resolve(stateDir), "updates");
+  if (!existsSync(root)) return null;
+  for (const runId of readdirSync(root).sort().reverse()) {
+    if (!UPDATE_RUN_ID_PATTERN.test(runId)) continue;
+    const paths = updateRunPaths(runId, stateDir);
+    if (existsSync(paths.result) || existsSync(updateRunReportedPath(paths.dir))) continue;
+    const request = readJson<RunRequestFile>(paths.request);
+    if (!parseUpdateOrigin(request?.origin)) continue;
+    const createdAt = Date.parse(text(request?.createdAt) ?? "");
+    const started = Number.isFinite(createdAt) ? createdAt : safeMtime(paths.request);
+    if (started !== null && now - started < unknownAfterMs) return runId;
+  }
+  return null;
 }
 
 function safeMtime(path: string): number | null {
