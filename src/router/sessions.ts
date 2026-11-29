@@ -8,6 +8,7 @@
 import type { Statement } from "bun:sqlite";
 import { getRecentHistory } from "../db.js";
 import { toPersistedChannelContext, type ChannelContext } from "../channels/context.js";
+import { getContact } from "../contacts.js";
 import { buildSessionKey } from "./session-key.js";
 import type { DmScope, SessionEntry } from "./types.js";
 import { findOpenThreadIdentity, renameThreadSessionNames } from "./thread-identity.js";
@@ -1097,6 +1098,17 @@ export function updateSessionName(sessionKey: string, name: string): void {
 }
 
 /**
+ * The peer a route's pattern lands on. A WhatsApp LID DM that resolved to a phone
+ * keys its session on the phone (the live path since #1093), so a `lid:` pattern
+ * resolves through its contact to that phone; unresolved, it stays as written.
+ */
+function routePeerIdentity(pattern: string): string {
+  if (!pattern.toLowerCase().startsWith("lid:")) return pattern;
+  const phone = getContact(pattern)?.phone;
+  return phone && /^\d+$/.test(phone) ? phone : pattern;
+}
+
+/**
  * Does a route's forced session name target THIS session key? Routes force a
  * session by name, so a name shared with another session's route must not be
  * dragged along by a rename of this one (29/11: renaming agent:main:main moved
@@ -1116,7 +1128,7 @@ function routeResolvesToSession(
       ...(route.channel ? { channel: route.channel } : {}),
       accountId: route.accountId,
       peerKind: "dm",
-      peerId: route.pattern,
+      peerId: routePeerIdentity(route.pattern),
       dmScope,
     }) === sessionKey
   );

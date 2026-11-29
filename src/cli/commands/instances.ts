@@ -2233,6 +2233,11 @@ export class InstancesRoutesCommands {
       } else {
         printInstanceMutationTarget(name);
         console.log(`✓ ${key} set on route ${routePattern} (instance: ${name}): ${clear ? "(cleared)" : value}`);
+        if (key === "dmScope" && !clear && value === "main" && typeof route?.session === "string" && route.session) {
+          console.log(
+            `  Warning: this route forces session "${route.session}" and its scope is now "main": the next DM renames the shared main session. Use per-peer for its own session.`,
+          );
+        }
         if (key === "agent" && !clear) {
           printRouteLiveEffect(name, routePattern, value, routeChannel);
         }
