@@ -1,7 +1,6 @@
 import { filterAgentRuntimeBaseEnv } from "./agent-env-policy.js";
 import type { RuntimeGoal, RuntimeGoalStatus } from "./types.js";
 import { RUNTIME_OPERATION_UNSUPPORTED } from "./runtime-control-errors.js";
-import { spawn } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { syncCodexSkills } from "../plugins/codex-skills.js";
@@ -89,6 +88,12 @@ import {
 } from "../apps/restricted-turn.js";
 import { resolveRuntimeContext } from "./context-registry.js";
 import { RAVI_TURN_HELD_BELOW_AGENT_ENV, RAVI_TURN_OWNER_AUTHORITY_ENV } from "../permissions/actor-limit.js";
+import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  providerUnavailableTerminalInput,
+  spawnProviderProcess,
+  RuntimeProviderUnavailableError,
+} from "./provider-unavailable.js";
 import { createRuntimeTerminalEventTracker, type RuntimeFailedTerminalInput } from "./terminality.js";
 import { materializeRuntimeModelBroker } from "./model-broker-materializer.js";
 
@@ -1227,6 +1232,25 @@ async function* normalizeCodexEvents(
           continue;
         }
 
+        const unavailable = !state.interrupted && error instanceof RuntimeProviderUnavailableError ? error : null;
+        if (unavailable) {
+          // Missing or non-executable binary: a typed, non-recoverable turn failure,
+          // never a thrown error that leaves the host stream or process in limbo.
+          log.warn("Codex runtime binary unavailable", {
+            reason: unavailable.reason,
+            error: errorDiagnostic(error, { provider: "codex", operation: "spawn" }),
+          });
+          const metadata = buildCodexEventMetadata(
+            { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
+            { threadId: turnSessionId, turnId: activeTurnId },
+          );
+          const terminal = terminalTracker.fail({ ...providerUnavailableTerminalInput(unavailable), metadata });
+          if (terminal) {
+            yield terminal;
+          }
+          continue;
+        }
+
         if (error instanceof CodexBashGateUnverifiedError && !state.interrupted) {
           // A refused session, not a dropped transport: one terminal failure the
           // host delivers like any other, and no automatic retry.
@@ -1358,7 +1382,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     failurePending?: boolean;
   };
 
-  let child: ReturnType<typeof spawn> | null = null;
+  let child: ChildProcess | null = null;
   let transport: CodexTransport | null = null;
   let closed = true;
   let metadataControlOnly = false;
@@ -1521,10 +1545,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     };
 
     const transportKind: CodexTransportKind = resolveCodexTransportKind(input.env);
-    // Failures before the channel is ready (spawn errors such as a missing
-    // executable, a listener that never appears) are setup problems and keep
-    // failing the turn as thrown errors; only a ready connection that drops is
-    // a recoverable transport failure.
+    // Failures before the channel is ready (spawn errors, a listener that never
+    // appears) are setup problems and are not recoverable transport failures: a
+    // missing or non-executable binary becomes the typed RUNTIME_PROVIDER_UNAVAILABLE
+    // turn failure, anything else fails the turn as a thrown error. Only a ready
+    // connection that drops is a recoverable transport failure.
     let channelReady = false;
     const newTransport = createCodexTransport(transportKind, {
       command,
@@ -2956,12 +2981,12 @@ function _createCodexCliTransport(options: { command?: string } = {}): CodexCliT
         toCodexRuntimeEffort(input.effort),
         input.heldBelowAgent ? RESTRICTED_CODEX_THREAD_SECURITY : input.security,
       );
-      const child = spawn(command, args, {
+      const child = spawnProviderProcess("codex", command, args, {
         cwd: input.cwd,
         detached: true,
         env: input.env,
         stdio: ["pipe", "pipe", "pipe"],
-      });
+      }) as ChildProcessWithoutNullStreams;
 
       const queue = createAsyncQueue<CodexCliEvent>();
       let stderr = "";

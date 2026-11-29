@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RuntimeProviderUnavailableError } from "./provider-unavailable.js";
 import {
   buildPiManagedRuntimeEnvSignature,
   buildPiRpcProcessArgs,
@@ -2796,3 +2797,67 @@ function createTestQueue<T>(): TestQueue<T> {
     },
   };
 }
+
+describe("pi provider with a missing binary", () => {
+  it("fails the turn with the typed provider-unavailable error and no uncaught exception", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-pi-missing-bin-"));
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const provider = createPiRuntimeProvider({ command: join(dir, "no-such-pi-binary") });
+      const events = await collectRuntimeEvents(provider.startSession(createStartRequest("hi", { cwd: dir })).events);
+      const failed = events.filter((event) => event.type === "turn.failed");
+      expect(failed).toHaveLength(1);
+      const failure = failed[0] as unknown as {
+        error: string;
+        code?: string;
+        suggestedAction?: string;
+        recoverable?: boolean;
+      };
+      expect(failure.code).toBe("RUNTIME_PROVIDER_UNAVAILABLE");
+      expect(failure.recoverable).toBe(false);
+      expect(failure.suggestedAction).toContain("pi");
+      expect(failure.error).not.toContain(dir);
+      expect(failure.error).not.toContain("ENOENT");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  }, 20_000);
+
+  it("keeps the session alive when the recovery respawn finds the binary gone and fails the next prompt typed", async () => {
+    const transports: FakePiRpcTransport[] = [];
+    const createTransport = () => {
+      const transport = new FakePiRpcTransport();
+      transports.push(transport);
+      if (transports.length === 1) {
+        transport.responseFor = (command) => {
+          if (command.type === "prompt") return { ...piResponse(command, {}), success: false, error: "rejected" };
+          if (command.type === "get_state") return piResponse(command, { isStreaming: true });
+          return defaultResponse(command);
+        };
+      } else {
+        transport.start = async () => {
+          throw new RuntimeProviderUnavailableError({ provider: "pi", reason: "binary_not_found" });
+        };
+      }
+      return transport;
+    };
+
+    const events = await collectRuntimeEvents(
+      createPiRuntimeProvider({ transportFactory: createTransport }).startSession(
+        createStartRequest("first", {
+          prompt: (async function* () {
+            yield promptMessage("first");
+            yield promptMessage("second");
+          })(),
+        }),
+      ).events,
+    );
+
+    const failed = events.filter((event) => event.type === "turn.failed") as unknown as { code?: string }[];
+    expect(failed.map((event) => event.code)).toEqual([undefined, "RUNTIME_PROVIDER_UNAVAILABLE"]);
+  }, 20_000);
+});

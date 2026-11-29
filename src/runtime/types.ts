@@ -610,6 +610,9 @@ export type RuntimeEvent =
       recoverable?: boolean;
       /** Canonical failure class used by the host to apply bounded, replay-safe recovery. */
       failureKind?: "transport" | "provider_capacity_exhausted" | "provider_capacity_retry_unsafe";
+      /** Typed failure code (e.g. RUNTIME_PROVIDER_UNAVAILABLE) and the operator action that fixes it. */
+      code?: string;
+      suggestedAction?: string;
       /**
        * Structured provider limit that rejected this attempt (Claude
        * `rate_limit_event` with `status: "rejected"`). `resetAt` is epoch
