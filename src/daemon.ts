@@ -713,12 +713,12 @@ export async function startDaemon() {
   // An update asked from a turn restarts this daemon; the session that asked hears the outcome from here.
   updateOutcomeReporter = new UpdateOutcomeReporter({
     stateDir: () => getRaviStateDir(),
-    publish: (sessionName, prompt) =>
-      publishSessionPrompt(sessionName, {
-        prompt,
-        deliveryBarrier: "after_response",
-        deliveryBarrierSource: "default",
-      }),
+    publish: (sessionName, prompt, messageId) =>
+      publishSessionPrompt(
+        sessionName,
+        { prompt, deliveryBarrier: "after_response", deliveryBarrierSource: "default" },
+        { messageId },
+      ),
   });
   updateOutcomeReporter.start();
   log.info("Update outcome reporter started");

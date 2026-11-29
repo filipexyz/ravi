@@ -190,9 +190,19 @@ export function buildUpdateOutcomeInform(input: {
   );
 }
 
+/** Stable JetStream message id of a run's outcome Inform (duplicate collapse across a restart). */
+export function updateOutcomeMessageId(runId: string): string {
+  return `update-outcome:${runId}`;
+}
+
 export interface UpdateOutcomeScanInput {
   stateDir: string;
-  publish: (sessionName: string, prompt: string) => Promise<void>;
+  /**
+   * `messageId` is stable per run (`update-outcome:<runId>`): a publish that succeeded right before a restart, or
+   * before `reported.json` could be written, is collapsed by the stream's duplicate window when the next pass
+   * publishes it again.
+   */
+  publish: (sessionName: string, prompt: string, messageId: string) => Promise<void>;
   now?: () => number;
   /** A run without a result after this long is reported as unknown (default 2 h). */
   unknownAfterMs?: number;
@@ -237,7 +247,7 @@ export async function reportUpdateOutcomes(input: UpdateOutcomeScanInput): Promi
 
     const prompt = buildUpdateOutcomeInform({ runId, status, result, logPath: paths.log, waitedMinutes });
     try {
-      await input.publish(origin.sessionName, prompt);
+      await input.publish(origin.sessionName, prompt, updateOutcomeMessageId(runId));
     } catch (cause) {
       log.warn("Could not hand the update outcome to the session that asked; retrying on the next pass", {
         runId,

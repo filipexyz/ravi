@@ -250,11 +250,11 @@ function writeRun(files: { request?: unknown; result?: unknown }, runId = RUN_ID
 }
 
 function recorder() {
-  const sent: Array<{ sessionName: string; prompt: string }> = [];
+  const sent: Array<{ sessionName: string; prompt: string; messageId: string }> = [];
   return {
     sent,
-    publish: async (sessionName: string, prompt: string) => {
-      sent.push({ sessionName, prompt });
+    publish: async (sessionName: string, prompt: string, messageId: string) => {
+      sent.push({ sessionName, prompt, messageId });
     },
   };
 }
@@ -282,6 +282,8 @@ describe("telling the session that asked how the update ended", () => {
     expect(first).toEqual([{ runId: RUN_ID, sessionName: "luis-dm", status: "succeeded" }]);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.sessionName).toBe("luis-dm");
+    // Stable per run: a publish repeated after a restart is collapsed by the stream.
+    expect(sent[0]!.messageId).toBe(`update-outcome:${RUN_ID}`);
     expect(sent[0]!.prompt).toContain("Ravi 3.261128.8 -> 3.261129.2");
     expect(sent[0]!.prompt).toContain("Daemon and channel runner are on 3.261129.2");
     expect(existsSync(updateRunReportedPath(dir))).toBe(true);
