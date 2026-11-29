@@ -8325,7 +8325,9 @@ export class SessionCommands {
     }
     // Never report a return as delivered when this call dropped it: a thread that was already closed keeps
     // the return of the close that closed it. Only a retry of that very return is the same close. The same
-    // rule the automation-run path applies above (THREAD_CLOSED).
+    // rule the automation-run path applies above (THREAD_CLOSED). The check is about the `--return` promise
+    // only: by now the close already ran its idempotent side effects (pending-return retry, handoff
+    // acknowledgement), which a repeated close performs the same way.
     if (normalizedReturn !== undefined && !result.changed && result.record.closeResult !== normalizedReturn) {
       throw new CliExpectedError(
         `Thread ${result.record.childSessionName ?? target} was already closed; this return was not delivered to ${result.record.parentSessionName}`,
