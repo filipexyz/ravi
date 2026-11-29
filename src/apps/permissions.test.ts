@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { runWithContext, type ToolContext } from "../cli/context.js";
-import { createRuntimeContext, issueRuntimeContext } from "../runtime/context-registry.js";
+import { createRuntimeContext, issueRuntimeContext, revokeRuntimeContext } from "../runtime/context-registry.js";
 import type { ContextCapability, ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -111,6 +111,28 @@ describe("app permission gate", () => {
       // The caller's own limits still apply: no grant on `beta`, no visibility for the child either.
       expect(canUseApp("beta")).toBe(false);
       expect(canExecuteApp("alpha")).toBe(false);
+    });
+  });
+
+  it("stops borrowing the parent's discovery once the apps child is revoked", () => {
+    const parent = createRuntimeContext({
+      kind: "test-runtime",
+      agentId: "main",
+      capabilities: [appCapability("use", "alpha"), { permission: "execute", objectType: "group", objectId: "apps" }],
+    });
+    const child = issueRuntimeContext({
+      parent,
+      cliName: "app:apps",
+      kind: "app-runtime",
+      capabilities: [{ permission: "execute", objectType: "group", objectId: "apps" }],
+      inheritCapabilities: false,
+      metadata: { appId: "apps", operationId: "apps.list", source: "app-router" },
+    });
+    runWithContext({ agentId: "main", context: child }, () => {
+      expect(canUseApp("alpha")).toBe(true);
+      revokeRuntimeContext(child.contextId, { reason: "test" });
+      expect(canUseApp("alpha")).toBe(false);
+      expect(() => assertCanRunAppOperation("alpha", "list", false)).toThrow(/requires use on app:alpha/);
     });
   });
 

@@ -14,7 +14,8 @@ function childWith(capabilities: ContextRecord["capabilities"]): ContextRecord {
   };
 }
 
-// Spec runtime/context-keys: introspecting a context is a capability, not a right of holding the key.
+// Spec runtime/context-keys: introspecting a context is a capability, not a right of holding the key. These cover the
+// direct permission query; legacy command grants such as execute:group:context_capabilities pass the command gate separately.
 describe("child context introspection contract", () => {
   it("denies `context capabilities` to a child issued without read:context:capabilities", () => {
     const child = childWith([{ permission: "execute", objectType: "group", objectId: "apps" }]);

@@ -49,6 +49,8 @@ export function canAccessApp(appId: string, relation: "use" | "execute"): boolea
  */
 function visibilityContext(context: ContextRecord | undefined): ContextRecord | undefined {
   if (!context || context.kind !== "app-runtime" || context.metadata?.appId !== "apps") return context;
+  // A revoked or expired child keeps no borrowed authority: it falls back to its own (narrow) grants.
+  if (!isRuntimeContextLive(context)) return context;
   const parentId = context.metadata?.parentContextId;
   const parent = typeof parentId === "string" ? dbGetContext(parentId) : null;
   return parent && isRuntimeContextLive(parent) ? parent : context;
