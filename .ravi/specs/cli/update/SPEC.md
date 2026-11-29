@@ -415,7 +415,10 @@ CLI that run installed.
 - One update at a time: while a turn's earlier run has no result (and is
   younger than the 2 h limit) or the update supervisor holds `update.lock`, a
   new request MUST be refused with `UPDATE_IN_PROGRESS` before any
-  `request.json` is written or a worker starts.
+  `request.json` is written or a worker starts. A request whose worker could
+  not be started MUST be closed at once (`result.json` failed with
+  `UPDATE_DETACH_FAILED`, marked reported: the caller already got the
+  refusal), so it never holds later requests.
 - The install MUST be the detached run above, never inline in the daemon, and
   `--rollback` MUST be refused (`USAGE_ERROR`): it stops the daemon without the
   worker's convergence check. A turn without a session to report to MUST be
