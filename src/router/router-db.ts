@@ -10364,6 +10364,21 @@ export function dbRenameRouteSessionName(oldName: string, newName: string): numb
 }
 
 /**
+ * Rename the forced session name of specific routes (by id) after a session rename.
+ * Routes are selected by the caller; only active routes still carrying `oldName` move.
+ */
+export function dbRenameRouteSessionNameForIds(ids: number[], oldName: string, newName: string): number {
+  if (ids.length === 0) return 0;
+  const placeholders = ids.map(() => "?").join(",");
+  getDb()
+    .prepare(
+      `UPDATE routes SET session_name = ?, updated_at = ? WHERE session_name = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+    )
+    .run(newName, Date.now(), oldName, ...ids);
+  return getDbChanges();
+}
+
+/**
  * Update an existing route
  */
 export function dbUpdateRoute(

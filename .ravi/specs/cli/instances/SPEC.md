@@ -100,11 +100,17 @@ bundle/database.
     of creating one, and every DM on the route then re-attaches its chat to it.
     `--dm-scope per-peer` (own session) or `--dm-scope main` (rename on purpose)
     makes the choice explicit. Groups and threads are exempt.
-14. `ravi sessions rename` MUST report which routes followed the rename
-    (`routePatternsUpdated`, `<instance>:<pattern>`), because routes force a
-    session by name: a route written for another session under the old name is
-    silently repointed (29/11: renaming `agent:main:main` from `luis-dm` back to
-    `main` repointed the DM routes and sent the DM to the main session).
+14. `ravi sessions rename` MUST move only the routes whose forced session name
+    targets the renamed session's own key (the route's agent, scope and pattern
+    resolve to that key), and MUST report both lists
+    (`routePatternsUpdated`, `routePatternsSkipped`, `<instance>:<pattern>`).
+    Routes force a session by name; dragging along a route written for another
+    session under the same name sent the DM to the main session (29/11:
+    renaming `agent:main:main` from `luis-dm` back to `main` repointed the DM
+    routes). Wildcard patterns of a non-`main` scope cannot be resolved and are
+    left alone.
+15. `routes set <pattern> agent|dmScope -` MUST apply the same refusal as rule 13
+    when the route keeps a forced session and the resulting scope is `main`.
 
 ## Write classification (brake decision per op)
 

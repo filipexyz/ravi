@@ -489,6 +489,7 @@ mock.module("../../router/sessions.js", () => ({
       changed: before.name !== newName,
       routeReferencesUpdated: before.name === newName ? 0 : renameRouteReferencesUpdated,
       routePatternsUpdated: before.name === newName ? [] : ["main:5511947879044"],
+      routePatternsSkipped: [],
     };
   },
   updateSessionModelOverride: (sessionKey: string, model: string | null) => {

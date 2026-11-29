@@ -2141,6 +2141,18 @@ export class InstancesRoutesCommands {
 
     if (key === "agent") {
       if (!dbGetAgent(value)) fail(`Agent not found: ${value}`);
+      if (!clear) {
+        const existingRoute = dbGetRoute(routePattern, name);
+        // A forced session name renames whatever the NEW agent's scope resolves to.
+        assertForcedSessionDoesNotRenameMain({
+          op: "instances routes set",
+          asJson,
+          pattern: routePattern,
+          agent: value,
+          session: existingRoute?.session ?? null,
+          dmScope: existingRoute?.dmScope ?? null,
+        });
+      }
       updates.agent = value;
     } else if (key === "priority") {
       const n = parseInt(value, 10);
@@ -2151,6 +2163,18 @@ export class InstancesRoutesCommands {
       if (!clear) {
         const r = DmScopeSchema.safeParse(value);
         if (!r.success) fail(`Invalid dmScope: ${value}. Valid: ${DmScopeSchema.options.join(", ")}`);
+      }
+      if (clear) {
+        // Clearing the explicit scope falls back to the agent's, which may be `main`.
+        const existingRoute = dbGetRoute(routePattern, name);
+        assertForcedSessionDoesNotRenameMain({
+          op: "instances routes set",
+          asJson,
+          pattern: routePattern,
+          agent: existingRoute?.agent ?? "",
+          session: existingRoute?.session ?? null,
+          dmScope: null,
+        });
       }
       updates.dmScope = clear ? null : value;
     } else if (key === "session") {
