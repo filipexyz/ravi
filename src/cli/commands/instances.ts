@@ -297,6 +297,12 @@ function getRouteLiveEffect(name: string, pattern: string, expectedAgent?: strin
     verified,
     winningPattern: winner.winningPattern,
     winningAgent: winner.winningAgent,
+    // A WhatsApp LID DM that resolved to a phone is matched live as the phone AND
+    // as `lid:<id>`; this check only knows the pattern it was given, so a route on
+    // the resolved phone with higher priority can still win the real inbound.
+    ...(canonicalizeRoutePatternArg(pattern).startsWith("lid:")
+      ? { caveat: "live LID DMs also match their resolved phone; a higher-priority phone route can still win" }
+      : {}),
   };
 }
 

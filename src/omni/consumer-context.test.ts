@@ -1755,6 +1755,54 @@ describe("OmniConsumer channel context", () => {
     expect(promptCalls).toHaveLength(1);
   });
 
+  it("keeps a lid: route matching a LID DM whose sender resolved to a phone", async () => {
+    const lidRoute: RouteConfig = {
+      pattern: "lid:178035101794451",
+      accountId: "main",
+      agent: "john",
+      priority: 10,
+    };
+    const fallbackRoute: RouteConfig = { pattern: "*", accountId: "main", agent: "main", priority: 0 };
+    configuredRoutes = [lidRoute, fallbackRoute];
+    useAccountAgentFallback = true;
+    routeResult = {
+      sessionKey: "agent:john:dm:5511947879044",
+      sessionName: "john-dm-879044",
+      dmScope: "per-peer",
+      route: lidRoute,
+      agent: { id: "john", cwd: agentCwd, mode: "active" },
+    };
+    actualGetOrCreateSession("agent:john:dm:5511947879044", "john", agentCwd);
+
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+    });
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-dm-lid-resolved-route",
+      type: "message.received",
+      payload: {
+        externalId: "msg-dm-lid-resolved-route",
+        chatId: "178035101794451@lid",
+        from: "178035101794451@lid",
+        content: { type: "text", text: "oi" },
+        rawPayload: { pushName: "Luis", resolvedSenderPhone: "5511947879044", isGroup: false },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(commitMatchedRouteCalls).toHaveLength(1);
+    expect(commitMatchedRouteCalls[0]?.params.phone).toBe("5511947879044");
+    expect(commitMatchedRouteCalls[0]?.matched.agentId).toBe("john");
+    expect(commitMatchedRouteCalls[0]?.matched.route?.pattern).toBe("lid:178035101794451");
+  });
+
   it("does not canonicalize Slack U-ids when routing DMs", async () => {
     const slackRoute: RouteConfig = {
       pattern: "U012ABCDEF",

@@ -57,7 +57,7 @@ export function matchPattern(phone: string, pattern: string): boolean {
  * When channel is provided, channel-specific routes are preferred over channel-agnostic ones.
  */
 export function findRoute(
-  phone: string,
+  phone: string | readonly string[],
   routes: RouteConfig[],
   accountId?: string,
   channel?: string,
@@ -81,8 +81,13 @@ export function findRoute(
     return (b.priority ?? 0) - (a.priority ?? 0);
   });
 
+  // `phone` may carry several identities of the same sender (e.g. a WhatsApp
+  // LID DM resolved to a phone is also reachable as `lid:<id>`). A route wins
+  // when it matches ANY of them; ordering stays channel-then-priority, so an
+  // alias never jumps the queue ahead of a higher-priority route.
+  const identities = typeof phone === "string" ? [phone] : phone;
   for (const route of sorted) {
-    if (matchPattern(phone, route.pattern)) {
+    if (identities.some((identity) => matchPattern(identity, route.pattern))) {
       return route;
     }
   }
@@ -98,6 +103,12 @@ export function matchRoute(
   config: RouterConfig,
   params: {
     phone: string;
+    /**
+     * Other identities of the same DM sender that routes may be written against
+     * (e.g. `lid:<id>` when `phone` is the phone the LID resolved to). Used for
+     * matching only; the session key still uses `phone`.
+     */
+    phoneAliases?: readonly string[];
     channel?: string;
     accountId?: string;
     isGroup?: boolean;
@@ -119,7 +130,9 @@ export function matchRoute(
   // Fall back to group route
   if (!route) {
     const routeTarget = isGroup ? (normalizedGroupId ?? phone) : phone;
-    route = findRoute(routeTarget, config.routes, effectiveAccount, channel);
+    const routeIdentities =
+      isGroup || !params.phoneAliases?.length ? routeTarget : [routeTarget, ...params.phoneAliases];
+    route = findRoute(routeIdentities, config.routes, effectiveAccount, channel);
   }
 
   // Resolve agent: route > account-agent mapping > defaultAgent

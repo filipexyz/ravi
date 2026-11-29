@@ -51,3 +51,4 @@
   policies, intake mode, dmScope, enabled flag, defaults and default tags,
   keeps the agent when none is given, and creates a new instance with the
   schema defaults.
+- A `lid:<id>` route MUST match a LID DM that resolved to a phone (`src/router/resolver.test.ts` "matches a lid: route through phoneAliases", `src/omni/consumer-context.test.ts` "keeps a lid: route matching a LID DM whose sender resolved to a phone"); an alias MUST NOT outrank a higher-priority route on the primary identity.
