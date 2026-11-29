@@ -240,6 +240,7 @@ function isExactSimulatedRoutePattern(pattern: string): boolean {
  * operator picks a scope explicitly.
  */
 function assertForcedSessionDoesNotRenameMain(input: {
+  op: string;
   pattern: string;
   agent: string;
   session?: string | null;
@@ -252,10 +253,16 @@ function assertForcedSessionDoesNotRenameMain(input: {
   const config = loadRouterConfig();
   const effectiveScope = config.agents?.[input.agent]?.dmScope ?? config.defaultDmScope;
   if (effectiveScope !== "main") return;
-  fail(
-    `Route session "${input.session}" would rename ${input.agent}'s shared main session (dmScope resolves to "main"), not create a new one.`,
-    "Pass --dm-scope per-peer to give this DM its own session, or --dm-scope main to rename the shared session on purpose.",
-  );
+  const message = `Route session "${input.session}" would rename ${input.agent}'s shared main session (dmScope resolves to "main"), not create a new one.`;
+  contractFail(input.op, "USAGE_ERROR", message, {
+    asJson: input.asJson,
+    exitCode: 2,
+    details: {
+      suggestedAction:
+        "Pass --dm-scope per-peer to give this DM its own session, or --dm-scope main to rename the shared session on purpose.",
+    },
+    diagnostic: errorDiagnostic(message, { operation: input.op }),
+  });
 }
 
 function inspectRouteLiveWinner(
@@ -1912,7 +1919,7 @@ export class InstancesRoutesCommands {
     }
     const pri = priority !== undefined ? parseInt(priority, 10) : 0;
     if (Number.isNaN(pri)) fail(`Invalid priority: ${priority}`);
-    assertForcedSessionDoesNotRenameMain({ pattern, agent, session, dmScope, asJson });
+    assertForcedSessionDoesNotRenameMain({ op: "instances routes add", pattern, agent, session, dmScope, asJson });
     assertInstanceMutationRuntime(name, allowRuntimeMismatch);
     const storedPattern = canonicalizeRoutePatternArg(pattern);
 
@@ -2150,6 +2157,8 @@ export class InstancesRoutesCommands {
       if (!clear) {
         const existingRoute = dbGetRoute(routePattern, name);
         assertForcedSessionDoesNotRenameMain({
+          op: "instances routes set",
+          asJson,
           pattern: routePattern,
           agent: existingRoute?.agent ?? "",
           session: value,

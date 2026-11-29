@@ -1152,9 +1152,8 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
   const db = getDb();
   // Routes force a session by NAME, not key: a route written for another session
   // under the same name follows this rename silently. Report which ones moved.
-  const routePatternsUpdated = oldName
-    ? dbListRoutesBySessionName(oldName).map((route) => `${route.accountId}:${route.pattern}`)
-    : [];
+  // Captured inside the same write as the UPDATE so the report matches what moved.
+  let routePatternsUpdated: string[] = [];
   const routeReferencesUpdated = executeWrite(
     db,
     () => {
@@ -1180,7 +1179,9 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
       if (oldName && db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_inbox'").get()) {
         db.query("UPDATE session_inbox SET target_session_name=? WHERE target_session_name=?").run(newName, oldName);
       }
-      return oldName ? dbRenameRouteSessionName(oldName, newName) : 0;
+      if (!oldName) return 0;
+      routePatternsUpdated = dbListRoutesBySessionName(oldName).map((route) => `${route.accountId}:${route.pattern}`);
+      return dbRenameRouteSessionName(oldName, newName);
     },
     { label: "router:renameSessionCanonical" },
   );
