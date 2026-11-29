@@ -423,3 +423,42 @@ describe("follow-ups of the review of #1099", () => {
     expect(oneLineOutcomeText("a\n\n b")).toBe("a b");
   });
 });
+
+describe("follow-up of the review of #1100", () => {
+  it("closes a run whose worker never started, so the next request starts (N1)", async () => {
+    const failing: DetachedSpawn = () => ({
+      pid: undefined,
+      unref() {},
+      once() {},
+      on(_event, listener) {
+        queueMicrotask(() => listener(new Error("spawn ENOENT")));
+      },
+    });
+    await expect(
+      handOffUpdateFromTurn({ next: true }, ORIGIN, {
+        env: { RAVI_STATE_DIR: stateDir! },
+        argv: ["bun", "/opt/ravi/dist/bundle/index.js"],
+        daemonCwd: stateDir!,
+        spawnDetached: failing,
+      }),
+    ).rejects.toMatchObject({ code: "UPDATE_DETACH_FAILED" });
+
+    const [runId] = readdirSync(join(stateDir!, "updates"));
+    const result = JSON.parse(readFileSync(join(stateDir!, "updates", runId!, "result.json"), "utf8"));
+    expect(result).toMatchObject({ status: "failed", code: "UPDATE_DETACH_FAILED" });
+    // The caller already heard the refusal: no second, late Inform.
+    const { sent, publish } = recorder();
+    await reportUpdateOutcomes({ stateDir: stateDir!, publish });
+    expect(sent).toHaveLength(0);
+
+    const calls: Array<{ command: string; args: string[]; env: Record<string, string> }> = [];
+    const handoff = await handOffUpdateFromTurn({ next: true }, ORIGIN, {
+      env: { RAVI_STATE_DIR: stateDir! },
+      argv: ["bun", "/opt/ravi/dist/bundle/index.js"],
+      daemonCwd: stateDir!,
+      spawnDetached: fakeSpawn(calls),
+    });
+    expect(handoff.mode).toBe("handoff");
+    expect(calls).toHaveLength(1);
+  });
+});

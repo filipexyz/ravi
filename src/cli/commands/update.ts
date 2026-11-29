@@ -34,7 +34,7 @@ import { CHANNELS_PM2_PROCESS_NAME, getPm2Processes, PM2_PROCESS_NAME, type Pm2P
 import type { ChannelConfig } from "../../router/router-db.js";
 import { getRaviStateDir } from "../../utils/paths.js";
 import { CONTRACT_EXIT_USAGE, ContractError, contractDryRun, contractFail } from "../agent-contract.js";
-import { pendingTurnUpdateRun, type UpdateOrigin } from "../../update-from-turn.js";
+import { pendingTurnUpdateRun, updateRunReportedPath, type UpdateOrigin } from "../../update-from-turn.js";
 import {
   type DaemonTreePosition,
   locateInDaemonProcessTree,
@@ -52,6 +52,7 @@ import {
   UPDATE_HANDOFF_WORKER_ENV,
   UPDATE_RUN_ID_ENV,
   updateRunPaths,
+  type UpdateRunPaths,
   writeUpdateRunFile,
   type DetachedSpawn,
 } from "../update-run.js";
@@ -921,14 +922,14 @@ async function handOffUpdate(
       deps.spawnDetached,
     );
   } catch (cause) {
-    throw new UpdateFailure(
+    const message =
       "ravi update was started inside the daemon's process tree and could not detach from it, so nothing was " +
-        "installed or stopped. Stopping the daemon would kill this process before the new runtime starts. " +
-        "Run ravi update from a terminal.",
-      "UPDATE_DETACH_FAILED",
-      1,
-      { cause },
-    );
+      "installed or stopped. Stopping the daemon would kill this process before the new runtime starts. " +
+      "Run ravi update from a terminal.";
+    // A request already written must not stay "pending": it would hold off every later request from a turn until
+    // the unknown limit. Close the run as failed; the caller hears the refusal now, so it is also marked reported.
+    closeRunThatNeverStarted(paths, runId, message, deps.now?.() ?? new Date());
+    throw new UpdateFailure(message, "UPDATE_DETACH_FAILED", 1, { cause });
   }
   return {
     success: true,
@@ -1004,6 +1005,28 @@ export async function handOffUpdateFromTurn(
       retryable: false,
       suggestedAction: "Read the message; nothing was installed or stopped.",
     });
+  }
+}
+
+/** A run whose worker never started: result `failed` and, when the request came from a turn, already reported. */
+function closeRunThatNeverStarted(paths: UpdateRunPaths, runId: string, message: string, now: Date): void {
+  if (!existsSync(paths.request)) return;
+  try {
+    writeUpdateRunFile(paths.result, {
+      runId,
+      status: "failed",
+      code: "UPDATE_DETACH_FAILED",
+      message,
+      finishedAt: now.toISOString(),
+    });
+    writeUpdateRunFile(updateRunReportedPath(paths.dir), {
+      runId,
+      status: "failed",
+      reportedAt: now.toISOString(),
+      reason: "refused in the request itself",
+    });
+  } catch (error) {
+    console.error(errorDiagnostic(error, { operation: "ravi update: close a run that never started" }));
   }
 }
 
