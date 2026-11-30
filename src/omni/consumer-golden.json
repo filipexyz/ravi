@@ -7315,6 +7315,114 @@
     "commitRoute": [],
     "channelTrace": []
   },
+  "echo of an edit by the linked number keeps the original author and does not announce the quote reply": {
+    "prompts": [],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-r7",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": "contact_alice",
+        "agentId": null,
+        "platformIdentityId": "pi_alice",
+        "messageType": "edit",
+        "content": {
+          "type": "edit",
+          "text": "aprovo",
+          "mediaUrl": null,
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": "m-grant",
+          "edit": {
+            "editedMessageId": "m-e6",
+            "editEventId": "m-r7",
+            "editedAt": null,
+            "source": "content-edit"
+          }
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-r7",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990002@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Linked",
+            "fromMe": true,
+            "editedMessageId": "m-e6"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": "pi_alice",
+        "contactId": "contact_alice",
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Linked",
+          "resolvedSenderId": "5511999990002",
+          "inheritedFromEditedMessageId": "m-e6"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [],
+    "messageMeta": [],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-r7",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [
+      {
+        "contactRef": "contact_alice",
+        "cause": {
+          "evaluation": "reactive",
+          "triggerType": "message.received"
+        },
+        "apply": true
+      }
+    ],
+    "natsEmits": [],
+    "commitRoute": [],
+    "channelTrace": []
+  },
   "reaction from a known contact in a known chat is persisted and emitted": {
     "prompts": [
       [

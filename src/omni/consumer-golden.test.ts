@@ -44,6 +44,7 @@ const chatCanonicalizeCalls: Array<Parameters<typeof actualDbCanonicalizeDmChatF
 const tagRuleCalls: Array<Record<string, unknown>> = [];
 const natsEmitCalls: Array<[string, unknown]> = [];
 const grantDeliveryMessageIds = new Set<string>();
+let grantDeliveryMatchesAnyRef = false;
 const channelMessageTraceCalls: Array<Record<string, unknown>> = [];
 const fetchCachedOmniMediaMock = mock(async () => null as Buffer | null);
 const fetchOmniMediaMock = mock(async () => null as Buffer | null);
@@ -281,7 +282,7 @@ mock.module("../tag-rules/index.js", () => ({
 mock.module("../permissions/grant-requests/store.js", () => ({
   ...actualGrantRequestStoreModule,
   findGrantRequestDeliveryByRef: mock((_channel: string, _kind: string, ref: string) =>
-    grantDeliveryMessageIds.has(ref) ? { id: `delivery:${ref}` } : null,
+    grantDeliveryMatchesAnyRef || grantDeliveryMessageIds.has(ref) ? { id: `delivery:${ref}` } : null,
   ),
 }));
 
@@ -939,6 +940,7 @@ const scenarios: Scenario[] = [
       knownContactAlice();
       routeResult = null;
       grantDeliveryMessageIds.add("m-grant");
+      grantDeliveryMatchesAnyRef = true;
     },
     payload: {
       externalId: "m-r6",
@@ -946,6 +948,23 @@ const scenarios: Scenario[] = [
       from: `${PHONE_A}@s.whatsapp.net`,
       content: { type: "text", text: "aprovo" },
       rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "echo of an edit by the linked number keeps the original author and does not announce the quote reply",
+    setup: () => {
+      knownContactAlice();
+      routeResult = null;
+      grantDeliveryMessageIds.add("m-grant");
+      messageMetaById.set("m-e6", editedMessageMeta("m-e6", `${PHONE_A}@s.whatsapp.net`) as never);
+    },
+    payload: {
+      externalId: "m-r7",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      replyToId: "m-grant",
+      content: { type: "edit", text: "aprovo" },
+      rawPayload: { pushName: "Linked", fromMe: true, editedMessageId: "m-e6" },
     },
   },
   {
@@ -1039,6 +1058,7 @@ describe("OmniConsumer inbound pipeline golden", () => {
     tagRuleCalls.length = 0;
     natsEmitCalls.length = 0;
     grantDeliveryMessageIds.clear();
+    grantDeliveryMatchesAnyRef = false;
     channelMessageTraceCalls.length = 0;
     fetchCachedOmniMediaMock.mockClear();
     fetchOmniMediaMock.mockClear();
