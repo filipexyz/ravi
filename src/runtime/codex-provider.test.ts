@@ -1051,6 +1051,7 @@ let turns = 0;
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
     return;
