@@ -23,6 +23,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   "src/channels/": [
+    // WhatsApp identity and id normalization, transport-neutral: golden captured from the Omni consumer.
+    "src/channels/whatsapp/semantics/identity.golden.test.ts",
     // Owner DM guard: no one else's DM lands in an agent's shared DM session, on the key the commit lands in.
     "src/channels/owner-dm-guard.test.ts",
     "src/channels/owner-dm-guard.routing.test.ts",
@@ -108,6 +110,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/subscription-precedence.test.ts",
   ],
   "src/omni/": [
+    // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
+    "src/channels/whatsapp/semantics/identity.golden.test.ts",
     "src/omni/workspace-inspection.test.ts",
     "src/omni/consumer-context.test.ts",
     "src/omni/consumer-policy.test.ts",
