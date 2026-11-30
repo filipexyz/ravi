@@ -118,6 +118,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/omni/mentions.test.ts",
     // Omni REST client: request timeouts and the live group members endpoint behind `group info`.
     "src/omni/client.test.ts",
+    // Inbound WhatsApp pipeline golden: pins what the consumer writes and publishes, for extractions out of consumer.ts.
+    "src/omni/consumer-golden.test.ts",
   ],
   "src/db.ts": ["src/db.test.ts", "src/db/journal-mode-retry.test.ts"],
   "src/db/schema-owner.ts": ["src/db/schema-owner.test.ts", "src/db/schema-lock.test.ts"],
