@@ -143,7 +143,12 @@ const MAX_FATAL_TOOL_FAILURE_RESTARTS = 1;
 // them out (attempt 1 → 1s, attempt 2 → 5s, attempt 3 → 15s if the budget ever
 // grows). Everything else restarts immediately, as before.
 const TRANSPORT_RESTART_BACKOFF_MS: readonly number[] = [1_000, 5_000, 15_000];
+// A stuck reclaim restarts once to deliver the prompts queued behind the stuck
+// turn. A provider that hangs again is not hammered: the second reclaim stops.
+const STUCK_SESSION_RECLAIM_REASON = "stuck_session_reclaim";
+const MAX_STUCK_SESSION_RECLAIM_RESTARTS = 1;
 const RUNTIME_RECOVERY_RESTART_LIMITS: Readonly<Partial<Record<string, number>>> = {
+  [STUCK_SESSION_RECLAIM_REASON]: MAX_STUCK_SESSION_RECLAIM_RESTARTS,
   [RUNTIME_EVENT_LOOP_CLOSED_REASON]: MAX_RUNTIME_EVENT_LOOP_RESTARTS,
   [PROVIDER_TURN_INACTIVE_REASON]: MAX_PROVIDER_TURN_INACTIVE_RESTARTS,
   [PROVIDER_TRANSPORT_FAILURE_REASON]: MAX_PROVIDER_TRANSPORT_FAILURE_RESTARTS,
@@ -2640,10 +2645,27 @@ export class RuntimeSessionDispatcher {
             crashRecovery: this.options.crashRecovery,
           });
         }
-        shutdownRuntimeStreamingSession(session, "stuck_session_reclaim");
-        this.releaseRuntimeSessionSlot(sessionName);
+        shutdownRuntimeStreamingSession(session, STUCK_SESSION_RECLAIM_REASON);
+        const hasQueuedPrompts = (this.stashedMessages.get(sessionName)?.length ?? 0) > 0;
+        this.releaseRuntimeSessionSlot(sessionName, hasQueuedPrompts ? { drainPendingStarts: false } : undefined);
         markRuntimeLiveIdle(sessionName, "stuck reclaimed");
         stuckReleased.push(sessionName);
+        if (hasQueuedPrompts) {
+          // Prompts that arrived while the turn was stuck never reached the
+          // provider. Without a restart they wait in the stash until the
+          // person writes again, so the reply they asked for never comes.
+          // The slot was released without draining so the restart can take it.
+          // A suppressed restart (limit reached) or a failed one must still
+          // hand the slot to other waiting starts; draining is idempotent.
+          void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON)
+            .catch((error) => {
+              log.error("Could not restart a reclaimed session to deliver its queued prompts", {
+                sessionName,
+                error,
+              });
+            })
+            .finally(() => this.drainPendingStarts());
+        }
       }
     }
 
