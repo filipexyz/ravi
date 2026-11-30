@@ -10,6 +10,7 @@
 import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetStreamManager } from "nats";
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
+import { answersOpenPersonQuestion } from "../approval/service.js";
 import { expandRaviCommandPrompt, RaviCommandError } from "../commands/index.js";
 import { channelMessagePrefixDelivery, parseChannelMessagePrefix } from "../channels/message-prefix.js";
 import { evaluateOwnerDmGuard } from "../channels/owner-dm-guard.js";
@@ -421,6 +422,8 @@ export class OmniConsumer {
       answerLinkingDm?: (message: LinkingDirectMessage) => Promise<boolean>;
       /** Hands a cloud run's person's reply to the run; true when it took the message. */
       interceptCloudChat?: typeof interceptCloudChatMessage;
+      /** Whether a quote-reply answers a question Ravi asked that person and still waits on. */
+      answersPersonQuestion?: typeof answersOpenPersonQuestion;
     } = {},
   ) {
     this.typingPresence = new TypingPresenceHeartbeat(
@@ -1999,20 +2002,27 @@ export class OmniConsumer {
         : envelope;
 
     // Emit inbound reply event when message is a quote-reply (for approval/poll resolution)
+    let answersPersonQuestion = false;
     if (!announcedQuoteReply && payload.replyToId && payload.content.text) {
-      nats
-        .emit("ravi.inbound.reply", {
-          targetMessageId: payload.replyToId,
-          text: payload.content.text,
-          senderId: senderPhone,
-          senderJid: payload.from,
-          instanceId,
-          accountId: effectiveAccountId,
-        })
-        .catch((error: unknown) => this.logQuoteReplyEmitFailure(error));
+      const quoteReply = {
+        targetMessageId: payload.replyToId,
+        text: payload.content.text,
+        senderId: senderPhone,
+        senderJid: payload.from,
+        instanceId,
+        accountId: effectiveAccountId,
+      };
+      // A quote-reply to a question Ravi asked this person and still waits on is the answer to it,
+      // not a request to the agent: it is announced like any other and then recorded without a
+      // turn, as a `!!` message is. Asked before the announcement, which is what closes the
+      // question. An edit keeps its own path: its restart is already prepared by now.
+      answersPersonQuestion =
+        !editInfo && (this.options.answersPersonQuestion ?? answersOpenPersonQuestion)(quoteReply);
+      nats.emit("ravi.inbound.reply", quoteReply).catch((error: unknown) => this.logQuoteReplyEmitFailure(error));
     }
+    const recordOnly = skipTurn || answersPersonQuestion;
 
-    if (!skipTurn) {
+    if (!recordOnly) {
       await this.activateTarget(sessionName, source, instanceId, chatJid);
     }
 
@@ -2031,11 +2041,12 @@ export class OmniConsumer {
         _humanUrgent: humanUrgent || Boolean(editInfo),
         context,
         ...prefixDelivery,
+        ...(answersPersonQuestion ? { _skipTurn: true as const } : {}),
       });
       this.completeInboundMessage(dedupKey);
     } catch (err) {
       log.error("Failed to publish prompt", err);
-      if (!skipTurn) {
+      if (!recordOnly) {
         await this.clearActiveTarget(sessionName);
       }
       this.releaseInboundMessage(dedupKey);

@@ -10,7 +10,11 @@ import {
   type PersonAnswerRequest,
   type PersonAnswerResult,
 } from "../approval/service.js";
-import { getApprovalRequest } from "../approval/store.js";
+import {
+  APPROVAL_CALLER_INVALID_REASON,
+  getApprovalRequest,
+  hasOpenApprovalRequestForCaller,
+} from "../approval/store.js";
 import {
   APPROVAL_TEST_STRANGER_PHONE,
   APPROVAL_TEST_WA_OWNER_PHONE,
@@ -18,7 +22,15 @@ import {
 } from "../approval/test-support.js";
 import type { ConnectorTurn, ConnectorTurnResult } from "../link/connector-turn.js";
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
-import { type ContextRecord, dbUpsertChat, dbUpsertChatParticipant } from "../router/router-db.js";
+import {
+  type ContextRecord,
+  dbCreateContext,
+  dbRevokeContext,
+  dbUpsertChat,
+  dbUpsertChatParticipant,
+} from "../router/router-db.js";
+import { shouldInterruptRuntimeForIncoming } from "../runtime/delivery-queue.js";
+import type { RuntimeHostStreamingSession } from "../runtime/host-session.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import type { SlackMcpElicitationAnswer, SlackMcpElicitationAsk } from "../channels/slack/mcp-elicitation.js";
 import type { AuthorizeMcpUseDeps } from "./authorize.js";
@@ -486,6 +498,36 @@ describe("who is asked", () => {
     ]);
   });
 
+  it("never asks on an origin the turn only borrowed for approval cards", async () => {
+    registerOauth();
+    // An older record that kept its caller's origin in `source`, behind the approval-only marker.
+    const borrowedChat = { ...context(), metadata: { approvalSourceOnly: true } };
+    const chat = harness(["Sim"]);
+    expect(await chat.handler(request("console", CONFIRM_FORM, { ctx: borrowedChat }))).toEqual({
+      action: "decline",
+    });
+
+    const borrowedSlack = {
+      ...context({ channel: "slack", accountId: "ws", chatId: "C0CALLER", threadId: "1712345678.123456" }),
+      metadata: { approvalSourceOnly: true },
+    };
+    const slackAsks: SlackMcpElicitationAsk[] = [];
+    const slack = harness([], {
+      resolveSlackSurface: () => ({ accountId: "ws", chatId: "C0CALLER", userId: "U0OWNER1" }),
+      askSlack: async (ask) => {
+        slackAsks.push(ask);
+        return { action: "accept", content: { confirm: true }, reason: "accepted" };
+      },
+    });
+    expect(await slack.handler(request("console", CONFIRM_FORM, { ctx: borrowedSlack }))).toEqual({
+      action: "decline",
+    });
+
+    expect([...chat.asked, ...slack.asked, ...slackAsks]).toEqual([]);
+    expect([...chat.rows, ...slack.rows]).toEqual([]);
+    expect(traces.map((trace) => trace.reason)).toEqual(["no_private_surface", "no_private_surface"]);
+  });
+
   it("declines when the call is not authorized on the elicitation surface", async () => {
     registerOauth();
     operatorOwn = false;
@@ -870,6 +912,221 @@ describe("asking the operator", () => {
   });
 });
 
+describe("a question and the turn that asked it", () => {
+  /** The turn's context as the registry holds it, so a row bound to it has a live caller. */
+  function storedTurnContext() {
+    const ctx = context();
+    dbCreateContext({
+      contextId: ctx.contextId,
+      contextKey: ctx.contextKey,
+      kind: "turn-runtime",
+      agentId: AGENT,
+      sessionName: ctx.sessionName,
+      capabilities: [],
+      createdAt: Date.now(),
+    });
+    return ctx;
+  }
+
+  const answered = (asked: PersonAnswerRequest, text: string): PersonAnswerResult => ({
+    status: "answered",
+    messageId: "q_1",
+    contactId: asked.expectedActor.contactId,
+    answer: { kind: "choice", label: text },
+    ignoredAnswers: 0,
+  });
+
+  it("binds the row to the turn only when the question is asked inside the turn's own tool call", async () => {
+    registerOauth();
+    // The Claude facade passes the turn's wait lease; `ravi mcp call` passes none.
+    const inTurn = harness(["Sim"]);
+    await inTurn.handler(request("console", CONFIRM_FORM, { waits: [] }));
+    expect(inTurn.rows[0]).toMatchObject({ id: "row_1", callerContextId: "ctx_elicit" });
+
+    const cli = harness(["Sim"]);
+    await cli.handler(request("console", CONFIRM_FORM));
+    expect(cli.rows).toHaveLength(1);
+    expect("callerContextId" in cli.rows[0]!).toBe(false);
+  });
+
+  /** The turn as the delivery queue sees it: its MCP tool call has run past the long-tool cut. */
+  function turnRunningTheCall(contextKey: string): RuntimeHostStreamingSession {
+    return {
+      sessionKey: "agent:main:main",
+      agentId: AGENT,
+      queryHandle: { provider: "claude", events: (async function* () {})(), interrupt: async () => {} },
+      starting: false,
+      abortController: new AbortController(),
+      pushMessage: null,
+      pendingWake: false,
+      pendingMessages: [],
+      currentModel: "opus",
+      toolRunning: true,
+      toolStartTime: Date.now() - 60_000,
+      lastActivity: Date.now(),
+      done: false,
+      interrupted: false,
+      turnActive: true,
+      compacting: false,
+      onTurnComplete: null,
+      currentToolSafety: null,
+      pendingAbort: false,
+      currentRuntimeContextKey: contextKey,
+    };
+  }
+
+  it("holds the turn against a newer message while its person is asked, then records the answer", async () => {
+    registerOauth();
+    const ctx = storedTurnContext();
+    const turn = turnRunningTheCall(ctx.contextKey);
+    let whileAsked: unknown;
+    let newerMessageWhileAsked: unknown;
+    const h = harness([], {
+      createRow: undefined,
+      settleRow: undefined,
+      ask: async (asked) => {
+        whileAsked = getApprovalRequest("row_1");
+        // A chat message arrives in the session 60 s into the call, with the question still open.
+        newerMessageWhileAsked = shouldInterruptRuntimeForIncoming(ctx.sessionName, turn, "after_tool");
+        return answered(asked, "Sim");
+      },
+    });
+    const result = await h.handler(request("console", CONFIRM_FORM, { ctx, waits: [] }));
+
+    expect(result).toEqual({ action: "accept", content: { confirm: true } });
+    expect(whileAsked).toMatchObject({ type: "elicitation", status: "pending", callerContextId: ctx.contextId });
+    expect(newerMessageWhileAsked).toEqual({ interrupt: false, reason: "pending_approval" });
+    expect(getApprovalRequest("row_1")).toMatchObject({
+      status: "decided",
+      decision: "approved",
+      elicitation: { action: "accept" },
+    });
+    // Answered: the turn is again like any other with a long tool.
+    expect(hasOpenApprovalRequestForCaller(ctx.contextId, Date.now())).toBe(false);
+    expect(shouldInterruptRuntimeForIncoming(ctx.sessionName, turn, "after_tool")).toEqual({
+      interrupt: true,
+      reason: "long_running_tool",
+    });
+  });
+
+  it("answers cancel, and sends no content, when the turn was revoked before the person answered", async () => {
+    registerOauth();
+    const ctx = storedTurnContext();
+    const h = harness([], {
+      createRow: undefined,
+      settleRow: undefined,
+      ask: async (asked) => {
+        // A stop, a reset or the end of the turn: the context is revoked while the question is open.
+        dbRevokeContext(ctx.contextId);
+        return answered(asked, "Sim");
+      },
+    });
+    const result = await h.handler(request("console", CONFIRM_FORM, { ctx, waits: [] }));
+
+    expect(result).toEqual({ action: "cancel" });
+    const row = getApprovalRequest("row_1");
+    expect(row).toMatchObject({
+      status: "expired",
+      decision: null,
+      decidedBy: null,
+      reason: APPROVAL_CALLER_INVALID_REASON,
+    });
+    expect(row?.elicitation?.action).toBeUndefined();
+    expect(traces[0]).toMatchObject({ action: "cancel", reason: "cancelled", questions: 1 });
+  });
+
+  it("asks nobody when the turn had already ended as the row was written", async () => {
+    registerOauth();
+    const ctx = storedTurnContext();
+    dbRevokeContext(ctx.contextId);
+    const waits: string[] = [];
+    const h = harness(["Sim"], { createRow: undefined, settleRow: undefined });
+    const result = await h.handler(request("console", CONFIRM_FORM, { ctx, waits }));
+
+    expect(result).toEqual({ action: "cancel" });
+    expect(h.asked).toEqual([]);
+    expect(waits).toEqual([]);
+    expect(getApprovalRequest("row_1")).toMatchObject({ status: "expired", reason: APPROVAL_CALLER_INVALID_REASON });
+    expect(traces[0]).toMatchObject({ action: "cancel", reason: "cancelled", questions: 0 });
+  });
+
+  it("keeps a `ravi mcp call` question open past its turn: the answer is still sent", async () => {
+    registerOauth();
+    const ctx = storedTurnContext();
+    const h = harness([], {
+      createRow: undefined,
+      settleRow: undefined,
+      ask: async (asked) => {
+        // The command returned "continues in the background" and its turn ended; the person answers later.
+        dbRevokeContext(ctx.contextId);
+        return answered(asked, "Sim");
+      },
+    });
+    const result = await h.handler(request("console", CONFIRM_FORM, { ctx }));
+
+    expect(result).toEqual({ action: "accept", content: { confirm: true } });
+    const row = getApprovalRequest("row_1");
+    expect(row).toMatchObject({ status: "decided", decision: "approved", elicitation: { action: "accept" } });
+    expect(row?.callerContextId).toBeUndefined();
+  });
+
+  it("sends an answer only when the row took it: a refused accept or decline becomes cancel", async () => {
+    registerOauth();
+    for (const [reply, action] of [
+      ["Sim", "accept"],
+      ["Não", "decline"],
+    ] as const) {
+      const settled: Array<Record<string, unknown>> = [];
+      const h = harness([reply], {
+        settleRow: (input) => {
+          settled.push(input as unknown as Record<string, unknown>);
+          return null;
+        },
+      });
+      expect(await h.handler(request("console", CONFIRM_FORM, { waits: [] }))).toEqual({ action: "cancel" });
+      // The refused answer, then the cancel that was sent instead, so no row is left open.
+      expect(settled.map((entry) => entry.action)).toEqual([action, "cancel"]);
+      expect(settled[1]!.decidedBy).toBeUndefined();
+    }
+    expect(traces.map((trace) => [trace.action, trace.reason])).toEqual([
+      ["cancel", "cancelled"],
+      ["cancel", "cancelled"],
+    ]);
+
+    // A cancel keeps its own reason and is recorded once, whatever the row answers.
+    const timedOut: Array<Record<string, unknown>> = [];
+    const late = harness([], {
+      settleRow: (input) => {
+        timedOut.push(input as unknown as Record<string, unknown>);
+        return null;
+      },
+    });
+    expect(await late.handler(request("console", CONFIRM_FORM))).toEqual({ action: "cancel" });
+    expect(timedOut.map((entry) => entry.action)).toEqual(["cancel"]);
+    expect(traces[2]).toMatchObject({ action: "cancel", reason: "timeout" });
+  });
+
+  it("settles the row as cancel when asking fails, so a bound row stops holding its turn", async () => {
+    registerOauth();
+    const ctx = storedTurnContext();
+    const waits: string[] = [];
+    const h = harness([], {
+      createRow: undefined,
+      settleRow: undefined,
+      ask: async () => {
+        throw new Error("delivery exploded");
+      },
+    });
+    const result = await h.handler(request("console", CONFIRM_FORM, { ctx, waits }));
+
+    expect(result).toEqual({ action: "cancel" });
+    expect(waits).toEqual(["begin", "end"]);
+    expect(getApprovalRequest("row_1")).toMatchObject({ status: "expired", elicitation: { action: "cancel" } });
+    expect(hasOpenApprovalRequestForCaller(ctx.contextId, Date.now())).toBe(false);
+    expect(traces[0]).toMatchObject({ action: "cancel", reason: "error", questions: 1 });
+  });
+});
+
 describe("asking on Slack", () => {
   const slackContext = () => context({ channel: "slack", accountId: "ws", instanceId: "ws", chatId: "C0ABC123" });
   const slackSurface = { accountId: "ws", instanceId: "ws", chatId: "C0ABC123", userId: "U0OWNER1" } as const;
@@ -973,6 +1230,8 @@ describe("asking on Slack", () => {
     expect(await broken.handler(request("console", CONFIRM_FORM, { ctx: slackContext() }))).toEqual({
       action: "cancel",
     });
+    // A failed ask still closes its row.
+    expect(broken.settled).toEqual([expect.objectContaining({ id: "row_1", action: "cancel" })]);
     expect(traces.map((trace) => trace.reason)).toEqual(["declined", "timeout", "error"]);
   });
 

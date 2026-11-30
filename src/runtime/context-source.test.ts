@@ -71,6 +71,8 @@ describe("approval-only origin", () => {
       "approval/service.ts",
       "cli/context.ts",
       "sdk/gateway/dispatcher.ts",
+      // Where a server's question is asked: the card or the direct chat is resolved from the turn's origin.
+      "mcp/elicitation.ts",
     ]) {
       expect(readFileSync(join(SRC, file), "utf8")).toContain("runtimeCommandSource(");
     }

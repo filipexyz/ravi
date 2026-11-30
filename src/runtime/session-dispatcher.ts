@@ -54,7 +54,7 @@ import {
   runtimeTurnActorKey,
   hasDeliverableRuntimeMessages,
   prepareRuntimeInterruptSuccessor,
-  PENDING_APPROVAL_HOLD_NOTICE,
+  pendingApprovalHoldNotice,
   pendingApprovalHoldNoticeTarget,
   shouldInterruptRuntimeForIncoming,
   type RuntimeInterruptSuccessorPreparation,
@@ -2254,8 +2254,9 @@ export class RuntimeSessionDispatcher {
   }
 
   /**
-   * A message held behind an open approval card gets one line right away, so
-   * the person knows why nothing answers. Once per turn credential.
+   * A message held behind an open approval card, or behind a question an MCP
+   * server asked inside the turn's tool call, gets one line right away, so the
+   * person knows why nothing answers. Once per turn credential.
    */
   private noticePendingApprovalHold(
     sessionName: string,
@@ -2279,7 +2280,7 @@ export class RuntimeSessionDispatcher {
     this.pendingApprovalHoldNoticed.set(sessionName, credential);
     this.options
       .safeEmit(`ravi.session.${sessionName}.response`, {
-        response: PENDING_APPROVAL_HOLD_NOTICE,
+        response: pendingApprovalHoldNotice(sessionName, session),
         target,
         _emitId: Math.random().toString(36).slice(2, 8),
         _instanceId: this.options.instanceId,

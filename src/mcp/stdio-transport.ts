@@ -4,8 +4,8 @@
  * The SDK's own `StdioClientTransport` adds HOME, LOGNAME, SHELL, TERM and
  * USER of the daemon to every child, whatever environment it is given. A
  * registered stdio server gets exactly the environment the gateway hands it
- * (PATH plus that server's declared keys), so the gateway spawns its children
- * itself. The child runs in its own process group, and closing the transport
+ * (PATH, that server's declared keys and the automation marker), so the
+ * gateway spawns its children itself. The child runs in its own process group, and closing the transport
  * stops the whole group, so a launcher (`npx`, a shell wrapper) cannot leave
  * the real server running. stderr is discarded: a server may print anything
  * there, including the values it was given.

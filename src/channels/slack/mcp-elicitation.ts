@@ -812,6 +812,9 @@ export async function handleMcpElicitationEnvelope(input: {
     acknowledged = true;
     if (envelopeId) await input.ack(envelopeId, response);
   };
+  // The thread the card was posted in, known only once the request is proven to be this user's:
+  // the notice for their dead card belongs beside it, never at channel level.
+  let noticeThreadTs: string | undefined;
   const deny = async (notice: SlackMcpElicitationViewState) => {
     if (kind === "view_submission") {
       await ack({ response_action: "update", view: buildMcpElicitationStatusView(notice) });
@@ -825,6 +828,7 @@ export async function handleMcpElicitationEnvelope(input: {
           .postEphemeral({
             channel: channelId,
             user: userId,
+            ...(noticeThreadTs ? { threadTs: noticeThreadTs } : {}),
             text: "Este pedido não está mais disponível. Nada foi enviado ao servidor.",
           })
           .catch(() => {
@@ -844,6 +848,7 @@ export async function handleMcpElicitationEnvelope(input: {
       await deny("unavailable");
       return true;
     }
+    noticeThreadTs = request.threadTs;
 
     if (kind === "block_actions") {
       if (actionId !== MCP_ELICITATION_OPEN || !triggerId || viewId) {

@@ -21,6 +21,9 @@
  * Secrets: the full URL and the env values come from the credentials store
  * on every connect and are never logged; every error text that leaves this
  * module passes `safeMcpErrorText`, which removes them.
+ *
+ * A stdio child's environment is PATH, the declared keys and the automation
+ * marker (`RAVI_AUTOMATION_PRINCIPAL`), which a declared key cannot replace.
  */
 
 import { createHash } from "node:crypto";
@@ -47,6 +50,7 @@ import {
 } from "@modelcontextprotocol/client";
 
 import packageInfo from "../../package.json" with { type: "json" };
+import { RAVI_AUTOMATION_PRINCIPAL_ENV } from "../runtime/turn-origin.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { logger } from "../utils/logger.js";
 import { mcpDisplayUrl, parseMcpServerUrl } from "./names.js";
@@ -67,6 +71,18 @@ const STDIO_PROBE_TIMEOUT_MS = 5_000;
 const HTTP_PROBE_TIMEOUT_MS = 15_000;
 const DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin";
 const ERROR_TEXT_MAX = 300;
+
+/**
+ * The automation a registered stdio server's process acts for, as the value of
+ * `RAVI_AUTOMATION_PRINCIPAL` in its environment. It is not one of the kinds
+ * that keep the local operator (a shell cron or trigger, which run only for
+ * their operator owner), so a `ravi` the server starts without a context key
+ * is refused as the local operator, is never the operator's terminal for a
+ * connector call, and cannot reach the daemon's MCP gateway.
+ */
+export function mcpServerAutomationPrincipal(server: string): string {
+  return `automation:mcp-server:${server}`;
+}
 
 // ============================================================================
 // Errors
@@ -973,6 +989,11 @@ export class McpConnectionManager {
       }
       env[key] = value;
     }
+    // Like every process the daemon spawns, the child carries the automation marker: without it a `ravi`
+    // it starts would resolve to the local operator. Set last, so a declared key of the same name cannot
+    // replace it (`automation:cron:<id>` there would keep the local operator). The marker counts once it
+    // is set, whatever its value, so no server name makes the child look like the terminal.
+    env[RAVI_AUTOMATION_PRINCIPAL_ENV] = mcpServerAutomationPrincipal(server.name);
     const cwd = join((this.options.stateDir ?? getRaviStateDir)(), "mcp", "servers", server.name);
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
     return new McpStdioChildTransport({

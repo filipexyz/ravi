@@ -351,9 +351,11 @@ export interface PromptMessage {
    */
   _deferRuntimeStart?: boolean;
   /**
-   * Channel `!!` message: persisted as a normal user row but never starts,
-   * wakes, or interrupts a turn. The dispatcher holds it in memory and feeds it
-   * to the model ahead of the session's next real turn.
+   * Channel `!!` message, or a quote-reply that answers a question Ravi asked
+   * that person and still waits on (an MCP server's question): persisted as a
+   * normal user row but never starts, wakes, or interrupts a turn. The
+   * dispatcher holds it in memory and feeds it to the model ahead of the
+   * session's next real turn.
    */
   _skipTurn?: boolean;
   /**

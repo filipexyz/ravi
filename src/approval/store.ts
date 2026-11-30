@@ -11,6 +11,17 @@ const SQLITE_NOW_MS =
 export const APPROVAL_CALLER_INVALID_REASON =
   "O chamador da aprovação expirou ou foi revogado. Inicie uma nova tentativa.";
 
+/**
+ * The write itself proves the row's caller is still live, on the database clock: a revocation or a
+ * lapsed lease between the read and the write must not let a person's answer through.
+ */
+const CALLER_LIVE_AT_WRITE = `(
+            caller_context_id IS NULL
+            OR EXISTS (SELECT 1 FROM contexts c WHERE c.context_id = caller_context_id
+              AND (c.revoked_at IS NULL OR c.revoked_at = 0 OR c.revoked_at > ${SQLITE_NOW_MS})
+              AND (c.expires_at IS NULL OR c.expires_at = 0 OR c.expires_at > ${SQLITE_NOW_MS}))
+          )`;
+
 export type ApprovalRequestType = "plan" | "spec" | "permission" | "elicitation";
 /** The request types that are decided on an approval card (reaction, reply or Slack button). */
 export type ApprovalCardRequestType = Exclude<ApprovalRequestType, "elicitation">;
@@ -278,12 +289,7 @@ export function claimApprovalDecision(input: ClaimApprovalDecisionInput): Approv
           AND type != 'elicitation'
           AND status = 'pending'
           AND expires_at > ?
-          AND (
-            caller_context_id IS NULL
-            OR EXISTS (SELECT 1 FROM contexts c WHERE c.context_id = caller_context_id
-              AND (c.revoked_at IS NULL OR c.revoked_at = 0 OR c.revoked_at > ${SQLITE_NOW_MS})
-              AND (c.expires_at IS NULL OR c.expires_at = 0 OR c.expires_at > ${SQLITE_NOW_MS}))
-          )`,
+          AND ${CALLER_LIVE_AT_WRITE}`,
     )
     .run(
       input.decision,
@@ -304,7 +310,9 @@ export function claimApprovalDecision(input: ClaimApprovalDecisionInput): Approv
  * `accept` and `decline` record who answered (the person's contact id);
  * `cancel` (timeout, send failure, nobody answered) expires the row. Only the
  * action is stored, never the answer. Returns null when the row is not a
- * pending elicitation.
+ * pending elicitation, and for `accept` or `decline` also when the row's caller
+ * is no longer live at the write: an answer is recorded, and so sent, only for a
+ * turn that still exists. `cancel` is written whatever became of the caller.
  */
 export function settleElicitationApprovalRequest(input: {
   readonly id: string;
@@ -321,11 +329,13 @@ export function settleElicitationApprovalRequest(input: {
   const detail = JSON.stringify(normalizeElicitationDetail({ ...current.elicitation, action: input.action }, true));
   const status = input.action === "cancel" ? "expired" : "decided";
   const decision = input.action === "accept" ? "approved" : input.action === "decline" ? "rejected" : null;
+  // No deadline clause: the answer window ends at `expires_at`, and an answer taken at the last moment counts.
+  const callerLive = input.action === "cancel" ? "" : `AND ${CALLER_LIVE_AT_WRITE}`;
   const result = getDb()
     .prepare(
       `UPDATE approval_requests
         SET status = ?, decision = ?, decided_by = ?, elicitation_json = ?, decided_at = ?
-        WHERE id = ? AND type = 'elicitation' AND status = 'pending'`,
+        WHERE id = ? AND type = 'elicitation' AND status = 'pending' ${callerLive}`,
     )
     .run(
       status,
@@ -386,29 +396,50 @@ export function isApprovalRequestOpen(record: ApprovalRequestRecord, now: number
  * the request under the person's finger (see `approval_caller_revoked`).
  */
 export function hasOpenApprovalRequestForCaller(callerContextId: string, now: number): boolean {
+  return openApprovalRequestTypesForCaller(callerContextId, now).length > 0;
+}
+
+/**
+ * The types of the requests that are waiting for a person under a turn's
+ * credential or a context derived from it; empty when there is none. The type
+ * tells an approval card (decided by a click) from an `elicitation` question
+ * (answered by a reply or a form), which is what a held message is told.
+ */
+export function openApprovalRequestTypesForCaller(callerContextId: string, now: number): ApprovalRequestType[] {
   ensureApprovalRequestTable();
   const db = getDb();
-  const callers = db
+  const open = db
     .prepare(
-      `SELECT DISTINCT caller_context_id AS caller FROM approval_requests
+      `SELECT DISTINCT caller_context_id AS caller, type FROM approval_requests
         WHERE status = 'pending' AND expires_at > ? AND caller_context_id IS NOT NULL`,
     )
-    .all(now) as Array<{ caller: string }>;
-  if (callers.length === 0) return false;
+    .all(now) as Array<{ caller: string; type: string }>;
+  if (open.length === 0) return [];
   // A request opened by a context derived from the turn (relay, child) dies
   // with the turn too: revocation cascades to descendants.
   const parentOf = db.prepare(
     "SELECT json_extract(metadata_json, '$.parentContextId') AS parent FROM contexts WHERE context_id = ?",
   );
-  for (const { caller } of callers) {
-    let current: string | null = caller;
-    for (let depth = 0; current && depth < APPROVAL_CALLER_ANCESTRY_LIMIT; depth += 1) {
-      if (current === callerContextId) return true;
-      const row = parentOf.get(current) as { parent?: unknown } | null | undefined;
-      current = typeof row?.parent === "string" && row.parent ? row.parent : null;
+  const derivesFromTurn = new Map<string, boolean>();
+  const types = new Set<ApprovalRequestType>();
+  for (const { caller, type } of open) {
+    let derives = derivesFromTurn.get(caller);
+    if (derives === undefined) {
+      derives = false;
+      let current: string | null = caller;
+      for (let depth = 0; current && depth < APPROVAL_CALLER_ANCESTRY_LIMIT; depth += 1) {
+        if (current === callerContextId) {
+          derives = true;
+          break;
+        }
+        const row = parentOf.get(current) as { parent?: unknown } | null | undefined;
+        current = typeof row?.parent === "string" && row.parent ? row.parent : null;
+      }
+      derivesFromTurn.set(caller, derives);
     }
+    if (derives) types.add(type as ApprovalRequestType);
   }
-  return false;
+  return [...types];
 }
 
 const APPROVAL_CALLER_ANCESTRY_LIMIT = 8;

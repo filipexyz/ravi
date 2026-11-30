@@ -44,6 +44,7 @@
 import type { ElicitRequest, ElicitResult } from "@modelcontextprotocol/client";
 
 import { subscribe } from "../nats.js";
+import { automationHoldCause } from "../permissions/user-overlay-automation.js";
 import { type ContextRecord, dbGetAgent, dbGetContext } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
 import { type AuthorizeMcpUseDeps, authorizeMcpUse, type McpDenialCode } from "./authorize.js";
@@ -180,7 +181,8 @@ export interface McpCallInput {
    * The call may leave its turn (spec mcp, Background Calls And Tasks): a
    * task result, or a call still running at the end of the budget, returns a
    * call id and the outcome arrives later in the turn's session. Honoured only
-   * when the gateway has a call follower and the turn names its session.
+   * when the gateway has a call follower, the turn names its session and the
+   * turn is not held below the agent (`canDetach`).
    */
   detach?: boolean;
 }
@@ -1378,10 +1380,11 @@ export class McpGateway {
    * child.
    *
    * A call that may detach (`input.detach`, a follower attached, a turn that
-   * names its session) goes through the raw dispatch when its server declares
-   * tasks or file uploads, and returns `detached` with a call id when the
-   * server answers with a task or the inline budget ends first. Otherwise the
-   * budget is a timeout, as it always was.
+   * names its session and is not held below the agent) goes through the raw
+   * dispatch when its server declares tasks or file uploads, and returns
+   * `detached` with a call id when the server answers with a task or the
+   * inline budget ends first. Otherwise the budget is a timeout, as it always
+   * was.
    */
   async call(scope: McpCallScope, input: McpCallInput): Promise<McpGatewayCallResult> {
     const started = this.now();
@@ -1731,9 +1734,20 @@ export class McpGateway {
     };
   }
 
-  /** A call may leave its turn only with a follower to deliver it and a session to deliver it to. */
+  /**
+   * A call may leave its turn only with a follower to deliver it, a session to
+   * deliver it to, and a turn that holds the agent's whole authority. The
+   * outcome of a background call is delivered as a turn of its own
+   * (`automation:mcp-call:<id>`), which runs with everything the agent holds,
+   * so a turn held below the agent (a contact's chat grants, a held relay, a
+   * person held below break-glass) leaves none: its call ends in its turn, at
+   * its budget (permissions/user-overlay, the automation hold).
+   */
   private canDetach(scope: McpCallScope, input: McpCallInput): boolean {
-    return input.detach === true && this.callSink !== null && Boolean(scope.context?.sessionName?.trim());
+    const context = scope.context;
+    if (input.detach !== true || this.callSink === null || !context?.sessionName?.trim()) return false;
+    // The scope's own record, never the ambient one: `automationHoldCause()` without an argument reads the CLI store.
+    return automationHoldCause(context) === null;
   }
 
   /**
@@ -2079,8 +2093,9 @@ export class McpGateway {
    * and a longer deadline; the caller waits for the inline budget only. A task
    * result, or the budget ending first, records the call with the follower and
    * returns its id. After that the caller's cancellation no longer reaches the
-   * work (`ravi mcp calls cancel` does), the approval wait lease is let go,
-   * and a late question is asked only under the origin turn (`lateContext`).
+   * work (`ravi mcp calls cancel` does), the approval wait lease is let go
+   * and leaves the scope, and a late question is asked only under the origin
+   * turn (`lateContext`), without being bound to it.
    */
   private async callDetachable(
     scope: McpCallScope,
@@ -2110,7 +2125,11 @@ export class McpGateway {
     const gateway = this;
     const workScope: McpCallScope = {
       agentId: scope.agentId,
-      ...(wait.lease ? { approvalWait: wait.lease } : {}),
+      // Gone with the detach: a question asked after the call left its turn is not that turn's own
+      // (the elicitation handler binds a question to its turn only while the lease is in the scope).
+      get approvalWait() {
+        return detached ? undefined : wait.lease;
+      },
       get context() {
         return detached ? (origin ? gateway.lateContext(origin) : null) : context;
       },

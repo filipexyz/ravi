@@ -310,10 +310,25 @@ server that is legacy only or dual-era.
   (also one that ignores SIGTERM) before it returns, and leaves the row's
   status as it was. A live stdio child whose launcher ignores stdin EOF and
   SIGTERM is gone when `stop` returns, too.
-- The stdio child environment holds only PATH and the declared keys, cwd is
-  `$RAVI_STATE_DIR/mcp/servers/<name>`; idle close stops the child; a
+- The stdio child environment holds only PATH, the declared keys and
+  `RAVI_AUTOMATION_PRINCIPAL=automation:mcp-server:<name>`, cwd is
+  `$RAVI_STATE_DIR/mcp/servers/<name>`; a server that declares a key named
+  `RAVI_AUTOMATION_PRINCIPAL` (stored value `automation:cron:forged`) still
+  starts with the marker, which is a runtime marker
+  (`carriesRaviRuntimeEnvMarker`) and no cron or trigger principal
+  (`readSpawnedAutomationPrincipal` null); idle close stops the child; a
   `config` event stops it, a `status` event does not; a missing env value is
   an error that names the key, not the values.
+- A turn held below the agent never detaches: for each hold cause (a contact's
+  chat grants; a relay without the stamp, a relay of an overlay turn, a
+  stamped relay carrying withheld break-glass; a person held below
+  break-glass, by metadata and by a bare `deny_admin:system:*` capability) a
+  slow call with `detach: true` answers `timeout` with the fixed text and the
+  follower's `detach` is never called; on a tasks-declaring server no request
+  declares tasks, the server creates no task and the model gets the server's
+  own refusal. A turn with the agent's whole authority and the operator's own
+  relay (`relayCallerUnrestricted`) still detach, with reason `budget` and
+  `task`.
 - No secret (URL token, env value) appears in logs, trace events, status
   details, rows or results.
 - Unit: negotiation mode per `protocol`, verdict reuse per protocol and
@@ -466,7 +481,8 @@ with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
   through the socket.
 - A process with its own context and no transport, or with a runtime's
   env markers and no context key (a session's, `RAVI_TRIGGER_ID`, and the
-  `RAVI_AUTOMATION_PRINCIPAL` of a shell cron, shell trigger or job), is
+  `RAVI_AUTOMATION_PRINCIPAL` of a shell cron, shell trigger, job or stdio
+  MCP server's child), is
   refused with `MCP_NO_TURN` (exit 3) and forwards nothing; an empty or
   blank marker counts as one (`src/runtime/turn-origin.test.ts`); `ravi mcp
   login` in such a process is `CLI_ONLY_COMMAND`.
@@ -484,7 +500,7 @@ with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
   answering gives `MCP_CALL_OUTCOME_UNKNOWN` with `retryable: false`, never a
   retryable `MCP_DAEMON_REQUIRED`; `tools` stays retryable.
 
-## Elicitation (`src/mcp/elicitation.test.ts`, `src/channels/slack/mcp-elicitation.test.ts`, `src/mcp/claude-facade.test.ts`, `src/runtime/host-hooks.test.ts`, `src/approval/service.test.ts`)
+## Elicitation (`src/mcp/elicitation.test.ts`, `src/channels/slack/mcp-elicitation.test.ts`, `src/mcp/claude-facade.test.ts`, `src/runtime/host-hooks.test.ts`, `src/approval/service.test.ts`, `src/runtime/delivery-queue-pending-approval.test.ts`, `src/runtime/context-source.test.ts`, `src/omni/consumer-context.test.ts`)
 
 - Accept (fields one by one, then the review), decline at the review, cancel
   on a timeout, a send failure, a wrong actor and a cancelled call; never
@@ -534,6 +550,28 @@ with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
   break, each line is still quoted, and no bidi control reaches the person.
   The Slack card and modal keep the server's message in its own plain-text
   block, quoted, and no other block has a line starting with `>`.
+- A context whose source sits behind `approvalSourceOnly` declines
+  (`no_private_surface`) with nothing sent and no row, in a chat and on
+  Slack; `src/runtime/context-source.test.ts` lists `mcp/elicitation.ts`
+  among the consumers of `runtimeCommandSource`.
+- A question asked with the turn's wait lease writes a row bound to the
+  turn's context, and while it is open `shouldInterruptRuntimeForIncoming`
+  answers `pending_approval` for a newer message, past the long-tool cut; an
+  explicit stop still cuts, and after the answer the turn is like any other.
+  Without the lease (`ravi mcp call`) the row has no caller, the turn is not
+  held and an answer given after the turn ended is still sent.
+- A message held behind a turn whose only open request is a question gets
+  the question's line (`pendingApprovalHoldNotice`); an approval card, a mix
+  of both and an unreadable turn keep the approval line.
+- A turn revoked before the person answers closes the row and the answer
+  becomes `cancel` with no content; a row written already expired asks
+  nobody; a refused accept or decline (the settle returns null) becomes
+  `cancel`; a failure while asking settles the row as `cancel`.
+- A quote-reply the open-question check takes is asked about before it is
+  announced, announced once on `ravi.inbound.reply`, and published with
+  `_skipTurn` and no typing; a reply to a closed question or to anything else
+  is an ordinary prompt; a grant prompt's reply and a message that quotes
+  nothing are not asked about; the edit of a quote-reply keeps the edit path.
 - The Claude facade hands the session's approval wait lease to the gateway
   (read at call time), and a server's question answered through the daemon
   gateway on a turn's facade holds the streaming session's
@@ -550,6 +588,9 @@ with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
 - Only the bound Slack user opens the card; another user gets a private
   notice, an expired or unknown request opens nothing, and a second open is
   refused.
+- The bound user's click on an expired or already opened card posts the
+  private notice with the row's `threadTs`; another user's click and a card
+  outside a thread carry none.
 - Block mapping for string, number, boolean and enum fields (bounds, options
   by position, optional fields), and a URL modal that shows the URL and its
   host and offers no input.
@@ -595,6 +636,15 @@ with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
   name that is not a plain name and a URL-mode row with fields, is settled
   with the action only, and is never decided by a reply or claimed by
   `claimApprovalDecision`.
+- `answersOpenPersonQuestion` is true only while the question waits and only
+  for the asked person's reply through the asked account, with text: false
+  for another sender, account or message, after the answer, after the
+  timeout and when nothing was sent; two questions with the same message id
+  are told apart by their person.
+- `settleElicitationApprovalRequest` takes the answer of a row bound to a
+  live caller, refuses `accept` and `decline` after the caller was revoked
+  and at the write when the caller's lease ran out after the read, and still
+  writes `cancel`; a row whose caller is not live is written already expired.
 
 ## Background calls (`src/mcp/call-follower.test.ts`)
 
@@ -659,7 +709,9 @@ Against the task fixture with a fake clock and direct ticks:
   ends `failed` after the last retry.
 - Budget: a slow non-task call detaches at its budget and its late result is
   delivered; a cancel request aborts a kept request (`cancelled`); without a
-  follower or a session the budget is a timeout.
+  follower or a session the budget is a timeout. A held turn's call never
+  reaches the follower (Gateway block). A question asked after the detach
+  reaches the handler with no wait lease in its scope.
 - The delivery prompt keeps remote text in one capped block that cannot be
   closed early.
 - A delivery-turn context (`automation:mcp-call:<id>`) is denied an

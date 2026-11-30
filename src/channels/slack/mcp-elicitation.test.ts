@@ -620,6 +620,33 @@ describe("the modal in ravi-channels", () => {
     expect(unknown.opens).toEqual([]);
   });
 
+  it("tells the bound user their card is dead in the card's own thread, never at channel level", async () => {
+    const threadTs = "1712345678.123456";
+    const notice = "Este pedido não está mais disponível. Nada foi enviado ao servidor.";
+    const threaded = seedRequest({ surface: { ...surface, threadTs } });
+
+    const late = harness({ now: () => threaded.expiresAt + 1 });
+    await late.handle(openEnvelope(threaded.id));
+    expect(late.opens).toEqual([]);
+    expect(late.ephemeral).toEqual([{ channel: CHAT, user: USER, threadTs, text: notice }]);
+
+    // Already opened once: the second click is told so beside the card too.
+    await harness().handle(openEnvelope(threaded.id));
+    const again = harness();
+    await again.handle(openEnvelope(threaded.id));
+    expect(again.ephemeral).toEqual([{ channel: CHAT, user: USER, threadTs, text: notice }]);
+
+    // The thread is the request's, so it is used only for the person the request belongs to.
+    const other = harness();
+    await other.handle(openEnvelope(threaded.id, { user: { id: OTHER_USER } }));
+    expect(other.ephemeral).toEqual([{ channel: CHAT, user: OTHER_USER, text: notice }]);
+
+    const topLevel = seedRequest({ approvalId: "row_2" });
+    const lateTopLevel = harness({ now: () => topLevel.expiresAt + 1 });
+    await lateTopLevel.handle(openEnvelope(topLevel.id));
+    expect(lateTopLevel.ephemeral).toEqual([{ channel: CHAT, user: USER, text: notice }]);
+  });
+
   it("publishes one validated answer and refuses a replay", async () => {
     const request = seedRequest();
     const h = harness();

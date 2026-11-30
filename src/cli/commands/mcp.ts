@@ -2395,7 +2395,10 @@ RULES
   arrives in this session as a new message, once. Do not call the tool again
   for it; ravi mcp calls cancel <id> asks the server to stop it (the server
   decides whether its work stops). Without a session to deliver
-  to, past --wait the outcome on the server is unknown and it is not sent again.
+  to, or in a turn held below the agent (a contact's chat permissions, a held
+  relay, a person with no grant in the chat), the call does not continue in
+  the background: past --wait the outcome on the server is unknown and it is
+  not sent again.
   A tool error is a result (outcome tool_error), not a failed command.
   Runs in the Ravi daemon: from a terminal it needs a running daemon and a
   context credential.

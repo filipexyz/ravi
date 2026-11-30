@@ -595,6 +595,57 @@ export type PersonAnswerResult =
   | { readonly status: "send_failed"; readonly reason: PersonAnswerSendFailure }
   | { readonly status: "wrong_actor"; readonly reason: PersonAnswerWrongActor };
 
+interface OpenPersonQuestion {
+  readonly messageId: string;
+  readonly target: ApprovalTarget;
+  readonly contactId: string;
+}
+
+/**
+ * The questions `requestPersonAnswer` sent and still waits on. In this process
+ * only: the daemon asks, and its inbound consumer reads this before it turns a
+ * quote-reply into a prompt. An entry lives exactly as long as its wait. A set
+ * of entries, not a map by message id: an id is unique per chat on some
+ * platforms, not per account.
+ */
+const openPersonQuestions = new Set<OpenPersonQuestion>();
+
+/** Whether a `ravi.inbound.reply` event comes from the person asked, through the account they were asked on. */
+function replyIsFromPerson(target: ApprovalTarget, contactId: string, data: Record<string, unknown>): boolean {
+  const eventAccountId = stringField(data, "accountId");
+  return (
+    (!eventAccountId || eventAccountId === target.accountId) &&
+    senderIsPerson(target, contactId, senderForms(data.senderId, data.senderJid), stringField(data, "instanceId"))
+  );
+}
+
+/**
+ * Whether a quote-reply, as the inbound consumer announces it on
+ * `ravi.inbound.reply`, is the answer to a question `requestPersonAnswer`
+ * still waits on: it quotes that question, has text, and comes from the person
+ * asked through the account they were asked on. This is the waiter's own test,
+ * so the consumer records the message without a turn exactly when the waiter
+ * takes it as the answer. Anyone else's reply, and a reply to a question that
+ * was answered or timed out, is an ordinary message. Never throws: a reply
+ * that cannot be judged is an ordinary message too.
+ */
+export function answersOpenPersonQuestion(reply: Record<string, unknown>): boolean {
+  if (openPersonQuestions.size === 0) return false;
+  const targetMessageId = stringField(reply, "targetMessageId");
+  if (!targetMessageId || !stringField(reply, "text")) return false;
+  try {
+    for (const open of openPersonQuestions) {
+      if (open.messageId === targetMessageId && replyIsFromPerson(open.target, open.contactId, reply)) return true;
+    }
+  } catch (error) {
+    // The waiter judges the reply on its own; here an unreadable sender only means an ordinary message.
+    log.warn("Could not tell whether a reply answers an open person-bound question", {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+  }
+  return false;
+}
+
 /**
  * Ask one person one question in their direct chat and wait for their answer.
  *
@@ -603,7 +654,8 @@ export type PersonAnswerResult =
  * `expectedActor` answers it; anyone else's answer is ignored and counted. The
  * target must be that person's own direct chat, checked before anything is
  * sent (`wrong_actor` otherwise). A failure to send is `send_failed`, never an
- * answer. Nothing here logs the question or the answer.
+ * answer. Nothing here logs the question or the answer. While it waits, the
+ * question is open for `answersOpenPersonQuestion`.
  */
 export async function requestPersonAnswer(request: PersonAnswerRequest): Promise<PersonAnswerResult> {
   const timeoutMs = request.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
@@ -673,14 +725,20 @@ export async function requestPersonAnswer(request: PersonAnswerRequest): Promise
     kind: request.kind,
     nativePoll,
   });
-  return waitForPersonAnswer({
-    messageId,
-    target: { ...target, channel },
-    contactId,
-    options: request.kind === "poll" ? options : [],
-    nativePoll,
-    timeoutMs,
-  });
+  const open: OpenPersonQuestion = { messageId, target: { ...target, channel }, contactId };
+  openPersonQuestions.add(open);
+  try {
+    return await waitForPersonAnswer({
+      messageId,
+      target: open.target,
+      contactId,
+      options: request.kind === "poll" ? options : [],
+      nativePoll,
+      timeoutMs,
+    });
+  } finally {
+    openPersonQuestions.delete(open);
+  }
 }
 
 function normalizePersonAnswerOptions(request: PersonAnswerRequest): string[] | null {
@@ -785,16 +843,7 @@ async function waitForPersonAnswer(input: {
           const data = (event.data ?? {}) as Record<string, unknown>;
           if (event.topic === "ravi.inbound.reply") {
             if (stringField(data, "targetMessageId") !== messageId) continue;
-            const eventAccountId = stringField(data, "accountId");
-            const fromPerson =
-              (!eventAccountId || eventAccountId === target.accountId) &&
-              senderIsPerson(
-                target,
-                contactId,
-                senderForms(data.senderId, data.senderJid),
-                stringField(data, "instanceId"),
-              );
-            if (!fromPerson) {
+            if (!replyIsFromPerson(target, contactId, data)) {
               ignoredAnswers += 1;
               log.info("Ignoring an answer from someone else", { messageId });
               continue;

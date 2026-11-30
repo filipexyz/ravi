@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { dbCreateContext, dbRevokeContext, getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
+  APPROVAL_CALLER_INVALID_REASON,
   attachApprovalRequestMessageId,
   claimApprovalDecision,
   createApprovalRequest,
@@ -339,6 +340,114 @@ describe("approval request store", () => {
       });
       expect(settleElicitationApprovalRequest({ id: "req_plan", action: "accept", now: 2000 })).toBeNull();
       expect(getApprovalRequest("req_plan")?.status).toBe("pending");
+    });
+
+    function turnCaller(id: string, lease: { createdAt?: number; expiresAt?: number } = {}) {
+      return dbCreateContext({
+        contextId: id,
+        contextKey: `r${id}`,
+        kind: "turn-runtime",
+        sessionName: "dev-main",
+        capabilities: [],
+        createdAt: lease.createdAt ?? Date.now(),
+        ...(lease.expiresAt ? { expiresAt: lease.expiresAt } : {}),
+      });
+    }
+
+    it("takes the answer of a row bound to a live caller", () => {
+      const caller = turnCaller("ctx_elicit_live");
+      createApprovalRequest({ ...base, id: "req_elicit_live", callerContextId: caller.contextId });
+
+      expect(getApprovalRequest("req_elicit_live")).toMatchObject({
+        status: "pending",
+        callerContextId: caller.contextId,
+      });
+      expect(
+        settleElicitationApprovalRequest({
+          id: "req_elicit_live",
+          action: "accept",
+          decidedBy: "contact_1",
+          now: 3000,
+        }),
+      ).toMatchObject({ status: "decided", decision: "approved", elicitation: { action: "accept" } });
+    });
+
+    it("closes with its caller: after the turn is revoked the answer is refused and no action is kept", () => {
+      const caller = turnCaller("ctx_elicit_revoked");
+      createApprovalRequest({ ...base, id: "req_elicit_revoked", callerContextId: caller.contextId });
+
+      dbRevokeContext(caller.contextId);
+
+      expect(
+        settleElicitationApprovalRequest({
+          id: "req_elicit_revoked",
+          action: "accept",
+          decidedBy: "contact_1",
+          now: Date.now(),
+        }),
+      ).toBeNull();
+      const closed = getApprovalRequest("req_elicit_revoked");
+      expect(closed).toMatchObject({
+        status: "expired",
+        decision: null,
+        decidedBy: null,
+        reason: APPROVAL_CALLER_INVALID_REASON,
+      });
+      expect(closed?.elicitation?.action).toBeUndefined();
+    });
+
+    it("is written already expired when its caller is no longer live", () => {
+      const caller = turnCaller("ctx_elicit_gone");
+      dbRevokeContext(caller.contextId);
+
+      expect(
+        createApprovalRequest({ ...base, id: "req_elicit_gone", callerContextId: caller.contextId }),
+      ).toMatchObject({ status: "expired", reason: APPROVAL_CALLER_INVALID_REASON });
+    });
+
+    it("refuses an answer at the write when the caller's lease ran out after the read, and still writes a cancel", () => {
+      // The lease is over on the database clock, while this reader's clock still sees it live: only
+      // the write can tell.
+      const lapsedAt = Date.now() - 1_000;
+      const caller = turnCaller("ctx_elicit_lapsed", { createdAt: lapsedAt - 60_000, expiresAt: lapsedAt });
+      const staleClock = spyOn(Date, "now").mockReturnValue(lapsedAt - 30_000);
+      try {
+        for (const id of ["req_elicit_lapsed_accept", "req_elicit_lapsed_decline", "req_elicit_lapsed_cancel"]) {
+          createApprovalRequest({ ...base, id, callerContextId: caller.contextId });
+          expect(getApprovalRequest(id)?.status).toBe("pending");
+        }
+
+        expect(
+          settleElicitationApprovalRequest({
+            id: "req_elicit_lapsed_accept",
+            action: "accept",
+            decidedBy: "contact_1",
+            now: 3000,
+          }),
+        ).toBeNull();
+        expect(
+          settleElicitationApprovalRequest({
+            id: "req_elicit_lapsed_decline",
+            action: "decline",
+            decidedBy: "contact_1",
+            now: 3000,
+          }),
+        ).toBeNull();
+        expect(getApprovalRequest("req_elicit_lapsed_accept")).toMatchObject({ status: "pending", decision: null });
+        expect(getApprovalRequest("req_elicit_lapsed_decline")).toMatchObject({ status: "pending", decision: null });
+
+        expect(
+          settleElicitationApprovalRequest({ id: "req_elicit_lapsed_cancel", action: "cancel", now: 3000 }),
+        ).toMatchObject({ status: "expired", decision: null, elicitation: { action: "cancel" } });
+      } finally {
+        staleClock.mockRestore();
+      }
+      // With the real clock the next read closes what the write refused.
+      expect(getApprovalRequest("req_elicit_lapsed_accept")).toMatchObject({
+        status: "expired",
+        decision: null,
+        reason: APPROVAL_CALLER_INVALID_REASON,
+      });
     });
   });
 });

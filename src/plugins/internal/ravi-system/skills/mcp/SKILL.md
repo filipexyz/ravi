@@ -87,6 +87,14 @@ para o fundo: você recebe um id `mc_...` e o resultado chega depois nesta
 sessão, como nova mensagem. **Não chame a ferramenta de novo** para o mesmo
 pedido.
 
+Num turno que o Ravi mantém abaixo da autoridade do agent (contato limitado
+às permissões da conversa, thread ou relay vindo de um turno assim, pessoa
+sem permissão nesta conversa) a chamada **não vai para o fundo**: ela termina
+quando a espera acaba (`MCP_CALL_TIMEOUT`), o resultado no servidor fica
+desconhecido e ela não é reenviada. Uma ferramenta que o servidor só roda
+como task é recusada pelo próprio servidor. Não repita a chamada às cegas;
+se o trabalho precisa de mais tempo, o operador pede num turno dele.
+
 ```bash
 ravi mcp calls list --state open --json
 ravi mcp calls cancel <mc_id> --json

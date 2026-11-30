@@ -1089,6 +1089,26 @@ describe("MCP call follower: a kept request's question after it detached", () =>
     expect(row(id).result?.text).toBe("deployed to prod");
   });
 
+  it("hands a question asked after the detach no wait lease, so it is not bound to the origin turn", async () => {
+    await registerSlowServer();
+    const leaseAtAsk: Array<McpPersonWait | undefined> = [];
+    const gateway = newGateway({
+      elicit: async (request) => {
+        asked.push(request);
+        leaseAtAsk.push(request.scope.approvalWait);
+        return { action: "accept", content: { confirm: true } };
+      },
+    });
+    newFollower(gateway);
+    const lease: McpPersonWait = { begin() {}, end() {} };
+    const id = await slowDeploy(gateway, { approvalWait: lease });
+    await waitFor(() => row(id).state === "delivering");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.scope.context?.contextId).toBe(ORIGIN_CONTEXT_ID);
+    expect(leaseAtAsk).toEqual([undefined]);
+    expect(row(id).result?.text).toBe("deployed to prod");
+  });
+
   it("declines without asking anyone when the person changed or the origin context is gone", async () => {
     await registerSlowServer();
     const gateway = confirmingGateway();

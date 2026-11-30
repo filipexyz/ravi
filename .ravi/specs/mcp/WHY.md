@@ -113,14 +113,25 @@ A Console bridge URL embeds its token. Storing only a display form in
 
 The SDK's `StdioClientTransport` merges the daemon's HOME, LOGNAME, SHELL,
 TERM and USER into every child's environment, whatever environment it is
-given. A registered server is meant to see PATH and the keys the operator
-declared for it, nothing else, so the gateway spawns the child itself
+given. A registered server is meant to see PATH, the keys the operator
+declared for it and Ravi's automation marker, nothing else, so the gateway
+spawns the child itself
 (`src/mcp/stdio-transport.ts`). A custom transport also makes the SDK probe
 on the child itself instead of spawning a second, short-lived sibling on
 every `auto` connect. The child gets its own process group so that a
 launcher such as `npx` cannot leave the real server running after the
 connection closes, and its stderr is discarded because a server may print
 the values it was given.
+
+The marker exists because a tool of a stdio server is driven by agent turns,
+and by contacts on an `audience any` attachment. Without it a `ravi` command
+the server runs (a shell or task-runner server, a hook, an injected command)
+would have no context key and no marker, which is what the operator's
+terminal looks like, and would act as the local operator. Jobs had the same
+gap and closed it with this marker. It is set after the declared keys because
+a registration may name any key, and the value `automation:cron:<id>` keeps
+the local operator. It closes the easy path only: the server already runs as
+the daemon's user and can drop the marker.
 
 ## Era verdicts with a date
 
@@ -144,4 +155,14 @@ authority into a later, unattended turn would let remote text drive actions
 nobody is present to confirm. For the same reason a late question is asked
 only while the origin turn still names that person, and a cancel
 acknowledgement is checked with one more read instead of being believed.
+
+A turn held below the agent leaves no background call. The delivery turn has
+to run as the agent, because nobody else is there when the result arrives;
+that is exactly what a turn narrowed to a contact's chat grants, a held relay
+or a person held below break-glass may not set up for later. A contact could
+otherwise ask for a slow call and the work that follows it, and that work
+would run with the agent's shell, writes and automation stores, in the same
+session history. The gate is at the detach decision and uses the same
+predicate as the automation stores, so the two cannot disagree; the price is
+that such a turn waits for its call and loses it at the budget.
 

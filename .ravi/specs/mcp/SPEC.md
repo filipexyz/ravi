@@ -575,7 +575,8 @@ Code: `src/cli/commands/mcp.ts` (`tools`, `call`), `src/mcp/cli-pair.ts`.
   turn classifier (`RAVI_RUNTIME_ENV_MARKERS`, `src/runtime/turn-origin.ts`):
   a session's (`RAVI_SESSION_KEY`, `RAVI_SESSION_NAME`, `RAVI_AGENT_ID`),
   a trigger's id (`RAVI_TRIGGER_ID`) and the principal the daemon sets on a
-  shell cron, a shell trigger or a job (`RAVI_AUTOMATION_PRINCIPAL`, even a
+  shell cron, a shell trigger, a job or a stdio MCP server's child
+  (`RAVI_AUTOMATION_PRINCIPAL`, even a
   malformed one). A marker counts once it is set, whatever its value: an
   empty or blank one too (fail closed). `ravi mcp login` and `ravi mcp
   import` are refused (`CLI_ONLY_COMMAND`) in such a process too. The shell
@@ -700,7 +701,8 @@ Code: `src/mcp/gateway.ts` (calls, refresh), `src/mcp/list-cache.ts` (catalog fr
   the tasks extension; every other call goes through the SDK client, which
   declares neither tasks nor files, so a compliant server answers inline. A
   call that sends files always goes through the raw dispatch; when it cannot
-  detach (no follower, no detach asked, or a turn without a session) no
+  detach (no follower, no detach asked, a turn without a session, or a turn
+  held below the agent) no
   request of it declares tasks (not the first, not the retries after
   `input_required` or `upload_required`), so a compliant server answers it
   inline too.
@@ -710,9 +712,19 @@ Code: `src/mcp/gateway.ts` (calls, refresh), `src/mcp/list-cache.ts` (catalog fr
   mismatched URL fails the connect. A bearer or OAuth row connects only with
   a stored login; without one the row is `needs_login` and no request is
   made.
-- A stdio child gets exactly PATH plus that server's declared keys (each
-  key's value must be stored) and cwd `$RAVI_STATE_DIR/mcp/servers/<name>`
-  (mode 0700). The gateway spawns the child itself, because the SDK's stdio
+- A stdio child gets exactly PATH, that server's declared keys (each
+  key's value must be stored) and the automation marker
+  `RAVI_AUTOMATION_PRINCIPAL=automation:mcp-server:<name>`, and cwd
+  `$RAVI_STATE_DIR/mcp/servers/<name>` (mode 0700). The marker MUST be set
+  after the declared keys, so a declared key of the same name never replaces
+  it (a stored `automation:cron:<id>` there would keep the local operator).
+  Like any process the daemon spawns, a `ravi` the server starts without a
+  context key is then refused as the local operator (`cli/context`), is never
+  the operator's terminal for a connector call (`cli/connectors`), and cannot
+  reach the daemon's MCP gateway (`MCP_NO_TURN`). The value is not one of the
+  kinds the marker readers name (cron, trigger, job), so they read it as a
+  set marker without a principal: refused, whatever the server's name. The
+  gateway spawns the child itself, because the SDK's stdio
   transport adds the daemon's HOME, LOGNAME, SHELL, TERM and USER. The child
   runs in its own process group, without a shell; closing the connection ends
   stdin, then signals the whole group (TERM, then KILL), each after a grace of
@@ -854,10 +866,14 @@ that fails decides, and nothing is sent before step 6.
    posted privately to them (`resolveSlackMcpElicitationSurface`). On any
    other channel the source channel must deliver attributed quote-replies
    (WhatsApp, Telegram, Discord) and the question goes to
-   `resolvePersonDirectChatTarget` for that person on the turn's instance. A
-   turn with no source, a Slack person who owns no Slack user in that
-   workspace or whose turn names no Slack conversation, and a person with no
-   proven direct chat decline (`no_private_surface`).
+   `resolvePersonDirectChatTarget` for that person on the turn's instance. The
+   turn's origin is read through `runtimeCommandSource`
+   (`src/runtime/context-source.ts`), never `context.source`: an origin the
+   turn only borrowed for approval cards (`approvalSourceOnly`) is not a
+   place to ask its person. A turn with no source of its own, a Slack person
+   who owns no Slack user in that workspace or whose turn names no Slack
+   conversation, and a person with no proven direct chat decline
+   (`no_private_surface`).
 6. Time: 10 seconds of the call's budget are kept for the retry; with less
    than 5 seconds left to answer, the request declines (`no_time`). The
    questions of one `input_required` round share the round's answer window
@@ -868,8 +884,19 @@ that fails decides, and nothing is sent before step 6.
    and a later question of the same form is not sent either (`timeout`,
    `cancel`).
 7. The approval row is written (type `elicitation`, the person's direct chat,
-   field names only, expiring with the budget); if it cannot be written the
-   request declines (`audit_failed`) and nobody is asked.
+   or on Slack the turn's conversation, field names only, expiring with the
+   budget); if it cannot be written the request declines (`audit_failed`) and
+   nobody is asked. When the question is asked inside the turn's own tool
+   call (the scope carries the turn's approval wait lease,
+   `scope.approvalWait`: the Claude facade, until the call detaches), the row
+   names the turn's context as its caller (`callerContextId`): while it is
+   pending, a newer message does not supersede the turn (`pending_approval`,
+   `src/runtime/delivery-queue.ts`; an explicit stop still does), and the row
+   expires with the turn (`approval_caller_revoked`). A row that is written
+   already expired (the turn ended meanwhile) asks nobody and answers
+   `cancel` (`cancelled`). A question asked without the lease (`ravi mcp
+   call`, another provider's dynamic tool, a call that already detached)
+   writes a row with no caller: it does not hold the turn and it outlives it.
 8. Asking, while the call's approval wait lease is held (`scope.approvalWait`;
    on Claude the session's `externalApprovalWait`, so the tool watchdog waits
    too). A Slack turn asks once, through the modal (Slack Modal). In a chat a
@@ -897,6 +924,13 @@ that fails decides, and nothing is sent before step 6.
    answers `cancel`. URL consent answers `{action: 'accept'}` with no content.
 10. The row is settled with the action (`accept` and `decline` name the
     person), and one `mcp.elicitation` trace event is recorded (Trace). The
+    row is the gate of an answer: `accept` or `decline` is returned to the
+    server only when `settleElicitationApprovalRequest` recorded it. When it
+    returns null (the row closed with its turn while the person answered, or
+    its caller is no longer live at the write) the request answers `cancel`
+    (`cancelled`) and no content is sent. A cancel is always recorded, also
+    when asking itself fails (`error`), so a row bound to a turn never keeps
+    holding it. The
     action and its reason code are reported back to the gateway
     (`request.report`), which uses them for Ravi's note and the
     `mcp.call` trace (Gateway).
@@ -944,6 +978,10 @@ that row, never a payload.
   user of that account may open the card, and only while the row is open and
   unexpired; the first open binds the one view of the request and a second
   open is refused. Another user gets a private notice and nothing is opened.
+  The bound user who clicks a card whose request is closed or expired gets
+  that notice in the thread the card was posted in (the row's `threadTs`),
+  never at channel level; a click the row does not prove to be theirs carries
+  no thread.
 - The modal is built from the stored fields: a string is a
   `plain_text_input`, a number or integer a `number_input` with its bounds, a
   boolean a `radio_buttons` (Sim, Não), and an enum a `static_select` whose
@@ -996,6 +1034,15 @@ its callers.
   the target's account, and its platform sender (with the WhatsApp LID form)
   resolves to the expected contact through the same identity lookup the
   grantor gate uses. Answers from anyone else are ignored and counted.
+- While `requestPersonAnswer` waits, its question is open
+  (`answersOpenPersonQuestion`, in the daemon's memory, by message id and
+  person). The Omni consumer asks it about each quote-reply before it
+  announces the reply on `ravi.inbound.reply`. A reply the waiter takes as
+  the answer (the same quoted message, account and sender, with text) is
+  announced as always and published to the chat's session with `_skipTurn`,
+  like a `!!` message: recorded, no turn, no typing. A reply from anyone
+  else, a reply to a question already answered or timed out, and the edit of
+  a reply are ordinary messages.
 - `poll` sends a native poll only on a channel whose `ravi.inbound.pollVote`
   events name each voter; a vote counts only when its voter resolves to the
   expected contact. No inbound source publishes poll votes today, so the
@@ -1015,7 +1062,11 @@ its callers.
   Field names are plain names (letters, digits, `_ . : / -`, at most 128
   characters); any other key a caller passes is dropped. The row is settled
   with `settleElicitationApprovalRequest`: `accept` and `decline` record the
-  action and who answered, `cancel` expires the row. A reaction, reply or
+  action and who answered, `cancel` expires the row. `accept` and `decline`
+  carry the write-time caller clause of `claimApprovalDecision`: for a row
+  bound to a caller that was revoked or whose lease lapsed (on the database
+  clock) nothing is written and the function returns null; `cancel` is
+  written whatever became of the caller. A reaction, reply or
   click on such a row never decides it through the approval path, and
   `claimApprovalDecision` never claims it.
 - On a legacy-era connection an `elicitation/create` request is attributed
@@ -1034,8 +1085,29 @@ Code: `src/mcp/call-follower.ts` (the follower), `src/mcp/calls-db.ts` (the
 
 - Which calls may detach: the Claude facade (budget 240 s) and the CLI pair
   (`--wait`, default 45 s, 55 s as a runtime tool) ask for it; the gateway
-  honours it only with a follower attached (the daemon's) and a turn context
-  that names its session. Otherwise the budget is a timeout as before.
+  honours it only with a follower attached (the daemon's), a turn context
+  that names its session, and a turn that is not held below the agent.
+  Otherwise the budget is a timeout as before.
+- A turn held below the agent MUST NOT leave a background call (`canDetach`:
+  `automationHoldCause` of `permissions/user-overlay-automation.ts` is not
+  null, i.e. a turn narrowed to a contact's chat grants, a held relay, or a
+  person held below the agent's break-glass). The delivery turn runs as
+  `automation:mcp-call:<id>` with the agent's own capabilities, with no
+  overlay, no relay narrowing and no break-glass deny, so a call left by such
+  a turn would let it continue later as the whole agent (the automation hold
+  of `permissions/agent-identity`, applied to `mcp_calls`). The check reads
+  the call's own context record at the detach decision. The call then runs on
+  the path of a call that cannot detach: no request of it declares the tasks
+  extension, nothing is written to `mcp_calls`, a call still running at its
+  budget answers `timeout` ("The MCP call did not finish within N s; its
+  outcome on the server is unknown and it was not sent again."), and a server
+  that runs the tool only as a task refuses it itself (`-32021`; the model
+  gets "The MCP call failed: " and the server's message, and nothing ran). A
+  lifted overlay and the operator's own relay (`relayCallerUnrestricted`) are
+  not held and detach as before.
+- Once a call detaches, the approval wait lease leaves its scope: a question
+  the server asks afterwards is asked under the origin turn (`lateContext`)
+  but is not bound to it (Elicitation, the handler, step 7).
 - Such a call goes through the raw dispatch when its row qualifies
   (`mcpUsesRawDispatch`: a tasks-declaring modern HTTP server), else through
   the SDK client. It runs under its own cancellation and a 30-minute ceiling;

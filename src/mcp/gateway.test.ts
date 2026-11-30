@@ -4,7 +4,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
+import { type AutomationHoldCause, automationHoldCause } from "../permissions/user-overlay-automation.js";
 import { type ContextRecord, getDb } from "../router/router-db.js";
+import {
+  carriesRaviRuntimeEnvMarker,
+  RAVI_AUTOMATION_PRINCIPAL_ENV,
+  readSpawnedAutomationPrincipal,
+} from "../runtime/turn-origin.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { logger } from "../utils/logger.js";
 import type { AuthorizeMcpUseDeps } from "./authorize.js";
@@ -14,12 +20,16 @@ import {
   MCP_LEGACY_VERDICT_TTL_MS,
   mcpNegotiationMode,
   mcpPriorDiscovery,
+  mcpServerAutomationPrincipal,
   parseMcpStoredVerdict,
   safeMcpErrorText,
 } from "./connections.js";
+import { MCP_TASKS_EXTENSION } from "./extensions.js";
 import {
   MCP_GATEWAY_STOP_WAIT_MS,
   MCP_TEXT_CAP_BYTES,
+  type McpCallSink,
+  type McpDetachInput,
   McpGateway,
   type McpGatewayOptions,
   mcpRefreshDue,
@@ -40,6 +50,7 @@ import {
 } from "./registry-db.js";
 import { writeMcpServerSecret } from "./secrets.js";
 import { FIXTURE_STDIO_SERVER, type HttpFixture, startHttpFixture } from "./test-fixtures/servers.js";
+import { startTaskFixture, type TaskFixture } from "./test-fixtures/task-server.js";
 import { type McpCallTraceInput, type McpCatalogChangedEvent, setMcpTraceSinksForTests } from "./trace.js";
 
 const AGENT = "main";
@@ -48,6 +59,7 @@ const URL_TOKEN = "urltoken0123456789abcdefXYZ";
 
 let stateDir: string;
 let fixture: HttpFixture | null = null;
+let taskFixture: TaskFixture | null = null;
 let gateway: McpGateway | null = null;
 let calls: McpCallTraceInput[] = [];
 let catalogEvents: McpCatalogChangedEvent[] = [];
@@ -80,6 +92,8 @@ afterEach(async () => {
   gateway = null;
   await fixture?.close();
   fixture = null;
+  await taskFixture?.close();
+  taskFixture = null;
   restoreStderr?.();
   restoreStderr = null;
   logger.setLevel("info");
@@ -89,7 +103,7 @@ afterEach(async () => {
   await cleanupIsolatedRaviState(stateDir);
 });
 
-function context(): ContextRecord {
+function context(overrides: Partial<ContextRecord> = {}): ContextRecord {
   return {
     contextId: "ctx_gateway",
     contextKey: "rctx_gateway",
@@ -100,6 +114,7 @@ function context(): ContextRecord {
     capabilities: [],
     metadata: {},
     createdAt: Date.now(),
+    ...overrides,
   };
 }
 
@@ -541,7 +556,7 @@ describe("MCP gateway over HTTP (modern era)", () => {
 });
 
 describe("MCP gateway over stdio", () => {
-  it("negotiates the legacy era with a legacy-only child, with an env of PATH and the declared keys only", async () => {
+  it("negotiates the legacy era with a legacy-only child, with an env of PATH, the declared keys and the automation marker only", async () => {
     const { starts } = await registerStdio("local", { legacyOnly: true });
     const row = await newGateway().refresh("local");
     expect(row).toMatchObject({ status: "ok", era: "legacy" });
@@ -552,7 +567,7 @@ describe("MCP gateway over stdio", () => {
       { server: "local", tool: "env", surface: "cli" },
     );
     const report = JSON.parse(texts(result)) as { keys: string[]; cwd: string };
-    expect(report.keys).toEqual(["FIXTURE_TOKEN", "PATH"]);
+    expect(report.keys).toEqual(["FIXTURE_TOKEN", "PATH", RAVI_AUTOMATION_PRINCIPAL_ENV]);
     expect(report.cwd).toBe(join(stateDir, "mcp", "servers", "local"));
     expect(startCount(starts)).toBe(1);
 
@@ -563,6 +578,45 @@ describe("MCP gateway over stdio", () => {
     );
     expect(texts(deploy)).toBe(`${noHandlerNote("local")}\nanswer: decline`);
     expect(stderrChunks.join("")).not.toContain(ENV_SECRET);
+  });
+
+  it("marks the child as an automation of its server, and a declared key of the same name never replaces the marker", async () => {
+    const seen = join(stateDir, "marker.txt");
+    // The launcher writes the marker it was started with, then becomes the real server.
+    const writeMarker = `printf '%s' "$${RAVI_AUTOMATION_PRINCIPAL_ENV}" > '${seen}'`;
+    createMcpServer({
+      name: "marked",
+      transport: "stdio",
+      command: "/bin/sh",
+      args: ["-c", `${writeMarker}; exec '${process.execPath}' '${FIXTURE_STDIO_SERVER}'`],
+      // A registration may name any key: this one asks for a principal that keeps the local operator.
+      envKeys: [RAVI_AUTOMATION_PRINCIPAL_ENV, "FIXTURE_TOKEN"],
+    });
+    await writeMcpServerSecret("marked", {
+      env: { [RAVI_AUTOMATION_PRINCIPAL_ENV]: "automation:cron:forged", FIXTURE_TOKEN: ENV_SECRET },
+    });
+    attachMcpServer({ agentId: AGENT, server: "marked" });
+
+    const result = await newGateway().call(
+      { context: context(), agentId: AGENT },
+      { server: "marked", tool: "env", surface: "cli" },
+    );
+    const report = JSON.parse(texts(result)) as { keys: string[] };
+    expect(report.keys).toContain(RAVI_AUTOMATION_PRINCIPAL_ENV);
+    expect(report.keys).toContain("FIXTURE_TOKEN");
+
+    const marker = readFileSync(seen, "utf8");
+    expect(marker).toBe("automation:mcp-server:marked");
+    expect(marker).toBe(mcpServerAutomationPrincipal("marked"));
+    // What a `ravi` started by the server reads from it: a runtime marker (never the terminal), and no
+    // cron or trigger principal, the only ones that keep the local operator.
+    const childEnv = { [RAVI_AUTOMATION_PRINCIPAL_ENV]: marker };
+    expect(carriesRaviRuntimeEnvMarker(childEnv)).toBe(true);
+    expect(readSpawnedAutomationPrincipal(childEnv)).toBeNull();
+    // The declared value it would have carried instead does keep the local operator.
+    expect(readSpawnedAutomationPrincipal({ [RAVI_AUTOMATION_PRINCIPAL_ENV]: "automation:cron:forged" })).toBe(
+      "automation:cron:forged",
+    );
   });
 
   it("connects a legacy child that never answers the probe as a legacy server", async () => {
@@ -930,6 +984,157 @@ describe("MCP gateway: back-off, stale verdicts, status and questions", () => {
     expect(first?.type === "text" ? first.text : "").toStartWith("[Ravi note, not from the MCP server]");
     expect(first?.type === "text" ? first.text : "").toContain("expired, so nothing changed");
     expect(calls.at(-1)?.elicitation).toEqual({ outcome: "accepted", reason: "accepted" });
+  });
+});
+
+describe("MCP gateway: a turn held below the agent leaves no background call", () => {
+  /** A follower stand-in: it records what the gateway hands over and follows nothing. */
+  function recordingSink() {
+    const detached: McpDetachInput[] = [];
+    const settled: string[] = [];
+    const sink: McpCallSink = {
+      detach(input) {
+        detached.push(input);
+        return `mc_held_test_${detached.length}`;
+      },
+      settle(id) {
+        settled.push(id);
+      },
+    };
+    return { sink, detached, settled };
+  }
+
+  /** The ways a turn is held below the agent, with the cause `automationHoldCause` names for each. */
+  const HELD: Array<{ label: string; cause: AutomationHoldCause; overrides: Partial<ContextRecord> }> = [
+    {
+      label: "a contact narrowed to the chat's grants",
+      cause: "contact-chat-grants",
+      overrides: { metadata: { actorAuthorizationMode: "user-overlay", userOverlay: "active" } },
+    },
+    {
+      label: "a relay without the unrestricted stamp",
+      cause: "held-relay",
+      overrides: { metadata: { relayNarrowing: true } },
+    },
+    {
+      label: "a relay of a contact's overlay turn",
+      cause: "held-relay",
+      overrides: { metadata: { relayNarrowing: true, actorAuthorizationMode: "user-overlay" } },
+    },
+    {
+      label: "a stamped relay that carries its caller's withheld break-glass",
+      cause: "held-relay",
+      overrides: {
+        metadata: { relayNarrowing: true, relayCallerUnrestricted: true, actorBreakGlassWithheld: ["admin:system:*"] },
+      },
+    },
+    {
+      label: "a person held below the agent's break-glass",
+      cause: "person-without-chat-grant",
+      overrides: { metadata: { actorBreakGlassWithheld: ["execute:executable:*"] } },
+    },
+    {
+      label: "a derived context that kept only the break-glass deny",
+      cause: "person-without-chat-grant",
+      overrides: { capabilities: [{ permission: "deny_admin", objectType: "system", objectId: "*" }] },
+    },
+  ];
+
+  /** Turns that keep the agent's whole authority: a plain turn, and the operator's own relay. */
+  const UNHELD: Array<{ label: string; overrides: Partial<ContextRecord> }> = [
+    { label: "a turn with the agent's whole authority", overrides: {} },
+    {
+      label: "the operator's own relay",
+      overrides: { metadata: { relayNarrowing: true, relayCallerUnrestricted: true } },
+    },
+  ];
+
+  function slow(gw: McpGateway, scopeContext: ContextRecord) {
+    return gw.call(
+      { context: scopeContext, agentId: AGENT },
+      { server: "fixture", tool: "slow", arguments: { ms: 1_500 }, surface: "cli", detach: true, budgetMs: 1_000 },
+    );
+  }
+
+  async function registerTaskServer(): Promise<void> {
+    taskFixture = startTaskFixture({ pollsToComplete: 0 });
+    createMcpServer({ name: "console", transport: "http", url: taskFixture.url, authKind: "none" });
+    await writeMcpServerSecret("console", { url: taskFixture.url });
+    recordMcpServerProbe("console", { status: "ok", era: "modern", extensions: { [MCP_TASKS_EXTENSION]: {} } });
+    attachMcpServer({ agentId: AGENT, server: "console" });
+  }
+
+  function long(gw: McpGateway, scopeContext: ContextRecord) {
+    return gw.call(
+      { context: scopeContext, agentId: AGENT },
+      { server: "console", tool: "long", arguments: { n: 2 }, surface: "claude", detach: true, budgetMs: 45_000 },
+    );
+  }
+
+  it("ends a held turn's slow call at its budget, for every hold cause: the follower never hears of it", async () => {
+    await registerHttp();
+    const gw = newGateway();
+    const { sink, detached } = recordingSink();
+    gw.attachCallSink(sink);
+    for (const held of HELD) expect(automationHoldCause(held.overrides), held.label).toBe(held.cause);
+
+    const results = await Promise.all(HELD.map((held) => slow(gw, context(held.overrides))));
+    for (const [index, result] of results.entries()) {
+      expect(result, HELD[index]!.label).toEqual({
+        ok: false,
+        outcome: "timeout",
+        reason:
+          "The MCP call did not finish within 1 s; its outcome on the server is unknown and it was not sent again.",
+      });
+    }
+    expect(detached).toEqual([]);
+    expect(calls.map((call) => call.outcome)).toEqual(HELD.map(() => "timeout"));
+  });
+
+  it("still detaches the slow call of a turn that holds the agent's whole authority", async () => {
+    await registerHttp();
+    const gw = newGateway();
+    const { sink, detached, settled } = recordingSink();
+    gw.attachCallSink(sink);
+    for (const unheld of UNHELD) expect(automationHoldCause(unheld.overrides), unheld.label).toBeNull();
+
+    const results = await Promise.all(UNHELD.map((unheld) => slow(gw, context(unheld.overrides))));
+    for (const [index, result] of results.entries()) {
+      expect(result, UNHELD[index]!.label).toMatchObject({ ok: true, outcome: "detached", detachReason: "budget" });
+    }
+    expect(detached.map((input) => [input.tool, input.sessionName, input.reason])).toEqual(
+      UNHELD.map(() => ["slow", "main-session", "budget"]),
+    );
+    // The kept requests end on their own and are handed to the follower.
+    expect(await waitUntil(() => settled.length === UNHELD.length)).toBe(true);
+  });
+
+  it("starts no task for a held turn on a server that runs the tool as a task, and records nothing", async () => {
+    await registerTaskServer();
+    const gw = newGateway();
+    const { sink, detached } = recordingSink();
+    gw.attachCallSink(sink);
+
+    for (const held of HELD) {
+      // Sent without the tasks extension: this server refuses to run the tool inline, and says so itself.
+      expect(await long(gw, context(held.overrides)), held.label).toEqual({
+        ok: false,
+        outcome: "error",
+        reason: "The MCP call failed: Missing required client capability: this call runs as a task",
+      });
+    }
+    expect(detached).toEqual([]);
+    // No request declared tasks, so the server created no task nobody would follow.
+    expect(taskFixture!.tasks.size).toBe(0);
+    const sent = taskFixture!.requests.filter((request) => request.method === "tools/call");
+    expect(sent).toHaveLength(HELD.length);
+    expect(JSON.stringify(sent.map((request) => request.body))).not.toContain(MCP_TASKS_EXTENSION);
+
+    const unheld = await long(gw, context());
+    expect(unheld).toMatchObject({ ok: true, outcome: "detached", detachReason: "task" });
+    expect(detached.map((input) => [input.tool, input.reason, input.task?.taskId])).toEqual([
+      ["long", "task", [...taskFixture!.tasks.keys()][0]],
+    ]);
   });
 });
 

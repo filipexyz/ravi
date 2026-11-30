@@ -16,7 +16,7 @@ omni-nats       NATS with JetStream on :4222, installed by `ravi setup` through 
 omni-api        Omni API on :8882 (WhatsApp, Telegram, Discord)
 ```
 
-- The daemon spawns no child processes, except the stdio MCP servers registered with `ravi mcp add` (superadmin, `--execute`): its MCP gateway (src/mcp/gateway.ts) starts each one on first use, with PATH plus that server's declared env keys only, and stops it when idle or on shutdown. It connects to NATS at `NATS_URL` (default `nats://127.0.0.1:4222`) and to Omni via `OMNI_API_URL`/`OMNI_API_KEY` or `~/.omni/config.json`; without Omni only native channels deliver. `ravi daemon start` does not start `ravi-channels`, and `ravi daemon status` reports both processes, their boot versions and file freshness.
+- The daemon spawns no child processes, except the stdio MCP servers registered with `ravi mcp add` (superadmin, `--execute`): its MCP gateway (src/mcp/gateway.ts) starts each one on first use, with PATH, that server's declared env keys and the automation marker (`RAVI_AUTOMATION_PRINCIPAL=automation:mcp-server:<name>`, so a `ravi` it starts is never the local operator) only, and stops it when idle or on shutdown. It connects to NATS at `NATS_URL` (default `nats://127.0.0.1:4222`) and to Omni via `OMNI_API_URL`/`OMNI_API_KEY` or `~/.omni/config.json`; without Omni only native channels deliver. `ravi daemon start` does not start `ravi-channels`, and `ravi daemon status` reports both processes, their boot versions and file freshness.
 - Inbound messages (Omni and Slack) become prompts on `ravi.session.<name>.prompt` (stream `SESSION_PROMPTS`). Slack replies go out on `ravi.channel.outbound.*` (stream `CHANNEL_OUTBOUND`), consumed by `ravi-channels`. Omni's subjects (`message.received.{channelType}.{instanceId}`, `reaction.received.*`, `instance.*`) never carry Slack.
 - State is SQLite under `RAVI_STATE_DIR` (default `~/.ravi`); `ravi.db` holds agents, instances, routes, sessions, contacts, triggers and settings. The daemon loads `~/.ravi/.env` over the process environment; the CLI loads it without overriding. Logs are PM2's (`ravi daemon logs --path`). Each agent's `cwd` holds its `AGENTS.md` and optional `HEARTBEAT.md`.
 
@@ -120,7 +120,7 @@ agent:main:trigger:<triggerId>[:key:<hash>]           # legacy isolated / named 
 
 ## Message Queue
 
-A message for a busy session is queued with a delivery barrier (`src/delivery-barriers.ts`, `design/ravi-delivery-barriers-v0.md`). Chat messages default to `after_tool`: they wait for the running tool, then steer the turn. `>>message` waits for the current reply and `!!message` is recorded without a turn. Cron, hooks and `[System] Inform/Ask/Answer` wait for the reply; triggers, heartbeats and `[System] Execute` wait for the task. `ravi sessions send --barrier followup|steer|p0|p1|p2|p3` sets it explicitly.
+A message for a busy session is queued with a delivery barrier (`src/delivery-barriers.ts`, `design/ravi-delivery-barriers-v0.md`). Chat messages default to `after_tool`: they wait for the running tool, then steer the turn. `>>message` waits for the current reply and `!!message` is recorded without a turn. A quote-reply that answers a question Ravi asked that person and still waits on (an MCP server's question on WhatsApp, Telegram or Discord) is recorded the same way. Cron, hooks and `[System] Inform/Ask/Answer` wait for the reply; triggers, heartbeats and `[System] Execute` wait for the task. `ravi sessions send --barrier followup|steer|p0|p1|p2|p3` sets it explicitly.
 
 ## Ravi Pages Publishing
 

@@ -17,6 +17,7 @@ import {
 } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import {
+  answersOpenPersonQuestion,
   authorizeRuntimeContext,
   requestApproval,
   finalizeStoredSlackApprovalDelivery,
@@ -2283,6 +2284,113 @@ describe("person-bound answers", () => {
       const { owner } = seedOwnerDm();
       const result = await ask({ contactId: owner.id });
       expect(result).toEqual({ status: "timeout", messageId: "q_1", reason: "expired", ignoredAnswers: 0 });
+    });
+
+    describe("the question as the inbound consumer sees it", () => {
+      /** Every waiter's stream holds `events` until released; `isWaiting` resolves once `waiters` of them listen. */
+      function heldStream(events: Array<{ topic: string; data: Record<string, unknown> }>, waiters = 1) {
+        let listening = 0;
+        let waiting!: () => void;
+        const isWaiting = new Promise<void>((resolve) => {
+          waiting = resolve;
+        });
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        personDependencies({
+          nats: {
+            emit: async () => {},
+            subscribe: (() => {
+              listening += 1;
+              if (listening === waiters) waiting();
+              return (async function* () {
+                await released;
+                for (const event of events) yield event;
+              })();
+            }) satisfies ApprovalServiceDependencies["nats"]["subscribe"],
+          },
+        });
+        return { isWaiting, release };
+      }
+
+      const ownerReply = { targetMessageId: "q_1", text: "Atlas", senderId: OWNER_PHONE, accountId: "main" };
+
+      it("is open for the person's own quote-reply while it waits, and closed once answered", async () => {
+        const { owner } = seedOwnerDm();
+        const stream = heldStream([{ topic: "ravi.inbound.reply", data: ownerReply }]);
+
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+        const pending = ask({ contactId: owner.id });
+        await stream.isWaiting;
+
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+        expect(answersOpenPersonQuestion({ ...ownerReply, senderJid: OWNER_JID, instanceId: "main" })).toBe(true);
+        // Not the answer: another sender, another account, another message, no text, nothing at all.
+        expect(answersOpenPersonQuestion({ ...ownerReply, senderId: STRANGER_PHONE })).toBe(false);
+        expect(answersOpenPersonQuestion({ ...ownerReply, accountId: "other" })).toBe(false);
+        expect(answersOpenPersonQuestion({ ...ownerReply, targetMessageId: "q_other" })).toBe(false);
+        expect(answersOpenPersonQuestion({ ...ownerReply, text: "   " })).toBe(false);
+        expect(answersOpenPersonQuestion({ ...ownerReply, senderId: undefined })).toBe(false);
+        expect(answersOpenPersonQuestion({})).toBe(false);
+
+        stream.release();
+        expect(await pending).toMatchObject({ status: "answered", answer: { kind: "text", text: "Atlas" } });
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+      });
+
+      it("is closed once the question timed out, and was never open when nothing was sent", async () => {
+        const { owner } = seedOwnerDm();
+        const stream = heldStream([]);
+        const pending = ask({ contactId: owner.id });
+        await stream.isWaiting;
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+
+        expect(await pending).toMatchObject({ status: "timeout", reason: "expired" });
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+        stream.release();
+
+        const openWhileSending: boolean[] = [];
+        deliver = async () => {
+          openWhileSending.push(answersOpenPersonQuestion(ownerReply));
+          throw new Error("omni down");
+        };
+        expect(await ask({ contactId: owner.id })).toEqual({ status: "send_failed", reason: "delivery_failed" });
+        expect(openWhileSending).toEqual([false]);
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+      });
+
+      it("keeps two people's questions apart when their message ids collide", async () => {
+        const { owner, stranger } = seedOwnerDm();
+        const strangerJid = `${STRANGER_PHONE}@s.whatsapp.net`;
+        seedDirectChat({
+          channel: "whatsapp",
+          instanceId: "main",
+          platformChatId: strangerJid,
+          contactId: stranger.id,
+          userId: STRANGER_PHONE,
+        });
+        const strangerReply = { ...ownerReply, senderId: STRANGER_PHONE };
+        const stream = heldStream([{ topic: "ravi.inbound.reply", data: ownerReply }], 2);
+
+        const ownerPending = ask({ contactId: owner.id });
+        const strangerPending = ask({
+          contactId: stranger.id,
+          target: { channel: "whatsapp", accountId: "main", chatId: strangerJid },
+        });
+        await stream.isWaiting;
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+        expect(answersOpenPersonQuestion(strangerReply)).toBe(true);
+
+        // The owner answers: their question closes, the other person's stays open until its own end.
+        stream.release();
+        expect(await ownerPending).toMatchObject({ status: "answered", contactId: owner.id });
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+        expect(answersOpenPersonQuestion(strangerReply)).toBe(true);
+
+        expect(await strangerPending).toMatchObject({ status: "timeout", ignoredAnswers: 1 });
+        expect(answersOpenPersonQuestion(strangerReply)).toBe(false);
+      });
     });
 
     it("turns a send failure into send_failed, never into an answer or the error text", async () => {

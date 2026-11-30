@@ -43,6 +43,13 @@
  *   nothing here logs them.
  * - While the person is being asked, the call's approval wait lease (Claude:
  *   the session's tool watchdog) is held.
+ * - A question asked inside the turn's own tool call (the call carries that
+ *   lease) is bound to the turn: its row names the turn's context, so a newer
+ *   message waits behind the turn instead of superseding it, and the row
+ *   closes when the turn ends. An answer is sent only if the row could be
+ *   settled with it; otherwise the server is told `cancel`. A question of
+ *   `ravi mcp call`, which its turn waits for only briefly, is not bound and
+ *   outlives the turn.
  */
 
 import { randomUUID } from "node:crypto";
@@ -75,6 +82,7 @@ import {
 import type { ConnectorTurnResult } from "../link/connector-turn.js";
 import { resolveOperatorTurnClassification } from "../library/turn.js";
 import type { ContextRecord } from "../router/router-db.js";
+import { runtimeCommandSource } from "../runtime/context-source.js";
 import { logger } from "../utils/logger.js";
 import { type AuthorizeMcpUseDeps, authorizeMcpUse, mcpServerHoldsCredential } from "./authorize.js";
 import {
@@ -210,7 +218,9 @@ export interface McpElicitationDeps {
   ask?: (request: PersonAnswerRequest) => Promise<PersonAnswerResult>;
   /** Ask through the Slack modal (default: `askSlackMcpElicitation`). */
   askSlack?: (ask: SlackMcpElicitationAsk) => Promise<SlackMcpElicitationAnswer>;
+  /** Write the audit row. A returned record whose status is `expired` (its caller already ended) asks nobody. */
   createRow?: (input: CreateApprovalRequestInput) => unknown;
+  /** Record the action. Null means the row could not take it (it closed with its caller): an answer is not sent. */
   settleRow?: (input: { id: string; action: ElicitationApprovalAction; decidedBy?: string; now: number }) => unknown;
   now?: () => number;
   newId?: () => string;
@@ -367,8 +377,14 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
       // The audit row: names only. Without it nobody is asked.
       const rowId = (deps.newId ?? randomUUID)();
       const fieldNames = plan.mode === "form" ? plan.fields.map((field) => field.name) : [];
+      // Asked inside the turn's own tool call (the scope carries the turn's wait lease), the question
+      // belongs to that turn's credential: bound to it, the row holds the turn against a newer message
+      // (delivery queue, `pending_approval`) and closes with it (`approval_caller_revoked`). A call the
+      // turn only waits a short budget for (`ravi mcp call`) stays unbound: its question outlives the turn.
+      const callerContextId = request.scope.approvalWait ? context.contextId : undefined;
+      let created: unknown;
       try {
-        (deps.createRow ?? createApprovalRequest)({
+        created = (deps.createRow ?? createApprovalRequest)({
           id: rowId,
           type: "elicitation",
           channel: target.channel,
@@ -377,6 +393,7 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
           instanceId: target.instanceId ?? target.accountId,
           ...(context.sessionName ? { sessionName: context.sessionName } : {}),
           agentId: request.scope.agentId,
+          ...(callerContextId ? { callerContextId } : {}),
           elicitation: { server: request.server, tool: request.tool, mode: plan.mode, fields: fieldNames },
           createdAt: now(),
           expiresAt: answerDeadline,
@@ -385,6 +402,10 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
         // no-cause: the row's text may name the server; the decline below is the outcome.
         log.warn("MCP elicitation row could not be written; declining", { server: request.server });
         return finish(decline("audit_failed"));
+      }
+      // The turn ended between the authorization and the row, so the row closed as it was written: nobody is asked.
+      if ((created as { status?: unknown } | null | undefined)?.status === "expired") {
+        return finish(cancel("cancelled"));
       }
 
       let outcome: Outcome;
@@ -443,6 +464,14 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
               ? await askUrl(request, plan, askOnce)
               : await askForm(request, plan, askOnce, (content) => validateMcpElicitationContent(plan.fields, content));
         }
+      } catch (error) {
+        // Asking failed with the row already written: it is settled below like any other cancel, so a
+        // row bound to its turn does not go on holding that turn's messages until the deadline.
+        log.error("MCP elicitation failed while asking; cancelling", {
+          server: request.server,
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+        outcome = cancel("error");
       } finally {
         if (waiting) {
           try {
@@ -453,16 +482,31 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
         }
       }
 
-      try {
+      const settle = (action: ElicitationApprovalAction): unknown =>
         (deps.settleRow ?? settleElicitationApprovalRequest)({
           id: rowId,
-          action: outcome.result.action,
-          ...(outcome.result.action !== "cancel" ? { decidedBy: person.contactId } : {}),
+          action,
+          ...(action !== "cancel" ? { decidedBy: person.contactId } : {}),
           now: now(),
         });
+      let settled: unknown;
+      try {
+        settled = settle(outcome.result.action);
       } catch {
         // no-cause: the answer was already decided; a failed row update leaves the row to expire.
         log.warn("MCP elicitation row could not be settled", { server: request.server });
+      }
+      // The row is the gate of an answer. Null means it closed under the person (its turn ended while
+      // they answered): the server is told `cancel`, and what the person answered goes nowhere.
+      if (settled === null && outcome.result.action !== "cancel") {
+        try {
+          // Already closed with its caller in the usual case; this only closes a row the write refused.
+          settle("cancel");
+        } catch {
+          // no-cause: the cancel below is the outcome; a row left pending expires at its deadline.
+          log.warn("MCP elicitation row could not be closed", { server: request.server });
+        }
+        return finish(cancel("cancelled"));
       }
       return finish(outcome);
     } catch (error) {
@@ -481,7 +525,9 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
  * Null when Ravi can prove neither, so nothing is sent.
  */
 function resolveSurface(context: ContextRecord, contactId: string, deps: McpElicitationDeps): AskSurface | null {
-  const source = context.source;
+  // The turn's own origin only: a relayed turn's borrowed origin is for approval cards, never a place
+  // to ask its person a question.
+  const source = runtimeCommandSource(context);
   const channel = source?.channel?.trim().toLowerCase() ?? "";
   if (!source || !source.accountId) return null;
 
