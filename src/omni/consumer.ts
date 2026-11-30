@@ -48,21 +48,16 @@ import {
   getContact,
   getContactName,
   buildMentionedContactPromptContexts,
-  ensureContactFromInbound,
   isContactAllowedForAgent,
   recordInbound,
   saveAccountPending,
   upsertAgentPlatformIdentity,
 } from "../contacts.js";
 import {
-  dbCanonicalizeDmChatForContact,
-  dbContactDmNormalizedChatId,
   dbFindChat,
   dbGetMessageMeta,
   dbSaveMessageMeta,
-  dbUpsertChat,
   dbUpsertChatMessage,
-  dbUpsertChatParticipant,
   dbUpsertSessionParticipant,
 } from "../router/router-db.js";
 import { resetSession } from "../router/sessions.js";
@@ -83,14 +78,17 @@ import {
   resolveMentionDisplayName,
 } from "../channels/whatsapp/semantics/group-labels.js";
 import {
-  explicitResolvedSender as providerResolvedSender,
-  explicitResolvedWhatsAppPhone,
-  isWhatsAppLidSender,
   resolveRoutePeer,
   resolveSenderPhone,
   resolveSenderPlatformIdentity,
   stripJid,
 } from "../channels/whatsapp/semantics/identity.js";
+import {
+  buildSourceActor,
+  recordInboundLedger,
+  resolveEffectiveActor,
+  resolveInboundChat,
+} from "../channels/whatsapp/semantics/inbound-ledger.js";
 import { cleanString, rawPayloadString } from "../channels/whatsapp/semantics/raw-payload.js";
 import type {
   MessageActorMetadata,
@@ -110,7 +108,6 @@ import type { OmniSender } from "./sender.js";
 import { formatOmniGroupMembersForPrompt, resolveOmniGroupMetadata } from "./group-metadata-cache.js";
 import { extractInboundMentionTargets, normalizeInboundMentionText } from "./mentions.js";
 import { TypingPresenceHeartbeat, type TypingPresenceEvent } from "./typing-presence.js";
-import { runTagRulesForContact } from "../tag-rules/index.js";
 import { fetchCachedOmniMedia, fetchOmniMedia, saveToAgentAttachments, MAX_AUDIO_BYTES } from "../utils/media.js";
 import { firstProviderTimestampMs, timestampLikeToMs } from "../utils/provider-timestamp.js";
 import { transcribeAudio } from "../transcribe/openai.js";
@@ -772,256 +769,89 @@ export class OmniConsumer {
     const sessionChannel = channelType.replace(/-baileys$/, "");
     const sessionGroupId = isGroup ? chatJid.replace(/@.*$/, "") : undefined;
     const normalizedSenderId = resolvedSenderPhone || senderPhone;
-    let senderPlatformIdentity = resolveSenderPlatformIdentity({
-      channel: sessionChannel,
-      instanceId,
-      normalizedSenderId,
-      rawSenderId: senderPhone,
-      rawProviderSenderId: payload.from,
-    });
-    let senderContact =
-      senderPlatformIdentity?.ownerType === "contact" && senderPlatformIdentity.ownerId
-        ? getContact(senderPlatformIdentity.ownerId)
-        : (getContact(resolvedSenderPhone) ?? getContact(senderPhone));
-    const senderContactChatKey =
-      !isGroup && !threadId && !isNonDmChannel && senderPlatformIdentity?.ownerType !== "agent" && senderContact?.id
-        ? dbContactDmNormalizedChatId(senderContact.id)
-        : undefined;
-    let canonicalChat = dbUpsertChat({
-      channel: sessionChannel,
-      instanceId,
-      platformChatId: threadId ? `${chatJid}#${threadId}` : chatJid,
-      normalizedChatId: senderContactChatKey,
-      chatType: threadId ? "thread" : isGroup ? "group" : isNonDmChannel ? "channel" : "dm",
-      title: rawPayloadString(rawPayload, "chatName") ?? null,
-      rawProvenance: {
-        source: "omni.message.received",
-        eventId: event.id,
-        subject,
-        accountId: effectiveAccountId,
-        instanceId,
-        chatId: chatJid,
-        threadId: threadId ?? null,
-      },
-      seenAt: msgTs,
-    });
-    if (senderContactChatKey && senderContact?.id) {
-      canonicalChat = dbCanonicalizeDmChatForContact({
-        chatId: canonicalChat.id,
-        contactId: senderContact.id,
-        platformChatId: chatJid,
-        title: rawPayloadString(rawPayload, "chatName") ?? rawPayloadString(rawPayload, "pushName") ?? null,
-        rawProvenance: {
-          source: "omni.message.received",
-          eventId: event.id,
-          accountId: effectiveAccountId,
-          instanceId,
-          chatId: chatJid,
-          senderId: payload.from,
-        },
-        seenAt: msgTs,
-      });
-    }
-
-    const explicitResolvedSender = providerResolvedSender(rawPayload);
-    const rawSenderIsLid = sessionChannel === "whatsapp" && isWhatsAppLidSender(payload.from);
-    const intakeMode = instanceConfig?.contactIntakeMode ?? "off";
-    // Intake `off` does not create contacts. A provider-resolved phone that
-    // already belongs to a contact is still strong evidence to link the LID.
-    const linkResolvedLidToExistingContact =
-      rawSenderIsLid &&
-      explicitResolvedWhatsAppPhone(explicitResolvedSender) !== null &&
-      senderPlatformIdentity?.ownerType !== "agent";
-    const shouldRunContactIntake =
-      !providerSelfEcho &&
-      senderPlatformIdentity?.ownerType !== "agent" &&
-      ((intakeMode !== "off" && (!isGroup || Boolean(explicitResolvedSender))) || linkResolvedLidToExistingContact);
-
-    if (shouldRunContactIntake) {
-      try {
-        const contactIdentity = rawSenderIsLid && !explicitResolvedSender ? `lid:${senderPhone}` : resolvedSenderPhone;
-        const intake = ensureContactFromInbound({
-          channel: sessionChannel,
-          instanceId,
-          platformSenderId: payload.from || senderPhone,
-          contactIdentity,
-          displayName: rawPayloadString(rawPayload, "pushName") ?? null,
-          avatarUrl: rawPayloadString(rawPayload, "avatarUrl") ?? null,
-          profileData: {
-            source: "omni.message.received",
-            eventId: event.id,
-            accountId: effectiveAccountId,
-            rawSenderId: senderPhone,
-            resolvedSenderPhone,
-          },
-          chatId: canonicalChat.id,
-          chatType: canonicalChat.chatType,
-          sourceEventId: event.id,
-          providerMessageId: payload.externalId,
-          intakeMode,
-          defaultTags: instanceConfig?.defaultContactTags ?? null,
-          provenance: {
-            subject,
-            omniChannelType: channelType,
-            providerChatId: chatJid,
-            providerSenderId: payload.from,
-          },
-        });
-        if (intake.platformIdentity) senderPlatformIdentity = intake.platformIdentity;
-        if (intake.contact) senderContact = intake.contact;
-        if (!isGroup && !threadId && !isNonDmChannel && intake.contact?.id) {
-          canonicalChat = dbCanonicalizeDmChatForContact({
-            chatId: canonicalChat.id,
-            contactId: intake.contact.id,
-            platformChatId: chatJid,
-            title: rawPayloadString(rawPayload, "chatName") ?? rawPayloadString(rawPayload, "pushName") ?? null,
-            rawProvenance: {
-              source: "omni.message.received",
-              eventId: event.id,
-              accountId: effectiveAccountId,
-              instanceId,
-              chatId: chatJid,
-              senderId: payload.from,
-            },
-            seenAt: msgTs,
-          });
-        }
-      } catch (error) {
-        log.warn("Failed to ensure inbound contact", {
-          instanceId,
-          accountId: effectiveAccountId,
-          chatId: chatJid,
-          senderPhone,
-          error,
-        });
-      }
-    }
-
-    const actorType = providerSelfEcho
-      ? "agent"
-      : senderPlatformIdentity?.ownerType === "agent"
-        ? "agent"
-        : senderContact
-          ? "contact"
-          : "unknown";
-    const actorAgentId =
-      senderPlatformIdentity?.ownerType === "agent" ? (senderPlatformIdentity.ownerId ?? undefined) : undefined;
-    const sourceActorMetadata: MessageActorMetadata = {
-      canonicalChatId: canonicalChat.id,
-      actorType,
-      ...(actorAgentId ? { actorAgentId } : {}),
-      ...(actorType === "contact" && senderContact?.id ? { contactId: senderContact.id } : {}),
-      ...(senderPlatformIdentity?.id ? { platformIdentityId: senderPlatformIdentity.id } : {}),
-      rawSenderId: senderPhone,
-      normalizedSenderId,
-      ...(senderPlatformIdentity?.confidence ? { identityConfidence: senderPlatformIdentity.confidence } : {}),
-      identityProvenance: {
-        source: "omni.message.received",
-        eventId: event.id,
-        instanceId,
-        accountId: effectiveAccountId,
-        ...(senderPlatformIdentity?.id
-          ? {
-              platformIdentityId: senderPlatformIdentity.id,
-              ownerType: senderPlatformIdentity.ownerType,
-              ownerId: senderPlatformIdentity.ownerId,
-            }
-          : {}),
-      },
+    const provenance = {
+      source: "omni.message.received",
+      eventId: event.id,
+      subject,
+      channelType,
+      ingestMode: event.metadata?.ingestMode ?? null,
     };
+    const { canonicalChat, senderPlatformIdentity, senderContact } = resolveInboundChat({
+      channel: sessionChannel,
+      instanceId,
+      accountId: effectiveAccountId,
+      chatJid,
+      threadId,
+      isGroup,
+      isNonDmChannel,
+      from: payload.from,
+      externalId: payload.externalId,
+      rawPayload,
+      senderPhone,
+      resolvedSenderPhone,
+      normalizedSenderId,
+      providerSelfEcho,
+      msgTs,
+      provenance,
+      intakeMode: instanceConfig?.contactIntakeMode ?? "off",
+      defaultContactTags: instanceConfig?.defaultContactTags ?? null,
+    });
+
+    const { actorType, actorAgentId, sourceActorMetadata } = buildSourceActor({
+      canonicalChatId: canonicalChat.id,
+      providerSelfEcho,
+      senderPlatformIdentity,
+      senderContact,
+      senderPhone,
+      normalizedSenderId,
+      instanceId,
+      accountId: effectiveAccountId,
+      provenance,
+    });
     const editOriginalMessageMeta = editInfo ? dbGetMessageMeta(editInfo.editedMessageId) : null;
     const effectiveActorMetadata = this.resolveEditedMessageActorMetadata(sourceActorMetadata, editOriginalMessageMeta);
-    const effectiveActorType = effectiveActorMetadata.actorType ?? actorType;
-    const effectiveActorAgentId =
-      effectiveActorMetadata.actorAgentId ?? (effectiveActorType === "agent" ? actorAgentId : undefined);
-    const effectiveContactId =
-      effectiveActorMetadata.contactId ??
-      (effectiveActorType === "contact" && senderContact?.id ? senderContact.id : undefined);
-    const effectivePlatformIdentityId = effectiveActorMetadata.platformIdentityId ?? senderPlatformIdentity?.id;
-    const effectiveRawSenderId = effectiveActorMetadata.rawSenderId ?? senderPhone;
-    const effectiveNormalizedSenderId = effectiveActorMetadata.normalizedSenderId ?? normalizedSenderId;
-    dbUpsertChatMessage({
-      chatId: canonicalChat.id,
-      channel: sessionChannel,
-      instanceId,
-      providerMessageId: payload.externalId,
-      rawChatId: chatJid,
+    const {
+      actorType: effectiveActorType,
+      actorAgentId: effectiveActorAgentId,
+      contactId: effectiveContactId,
+      platformIdentityId: effectivePlatformIdentityId,
       rawSenderId: effectiveRawSenderId,
       normalizedSenderId: effectiveNormalizedSenderId,
-      actorType: effectiveActorType ?? "unknown",
-      contactId: effectiveActorType === "contact" ? (effectiveContactId ?? null) : null,
-      agentId: effectiveActorAgentId ?? null,
-      platformIdentityId: effectivePlatformIdentityId ?? null,
-      messageType: payload.content?.type ?? null,
-      content: {
-        type: payload.content?.type ?? null,
-        text: editInfo?.newText ?? payload.content?.text ?? null,
-        mediaUrl: payload.content?.mediaUrl ?? null,
-        mimeType: payload.content?.mimeType ?? null,
-        localPath: payload.content?.localPath ?? null,
-        isVoiceNote: payload.content?.isVoiceNote ?? null,
-        replyToId: payload.replyToId ?? null,
-        edit: editInfo
-          ? {
-              editedMessageId: editInfo.editedMessageId,
-              editEventId: editInfo.editEventId,
-              editedAt: editInfo.editedAt ?? null,
-              source: editInfo.source,
-            }
-          : null,
-      },
-      rawProvenance: {
-        source: "omni.message.received",
-        eventId: event.id,
-        subject,
-        ingestMode: event.metadata?.ingestMode ?? null,
-        accountId: effectiveAccountId,
-        instanceId,
-        channelType,
-        chatId: chatJid,
-        from: payload.from,
-        rawPayload: rawPayload ?? null,
-      },
-      providerTimestamp: msgTs,
-      ingestedAt: Date.now(),
+    } = resolveEffectiveActor({
+      effectiveActorMetadata,
+      actorType,
+      actorAgentId,
+      senderContact,
+      senderPlatformIdentity,
+      senderPhone,
+      normalizedSenderId,
     });
-    dbUpsertChatParticipant({
-      chatId: canonicalChat.id,
-      platformIdentityId: effectivePlatformIdentityId ?? null,
-      contactId: effectiveActorType === "contact" ? (effectiveContactId ?? null) : null,
-      agentId: effectiveActorAgentId ?? null,
-      rawPlatformUserId: effectiveRawSenderId,
-      normalizedPlatformUserId: effectiveNormalizedSenderId,
-      role: effectiveActorType === "agent" ? "agent" : "member",
-      status: "active",
-      source: "inbound_message",
-      metadata: {
-        displayName: rawPayloadString(rawPayload, "pushName") ?? null,
-        resolvedSenderId: resolvedSenderPhone,
-        ...(editInfo && editOriginalMessageMeta
-          ? { inheritedFromEditedMessageId: editOriginalMessageMeta.messageId }
-          : {}),
+    recordInboundLedger({
+      canonicalChatId: canonicalChat.id,
+      channel: sessionChannel,
+      instanceId,
+      accountId: effectiveAccountId,
+      chatJid,
+      isGroup,
+      from: payload.from,
+      externalId: payload.externalId,
+      content: payload.content,
+      replyToId: payload.replyToId,
+      editInfo,
+      editOriginalMessageMessageId: editOriginalMessageMeta?.messageId ?? null,
+      rawPayload,
+      resolvedSenderPhone,
+      actor: {
+        actorType: effectiveActorType,
+        actorAgentId: effectiveActorAgentId,
+        contactId: effectiveContactId,
+        platformIdentityId: effectivePlatformIdentityId,
+        rawSenderId: effectiveRawSenderId,
+        normalizedSenderId: effectiveNormalizedSenderId,
       },
-      seenAt: msgTs,
+      msgTs,
+      provenance,
     });
-
-    if (!isGroup && effectiveActorType === "contact" && effectiveContactId) {
-      const contactIdForRules = effectiveContactId;
-      queueMicrotask(() => {
-        try {
-          runTagRulesForContact({
-            contactRef: contactIdForRules,
-            cause: { evaluation: "reactive", triggerType: "message.received" },
-            apply: true,
-          });
-        } catch (error) {
-          log.warn("Failed to run tag rules for inbound contact", {
-            contactId: contactIdForRules,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      });
-    }
 
     if (suppressRuntimeReplay) {
       log.debug("Historical inbound captured without runtime replay", {
