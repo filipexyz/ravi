@@ -139,4 +139,52 @@ describe("resolveEffectiveActor", () => {
       normalizedSenderId: "agent-norm",
     });
   });
+  it("keeps the inherited contact over the contact that sent the edit", () => {
+    const effective = resolveEffectiveActor({
+      ...source,
+      senderContact: { id: "contact_editor" } as never,
+      senderPlatformIdentity: identity("contact", "contact_editor"),
+      effectiveActorMetadata: {
+        canonicalChatId: "chat_1",
+        actorType: "contact",
+        contactId: "contact_author",
+        platformIdentityId: "pi_author",
+        rawSenderId: "author-raw",
+        normalizedSenderId: "author-norm",
+      } as never,
+    });
+    expect(effective).toEqual({
+      actorType: "contact",
+      actorAgentId: undefined,
+      contactId: "contact_author",
+      platformIdentityId: "pi_author",
+      rawSenderId: "author-raw",
+      normalizedSenderId: "author-norm",
+    });
+  });
+
+  it("falls back to the source agent when the effective actor is an agent without an id", () => {
+    const effective = resolveEffectiveActor({
+      ...source,
+      actorType: "agent",
+      actorAgentId: "main",
+      senderContact: null,
+      senderPlatformIdentity: identity("agent", "main"),
+      effectiveActorMetadata: { canonicalChatId: "chat_1", actorType: "agent" } as never,
+    });
+    expect(effective.actorType).toBe("agent");
+    expect(effective.actorAgentId).toBe("main");
+    expect(effective.contactId).toBeUndefined();
+  });
+
+  it("never invents a contact id for an unknown actor", () => {
+    const effective = resolveEffectiveActor({
+      ...source,
+      actorType: "unknown",
+      senderContact: { id: "contact_1" } as never,
+      effectiveActorMetadata: { canonicalChatId: "chat_1", actorType: "unknown" } as never,
+    });
+    expect(effective.actorType).toBe("unknown");
+    expect(effective.contactId).toBeUndefined();
+  });
 });
