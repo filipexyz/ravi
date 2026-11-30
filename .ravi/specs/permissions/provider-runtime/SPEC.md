@@ -283,6 +283,12 @@ Required capability materializers:
 - The bootstrap floor MUST hold `node` next to `bun`. Both run arbitrary
   JavaScript from a file, and both keep the same inline-code refusal (`-e`,
   `-p`, `--print`), so allowing one and refusing the other protects nothing.
+- An inline-code refusal (code given to an interpreter as an argument, pipe or
+  here-document, without `execute:executable:*`) MUST be reported as the
+  `inline_code` rule, never as `unparseable_command`: the command parsed. Its
+  reason MUST tell the caller to save the code in a file and run that file.
+  Why: NBA, 30/11, a 7.6k-character `bun --eval` reached the audit as
+  `unparseable_command`, and the refusal was read as an unreadable command.
 - Dangerous-pattern checks MUST distinguish active shell syntax from literal
   arguments. Ordinary single-quoted data, escaped metacharacters and inert
   operators inside double quotes MUST NOT be rejected just for containing a
