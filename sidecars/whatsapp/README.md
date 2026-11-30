@@ -27,13 +27,19 @@ golden frames live next to it in `golden/`.
   run one at a time per chat, in the order the sidecar read them, so a reply split in parts leaves in order. Responses of
   different chats may interleave, and `setTyping` and `markRead` are not held behind sends. The host does not have to
   wait for a `res` before sending the next request to the same chat.
-- Backpressure: each chat queue holds at most 256 requests behind the running one (`x-ravi.maxQueuedPerChat`). The next
-  one is answered `rate_limited` (retryable) at once and never runs.
+- Backpressure: each chat queue holds at most 256 requests behind the running one (`x-ravi.maxQueuedPerChat`). The host
+  must keep at most 256 ordered requests per chat unanswered (no `res` yet); the order guarantee holds under that window.
+  If it breaks it, the extra request is answered `rate_limited` (retryable) at once and never runs, and the chat stays
+  refused (every further request for it gets `rate_limited` too) until its queue has drained, so what the host had
+  already written behind the refused request does not run ahead of it. After the first `rate_limited` the host stops
+  sending to that chat, waits for the `res` of everything it still has outstanding there, then resends the refused
+  requests in their original order. A request written after the queue drained is accepted normally.
 - Chat ids: the host sends the normalized chat id. The sidecar only drops a device suffix (`:12`) to pick the queue; it
   does not unify the LID and phone-number forms of one user, because they are different JIDs.
 - A pairing code can be typed on the phone until `expiresAt` in the `pairing.code` event, about 160 s: whatsmeow closes
   the pairing websocket after its QR codes run out (60 s plus 5 x 20 s). A failed `pair` returns the instance to
-  `disconnected`.
+  `disconnected`, and so does a QR or code window that runs out (the instance is not paired, so it does not go to
+  `reconnecting`).
 - Implemented now: `connect`, `pair` (qr and code), `logout`, `status`, `sendText`, `setTyping`, `markRead`, and the
   events `connection`, `pairing.*`, `message`, `receipt`, `presence`, `reaction`, `edit`, `revoke`, `undecryptable`.
   The other operations are in the schema and answer `unsupported`.
