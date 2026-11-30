@@ -14,9 +14,10 @@ const log = logger.child("channels:whatsapp:events");
  * Event handlers of one transport and the rule that turns their results into an ack outcome. Both transports use it, so
  * the CI runs the production rule:
  *
- * - no handler registered: `retry` (nothing took the event, WhatsApp must send it again);
+ * - no handler registered, or every handler abstained (returned nothing): `retry` (nothing took the event, WhatsApp
+ *   must send it again);
  * - a handler throws: `retry` (a failure is never a refusal);
- * - the handlers' outcomes combine as retry over rejected over accepted.
+ * - the handlers' explicit outcomes combine as retry over rejected over accepted.
  */
 export class TransportEventHub {
   private readonly handlers = new Set<WhatsAppEventHandler>();
@@ -36,7 +37,7 @@ export class TransportEventHub {
   async dispatch(event: WhatsAppTransportEvent): Promise<WhatsAppAckOutcome> {
     const handlers = [...this.handlers];
     if (handlers.length === 0) return retryEvent("no_handler");
-    const outcomes: WhatsAppAckOutcome[] = [];
+    const outcomes: Array<WhatsAppAckOutcome | undefined> = [];
     for (const handler of handlers) {
       try {
         outcomes.push(outcomeForHandlerResult(await handler(event)));

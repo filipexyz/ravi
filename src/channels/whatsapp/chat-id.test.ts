@@ -15,6 +15,7 @@ describe("toTransportChatJid", () => {
     ["5511999990001", "5511999990001@s.whatsapp.net"],
     ["+5511999990001", "5511999990001@s.whatsapp.net"],
     ["  5511999990001  ", "5511999990001@s.whatsapp.net"],
+    ["551199999000199", "551199999000199@s.whatsapp.net"],
   ])("normalizes %s to %s, with no device suffix", (input, expected) => {
     expect(toTransportChatJid(input)).toBe(expected);
   });
@@ -32,6 +33,9 @@ describe("toTransportChatJid", () => {
     "slack:C0CMY3ACT99",
     "12345",
     "5511999990001@example.com",
+    "120363000000000001",
+    "1234567890123456",
+    "+1234567890123456",
   ])("refuses %p without echoing it", (input) => {
     const run = () => toTransportChatJid(input);
     expect(run).toThrow(WhatsAppTransportError);

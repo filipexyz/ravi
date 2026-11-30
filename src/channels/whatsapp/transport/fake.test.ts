@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { FakeWhatsAppTransport } from "./fake.js";
-import { rejectEventByPolicy, retryEvent, WhatsAppTransportError } from "./port.js";
+import { acceptEvent, rejectEventByPolicy, retryEvent, WhatsAppTransportError } from "./port.js";
 
 const CHAT_A = "5511900000001@s.whatsapp.net";
 const CHAT_B = "5511900000002@s.whatsapp.net";
@@ -70,7 +70,7 @@ describe("FakeWhatsAppTransport", () => {
     expect(order).toEqual(["first", "second"]);
   });
 
-  it("answers queue_full, retryable, when a chat has too many requests in flight", async () => {
+  it("answers rate_limited, retryable, when a chat has too many requests in flight", async () => {
     const fake = await started({ maxQueuePerChat: 2 });
     const slow = fake.holdNext("sendText");
     const inFlight = [
@@ -80,7 +80,7 @@ describe("FakeWhatsAppTransport", () => {
 
     const error = await fake.sendText({ to: CHAT_A, text: "3", clientId: "q3" }).catch((e) => e);
     expect(error).toBeInstanceOf(WhatsAppTransportError);
-    expect(error).toMatchObject({ code: "queue_full", retryable: true });
+    expect(error).toMatchObject({ code: "rate_limited", retryable: true });
 
     slow.release();
     await Promise.all(inFlight);
@@ -88,6 +88,19 @@ describe("FakeWhatsAppTransport", () => {
     expect(fake.sent.map((entry) => (entry.args as { clientId: string }).clientId)).toEqual(["q1", "q2"]);
     await fake.sendText({ to: CHAT_A, text: "3", clientId: "q3" });
     expect(fake.sent).toHaveLength(3);
+  });
+
+  it("forgets which clientIds were sent when the process crashes, like the sidecar does", async () => {
+    const fake = await started();
+    await fake.sendText({ to: CHAT_A, text: "1", clientId: "same" });
+    await fake.sendText({ to: CHAT_A, text: "1", clientId: "same" });
+    expect(fake.sent).toHaveLength(1);
+
+    fake.crash();
+    fake.recover();
+    await fake.sendText({ to: CHAT_A, text: "1", clientId: "same" });
+
+    expect(fake.sent).toHaveLength(2);
   });
 
   it("fails the scripted number of requests and then recovers", async () => {
@@ -130,11 +143,18 @@ describe("FakeWhatsAppTransport events and acks", () => {
     expect(await fake.emit("message", message)).toEqual(retryEvent("no_handler"));
   });
 
-  it("answers accepted when the handler returns nothing", async () => {
+  it("answers accepted when a handler explicitly accepts", async () => {
+    const fake = await started();
+    fake.onEvent(() => acceptEvent());
+
+    expect(await fake.emit("message", message)).toEqual({ status: "accepted" });
+  });
+
+  it("answers retry, not accepted, when every handler abstains", async () => {
     const fake = await started();
     fake.onEvent(() => undefined);
 
-    expect(await fake.emit("message", message)).toEqual({ status: "accepted" });
+    expect(await fake.emit("message", message)).toEqual(retryEvent("no_handler"));
   });
 
   it("answers retry, never rejected, when the handler throws", async () => {
