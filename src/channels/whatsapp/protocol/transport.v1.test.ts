@@ -17,6 +17,7 @@ import {
 
 const dir = import.meta.dir;
 const schema = JSON.parse(readFileSync(join(dir, "transport.v1.schema.json"), "utf8")) as {
+  description: string;
   "x-ravi": Record<string, unknown>;
   $defs: Record<string, unknown>;
 };
@@ -56,6 +57,20 @@ describe("ravi.whatsapp.transport v1 schema and TypeScript mirror", () => {
     for (const op of TRANSPORT_CHAT_ORDERED_OPS) expect(TRANSPORT_REQUEST_OPS as readonly string[]).toContain(op);
     expect([...TRANSPORT_ERROR_CODES] as string[]).toEqual(meta.errorCodes);
     expect([...TRANSPORT_CONNECTION_STATES] as string[]).toEqual(meta.connectionStates);
+  });
+
+  it("states the host rules the sidecar relies on: ack meanings, chat order, window and rate_limited", () => {
+    for (const phrase of [
+      "x-ravi.orderedOps",
+      "x-ravi.maxQueuedPerChat",
+      "unanswered",
+      "rate_limited",
+      "until its queue has drained",
+      "original order",
+      "rejected = the host refuses it for good",
+    ]) {
+      expect(schema.description, phrase).toContain(phrase);
+    }
   });
 
   it("defines a request and a response schema for every operation and an event schema for every event", () => {
