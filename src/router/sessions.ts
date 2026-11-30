@@ -337,7 +337,7 @@ function getStatements(): SessionStatements {
     restoreRuntimeConfigIfOwned: db.prepare(
       `UPDATE sessions SET
         runtime_provider_override = ?, model_override = ?, effort_override = ?, thinking_level = ?,
-        runtime_provider_config_revision = runtime_provider_config_revision + 1, updated_at = ?
+        runtime_provider_config_revision = runtime_provider_config_revision + 1
       WHERE session_key = ? AND runtime_provider_config_revision = ?
         AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
     ),
@@ -347,7 +347,7 @@ function getStatements(): SessionStatements {
         AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
     ),
     clearProviderStateIfRuntimeConfigOwned: db.prepare(
-      `UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL, updated_at = ?
+      `UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL
       WHERE session_key = ? AND runtime_provider_config_revision = ?
         AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
     ),
@@ -667,6 +667,20 @@ export function clearProviderSession(sessionKey: string): void {
 }
 
 /**
+ * Drop the stored provider session because the session's runtime configuration changed (a new provider
+ * pin). Configuration is not activity: `updated_at` orders recent sessions and picks a chat's latest
+ * session, so restoring a pin must not move the session to the top.
+ */
+export function clearProviderSessionForConfigChange(sessionKey: string): void {
+  getDb()
+    .prepare(
+      "UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL WHERE session_key = ?",
+    )
+    .run(sessionKey);
+  log.debug("Cleared provider session state for a runtime config change", { sessionKey });
+}
+
+/**
  * Administrative rematerialize (agents set / --propagate): point a session at the agent's runtime
  * provider and invalidate prior launch snapshots, optionally dropping the stored provider session.
  *
@@ -752,7 +766,6 @@ export function restoreSessionRuntimeConfigIfOwned(
     restore.modelOverride,
     restore.effortOverride,
     restore.thinkingLevel,
-    Date.now(),
     ...runtimeConfigOwnershipParams(sessionKey, ownedRevision, written),
   );
   const restored = Number(result.changes ?? 0) > 0;
@@ -786,7 +799,6 @@ export function clearProviderSessionIfRuntimeConfigOwned(
   written: SessionRuntimeConfigSnapshot,
 ): boolean {
   const result = getStatements().clearProviderStateIfRuntimeConfigOwned.run(
-    Date.now(),
     ...runtimeConfigOwnershipParams(sessionKey, ownedRevision, written),
   );
   return Number(result.changes ?? 0) > 0;

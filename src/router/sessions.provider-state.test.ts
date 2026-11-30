@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { getDb } from "./router-db.js";
 import {
   clearProviderSession,
+  clearProviderSessionForConfigChange,
+  clearProviderSessionIfRuntimeConfigOwned,
+  restoreSessionRuntimeConfigIfOwned,
   getOrCreateSession,
   getSession,
   rematerializeSessionRuntimeProviderQuietly,
@@ -34,6 +37,33 @@ describe("Session provider state", () => {
     cleanupSessions();
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("restoring a pin across providers is configuration too: the provider-session clears keep updated_at", () => {
+    // Review N1 of #1106: `sessions set-provider <s> <p> --model <m>` (the restore recipe that
+    // `agents set` prints) dropped the stored provider session with a bump to updated_at.
+    const key = TEST_SESSION_KEYS[2]!;
+    getOrCreateSession(key, "agent-a", "/tmp/agent-a");
+    updateProviderSession(key, "codex", "resp_restore", { runtimeSessionParams: { sessionId: "resp_restore" } });
+    const pin = () => getDb().prepare("UPDATE sessions SET updated_at = 1000 WHERE session_key = ?").run(key);
+    pin();
+
+    clearProviderSessionForConfigChange(key);
+    expect(getSession(key)?.updatedAt).toBe(1000);
+    expect(getSession(key)?.providerSessionId).toBeUndefined();
+
+    updateProviderSession(key, "codex", "resp_owned", { runtimeSessionParams: { sessionId: "resp_owned" } });
+    pin();
+    const revision = getSession(key)?.runtimeProviderConfigRevision ?? 0;
+    const empty = { runtimeProviderOverride: null, modelOverride: null, effortOverride: null, thinkingLevel: null };
+    expect(clearProviderSessionIfRuntimeConfigOwned(key, revision, empty)).toBe(true);
+    expect(getSession(key)?.updatedAt).toBe(1000);
+
+    expect(
+      restoreSessionRuntimeConfigIfOwned(key, revision, empty, { ...empty, runtimeProviderOverride: "claude" }),
+    ).toBe(true);
+    expect(getSession(key)?.updatedAt).toBe(1000);
+    expect(getSession(key)?.runtimeProviderOverride).toBe("claude");
   });
 
   it("changing runtime overrides is configuration, not activity: updated_at stays", () => {
