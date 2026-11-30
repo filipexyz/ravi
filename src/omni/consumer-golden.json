@@ -194,9 +194,7 @@
         }
       }
     ],
-    "recordInbound": [
-      "contact_auto"
-    ],
+    "recordInbound": ["contact_auto"],
     "commitRoute": [
       {
         "matched": {
@@ -542,11 +540,7 @@
             },
             "groupName": "Grupo Teste",
             "groupId": "120363000000000001",
-            "groupMembers": [
-              "5511999990001",
-              "Bruno",
-              "100000000000002"
-            ],
+            "groupMembers": ["5511999990001", "Bruno", "100000000000002"],
             "timestamp": 1790000000000
           }
         }
@@ -779,9 +773,7 @@
             "mentionedContactsContext": [
               {
                 "displayName": "Contato mencionado",
-                "summaryLines": [
-                  "Contexto CRM de teste para a pessoa mencionada."
-                ]
+                "summaryLines": ["Contexto CRM de teste para a pessoa mencionada."]
               }
             ],
             "timestamp": 1790000000000
@@ -830,9 +822,7 @@
               "extendedTextMessage": {
                 "text": "@5511999990002 veja isso",
                 "contextInfo": {
-                  "mentionedJid": [
-                    "5511999990002@s.whatsapp.net"
-                  ]
+                  "mentionedJid": ["5511999990002@s.whatsapp.net"]
                 }
               }
             }
@@ -1593,9 +1583,7 @@
         }
       }
     ],
-    "recordInbound": [
-      "contact_auto"
-    ],
+    "recordInbound": ["contact_auto"],
     "commitRoute": [
       {
         "matched": {
@@ -1864,9 +1852,7 @@
         }
       }
     ],
-    "recordInbound": [
-      "contact_auto"
-    ],
+    "recordInbound": ["contact_auto"],
     "commitRoute": [
       {
         "matched": {
@@ -2132,9 +2118,7 @@
         }
       }
     ],
-    "recordInbound": [
-      "contact_auto"
-    ],
+    "recordInbound": ["contact_auto"],
     "commitRoute": [
       {
         "matched": {
@@ -2372,9 +2356,7 @@
       ]
     ],
     "ensureContact": [],
-    "recordInbound": [
-      "contact_alice"
-    ],
+    "recordInbound": ["contact_alice"],
     "commitRoute": [
       {
         "matched": {
