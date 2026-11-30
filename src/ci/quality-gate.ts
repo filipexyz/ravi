@@ -23,6 +23,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   "src/channels/": [
+    // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
+    "src/channels/whatsapp/semantics/inbound-guards.test.ts",
     // The inbound ledger of the WhatsApp semantics layer: who the sender is and which actor the message records.
     "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
     // WhatsApp identity and id normalization, transport-neutral: golden captured from the Omni consumer.
@@ -121,6 +123,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/subscription-precedence.test.ts",
   ],
   "src/omni/": [
+    // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
+    "src/channels/whatsapp/semantics/inbound-guards.test.ts",
     // The inbound ledger of the WhatsApp semantics layer: who the sender is and which actor the message records.
     "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
     // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
