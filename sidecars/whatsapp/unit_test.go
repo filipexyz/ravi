@@ -284,3 +284,43 @@ func TestDisconnectedEventDependsOnWhetherTheInstanceIsPaired(t *testing.T) {
 		})
 	}
 }
+
+func TestAfterARefusalTheChatStaysRefusedUntilItsQueueDrains(t *testing.T) {
+	q := chatQueues{max: 2}
+	gate1, gate2 := make(chan struct{}), make(chan struct{})
+	started1, started2 := make(chan struct{}), make(chan struct{})
+	var done sync.WaitGroup
+	done.Add(3)
+	q.Submit("a", func() { defer done.Done(); close(started1); <-gate1 })
+	<-started1
+	q.Submit("a", func() { defer done.Done(); close(started2); <-gate2 })
+	q.Submit("a", func() { defer done.Done() })
+	if q.Submit("a", func() { t.Error("refused task ran") }) {
+		t.Fatal("the overflow request should be refused")
+	}
+	close(gate1)
+	<-started2 // one slot is free now: one task waits, one runs
+	if q.Submit("a", func() { t.Error("a request written behind the refused one ran ahead of it") }) {
+		t.Fatal("a request behind a refused one must be refused while the queue is draining")
+	}
+	close(gate2)
+	done.Wait()
+	deadline := time.Now().Add(time.Second)
+	for {
+		q.mu.Lock()
+		n := len(q.m)
+		q.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("queue entry leaked")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	ran := make(chan struct{})
+	if !q.Submit("a", func() { close(ran) }) {
+		t.Fatal("the chat must accept requests again once its queue drained")
+	}
+	<-ran
+}

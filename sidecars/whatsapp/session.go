@@ -440,6 +440,10 @@ type chatQueues struct {
 type chatQueue struct {
 	tasks   []func()
 	running bool
+	// refusing is set when a request was refused for lack of room. Until the queue drains completely every further
+	// request for the chat is refused too, so nothing the host had already written behind the refused request can run
+	// ahead of it.
+	refusing bool
 }
 
 func (q *chatQueues) limit() int {
@@ -450,7 +454,7 @@ func (q *chatQueues) limit() int {
 }
 
 // Submit queues fn behind the earlier tasks of key. It returns false, without queueing, when the key already has the
-// maximum number of waiting tasks.
+// maximum number of waiting tasks, and keeps returning false for that key until its queue has drained.
 func (q *chatQueues) Submit(key string, fn func()) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -466,7 +470,8 @@ func (q *chatQueues) Submit(key string, fn func()) bool {
 	if limit <= 0 {
 		limit = maxQueuedPerChat
 	}
-	if len(cq.tasks) >= limit {
+	if cq.refusing || len(cq.tasks) >= limit {
+		cq.refusing = true
 		return false
 	}
 	cq.tasks = append(cq.tasks, fn)
