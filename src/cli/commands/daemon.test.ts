@@ -52,6 +52,8 @@ function statefulFakePm2Script(): string {
     "#!/bin/sh",
     'printf "%s\\n" "$*" >> "$DAEMON_TEST_PM2_LOG"',
     'if [ "$1" = "start" ]; then date +%s000 > "$DAEMON_TEST_STARTED"; fi',
+    // The PATH each `pm2 start` was given: what the new process will run with.
+    'if [ "$1" = "start" ]; then printf "%s\\n" "$PATH" >> "$DAEMON_TEST_PM2_LOG.start-path"; fi',
     'if [ "$1" = "delete" ]; then printf "%s\\n" "$2" >> "$DAEMON_TEST_DELETED"; fi',
     'if [ "$1" = "jlist" ]; then',
     "  started=0",
@@ -60,7 +62,8 @@ function statefulFakePm2Script(): string {
     '  [ "$started" = "1" ] && started_at=$(cat "$DAEMON_TEST_STARTED")',
     "  deleted=0",
     '  if [ -f "$DAEMON_TEST_DELETED" ] && grep -qx "4" "$DAEMON_TEST_DELETED"; then deleted=1; fi',
-    '  pred="{\\"name\\":\\"ravi\\",\\"pm_id\\":4,\\"pid\\":999999,\\"pm2_env\\":{\\"status\\":\\"online\\"},\\"monit\\":{\\"cpu\\":0,\\"memory\\":0}}"',
+    '  predpath=""; if [ -n "$DAEMON_TEST_PRED_PATH" ]; then predpath=",\\"PATH\\":\\"$DAEMON_TEST_PRED_PATH\\""; fi',
+    '  pred="{\\"name\\":\\"ravi\\",\\"pm_id\\":4,\\"pid\\":999999,\\"pm2_env\\":{\\"status\\":\\"online\\"$predpath},\\"monit\\":{\\"cpu\\":0,\\"memory\\":0}}"',
     `  succ="{\\"name\\":\\"ravi\\",\\"pm_id\\":5,\\"pid\\":\${DAEMON_TEST_LIVE_PID},\\"pm2_env\\":{\\"status\\":\\"online\\",\\"pm_uptime\\":\${started_at}},\\"monit\\":{\\"cpu\\":0,\\"memory\\":0}}"`,
     '  if [ "$started" = "1" ]; then',
     '    phase="ready"',
@@ -361,6 +364,42 @@ describe("daemon runtime target", () => {
     expect(lines.some((line) => line.startsWith("delete 5"))).toBe(false);
     expect(lines.some((line) => line === "delete ravi")).toBe(false);
     expect(lines.filter((line) => line.startsWith("save --force")).length).toBe(2);
+  }, 20_000);
+
+  it("starts the standby with the PATH of the daemon it will replace, after the caller's", () => {
+    // A restart over SSH: the caller has no login-shell directories, the running daemon was started with them.
+    const tempRoot = makeTempDir("ravi-daemon-restart-path-");
+    const fakeBinDir = join(tempRoot, "bin");
+    const bundlePath = join(tempRoot, "runtime", "index.js");
+    const pm2LogPath = join(tempRoot, "pm2.log");
+    mkdirSync(fakeBinDir, { recursive: true });
+    mkdirSync(join(bundlePath, ".."), { recursive: true });
+    writeFileSync(join(fakeBinDir, "pm2"), statefulFakePm2Script(), "utf8");
+    chmodSync(join(fakeBinDir, "pm2"), 0o755);
+    writeFileSync(bundlePath, "export {};\n", "utf8");
+
+    const env = restartCliEnv(tempRoot, pm2LogPath, {
+      DAEMON_TEST_PM2_MODE: "replace",
+      DAEMON_TEST_PRED_PATH: "/opt/login-only/bin:/usr/bin",
+      RAVI_DAEMON_RESTART_HANDOFF: "1",
+      RAVI_DAEMON_RESTART_HANDOFF_WORKER: "1",
+      RAVI_SESSION_NAME: "main",
+      RAVI_DAEMON_RESTART_POLL_MS: "20",
+    });
+    const result = spawnSync("bun", ["src/cli/index.ts", "daemon", "restart", "-m", "keep the path", "--json"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env,
+    });
+    expect(result.status).toBe(0);
+
+    const started = readFileSync(`${pm2LogPath}.start-path`, "utf8").trim().split("\n");
+    expect(started).toHaveLength(1);
+    const entries = started[0]!.split(delimiter);
+    expect(entries).toContain("/opt/login-only/bin");
+    // Appended: the caller's own directories still come first.
+    expect(entries.indexOf("/opt/login-only/bin")).toBeGreaterThan(entries.indexOf(fakeBinDir));
+    expect(env.PATH?.split(delimiter)).not.toContain("/opt/login-only/bin");
   }, 20_000);
 
   it("refuses to stop the running daemon when no successor stays supervised", () => {

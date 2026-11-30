@@ -494,6 +494,12 @@ type WindowScenario = {
   runnerRefusedAfterMs?: number;
   daemonLeavesReadyAfterMs?: number;
   channelsOnline?: boolean;
+  /** The PATH PM2 recorded for each predecessor (`pm2_env.PATH`). */
+  predecessorPaths?: { ravi?: string; "ravi-channels"?: string };
+  /** The PATH of the shell that ran the update, as the supervisor inherits it. */
+  callerPath?: string;
+  /** Each `pm2 start`: the process and the PATH its environment carried. */
+  onStart?: (name: "ravi" | "ravi-channels", path: string | undefined) => void;
 };
 
 /**
@@ -504,14 +510,26 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
   const inherited = process.env.RAVI_STATE_DIR;
   const stateDir = mkdtempSync(join(tmpdir(), "ravi-window-state-"));
   process.env.RAVI_STATE_DIR = stateDir;
+  const inheritedPath = process.env.PATH;
+  if (scenario.callerPath !== undefined) process.env.PATH = scenario.callerPath;
   const next = runtimePackage("3.261119.9");
   const old = runtimePackage("3.261019.1");
   try {
+    const recordedPath = (name: "ravi" | "ravi-channels") => {
+      const path = scenario.predecessorPaths?.[name];
+      return path === undefined ? {} : { pathEnv: path };
+    };
     let processes: Pm2Process[] = [
-      managedProcess("ravi", old.bundlePath, old.root, { pid: 10, createdAt: 1 }),
+      managedProcess("ravi", old.bundlePath, old.root, { pid: 10, createdAt: 1, ...recordedPath("ravi") }),
       ...(scenario.channelsOnline === false
         ? []
-        : [managedProcess("ravi-channels", old.bundlePath, old.root, { pid: 20, createdAt: 1 })]),
+        : [
+            managedProcess("ravi-channels", old.bundlePath, old.root, {
+              pid: 20,
+              createdAt: 1,
+              ...recordedPath("ravi-channels"),
+            }),
+          ]),
     ];
     const previous = processes.map(({ name, status, pid, createdAt }) => ({
       name,
@@ -548,11 +566,12 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
           return process;
         });
       },
-      run: async (_command: string, args: string[]) => {
+      run: async (_command: string, args: string[], options?: { env?: NodeJS.ProcessEnv }) => {
         if (args[0] === "delete") {
           processes = processes.filter((process) => String(process.pm_id) !== args[1]);
         } else if (args[0] === "start") {
           const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
+          scenario.onStart?.(name, options?.env?.PATH);
           const startedAt = Math.ceil(statSync(next.bundlePath).mtimeMs) + 1;
           const pid = name === "ravi" ? 11 : 21;
           processes.push(managedProcess(name, next.bundlePath, next.root, { pid, createdAt: 2, startedAt }));
@@ -583,6 +602,8 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
     const ok = await rebindManagedRuntimeProcesses(previous, next.target, deps);
     return { ok, windowElapsedMs: windowStart === null ? 0 : t - windowStart };
   } finally {
+    if (inheritedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = inheritedPath;
     rmSync(next.root, { recursive: true, force: true });
     rmSync(old.root, { recursive: true, force: true });
     if (inherited === undefined) delete process.env.RAVI_STATE_DIR;
@@ -590,6 +611,51 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
     rmSync(stateDir, { recursive: true, force: true });
   }
 }
+
+describe("the update's successors keep the PATH of the processes they replace", () => {
+  // `ravi update` run over a non-interactive SSH command: no ~/.bun/bin, where `omni` and the other global tools live.
+  const SSH_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  const LOGIN_PATH = `/root/.bun/bin:${SSH_PATH}`;
+
+  async function startedPaths(scenario: Partial<WindowScenario>) {
+    const started: Record<string, string | undefined> = {};
+    const result = await rebindWithWindow({
+      plan: { stabilityWindowMs: 0 },
+      onStart: (name, path) => {
+        started[name] = path;
+      },
+      ...scenario,
+    });
+    expect(result.ok).toBe(true);
+    return started;
+  }
+
+  it("starts the daemon and the runner with the bun bin the old ones had, after the caller's own entries", async () => {
+    const started = await startedPaths({
+      callerPath: SSH_PATH,
+      predecessorPaths: { ravi: LOGIN_PATH, "ravi-channels": LOGIN_PATH },
+    });
+    expect(started.ravi).toBe(`${SSH_PATH}:/root/.bun/bin`);
+    // The runner's own environment puts its bun directory in front; the inherited entry still arrives, last.
+    expect(started["ravi-channels"]?.endsWith(`${SSH_PATH}:/root/.bun/bin`)).toBe(true);
+  });
+
+  it("gives each successor the PATH of its own predecessor", async () => {
+    const started = await startedPaths({
+      callerPath: "/usr/bin:/bin",
+      predecessorPaths: { ravi: "/opt/daemon/bin:/usr/bin", "ravi-channels": "/opt/runner/bin:/usr/bin" },
+    });
+    expect(started.ravi).toBe("/usr/bin:/bin:/opt/daemon/bin");
+    expect(started["ravi-channels"]?.split(":")).toContain("/opt/runner/bin");
+  });
+
+  it("leaves the environment as it was when PM2 recorded no PATH for the old process", async () => {
+    const started = await startedPaths({ callerPath: SSH_PATH });
+    expect(started.ravi).toBe(SSH_PATH);
+    expect(started["ravi-channels"]?.endsWith(SSH_PATH)).toBe(true);
+    expect(started["ravi-channels"]?.split(":")).not.toContain("/root/.bun/bin");
+  });
+});
 
 describe("stability window wired into the rebind", () => {
   it("holds a stable runtime for the window", async () => {

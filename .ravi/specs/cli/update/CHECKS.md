@@ -226,3 +226,17 @@
   with `UPDATE_IN_PROGRESS` before anything is written or started, and starts
   once that run has a result; recorded text reaches the Inform on one line and
   within the limit.
+- `bun test src/pm2.test.ts` MUST prove `mergePathEntries` and `buildPm2Env`
+  for the carried PATH: inherited entries are appended after the caller's, never
+  reordered or repeated, relative and empty entries are skipped, nothing to add
+  returns the PATH untouched, and `parsePm2Processes` reads `pm2_env.PATH` only
+  when PM2 recorded one.
+- `bun test src/update-preflight.test.ts` MUST prove, with a fake PM2, that an
+  update run with an SSH-shaped PATH starts the daemon and the runner with the
+  bun bin their predecessors had, each with its own predecessor's PATH, and
+  with the caller's PATH unchanged when no PATH was recorded. Starting the
+  daemon or the runner without the inherited PATH MUST fail it.
+- `bun test src/cli/commands/channels.test.ts src/cli/commands/daemon.test.ts`
+  MUST prove the same for `ravi channels restart` (recreated runner) and
+  `ravi daemon restart` (standby started beside the predecessor), through the
+  real CLI and a fake `pm2` that records the PATH of each `start`.
