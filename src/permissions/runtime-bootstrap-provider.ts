@@ -39,8 +39,16 @@ export const BASELINE_BASES_READ_ACTIONS = [
   ["bases.charts", "show"],
   ["bases.charts", "data"],
 ] as const;
-const SAFE_EXECUTABLES = [
+/**
+ * Executables every bootstrap agent holds, and so every person's turn keeps
+ * after the agent's break-glass is withheld. `node` sits next to `bun`: both
+ * run arbitrary JavaScript, so allowing one and refusing the other protects
+ * nothing and only breaks scripts written for `node` (Convit, 29/11: a PDF
+ * build refused on `node` in a contact's turn while `bun` was allowed).
+ */
+export const SAFE_EXECUTABLES: readonly string[] = [
   "bun",
+  "node",
   "cat",
   "date",
   "find",

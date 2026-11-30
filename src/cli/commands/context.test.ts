@@ -1399,7 +1399,7 @@ describe("ContextCommands", () => {
     it("publishes executable deny audit events for non-bootstrap executables", async () => {
       const result = await callCodexBashHook({
         tool_input: {
-          command: "node -v",
+          command: "python3 -V",
         },
       });
 
@@ -1407,7 +1407,7 @@ describe("ContextCommands", () => {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "deny",
-          permissionDecisionReason: "Permission denied: agent:codex cannot execute: node",
+          permissionDecisionReason: "Permission denied: agent:codex cannot execute: python3",
         },
       });
       expect(publishedAuditEvents).toEqual([
@@ -1416,10 +1416,10 @@ describe("ContextCommands", () => {
           data: expect.objectContaining({
             type: "executable",
             agentId: "codex",
-            denied: "node",
-            reason: "[REDACTED:content length=51]",
-            dedupeKey: "audit.denied:executable:codex:node:[REDACTED:content length=51]",
-            detail: { commandChars: 7 },
+            denied: "python3",
+            reason: "[REDACTED:content length=54]",
+            dedupeKey: "audit.denied:executable:codex:python3:[REDACTED:content length=54]",
+            detail: { commandChars: 10 },
             context: expect.objectContaining({
               contextId: "ctx_codex",
               kind: "agent-runtime",
@@ -1432,7 +1432,7 @@ describe("ContextCommands", () => {
         },
       ]);
       expect(JSON.stringify(publishedAuditEvents[0].data)).not.toContain("rctx_codex");
-      expect(JSON.stringify(publishedAuditEvents[0].data)).not.toContain("node -v");
+      expect(JSON.stringify(publishedAuditEvents[0].data)).not.toContain("python3 -V");
     });
 
     it("publishes env spoofing audit events", async () => {

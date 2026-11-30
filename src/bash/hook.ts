@@ -34,6 +34,7 @@ import {
 } from "../permissions/provider-runtime.js";
 import { authorizeRestrictedAppCommand } from "../apps/restricted-turn.js";
 import { isWithheldByDeny } from "../permissions/capability-snapshot.js";
+import { SAFE_EXECUTABLES } from "../permissions/runtime-bootstrap-provider.js";
 import { emitPermissionDeniedAudit, recordAndEmitPermissionDenial } from "../permissions/denials.js";
 import { buildAuditContextProvenance, type AuditContextProvenance } from "../permissions/audit-provenance.js";
 import {
@@ -524,6 +525,32 @@ function hasTurnCapabilityNarrowing(ctx: Pick<BashPermissionContext, "metadata">
   return Array.isArray(ctx.metadata?.turnCapabilities) && ctx.metadata.turnCapabilities.length > 0;
 }
 
+/**
+ * The named executables this context may run, for a refusal message: a refused
+ * agent learns what it can use instead (`bun` when `python3` is refused)
+ * rather than stopping. Candidates are the exact names in the context, the
+ * agent's materialized grants and the bootstrap list; each one is kept only
+ * if this same context passes the same check, so the list never shows more
+ * than the hook would allow. Wildcards, patterns and shells (refused before any
+ * grant is read) are never listed.
+ */
+function allowedExecutables(ctx: BashPermissionContext): string[] {
+  const candidates = new Set<string>(SAFE_EXECUTABLES);
+  const grants = [
+    ...(ctx.capabilities ?? []),
+    ...(ctx.agentId ? materializeSubjectCapabilities("agent", ctx.agentId) : []),
+  ];
+  for (const capability of grants) {
+    if (capability.permission === "execute" && capability.objectType === "executable") {
+      candidates.add(capability.objectId);
+    }
+  }
+  return [...candidates]
+    .filter((name) => name && !name.includes("*") && !isShellName(name))
+    .filter((name) => canWithBashContext(ctx, "execute", "executable", name))
+    .sort();
+}
+
 function canWithMaterializedAgentCapabilities(
   ctx: Pick<BashPermissionContext, "agentId">,
   permission: string,
@@ -878,9 +905,12 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
   }
 
   if (blocked.length > 0) {
+    const allowedHere = allowedExecutables(ctx);
     return {
       allowed: false,
-      reason: `Permission denied: agent:${ctx.agentId ?? "unknown"} cannot execute: ${blocked.join(", ")}`,
+      reason:
+        `Permission denied: agent:${ctx.agentId ?? "unknown"} cannot execute: ${blocked.join(", ")}` +
+        (allowedHere.length > 0 ? `. Allowed executables here: ${allowedHere.join(", ")}` : ""),
       deniedCapabilities: blocked.map((executable) => ({
         relation: "execute",
         objectType: "executable",
