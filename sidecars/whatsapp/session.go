@@ -168,22 +168,35 @@ func (s *Session) handleLine(ctx context.Context, line []byte) {
 			return
 		}
 		s.wg.Add(1)
-		run := func() {
-			defer s.wg.Done()
-			s.handleRequest(ctx, f)
-		}
 		// Requests that change a chat run one at a time per chat, in the order they were read. Everything else runs
-		// on its own goroutine.
+		// on its own goroutine. For a queued request the queue runs the work first and writes the `res` only after
+		// it has counted the queue as drained, so the host never sees the last `res` of a chat that still refuses.
 		if key := chatOrderKey(f.Op, f.Args); key != "" {
-			if !s.queues.Submit(key, run) {
+			work := func() func() {
+				write := s.execute(ctx, f)
+				return func() {
+					defer s.wg.Done()
+					write()
+				}
+			}
+			var perr *ProtoError
+			switch s.queues.SubmitTask(key, work) {
+			case submitRefusedFull:
+				perr = newErr(CodeRateLimited, true, "this chat already has %d requests waiting; retry later", s.queues.limit())
+			case submitRefusedDraining:
+				perr = newErr(CodeRateLimited, true, "this chat is refusing until its queue drains; wait for the res of what is outstanding, then resend in order")
+			}
+			if perr != nil {
 				s.wg.Done()
-				perr := newErr(CodeRateLimited, true, "this chat already has %d requests waiting; retry later", s.queues.limit())
 				if err := s.w.Write(resErr{V: ProtocolVersion, T: "res", ID: f.ID, Op: f.Op, OK: false, Error: perr}); err != nil {
 					s.logf("ERROR", "writing response for %s failed: %v", f.Op, err)
 				}
 			}
 		} else {
-			go run()
+			go func() {
+				defer s.wg.Done()
+				s.handleRequest(ctx, f)
+			}()
 		}
 	case "ack":
 		s.deliverAck(f)
@@ -272,15 +285,23 @@ func (s *Session) Emit(ev Event) bool {
 }
 
 func (s *Session) handleRequest(ctx context.Context, f inFrame) {
+	s.execute(ctx, f)()
+}
+
+// execute runs the request and returns the function that writes its `res`. A queued request hands that function back
+// to its chat queue, which calls it after the queue accounting (see chatQueues.SubmitTask).
+func (s *Session) execute(ctx context.Context, f inFrame) func() {
 	res, perr := s.dispatch(ctx, f.Op, f.Args)
-	var err error
-	if perr != nil {
-		err = s.w.Write(resErr{V: ProtocolVersion, T: "res", ID: f.ID, Op: f.Op, OK: false, Error: perr})
-	} else {
-		err = s.w.Write(resOK{V: ProtocolVersion, T: "res", ID: f.ID, Op: f.Op, OK: true, Result: res})
-	}
-	if err != nil {
-		s.logf("ERROR", "writing response for %s failed: %v", f.Op, err)
+	return func() {
+		var err error
+		if perr != nil {
+			err = s.w.Write(resErr{V: ProtocolVersion, T: "res", ID: f.ID, Op: f.Op, OK: false, Error: perr})
+		} else {
+			err = s.w.Write(resOK{V: ProtocolVersion, T: "res", ID: f.ID, Op: f.Op, OK: true, Result: res})
+		}
+		if err != nil {
+			s.logf("ERROR", "writing response for %s failed: %v", f.Op, err)
+		}
 	}
 }
 
@@ -438,7 +459,7 @@ type chatQueues struct {
 }
 
 type chatQueue struct {
-	tasks   []func()
+	tasks   []func() func()
 	running bool
 	// refusing is set when a request was refused for lack of room. Until the queue drains completely every further
 	// request for the chat is refused too, so nothing the host had already written behind the refused request can run
@@ -453,9 +474,30 @@ func (q *chatQueues) limit() int {
 	return maxQueuedPerChat
 }
 
+// submitResult says whether a task was queued and, when it was not, why.
+type submitResult int
+
+const (
+	submitted submitResult = iota
+	// submitRefusedFull: the chat already has the maximum number of waiting tasks; this request is the one that broke
+	// the window.
+	submitRefusedFull
+	// submitRefusedDraining: an earlier request was refused and the queue has not drained yet.
+	submitRefusedDraining
+)
+
 // Submit queues fn behind the earlier tasks of key. It returns false, without queueing, when the key already has the
 // maximum number of waiting tasks, and keeps returning false for that key until its queue has drained.
 func (q *chatQueues) Submit(key string, fn func()) bool {
+	return q.SubmitTask(key, func() func() { fn(); return nil }) == submitted
+}
+
+// SubmitTask queues work behind the earlier tasks of key. The queue runs work, then counts itself as drained when
+// nothing waits behind it (which also ends the refusal), and only then calls the function work returned. That
+// function writes the `res`: the host can read the last `res` of a chat only after the chat accepts requests again,
+// so a resend that follows the contract is never refused a second time and two resends in a row keep their order.
+// A refused task is not queued and never runs; the result says why.
+func (q *chatQueues) SubmitTask(key string, work func() func()) submitResult {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.m == nil {
@@ -470,16 +512,19 @@ func (q *chatQueues) Submit(key string, fn func()) bool {
 	if limit <= 0 {
 		limit = maxQueuedPerChat
 	}
-	if cq.refusing || len(cq.tasks) >= limit {
-		cq.refusing = true
-		return false
+	if cq.refusing {
+		return submitRefusedDraining
 	}
-	cq.tasks = append(cq.tasks, fn)
+	if len(cq.tasks) >= limit {
+		cq.refusing = true
+		return submitRefusedFull
+	}
+	cq.tasks = append(cq.tasks, work)
 	if !cq.running {
 		cq.running = true
 		go q.drain(key, cq)
 	}
-	return true
+	return submitted
 }
 
 func (q *chatQueues) drain(key string, cq *chatQueue) {
@@ -491,9 +536,23 @@ func (q *chatQueues) drain(key string, cq *chatQueue) {
 			q.mu.Unlock()
 			return
 		}
-		fn := cq.tasks[0]
+		work := cq.tasks[0]
 		cq.tasks = cq.tasks[1:]
 		q.mu.Unlock()
-		fn()
+		finish := work()
+		// Account before the `res` goes out: when nothing waits, the entry (and its refusal) goes away first.
+		q.mu.Lock()
+		drained := len(cq.tasks) == 0
+		if drained {
+			cq.running = false
+			delete(q.m, key)
+		}
+		q.mu.Unlock()
+		if finish != nil {
+			finish()
+		}
+		if drained {
+			return
+		}
 	}
 }

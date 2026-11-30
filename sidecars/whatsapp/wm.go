@@ -210,8 +210,17 @@ func (t *WMTransport) Pair(ctx context.Context, a PairArgs) error {
 }
 
 // pumpQR forwards QR codes to the host. A QR is a credential while it is valid: it goes only to the protocol stream.
+//
+// Only the closing of the channel ends the pairing. whatsmeow closes it after its terminal items (success, timeout,
+// err-*), but the same channel also carries items that end nothing (`passkey-request`, `passkey-confirmation` and the
+// `error` of a failed passkey step): the socket stays open and codes may still follow. Those are reported as
+// `pairing.failed` and leave the state alone; the state returns to `disconnected` when the channel closes without a
+// success.
 func (t *WMTransport) pumpQR(ch <-chan whatsmeow.QRChannelItem, forwardCodes bool) {
+	last := ""
+	succeeded := false
 	for item := range ch {
+		last = item.Event
 		switch item.Event {
 		case whatsmeow.QRChannelEventCode:
 			if !forwardCodes {
@@ -220,16 +229,25 @@ func (t *WMTransport) pumpQR(ch <-chan whatsmeow.QRChannelItem, forwardCodes boo
 			t.emit("pairing.qr", "", map[string]any{"code": item.Code, "expiresAt": time.Now().Add(item.Timeout).UnixMilli()})
 		case "success":
 			// events.PairSuccess carries the details.
+			succeeded = true
 		default:
 			reason := item.Event
 			if item.Error != nil {
 				reason = item.Event + ": " + item.Error.Error()
 			}
 			t.emit("pairing.failed", "", map[string]any{"reason": reason})
-			// The window ran out (whatsmeow also closed the websocket): the instance is not pairing any more.
-			t.failPairing("pairing " + item.Event)
 		}
 	}
+	if succeeded {
+		return
+	}
+	// The window ran out or the channel ended early (whatsmeow also closed the websocket): the instance is not
+	// pairing any more.
+	reason := "pairing " + last
+	if last == "" || last == whatsmeow.QRChannelEventCode {
+		reason = "pairing channel closed"
+	}
+	t.failPairing(reason)
 }
 
 func (t *WMTransport) Logout(ctx context.Context) error {

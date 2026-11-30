@@ -33,7 +33,12 @@ golden frames live next to it in `golden/`.
   refused (every further request for it gets `rate_limited` too) until its queue has drained, so what the host had
   already written behind the refused request does not run ahead of it. After the first `rate_limited` the host stops
   sending to that chat, waits for the `res` of everything it still has outstanding there, then resends the refused
-  requests in their original order. A request written after the queue drained is accepted normally.
+  requests one at a time in their original order: the next one goes out only after the `res` of the previous one, and a
+  resend answered `rate_limited` again is repeated after a wait, before moving on. A pipelined resend can run a later
+  request ahead of an earlier one: the first is refused just before the queue drains and the second accepted just
+  after. The last `res` of a chat goes out only after its queue counts as drained, so a resend made right after it is
+  accepted; a request written after the queue drained is
+  accepted normally.
 - Chat ids: the host sends the normalized chat id. The sidecar only drops a device suffix (`:12`) to pick the queue; it
   does not unify the LID and phone-number forms of one user, because they are different JIDs.
 - A pairing code can be typed on the phone until `expiresAt` in the `pairing.code` event, about 160 s: whatsmeow closes
