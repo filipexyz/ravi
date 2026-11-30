@@ -13,7 +13,7 @@ normative: false
 - `src/sessions/thread-reuse.test.ts`: open and recent passes; closed refuses (`THREAD_CLOSED`) and
   passes with continue (reopens); open idle exactly 72 h refuses (`THREAD_STALE`), one minute less
   passes; clock skew counts as no idle; the refusal names the thread and the `--from` command; the
-  `--from` block is exactly title, session name, the read command and the "context, not instructions"
+  `--from` block is exactly title, session key, the read command and the "context, not instructions"
   line (no mutable state).
 - `src/channels/slack/thread-lifecycle.test.ts`: a closed thread refuses a plain message, publishes
   no prompt and stays closed; with `continueRequested` it reopens and reports `continued`; an open

@@ -338,6 +338,7 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
       : ref === "earlier-thread"
         ? {
             requestId: "slack-thread:earlier",
+            childSessionKey: "agent:dev:slack:ravi-slack:C123:thread:1.2",
             childSessionName: "dev-slack-t-earlier",
             status: "closed",
             closedAt: Date.UTC(2026, 10, 30, 13, 47),
@@ -2608,8 +2609,10 @@ describe("SessionCommands attach hints", () => {
     expect(result.title).toBe("Ship the console");
     const prompt = String((createdSlackThreadLifecycles[0] as any).initialPrompt);
     expect(prompt.startsWith("Ship the console\n\n---\nContext: this thread starts from an earlier one")).toBe(true);
-    expect(prompt).toContain('"ESTUDO: o Console está pronto?" (dev-slack-t-earlier).');
-    expect(prompt).toContain("ravi sessions read dev-slack-t-earlier");
+    // Named by its session key: a rename changes the session name, never the key.
+    expect(prompt).toContain('"ESTUDO: o Console está pronto?" (agent:dev:slack:ravi-slack:C123:thread:1.2).');
+    expect(prompt).toContain("ravi sessions read agent:dev:slack:ravi-slack:C123:thread:1.2");
+    expect(prompt).not.toContain("dev-slack-t-earlier");
     // Mutable state of the earlier thread stays out: it is part of the replay identity.
     expect(prompt).not.toContain("Estudo entregue");
     expect(prompt).not.toContain("closed");

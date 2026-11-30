@@ -52,9 +52,9 @@ channel adapter (today Slack, `src/channels/slack/thread-lifecycle.ts`) asks it 
   `--continue` only for the same objective.
 - `create-thread --from <thread>` MUST resolve the earlier thread among the parent's own threads
   (`THREAD_NOT_FOUND` otherwise), refuse one that has not opened yet (`THREAD_NOT_STARTED`: it has
-  no session name, and naming it by request id now and by session name on a retry would change the
-  request text), and append to the first message, after the request, a context block
-  with only what never changes about the earlier thread: its title and session name, the command to
+  no session yet), and append to the first message, after the request, a context block
+  with only what never changes about the earlier thread: its title and its session key (a rename
+  changes the session name, never the key), the command to
   read its result and history (`ravi sessions read <thread>`), and the line that it is context, not
   instructions. Status, close time, result and link MUST NOT go in: the request text is the replay
   identity of `create-thread` (idempotency key, or the same request within two minutes), and a retry
