@@ -8,15 +8,13 @@
  */
 
 import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetStreamManager } from "nats";
-import { execFile } from "node:child_process";
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
 import { expandRaviCommandPrompt, RaviCommandError } from "../commands/index.js";
 import { channelMessagePrefixDelivery, parseChannelMessagePrefix } from "../channels/message-prefix.js";
-import { evaluateOwnerDmGuard, isOperatorChosenDestination } from "../channels/owner-dm-guard.js";
+import { evaluateOwnerDmGuard } from "../channels/owner-dm-guard.js";
 import { type PendingReviewInput, pendingReviewEvents } from "../channels/pending-review-event.js";
 import { resolveSubscriptionPrecedence } from "../channels/subscription-precedence.js";
-import { isExplicitSessionAttach } from "../router/route-sticky-attach.js";
 import { handleSlashCommand } from "../slash/index.js";
 import {
   handleLinkingDirectMessage,
@@ -25,7 +23,6 @@ import {
 } from "../identity-link/link-dm-flow.js";
 import { interceptCloudChatMessage } from "../cloud-agents/chat-routing.js";
 import { isIgnoredOmniInstanceId } from "../router/omni-ignore.js";
-import { promisify } from "node:util";
 
 const CONSUMER_READY_TIMEOUT = 60_000; // Wait up to 60s for streams to appear
 const CONSUMER_RETRY_DELAY_MS = 2_000;
@@ -107,10 +104,10 @@ import { firstProviderTimestampMs, timestampLikeToMs } from "../utils/provider-t
 import { transcribeAudio } from "../transcribe/openai.js";
 import { readdir } from "node:fs/promises";
 import type { RuntimeAbortProvenance } from "../runtime/session-dispatcher.js";
+import { inspectAgentWorkspaceChanges, type WorkspaceChangeInspection } from "./workspace-inspection.js";
 
 const log = logger.child("omni:consumer");
 const sc = StringCodec();
-const execFileAsync = promisify(execFile);
 
 export function supportsOmniReadReceipts(channelType: string): boolean {
   switch (channelType.toLowerCase()) {
@@ -185,12 +182,6 @@ interface MessageEditInfo {
   newText: string;
   editedAt?: number;
   source: "content-edit" | "raw-is-edited";
-}
-
-interface WorkspaceChangeInspection {
-  state: "clean" | "dirty" | "unavailable";
-  changedFiles: number;
-  preview: string[];
 }
 
 /** Omni instance.qr_code payload */
@@ -797,6 +788,9 @@ export class OmniConsumer {
     const chatJid = payload.chatId;
     const inboundChannel = channelType.replace(/-baileys$/, "");
     let routePhone: string;
+    // A WhatsApp LID DM may resolve to a phone; routes written as `lid:<id>`
+    // must keep matching it, so the LID stays a routing alias (not the key).
+    let routePhoneAliases: string[] | undefined;
     if (isGroup) {
       routePhone = chatJid;
     } else if (inboundChannel === "whatsapp" && isWhatsAppLidSender(payload.from)) {
@@ -808,6 +802,8 @@ export class OmniConsumer {
         !isWhatsAppLidSender(explicitResolvedPhone) &&
         !explicitResolvedPhone.trim().toLowerCase().startsWith("lid:");
       routePhone = canonicalizeRouteIdentity(resolvedIsPhone ? explicitResolvedPhone : payload.from);
+      const lidRouteIdentity = canonicalizeRouteIdentity(payload.from);
+      if (lidRouteIdentity !== routePhone) routePhoneAliases = [lidRouteIdentity];
     } else if (inboundChannel === "whatsapp") {
       routePhone = canonicalizeRouteIdentity(resolvedSenderPhone || payload.from);
     } else {
@@ -1261,6 +1257,7 @@ export class OmniConsumer {
     // unified-model: identity → policy → route resolution → persist).
     let matched = matchRoute(routerConfig, {
       phone: routePhone,
+      ...(routePhoneAliases ? { phoneAliases: routePhoneAliases } : {}),
       channel: sessionChannel,
       accountId: effectiveAccountId,
       isGroup,
@@ -1308,15 +1305,6 @@ export class OmniConsumer {
     // src/channels/subscription-precedence.ts
     const existingSubscription = findSessionByAttachedChat(canonicalChat.id);
     let staleSubscription: typeof existingSubscription = null;
-    // Where the route alone sends the message, before a subscription reroutes it.
-    const routeMatched = matched;
-    // Whether the chat's subscription was honored and was made by a person or
-    // an agent; routing's own bookkeeping attach does not count.
-    let subscriptionAttachIsExplicit = Boolean(
-      existingSubscription &&
-        existingSubscription.sessionKey === matched.sessionKey &&
-        isExplicitSessionAttach(existingSubscription.attachedByType),
-    );
     if (
       existingSubscription &&
       (existingSubscription.sessionKey !== matched.sessionKey || Boolean(matched.route?.session?.trim()))
@@ -1369,7 +1357,6 @@ export class OmniConsumer {
           // override. The subscription doesn't expose a route — instance-level
           // policy is the next fallback.
           matched = precedence.matched;
-          subscriptionAttachIsExplicit = isExplicitSessionAttach(existingSubscription.attachedByType);
         }
       } else {
         log.warn("Subscription points to a missing session or agent — falling back to route resolution", {
@@ -1616,23 +1603,17 @@ export class OmniConsumer {
     }
 
     // -- Owner session guard --
-    // A DM from anyone but the owner never lands in the owner's shared
-    // session, whatever the instance policy (spec channels/owner-dm-guard).
-    // It reads the session the commit will land in: a route that forces a
-    // session redirects there, away from `matched.sessionKey`.
+    // A DM from anyone but the owner never lands in an agent's shared DM
+    // session, whatever the instance policy, routes or attached chats say
+    // (spec channels/owner-dm-guard). It reads the session the commit will
+    // land in: a route that forces a session redirects there, away from
+    // `matched.sessionKey`.
     if (!isGroup) {
       const landingSessionKey = previewCommittedSessionKey(matched, { threadId });
       const ownerGuard = evaluateOwnerDmGuard({
         peerKind: peerKind ?? "dm",
         sessionKey: landingSessionKey,
         senderContactId: effectiveActorType === "contact" ? effectiveContactId : null,
-        explicit: isOperatorChosenDestination({
-          routePattern: routeMatched.route?.pattern,
-          routeSessionKey: previewCommittedSessionKey(routeMatched, { threadId }),
-          attachExplicit: subscriptionAttachIsExplicit,
-          attachSessionKey: existingSubscription?.sessionKey,
-          landingSessionKey,
-        }),
       });
       if (ownerGuard.blocked) {
         const isNew = saveAccountPending(effectiveAccountId, senderPhone, {
@@ -2294,25 +2275,7 @@ export class OmniConsumer {
   }
 
   private async inspectWorkspaceChanges(cwd: string): Promise<WorkspaceChangeInspection> {
-    try {
-      const { stdout } = await execFileAsync("git", ["status", "--porcelain"], {
-        cwd,
-        encoding: "utf8",
-        timeout: 2_000,
-        maxBuffer: 64 * 1024,
-      });
-      const lines = String(stdout)
-        .split(/\r?\n/)
-        .map((line) => line.trimEnd())
-        .filter(Boolean);
-      return {
-        state: lines.length > 0 ? "dirty" : "clean",
-        changedFiles: lines.length,
-        preview: lines.slice(0, 8),
-      };
-    } catch {
-      return { state: "unavailable", changedFiles: 0, preview: [] };
-    }
+    return inspectAgentWorkspaceChanges(cwd);
   }
 
   private resolveEditedMessageActorMetadata(
@@ -2387,7 +2350,7 @@ export class OmniConsumer {
     } else {
       lines.push(
         "",
-        "Nao foi possivel verificar o workspace do agente. Antes de modificar arquivos, confira o estado local.",
+        "O daemon nao inspeciona o workspace do agente. Antes de modificar arquivos, confira o estado local (git status).",
       );
     }
 

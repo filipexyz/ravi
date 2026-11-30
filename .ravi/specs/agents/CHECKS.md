@@ -41,7 +41,30 @@
 - Human output MUST list all active overrides and MUST avoid raw channel ids.
 - A mutation with no active session overrides MUST NOT print a warning.
 
+## Agent Defaults Write Checks
+
+- A defaults patch without `runtimePermissions` MUST keep the stored
+  `runtimePermissions` and every key it did not name; `null` MUST remove a key.
+- A defaults patch that sets, replaces or removes `runtimePermissions` MUST be
+  refused with `AGENT_DEFAULTS_PERMISSIONS_READ_ONLY` and write nothing.
+- The merge MUST read the row inside the write transaction
+  (`dbPatchAgentDefaults`), not a copy read earlier by the caller.
+- The `audit_log` actor MUST name the runtime context (`context=`, `agent=`)
+  inside a gateway call and `console:<sub>` for a Console invocation.
+- `audit_log.old_value.previous` MUST hold only changed/removed keys, with
+  secret-looking names redacted at any depth.
+- Two writers that build from the same read and grant different capabilities
+  MUST both land (deep merge; arrays as sets).
+- A capability revoked by a rebased writer MUST be gone even when another
+  writer re-wrote the list in the other format (string vs object), and the
+  same capability granted in both formats MUST land once.
+- The break-glass check of a rebased permission write MUST see the row as
+  stored inside the write transaction: a dormant break-glass planted between an
+  agent's early check and its write MUST be refused, and the refusal MUST write
+  nothing.
+
 ## Commands
 
 - `bun test src/cli/commands/agents.test.ts`
+- `bun test src/router/router-db.agent-write-audit.test.ts src/router/agent-defaults-patch.test.ts`
 - `bun test src/router/router.test.ts`

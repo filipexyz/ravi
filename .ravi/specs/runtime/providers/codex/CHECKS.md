@@ -87,3 +87,15 @@
 - For live validation, compare native rollout physical turn ids with Ravi provider raw/item/tool events across a goal continuation. Do not publish production rollout contents or identifiers.
 
 Protocol reference: https://learn.chatgpt.com/docs/app-server (thread goals and turn events). Validate generated bindings with the installed Codex version via `codex app-server generate-ts --experimental --out <temporary-directory>`.
+
+## Held turns
+
+- `bun test src/runtime/codex-provider.test.ts -t "held|sandbox"`
+- Assert a held turn sends `sandboxPolicy: {type: "readOnly"}` and an operator turn after it `dangerFullAccess`.
+- Assert the thread a held turn opens or resumes has `sandbox: "read-only"` and the restricted native switches, and the operator's next thread has the agent's own config.
+
+- `bun test src/apps/restricted-turn.test.ts`: fake native transport proves one-shot accept, retained read-only sandbox and denial of compound commands, other executables, file changes and generic permission requests.
+- `bun test src/runtime/codex-provider.test.ts`: held/unheld turn transitions and unchanged ordinary approval routing.
+- `bun test src/apps/restricted-turn.test.ts -t "Ravi CLI"`: a held turn's literal `<absolute ravi> <group> ...` call to the host executable is approved; the exact bare `ravi pages published --json` is approved only when the shell Codex will use resolves `ravi` to the host CLI, and refused when that shell resolves it elsewhere, to nothing or to a relative name; an installed app's alias (`ravi <app> <op>`, rewritten to `apps run`) is refused here; `apps`, compound commands, other executables, a turn without its own key, a non-held or bridge turn are refused; the fake Codex transport accepts the absolute and the bare `pages published` call and denies `ravi apps trust`.
+- `bun test src/cli/remote-gateway.test.ts -t "sandbox"`: inside `CODEX_SANDBOX_NETWORK_DISABLED=1` a refused socket is `GATEWAY_REQUIRED` with `transient: false`; outside the sandbox it stays transient; a missing socket is never blamed on the sandbox; only `refused` and `error` with `ECONNREFUSED`/`EACCES`/`EPERM` are, so a `timeout` or `ETIMEDOUT` stays transient; the suggested action names the absolute path and says not to repeat after a refused escalation.
+- [ ] A held turn of an agent with `runtimePermissions.contactSandbox: "agent"` opens in the agent's own sandbox. Every other held turn stays read-only, including an agent row that is missing or unreadable (`resolveCodexHeldBelowAgent`, codex-provider.test.ts). Setting it for another agent is refused as break-glass (break-glass-identity.test.ts).

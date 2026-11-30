@@ -1,11 +1,11 @@
 import { filterAgentRuntimeBaseEnv } from "./agent-env-policy.js";
 import type { RuntimeGoal, RuntimeGoalStatus } from "./types.js";
 import { RUNTIME_OPERATION_UNSUPPORTED } from "./runtime-control-errors.js";
-import { spawn } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { syncCodexSkills } from "../plugins/codex-skills.js";
 import {
+  agentContactSandboxIsAgent,
   getAgentRuntimePermissionsConfigFromDefaults,
   type AgentRuntimePermissionsConfig,
 } from "../permissions/agent-default-capabilities-provider.js";
@@ -86,6 +86,21 @@ import type {
   SessionRuntimeProvider,
 } from "./types.js";
 import { toCodexRuntimeEffort } from "./effort.js";
+import {
+  authorizeRestrictedAppCommand,
+  authorizeRestrictedRaviCommand,
+  canEscalateRestrictedRaviCli,
+  hasCallableRestrictedApp,
+  restrictedLiteralArgv,
+} from "../apps/restricted-turn.js";
+import { resolveRuntimeContext } from "./context-registry.js";
+import { RAVI_TURN_HELD_BELOW_AGENT_ENV, RAVI_TURN_OWNER_AUTHORITY_ENV } from "../permissions/actor-limit.js";
+import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  providerUnavailableTerminalInput,
+  spawnProviderProcess,
+  RuntimeProviderUnavailableError,
+} from "./provider-unavailable.js";
 import { createRuntimeTerminalEventTracker, type RuntimeFailedTerminalInput } from "./terminality.js";
 import { materializeRuntimeModelBroker } from "./model-broker-materializer.js";
 
@@ -147,6 +162,8 @@ interface CodexCliTurnRequest {
   cwd: string;
   /** Sandbox and native tool switches for this agent's thread (contract §13.10). */
   security?: CodexThreadSecurity;
+  /** The turn's person is held below the agent: this turn runs in the read-only sandbox. */
+  heldBelowAgent?: boolean;
   env: NodeJS.ProcessEnv;
   model?: string;
   effort?: string;
@@ -243,6 +260,74 @@ export function isCodexRestrictedRuntimeProfile(config: AgentRuntimePermissionsC
     const key = runtimeCapabilityKey(capability);
     return key === null || CODEX_EXEC_CAPABILITY_PREFIXES.some((prefix) => key.startsWith(prefix));
   });
+}
+
+/**
+ * The sandbox one turn runs in. A turn of a person held below the agent (no
+ * grant in the chat, or a held relay) never gets `danger-full-access`: the
+ * Ravi Bash hook gates `shell`, but `apply_patch` and the sandbox are Codex's,
+ * so the sandbox is what keeps that person from writing. Pure.
+ */
+export function resolveCodexTurnSandbox(
+  security: CodexThreadSecurity | undefined,
+  heldBelowAgent: boolean | undefined,
+): CodexSandboxMode {
+  if (heldBelowAgent) return "read-only";
+  return (security ?? UNRESTRICTED_CODEX_THREAD_SECURITY).sandbox;
+}
+
+/**
+ * The thread security one turn opens with. A bridge turn is always restricted. A turn carrying owner
+ * authority (`permissions/owner-authority`, set per turn by the daemon and never for a held turn) is
+ * not bounded by the agent profile. Anything else follows the agent profile.
+ */
+export function resolveCodexTurnSecurity(
+  env: Record<string, string | undefined> | undefined,
+  agentId: string | null | undefined,
+  resolveAgentSecurity: (agentId: string | null | undefined) => CodexThreadSecurity = resolveCodexThreadSecurity,
+): CodexThreadSecurity {
+  if (env?.RAVI_BRIDGE_TURN === "1") return RESTRICTED_CODEX_THREAD_SECURITY;
+  const ownerTurn = env?.[RAVI_TURN_OWNER_AUTHORITY_ENV] === "1";
+  const heldTurn = env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1";
+  if (ownerTurn && !heldTurn) return UNRESTRICTED_CODEX_THREAD_SECURITY;
+  return resolveAgentSecurity(agentId);
+}
+
+/**
+ * Whether this codex turn runs in the contact sandbox. A held turn (a person below the agent) does,
+ * unless the operator set the agent's `contactSandbox` to "agent" (break-glass): then the contact turn
+ * runs in the agent's own sandbox and approval policy. The Ravi gateway still bounds every ravi call
+ * by the contact's ceiling (the held env stays). A read that fails twice keeps the contact sandbox.
+ */
+export function resolveCodexHeldBelowAgent(
+  env: Record<string, string | undefined> | undefined,
+  agentId: string | null | undefined,
+  getAgent: (id: string) => { defaults?: Record<string, unknown> | null } | null = dbGetAgent,
+): boolean {
+  if (env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] !== "1") return false;
+  const id = agentId?.trim();
+  if (!id) return true;
+  const read = () =>
+    agentContactSandboxIsAgent(getAgentRuntimePermissionsConfigFromDefaults(getAgent(id)?.defaults ?? null));
+  // A busy database fails one read now and then: two attempts, then the contact sandbox.
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return !read();
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  log.warn("codex contactSandbox unreadable; keeping the contact sandbox", {
+    agentId: id,
+    error: lastError instanceof Error ? lastError.message : String(lastError),
+  });
+  return true;
+}
+
+/** The app-server `SandboxPolicy` for a sandbox mode. Sent on every turn: an override sticks to later turns. */
+export function toCodexSandboxPolicy(sandbox: CodexSandboxMode): { type: "readOnly" | "dangerFullAccess" } {
+  return sandbox === "read-only" ? { type: "readOnly" } : { type: "dangerFullAccess" };
 }
 
 /** The thread security for a runtime permissions config. Pure. */
@@ -790,10 +875,8 @@ async function* normalizeCodexEvents(
 
       const turn = transport.startTurn({
         cwd: input.cwd,
-        security:
-          input.env?.RAVI_BRIDGE_TURN === "1"
-            ? RESTRICTED_CODEX_THREAD_SECURITY
-            : resolveCodexThreadSecurity(input.agentId),
+        security: resolveCodexTurnSecurity(input.env, input.agentId),
+        heldBelowAgent: resolveCodexHeldBelowAgent(input.env, input.agentId),
         env: input.env ?? process.env,
         model: resolveCodexModelArg(
           promptMessage.runtimeOptions?.model && !input.modelBroker ? promptMessage.runtimeOptions.model : input.model,
@@ -1156,6 +1239,25 @@ async function* normalizeCodexEvents(
           continue;
         }
 
+        const unavailable = !state.interrupted && error instanceof RuntimeProviderUnavailableError ? error : null;
+        if (unavailable) {
+          // Missing or non-executable binary: a typed, non-recoverable turn failure,
+          // never a thrown error that leaves the host stream or process in limbo.
+          log.warn("Codex runtime binary unavailable", {
+            reason: unavailable.reason,
+            error: errorDiagnostic(error, { provider: "codex", operation: "spawn" }),
+          });
+          const metadata = buildCodexEventMetadata(
+            { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
+            { threadId: turnSessionId, turnId: activeTurnId },
+          );
+          const terminal = terminalTracker.fail({ ...providerUnavailableTerminalInput(unavailable), metadata });
+          if (terminal) {
+            yield terminal;
+          }
+          continue;
+        }
+
         if (error instanceof CodexBashGateUnverifiedError && !state.interrupted) {
           // A refused session, not a dropped transport: one terminal failure the
           // host delivers like any other, and no automatic retry.
@@ -1271,6 +1373,9 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     lastUsageTotal?: CodexCliUsage;
     turnId?: string;
     threadId?: string;
+    heldBelowAgent?: boolean;
+    heldEnv?: NodeJS.ProcessEnv;
+    cwd?: string;
     approveRuntimeRequest?: RuntimeApprovalHandler;
     handleRuntimeToolCall?: RuntimeDynamicToolCallHandler;
     settled: boolean;
@@ -1284,7 +1389,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     failurePending?: boolean;
   };
 
-  let child: ReturnType<typeof spawn> | null = null;
+  let child: ChildProcess | null = null;
   let transport: CodexTransport | null = null;
   let closed = true;
   let metadataControlOnly = false;
@@ -1449,10 +1554,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     };
 
     const transportKind: CodexTransportKind = resolveCodexTransportKind(input.env);
-    // Failures before the channel is ready (spawn errors such as a missing
-    // executable, a listener that never appears) are setup problems and keep
-    // failing the turn as thrown errors; only a ready connection that drops is
-    // a recoverable transport failure.
+    // Failures before the channel is ready (spawn errors, a listener that never
+    // appears) are setup problems and are not recoverable transport failures: a
+    // missing or non-executable binary becomes the typed RUNTIME_PROVIDER_UNAVAILABLE
+    // turn failure, anything else fails the turn as a thrown error. Only a ready
+    // connection that drops is a recoverable transport failure.
     let channelReady = false;
     const newTransport = createCodexTransport(transportKind, {
       command,
@@ -1624,7 +1730,29 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       activeTurn?.queue.push(buildApprovalTraceEvent("approval.requested", request));
 
       let approvalResult: RuntimeApprovalResult;
-      if (!activeTurn?.approveRuntimeRequest) {
+      if (activeTurn?.heldBelowAgent) {
+        // Resolve the credential of THIS held turn anew for every approval. Never use the agent's ceiling.
+        const key = activeTurn.heldEnv?.RAVI_CONTEXT_KEY;
+        const context = key ? resolveRuntimeContext(key, { touch: false }) : null;
+        const command = restrictedCodexApprovalCommand(params.command);
+        const sameTurn = params.threadId === activeTurn.threadId && params.turnId === activeTurn.turnId;
+        const sameCwd = params.cwd === undefined || params.cwd === activeTurn.cwd;
+        const shell = restrictedCodexApprovalShell(params.command);
+        const options = { cwd: activeTurn.cwd, env: activeTurn.heldEnv, ...(shell ? { shell } : {}) };
+        const appResult =
+          sameTurn && sameCwd && request.kind === "command_execution" && command
+            ? authorizeRestrictedAppCommand(command, context, options)
+            : null;
+        // A literal Ravi CLI call is the other exception: the daemon still authorizes it as the held person.
+        approvalResult = !appResult
+          ? {
+              approved: false,
+              reason: "Only a trusted app command or a literal Ravi CLI call may leave a restricted turn's sandbox.",
+            }
+          : appResult.approved
+            ? appResult
+            : authorizeRestrictedRaviCommand(command!, context, options);
+      } else if (!activeTurn?.approveRuntimeRequest) {
         approvalResult = {
           approved: false,
           reason: "No Ravi approval handler is available for this Codex request.",
@@ -1641,7 +1769,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       }
 
       activeTurn?.queue.push(buildApprovalTraceEvent("approval.resolved", request, approvalResult));
-      await writeJsonRpc({ jsonrpc: "2.0", id, result: buildCodexApprovalResponse(method, params, approvalResult) });
+      await writeJsonRpc({
+        jsonrpc: "2.0",
+        id,
+        result: buildCodexApprovalResponse(method, params, approvalResult, activeTurn?.heldBelowAgent === true),
+      });
       return;
     }
 
@@ -2367,7 +2499,17 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     const effort = toCodexRuntimeEffort(input.effort);
     const security = input.security ?? UNRESTRICTED_CODEX_THREAD_SECURITY;
     currentSecurity = security;
-    const config: Record<string, unknown> = { model_reasoning_effort: effort, ...security.config };
+    // A thread opened by a held turn never starts in full access, not even before turn/start.
+    const threadSandbox = resolveCodexTurnSandbox(security, input.heldBelowAgent);
+    const approvalPolicy = restrictedCodexApprovalPolicy(input.heldBelowAgent, input.env, input.cwd);
+    // Codex's native web_search and view_image run outside its sandbox: a held turn gets the
+    // restricted switches too. A change of the held mark respawns the app-server
+    // (`RAVI_*` is in the env signature), so the thread reopens here with the turn's config.
+    const config: Record<string, unknown> = {
+      model_reasoning_effort: effort,
+      ...security.config,
+      ...(input.heldBelowAgent ? RESTRICTED_CODEX_THREAD_SECURITY.config : {}),
+    };
     if (input.allowedSkills?.length || input.hiddenSkills?.length) {
       const inventory = await sendRequest("skills/list", { cwds: [input.cwd], forceReload: true });
       config["skills.config"] = buildCodexDisabledSkillConfig(
@@ -2391,9 +2533,9 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           modelProvider: null,
           serviceTier: null,
           cwd: input.cwd,
-          approvalPolicy: "never",
+          approvalPolicy,
           approvalsReviewer: null,
-          sandbox: security.sandbox,
+          sandbox: threadSandbox,
           config,
           baseInstructions: null,
           developerInstructions: null,
@@ -2406,8 +2548,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             model: input.model ?? null,
             modelProvider: null,
             cwd: input.cwd,
-            approvalPolicy: "never",
-            sandbox: security.sandbox,
+            approvalPolicy,
+            sandbox: threadSandbox,
             config,
             baseInstructions: null,
             developerInstructions: input.systemPromptAppend || null,
@@ -2419,8 +2561,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             model: input.model ?? null,
             modelProvider: null,
             cwd: input.cwd,
-            approvalPolicy: "never",
-            sandbox: security.sandbox,
+            approvalPolicy,
+            sandbox: threadSandbox,
             config,
             serviceName: null,
             baseInstructions: null,
@@ -2608,6 +2750,9 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         }),
         resolveResult,
         stderrOffset: getStderrLength(),
+        heldBelowAgent: input.heldBelowAgent,
+        heldEnv: { ...input.env },
+        cwd: input.cwd,
         approveRuntimeRequest: input.approveRuntimeRequest,
         handleRuntimeToolCall: input.handleRuntimeToolCall,
         settled: false,
@@ -2732,8 +2877,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
                   },
                 ],
                 cwd: null,
-                approvalPolicy: null,
-                sandboxPolicy: null,
+                approvalPolicy: restrictedCodexApprovalPolicy(input.heldBelowAgent, input.env, input.cwd),
+                sandboxPolicy: toCodexSandboxPolicy(resolveCodexTurnSandbox(input.security, input.heldBelowAgent)),
                 model: switchesModel ? turnModel : null,
                 effort: input.effort ?? null,
                 summary: null,
@@ -2877,13 +3022,18 @@ function _createCodexCliTransport(options: { command?: string } = {}): CodexCliT
 
   return {
     startTurn(input) {
-      const args = buildExecArgs(input.resume, input.model, toCodexRuntimeEffort(input.effort), input.security);
-      const child = spawn(command, args, {
+      const args = buildExecArgs(
+        input.resume,
+        input.model,
+        toCodexRuntimeEffort(input.effort),
+        input.heldBelowAgent ? RESTRICTED_CODEX_THREAD_SECURITY : input.security,
+      );
+      const child = spawnProviderProcess("codex", command, args, {
         cwd: input.cwd,
         detached: true,
         env: input.env,
         stdio: ["pipe", "pipe", "pipe"],
-      });
+      }) as ChildProcessWithoutNullStreams;
 
       const queue = createAsyncQueue<CodexCliEvent>();
       let stderr = "";
@@ -4040,6 +4190,7 @@ function buildCodexApprovalResponse(
   method: string,
   params: Record<string, unknown>,
   result: RuntimeApprovalResult,
+  once = false,
 ): Record<string, unknown> {
   if (method === "item/tool/requestUserInput") {
     return {
@@ -4062,7 +4213,7 @@ function buildCodexApprovalResponse(
   }
 
   if (result.approved) {
-    return { decision: "acceptForSession" };
+    return { decision: once ? "accept" : "acceptForSession" };
   }
 
   return {
@@ -4363,4 +4514,41 @@ function normalizeCodexGoal(value: unknown): RuntimeGoal | null {
     createdAt: toNumber(goal.createdAt) * 1000,
     updatedAt: toNumber(goal.updatedAt) * 1000,
   };
+}
+
+const CODEX_APPROVAL_SHELLS = ["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh"];
+
+/** Accept only the native command string or an exact system-shell -c/-lc argv envelope. */
+export function restrictedCodexApprovalCommand(value: unknown): string | null {
+  const original = typeof value === "string" ? value : null;
+  if (original !== null) {
+    value = restrictedLiteralArgv(original);
+    if (!value) return null;
+    if (Array.isArray(value) && !String(value[0]).startsWith("/")) return original;
+    // Direct absolute Ravi invocations also pass through the shared executable check.
+    if (Array.isArray(value) && String(value[0]).split("/").pop() === "ravi") return original;
+  }
+  if (!Array.isArray(value) || value.length !== 3 || !value.every((v) => typeof v === "string")) return null;
+  if (!CODEX_APPROVAL_SHELLS.includes(value[0])) return null;
+  return ["-c", "-lc"].includes(value[1]) ? value[2] : null;
+}
+
+/** The shell an approval envelope names (`/bin/bash -lc '...'`), so a bare `ravi` is resolved where it will run. */
+export function restrictedCodexApprovalShell(value: unknown): { path: string; login: boolean } | undefined {
+  const argv = typeof value === "string" ? restrictedLiteralArgv(value) : value;
+  if (!Array.isArray(argv) || argv.length !== 3 || !argv.every((v) => typeof v === "string")) return undefined;
+  if (!CODEX_APPROVAL_SHELLS.includes(argv[0]) || !["-c", "-lc"].includes(argv[1])) return undefined;
+  return { path: argv[0], login: argv[1] === "-lc" };
+}
+
+export function restrictedCodexApprovalPolicy(
+  held: boolean | undefined,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): "never" | "on-request" {
+  if (!held || !env.RAVI_CONTEXT_KEY) return "never";
+  const context = resolveRuntimeContext(env.RAVI_CONTEXT_KEY, { touch: false });
+  return canEscalateRestrictedRaviCli(context, env) || hasCallableRestrictedApp(context, { env, cwd })
+    ? "on-request"
+    : "never";
 }

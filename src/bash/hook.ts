@@ -26,12 +26,15 @@ import { collectShellLevels, type ShellLevel } from "./shell-structure.js";
 import { checkExecutablePath, isInterpreterName, isShellName } from "./executable-path.js";
 import { logger } from "../utils/logger.js";
 import { getScopeContext } from "../permissions/scope.js";
+import { findOpenAskGrant } from "../sessions/ask-grants.js";
 import {
   canWithCapabilities,
   canWithCapabilityContext,
   materializeSubjectCapabilities,
 } from "../permissions/provider-runtime.js";
+import { authorizeRestrictedAppCommand } from "../apps/restricted-turn.js";
 import { isWithheldByDeny } from "../permissions/capability-snapshot.js";
+import { SAFE_EXECUTABLES } from "../permissions/runtime-bootstrap-provider.js";
 import { emitPermissionDeniedAudit, recordAndEmitPermissionDenial } from "../permissions/denials.js";
 import { buildAuditContextProvenance, type AuditContextProvenance } from "../permissions/audit-provenance.js";
 import {
@@ -628,6 +631,9 @@ function isDelegatedBashContext(ctx: Pick<BashPermissionContext, "kind" | "metad
 
 function canUseLiveExecutorCeiling(ctx: BashPermissionContext): boolean {
   if (!ctx.agentId) return false;
+  // Owner authority: the turn carries the owner's own power, not the agent's ceiling
+  // (`permissions/owner-authority`); the issued snapshot is the bound.
+  if (typeof ctx.metadata?.ownerAuthority === "string") return false;
   if (!isDelegatedBashContext(ctx)) return false;
   if (isUnresolvedAgentIdentityActor(ctx)) return false;
   if (hasTurnCapabilityNarrowing(ctx)) return false;
@@ -647,6 +653,32 @@ function hasTurnCapabilityNarrowing(ctx: Pick<BashPermissionContext, "metadata">
   const count = ctx.metadata?.turnCapabilityCount;
   if (typeof count === "number" && count > 0) return true;
   return Array.isArray(ctx.metadata?.turnCapabilities) && ctx.metadata.turnCapabilities.length > 0;
+}
+
+/**
+ * The named executables this context may run, for a refusal message: a refused
+ * agent learns what it can use instead (`bun` when `python3` is refused)
+ * rather than stopping. Candidates are the exact names in the context, the
+ * agent's materialized grants and the bootstrap list; each one is kept only
+ * if this same context passes the same check, so the list never shows more
+ * than the hook would allow. Wildcards, patterns and shells (refused before any
+ * grant is read) are never listed.
+ */
+function allowedExecutables(ctx: BashPermissionContext): string[] {
+  const candidates = new Set<string>(SAFE_EXECUTABLES);
+  const grants = [
+    ...(ctx.capabilities ?? []),
+    ...(ctx.agentId ? materializeSubjectCapabilities("agent", ctx.agentId) : []),
+  ];
+  for (const capability of grants) {
+    if (capability.permission === "execute" && capability.objectType === "executable") {
+      candidates.add(capability.objectId);
+    }
+  }
+  return [...candidates]
+    .filter((name) => name && !name.includes("*") && !isShellName(name))
+    .filter((name) => canWithBashContext(ctx, "execute", "executable", name))
+    .sort();
 }
 
 function canWithMaterializedAgentCapabilities(
@@ -1012,9 +1044,12 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
   }
 
   if (blocked.length > 0) {
+    const allowedHere = allowedExecutables(ctx);
     return {
       allowed: false,
-      reason: `Permission denied: agent:${ctx.agentId ?? "unknown"} cannot execute: ${blocked.join(", ")}`,
+      reason:
+        `Permission denied: agent:${ctx.agentId ?? "unknown"} cannot execute: ${blocked.join(", ")}` +
+        (allowedHere.length > 0 ? `. Allowed executables here: ${allowedHere.join(", ")}` : ""),
       deniedCapabilities: blocked.map((executable) => ({
         relation: "execute",
         objectType: "executable",
@@ -1057,6 +1092,34 @@ function canAccessSessionWithBashContext(ctx: BashPermissionContext, targetNameO
   return canWithBashContext(ctx, "access", "session", targetNameOrKey);
 }
 
+/** `sessions answer` options that take a value; every other `--flag` is a boolean. */
+const ANSWER_VALUE_OPTIONS = new Set(["--channel", "--to", "--barrier"]);
+
+/**
+ * The asker named by `ravi sessions answer`, read the way the CLI reads it: options may
+ * come before the target, with or without a value. Null when the line cannot be read.
+ */
+function extractAnswerTarget(command: string): string | null {
+  const match = command.match(/(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+sessions\s+answer\b(.*)$/s);
+  if (!match) return null;
+  const tokens = match[1].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token.startsWith("--")) {
+      if (!token.includes("=") && ANSWER_VALUE_OPTIONS.has(token)) index++;
+      continue;
+    }
+    return token.replace(/^["']|["']$/g, "") || null;
+  }
+  return null;
+}
+
+/** An open Ask from the answered session to this one: it authorizes this answer and nothing else. */
+function answersOpenAsk(command: string, ctx: BashPermissionContext): boolean {
+  const target = extractAnswerTarget(command);
+  return Boolean(target && findOpenAskGrant(target, ctx.sessionKey));
+}
+
 function checkScopePermissionForContext(
   command: string,
   toolName: string | null,
@@ -1066,7 +1129,13 @@ function checkScopePermissionForContext(
 
   if (SESSION_TARGET_COMMANDS.has(toolName)) {
     const target = extractRaviTarget(command);
-    if (target && !canAccessSessionWithBashContext(ctx, target)) {
+    if (
+      target &&
+      !canAccessSessionWithBashContext(ctx, target) &&
+      !(toolName === "sessions_answer" && answersOpenAsk(command, ctx))
+    ) {
+      // An open Ask from the target to this session lets it answer that Ask, and only
+      // answer: read, recap, send and the rest still need access to the session.
       return {
         allowed: false,
         reason: `Permission denied: agent:${ctx.agentId ?? "unknown"} cannot access session:${target}`,
@@ -1342,8 +1411,15 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
       metadata: scopeCtx.context?.metadata,
     };
 
+    // This is an exception for this invocation, never a Bash grant.
+    const trustedAppCall =
+      toolName === "Bash" &&
+      typeof input.tool_input?.command === "string" &&
+      authorizeRestrictedAppCommand(input.tool_input.command, scopeCtx.context, {
+        cwd: typeof input.cwd === "string" ? input.cwd : undefined,
+      }).approved;
     // Check whether the agent can use this tool.
-    if (!canWithBashContext(bashContext, "use", "tool", toolName)) {
+    if (!trustedAppCall && !canWithBashContext(bashContext, "use", "tool", toolName)) {
       const provenance = buildAuditContextProvenance(scopeCtx);
       const mcpServer = describeMcpServer(input.mcp_server);
       const unattributedHostTool = isUnattributedHostMcpName(input, toolName, options.hostMcpServers);

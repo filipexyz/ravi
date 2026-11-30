@@ -49,14 +49,45 @@ export interface ApprovalGrantorResult {
  * Server-side grantor gate. Reuses the live permission materializer + capability
  * matcher. Button values, emoji, and client claims are not consulted here.
  */
+/**
+ * The owner of a verified platform sender, by the same channel lookup the grantor gate uses, and nothing more: no
+ * permission is checked. Null when the sender is missing, unknown, ambiguous or not a contact or agent.
+ */
+export function resolveVerifiedSenderOwner(
+  input: Pick<ApprovalGrantorInput, "channel" | "accountId" | "instanceId" | "senderId" | "senderAliases">,
+): Pick<PlatformIdentity, "ownerType" | "ownerId"> | null {
+  const senderId = input.senderId?.trim();
+  if (!senderId) return null;
+  const channelResolver = identityResolvers.get(input.channel.trim().toLowerCase());
+  const identity = channelResolver
+    ? channelResolver({
+        senderId,
+        ...(input.senderAliases?.length ? { senderAliases: input.senderAliases } : {}),
+        ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
+        ...(input.accountId ? { accountId: input.accountId } : {}),
+      })
+    : resolveGrantorIdentity(
+        input.channel,
+        [senderId, ...(input.senderAliases ?? [])],
+        [input.instanceId, input.accountId, ""],
+      );
+  if (!identity?.ownerType || !identity.ownerId || (identity.ownerType !== "contact" && identity.ownerType !== "agent"))
+    return null;
+  return identity;
+}
+
 export function actorCanGrantRequestedPermission(input: ApprovalGrantorInput): ApprovalGrantorResult {
   const senderId = input.senderId?.trim();
   if (!senderId) {
     return { allowed: false, reason: "missing_actor" };
   }
 
-  const identity = resolveVerifiedSenderOwner({ ...input, senderId });
-  if (!identity) {
+  const identity = resolveVerifiedSenderOwner(input);
+  if (
+    !identity?.ownerType ||
+    !identity.ownerId ||
+    (identity.ownerType !== "contact" && identity.ownerType !== "agent")
+  ) {
     return { allowed: false, reason: "unresolved_identity" };
   }
 
@@ -75,53 +106,6 @@ export function actorCanGrantRequestedPermission(input: ApprovalGrantorInput): A
     subjectType: identity.ownerType,
     subjectId: identity.ownerId,
   };
-}
-
-export interface VerifiedSenderInput {
-  readonly channel: string;
-  /** The platform's own sender id of the event, never text the sender typed. */
-  readonly senderId: string;
-  /** Other forms of the same verified sender id; the channel's own lookup decides what they mean. */
-  readonly senderAliases?: readonly string[];
-  readonly accountId?: string;
-  readonly instanceId?: string | null;
-}
-
-export interface VerifiedSenderOwner {
-  readonly ownerType: "contact" | "agent";
-  readonly ownerId: string;
-}
-
-/**
- * Who a verified platform sender is: the contact or agent that owns that
- * identity on this channel, through the channel's registered resolver (Slack
- * workspaces) or the generic platform-identity lookup. Null when the sender is
- * unknown or ambiguous. This is identity only; it grants nothing.
- */
-export function resolveVerifiedSenderOwner(input: VerifiedSenderInput): VerifiedSenderOwner | null {
-  const senderId = input.senderId?.trim();
-  if (!senderId) return null;
-  const channelResolver = identityResolvers.get(input.channel.trim().toLowerCase());
-  const identity = channelResolver
-    ? channelResolver({
-        senderId,
-        ...(input.senderAliases?.length ? { senderAliases: input.senderAliases } : {}),
-        ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
-        ...(input.accountId ? { accountId: input.accountId } : {}),
-      })
-    : resolveGrantorIdentity(
-        input.channel,
-        [senderId, ...(input.senderAliases ?? [])],
-        [input.instanceId, input.accountId, ""],
-      );
-  if (
-    !identity?.ownerType ||
-    !identity.ownerId ||
-    (identity.ownerType !== "contact" && identity.ownerType !== "agent")
-  ) {
-    return null;
-  }
-  return { ownerType: identity.ownerType, ownerId: identity.ownerId };
 }
 
 function resolveGrantorIdentity(

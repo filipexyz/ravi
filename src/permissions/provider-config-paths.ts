@@ -137,10 +137,54 @@ export function providerConfigWriteDenial(input: {
       return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write outside the session workspace for the person who asked (${outside.join(", ")}); writing there needs execute:executable:* or admin:system:*`;
     }
   }
+  const appTargets = input.targets.filter((target) => isAppStatePath(target, input.cwd));
+  if (appTargets.length > 0 && !breakGlass) {
+    return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write installed Ravi apps (${appTargets.join(", ")}); apps are installed by the operator with ravi apps install`;
+  }
   const protectedTargets = input.targets.filter((target) => isProviderConfigPath(target, input.cwd));
   if (protectedTargets.length === 0) return undefined;
   if (breakGlass) return undefined;
   return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write runtime provider settings (${protectedTargets.join(", ")}); they can run host commands and need execute:executable:* or admin:system:*`;
+}
+
+/**
+ * `$RAVI_STATE_DIR/apps` and `$RAVI_STATE_DIR/app-store`: discovery runs what is
+ * there and the store's receipts decide which agent sees it, so a tool write
+ * there would install an app without the operator (spec apps/store).
+ */
+export function isAppStatePath(path: string, cwd?: string): boolean {
+  if (!path) return false;
+  const expanded = path.replace(/^~(?=\/|$)/, homedir());
+  const resolved = physicalPathForPermissionCheck(expanded, cwd);
+  if (!resolved) return true;
+  const physical = canonicalCase(resolved);
+  const roots = [getRaviStateDir(), join(homedir(), ".ravi")].flatMap((base) =>
+    ["apps", "app-store"].flatMap((name) => {
+      const root = physicalPathForPermissionCheck(join(base, name));
+      return root ? [canonicalCase(root)] : [];
+    }),
+  );
+  return roots.some((root) => isUnder(physical, root) || isUnder(physical.toLowerCase(), root.toLowerCase()));
+}
+
+/**
+ * Reads the daemon does for a person held below break-glass (`pages ship
+ * --html <path>` and other file arguments) stay in the session workspace and
+ * the temp directory, like their writes: the daemon reads with its own
+ * filesystem authority, which reaches `~/.ravi/.env` and other operator files.
+ */
+export function providerFileReadDenial(input: {
+  can: CanCheck;
+  agentId?: string | null;
+  targets: string[];
+  cwd?: string;
+  restrictToWorkspace?: boolean;
+}): string | undefined {
+  const breakGlass = input.can("admin", "system", "*") || input.can("execute", "executable", "*");
+  if (!input.restrictToWorkspace || breakGlass) return undefined;
+  const outside = input.targets.filter((target) => !isWorkspaceOrTempPath(target, input.cwd));
+  if (outside.length === 0) return undefined;
+  return `Permission denied: agent:${input.agentId ?? "unknown"} cannot read outside the session workspace for the person who asked (${outside.join(", ")}); reading there needs execute:executable:* or admin:system:*`;
 }
 
 /** Whether a turn is a person held below the agent's break-glass (metadata or inherited `deny_*`). */

@@ -55,6 +55,11 @@ Required capability materializers:
 - Runtime code MUST call the provider-runtime facade for authorization.
 - Runtime context creation MUST materialize subject capabilities through the
   registered materializer chain.
+- The permission registry and the contact-policy provider import each other
+  through contacts and the router. Nothing at module level in
+  `provider-registry.ts` MAY read an export of another provider module; the
+  default materializer list MUST be built on first use. Loading any module of
+  `src/permissions` first MUST NOT fail with a temporal-dead-zone error.
 - Bootstrap agent and automation contexts MUST receive the exact read-only
   `read:context:codex-bash-hook` capability so Codex can enforce Bash policy;
   this MUST NOT grant the broader `execute:group:context` capability.
@@ -312,6 +317,16 @@ Required capability materializers:
   without inventing a missing executable capability from the first command token.
   Actual missing executable grants MUST remain distinct. Every denied decision
   MUST be denied by the SDK hook, including new policy categories.
+- A missing executable grant MUST be refused as `cannot execute: <names>`,
+  followed by `. Allowed executables here: <names>` listing, sorted, the named
+  executables the same context passes the same check for (its own grants, the
+  agent's materialized grants and the bootstrap floor). The list MUST NOT
+  include a wildcard, a pattern or a name the context would refuse, and the
+  suffix MUST be omitted when the list is empty. Why: Convit, 29/11, an agent
+  refused on `node` stopped instead of trying the allowed `bun`.
+- The bootstrap floor MUST hold `node` next to `bun`. Both run arbitrary
+  JavaScript from a file, and both keep the same inline-code refusal (`-e`,
+  `-p`, `--print`), so allowing one and refusing the other protects nothing.
 - Dangerous-pattern checks MUST distinguish active shell syntax from literal
   arguments. Ordinary single-quoted data, escaped metacharacters and inert
   operators inside double quotes MUST NOT be rejected just for containing a
@@ -332,7 +347,12 @@ Required capability materializers:
   path-qualified command MUST resolve (symlinks followed) to an existing
   executable under a trusted root (system and package-manager prefixes, the
   host PATH directories, `RAVI_BASH_TRUSTED_EXECUTABLE_ROOTS`); otherwise it is
-  `untrusted_executable_path`. A relative path needs a fixed working directory
+  `untrusted_executable_path`. A default root MUST be a fixed system or
+  package-manager directory, never a parent of one: uutils coreutils (Ubuntu
+  25.10+) is trusted as `/usr/lib/cargo/bin/coreutils` only, so `ls`, `env` and
+  `sort` keep working while its parent (sudo-rs, `su`) and prefix-alike
+  siblings stay untrusted. Root membership MUST stop at a path segment, not a
+  string prefix. A relative path needs a fixed working directory
   (no `cd`/`pushd`/`popd` in the command). A bare name resolves through the host
   PATH; a cwd-relative PATH entry is untrusted. A binary whose real name is a
   shell or interpreter under another name is `indirect_execution`. The always

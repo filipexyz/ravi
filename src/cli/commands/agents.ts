@@ -73,6 +73,9 @@ import {
 } from "../../runtime/agent-instructions.js";
 import { formatCliRuntimeTarget, getCliRuntimeMismatchMessage, inspectCliRuntimeTarget } from "../runtime-target.js";
 import type { AgentConfig, AgentUpdateInput } from "../../router/types.js";
+import { mergeAgentDefaultsPatch } from "../../router/agent-defaults-patch.js";
+// Namespace import: tests that mock router/config partially must still load this module.
+import * as routerConfig from "../../router/config.js";
 import { filterItemsByCanonicalTag } from "../../tags/helpers.js";
 import { searchTagBindingsForSelector } from "../../tags/service.js";
 import type { TagBinding } from "../../tags/types.js";
@@ -432,6 +435,10 @@ function expandsRuntimePermissionAuthority(
   if (after?.profile === "chat-only") {
     return false;
   }
+  // A contact turn moving into the agent's own sandbox gains the agent's disk.
+  if (after?.contactSandbox === "agent" && before?.contactSandbox !== "agent") {
+    return true;
+  }
   if (before?.profile === "chat-only") {
     return true;
   }
@@ -468,6 +475,7 @@ function describeRuntimePermissionConfig(config: AgentRuntimePermissionsConfig |
   if (config.capabilities?.length) {
     parts.push(`${config.capabilities.length} explicit`);
   }
+  if (config.contactSandbox === "agent") parts.push("contact turns in the agent sandbox");
   return parts.join(" + ");
 }
 
@@ -1563,6 +1571,18 @@ SOURCES
         fail(`defaults must be valid JSON object, e.g. '{"tts_voice":"abc","image_mode":"fast"}'`);
       }
     }
+    let defaultsPatch: Record<string, unknown> | null = null;
+    if (key === "defaults") {
+      // Merge per key, never replace: a caller holding a stale or partial copy
+      // (27/11: the WhatsApp overlay read a paginated agent list, missed the
+      // agent and wrote only its TTS keys) must not erase keys it never saw.
+      // `null` removes a key. runtimePermissions only changes through
+      // `ravi agents permissions`, which owns the break-glass and revocation flow.
+      // Validated here for an early, typed refusal; the write below re-merges
+      // inside one DB transaction (patchAgentDefaults) against the current row.
+      defaultsPatch = parsedValue as Record<string, unknown>;
+      parsedValue = mergeAgentDefaultsPatch(id, agent.defaults, defaultsPatch);
+    }
     if (key === "defaults") {
       // defaults carries runtimePermissions: the same break-glass rule as `agents permissions`.
       assertAgentBreakGlassRaiseAllowed(
@@ -1592,7 +1612,8 @@ SOURCES
       } else {
         updates = { [key]: parsedValue };
       }
-      updateAgent(id, updates);
+      if (defaultsPatch) routerConfig.patchAgentDefaults(id, defaultsPatch);
+      else updateAgent(id, updates);
       if (key === "cwd" || key === "provider") {
         ensureAgentDirs(loadRouterConfig());
       }
@@ -1657,6 +1678,12 @@ SOURCES
     })
     clearCapabilities?: boolean,
     @Option({
+      flags: "--contact-sandbox <mode>",
+      description:
+        "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: operator terminal only",
+    })
+    contactSandboxInput?: string,
+    @Option({
       flags: "--execute",
       description:
         "Actually change the runtime permission profile; default is a dry-run that only shows the plan (exit 3)",
@@ -1674,7 +1701,16 @@ SOURCES
     }
     const explicitCapabilities = clearCapabilities ? [] : parseRuntimePermissionCapabilities(capabilitiesInput);
 
-    if (profile === undefined && explicitCapabilities === undefined) {
+    let contactSandbox: "agent" | "restricted" | undefined;
+    if (contactSandboxInput !== undefined) {
+      const mode = contactSandboxInput.trim().toLowerCase();
+      if (mode !== "agent" && mode !== "restricted") {
+        fail(`Invalid --contact-sandbox: ${contactSandboxInput}. Valid values: restricted, agent`);
+      }
+      contactSandbox = mode;
+    }
+
+    if (profile === undefined && explicitCapabilities === undefined && contactSandbox === undefined) {
       const payload = {
         action: "permissions" as const,
         changed: false as const,
@@ -1732,6 +1768,13 @@ SOURCES
         delete nextConfig.capabilities;
       }
     }
+    if (nextConfig && contactSandbox !== undefined) {
+      if (contactSandbox === "agent") {
+        nextConfig.contactSandbox = "agent";
+      } else {
+        delete nextConfig.contactSandbox;
+      }
+    }
     const after: AgentRuntimePermissionsConfig | null =
       nextConfig && Object.keys(nextConfig).length > 0 ? nextConfig : null;
 
@@ -1762,16 +1805,21 @@ SOURCES
     // Sweep again after the write to catch a context issued concurrently from
     // the old configuration while the mutation was in progress.
     revokeLiveRuntimeContextsForAgent(id);
-    updateAgent(id, { defaults: nextDefaults });
+    // dbUpdateAgent's break-glass sink guard runs again inside the write
+    // transaction, against the row as stored there.
+    routerConfig.rebaseAgentDefaults(id, agent.defaults, nextDefaults);
     revokeLiveRuntimeContextsForAgent(id);
     const updated = getAgent(id) ?? { ...agent, defaults: nextDefaults };
+    // Report what was stored: the rebase may have kept a grant another writer
+    // landed between this command's read and its write.
+    const storedAfter = getAgentRuntimePermissionsConfigFromDefaults(updated.defaults);
     const payload = {
       action: "permissions" as const,
       changed: true as const,
       agentId: id,
       before,
-      after,
-      defaults: nextDefaults ?? null,
+      after: storedAfter,
+      defaults: updated.defaults ?? null,
       inspectCommand: buildAgentPermissionsInspectCommand(id),
       recurringAccessCommand: buildAgentPermissionsRecurringAccessCommand(id),
       authorityLayer: "agent-defaults" as const,
@@ -1782,7 +1830,7 @@ SOURCES
     if (asJson) {
       printJson(payload);
     } else {
-      console.log(`\u2713 Agent runtime defaults updated: ${id} -> ${describeRuntimePermissionConfig(after)}`);
+      console.log(`\u2713 Agent runtime defaults updated: ${id} -> ${describeRuntimePermissionConfig(storedAfter)}`);
       printAgentRuntimeDefaultsGuidance(id);
       if (after?.profile === "full-access") {
         console.log(
@@ -1945,7 +1993,7 @@ SOURCES
         );
       }
     }
-    updateAgent(id, { defaults: nextDefaults });
+    routerConfig.rebaseAgentDefaults(id, agent.defaults, nextDefaults);
     const updated = getAgent(id) ?? { ...agent, defaults: nextDefaults };
     const next = readRuntimeModelBrokerSelection(updated);
     const payload = {

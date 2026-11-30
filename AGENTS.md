@@ -155,8 +155,9 @@ ravi pages publish <project-ref> <site-slug> <artifact-id> --route / --visibilit
 ```
 
 Read a Page link with `ravi pages read <url>`, never a browser or fetch: it reads
-private Pages through Console (only on the operator's own turns; others get public
-routes only, exit 3). The default Markdown is text without the page's design; use
+private Pages through Console (on the operator's own turns, or for a person linked
+with `ravi link` with their own access; a turn with no person gets public routes
+only, exit 3). The default Markdown is text without the page's design; use
 `--format html`, or `--format zip|files --out <path>` for every published file, to
 see or reuse the style.
 
@@ -261,6 +262,7 @@ Operating Ravi is documented in the system skills (`ravi skills show <skill>`) a
 | Instances, policies, routes, pending, DM scopes | `instances`, `routes` | `guides/routing` |
 | Agent keys, settings, `~/.ravi/.env`, files, PM2 | `agents`, `settings`, `daemon` | `reference/configuration` |
 | Contacts and sessions (send, ask, inform, reset, trace) | `contacts`, `sessions` | `guides/contacts`, `guides/sessions` |
+| Voice calls on sessions: push-to-talk, live, hands-free, paired devices | `voice` | `guides/voice` |
 | Knowledge: search with sources, contact memory, proposals | `knowledge` | `guides/knowledge` |
 | Cron, triggers, heartbeat | `cron`, `triggers`, `heartbeat` | `guides/cron-jobs`, `guides/triggers`, `guides/heartbeat` |
 | Logs, doctor, events, JetStream | `daemon`, `events` | `guides/troubleshooting`, `reference/nats-events` |

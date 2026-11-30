@@ -1,8 +1,10 @@
+import { approvalOrigin, runtimeCommandSource } from "../runtime/context-source.js";
 import { randomUUID } from "node:crypto";
 import { authorizeBridgeAction } from "../bridge/native.js";
 import { nats as runtimeNats } from "../nats.js";
 import { isChatOnlyAgent, isToolOrExecCapability } from "../permissions/agent-default-capabilities-provider.js";
-import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
+import { canWithCapabilityContext, materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import { canWithCapabilities } from "../permissions/capability-snapshot.js";
 import {
   recordAndEmitPermissionDenial,
   listPermissionDenials,
@@ -17,7 +19,13 @@ import {
 } from "../permissions/apply-grant.js";
 import { buildAuditContextProvenance } from "../permissions/audit-provenance.js";
 import { buildAuthorizationGuidance, formatCanonicalCapability } from "../permissions/authorization-guidance.js";
-import { dbUpdateContextCapabilities, type ContextCapability, type ContextRecord } from "../router/router-db.js";
+import {
+  dbGetChat,
+  dbGetContext,
+  dbUpdateContextCapabilities,
+  type ContextCapability,
+  type ContextRecord,
+} from "../router/router-db.js";
 import { isRuntimeContextLive } from "../runtime/context-liveness.js";
 import { updateSlackText } from "../channels/slack/text-send.js";
 import { respondToSlackInteraction } from "../channels/slack/interactions.js";
@@ -38,6 +46,7 @@ import {
   buildSlackPermissionGrantMessage,
 } from "./slack-blocks.js";
 import {
+  APPROVAL_CALLER_INVALID_REASON,
   attachApprovalRequestMessageId,
   claimApprovalDecision,
   createApprovalRequest,
@@ -155,6 +164,7 @@ export interface ApprovalTarget {
 }
 
 export interface CascadingApprovalOptions {
+  callerContextId?: string;
   resolvedSource?: ApprovalTarget;
   approvalSource?: ApprovalTarget;
   type: ApprovalCardRequestType;
@@ -190,6 +200,7 @@ export interface ContextAuthorizationResult {
 }
 
 export interface RequestApprovalOptions {
+  callerContextId?: string;
   timeoutMs?: number;
   type?: ApprovalCardRequestType;
   sessionName?: string;
@@ -213,8 +224,15 @@ export async function requestApproval(
   text: string,
   options?: RequestApprovalOptions,
 ): Promise<{ approved: boolean; reason?: string; messageId?: string }> {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
   const now = approvalServiceDependencies.now();
+  const caller = options?.callerContextId ? dbGetContext(options.callerContextId) : undefined;
+  if (options?.callerContextId && (!caller || !isRuntimeContextLive(caller))) {
+    return { approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid };
+  }
+  const timeoutMs = Math.min(
+    options?.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS,
+    caller?.expiresAt ? Math.max(0, caller.expiresAt - now) : Infinity,
+  );
   const requestId = randomUUID();
   const type = options?.type ?? "permission";
   const slack = isSlackChannel(source.channel);
@@ -287,7 +305,7 @@ export async function requestApproval(
   const deliveryText =
     slackDelivery?.text ?? buildReactionApprovalText(type, text, options?.agentId, options?.delegated === true);
 
-  createApprovalRequest({
+  const created = createApprovalRequest({
     id: requestId,
     type,
     channel: source.channel,
@@ -297,6 +315,7 @@ export async function requestApproval(
     threadId: source.threadId,
     sessionName: options?.sessionName,
     agentId: options?.agentId,
+    callerContextId: options?.callerContextId,
     permission: options?.permission,
     objectType: options?.objectType,
     objectId: options?.objectId,
@@ -304,6 +323,8 @@ export async function requestApproval(
     createdAt: now,
     expiresAt: now + timeoutMs,
   });
+
+  if (created.status === "expired") return { approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid };
 
   let sendResult: ApprovalDeliveryReply;
   try {
@@ -314,15 +335,25 @@ export async function requestApproval(
         accountId: source.accountId,
         to: source.chatId,
         text: deliveryText,
+        // Names the request this text shows, so a channel that lists open
+        // requests (voice calls) never pairs one request's text with another's id.
+        approvalRequestId: requestId,
         ...(slackDelivery ? { blocks: slackDelivery.blocks, privateTo: recipients } : {}),
         ...(source.threadId ? { threadId: source.threadId } : {}),
       },
       Math.min(timeoutMs, DEFAULT_APPROVAL_DELIVERY_TIMEOUT_MS),
     );
   } catch (err) {
+    const current = getApprovalRequest(requestId);
     expireApprovalRequest(requestId, approvalServiceDependencies.now());
     log.warn("Failed to send approval request", { error: err });
-    return { approved: false, reason: err instanceof Error ? err.message : String(err) };
+    return {
+      approved: false,
+      reason:
+        current?.reason === APPROVAL_REFUSAL_REASON.callerInvalid
+          ? APPROVAL_REFUSAL_REASON.callerInvalid
+          : APPROVAL_REFUSAL_REASON.sendFailed,
+    };
   }
 
   const deliveries = parseApprovalDeliveries(sendResult.deliveries, approvalServiceDependencies.now());
@@ -348,7 +379,10 @@ export async function requestApproval(
     channel: source.channel,
     privateCards: deliveries.length,
   });
-  const result = await waitForApprovalResponse(requestId, timeoutMs);
+  const result = await waitForApprovalResponse(
+    requestId,
+    Math.max(0, now + timeoutMs - approvalServiceDependencies.now()),
+  );
   return { ...result, messageId };
 }
 
@@ -429,10 +463,12 @@ async function waitForExistingApproval(
  * drift from the allowlist.
  */
 export const APPROVAL_REFUSAL_REASON = {
-  sendFailed: "Falha ao enviar mensagem de aprovação.",
+  sendFailed:
+    "Não foi possível entregar o pedido de aprovação no canal de origem. Verifique a disponibilidade do canal e do adaptador de aprovação.",
   correlationFailed: "Falha ao correlacionar pedido de aprovação.",
   timeout: "Timeout — nenhuma resposta em 5 minutos.",
-  noSource: "No approval source available.",
+  noSource: "Não há chat de origem para pedir aprovação.",
+  callerInvalid: APPROVAL_CALLER_INVALID_REASON,
   grantNotRecorded: "The permission grant result could not be recorded.",
   grantNotApplied: "The permission grant could not be applied.",
 } as const;
@@ -814,7 +850,7 @@ export async function requestCascadingApproval(
   opts: CascadingApprovalOptions,
 ): Promise<{ approved: boolean; reason?: string; isDelegated: boolean }> {
   const targetSource = opts.resolvedSource ?? opts.approvalSource;
-  if (!targetSource) {
+  if (!targetSource?.channel || !targetSource.chatId) {
     if (opts.autoApproveWithoutSource !== false) {
       log.info(`${opts.type} auto-approved (no source available)`, { sessionName: opts.sessionName });
       return { approved: true, isDelegated: false };
@@ -841,6 +877,7 @@ export async function requestCascadingApproval(
 
   const result = await requestApproval(targetSource, opts.text, {
     timeoutMs: opts.timeoutMs,
+    callerContextId: opts.callerContextId,
     type: opts.type,
     sessionName: opts.sessionName,
     agentId: opts.agentId,
@@ -893,13 +930,32 @@ export async function authorizeRuntimeContext(opts: ContextAuthorizationOptions)
     return denyRuntimeContext(opts, reason, "runtime_actor_unresolved");
   }
 
-  const resolvedSource = toApprovalTarget(context.source);
-  const approvalSource = resolvedSource ? undefined : getApprovalSourceFromMetadata(context);
+  const resolvedSource = toApprovalTarget(runtimeCommandSource(context));
+  const approvalSource = resolvedSource ? undefined : toApprovalTarget(approvalOrigin(context));
+
+  // An approval that is not routed privately to grantors is posted into the turn's own
+  // conversation. In a direct chat the only person there is the one who asked: when that
+  // person cannot grant what is asked, nobody who sees the prompt can decide it, and it
+  // would ask the requester to approve their own missing permission. Fail closed instead.
+  if (
+    resolvedSource &&
+    !isSlackChannel(resolvedSource.channel) &&
+    directChatRequesterCannotGrant(context, { permission, objectType, objectId })
+  ) {
+    return denyRuntimeContext(
+      opts,
+      buildNoApproverInDirectChatReason({ permission, objectType, objectId }),
+      "runtime_requester_cannot_grant",
+    );
+  }
+
   const text = buildPermissionRequestText(permission, objectType, objectId, context);
   const grant = buildRuntimePermissionGrant(context, { permission, objectType, objectId });
   const result = await requestCascadingApproval({
     resolvedSource,
     approvalSource,
+    // The card is bound to this turn: revoking or expiring the caller cancels it.
+    callerContextId: context.contextId,
     type: "permission",
     sessionName: context.sessionName ?? context.contextId,
     agentId: context.agentId ?? "unknown",
@@ -944,6 +1000,41 @@ function isUnresolvedExternalActor(context: ContextRecord): boolean {
   return context.metadata?.actorResolution === "missing_contact";
 }
 
+function parseRuntimePrincipal(value: unknown): { type: string; id: string } | null {
+  if (typeof value !== "string") return null;
+  const separator = value.indexOf(":");
+  if (separator <= 0 || separator === value.length - 1) return null;
+  return { type: value.slice(0, separator), id: value.slice(separator + 1) };
+}
+
+/**
+ * True when the turn's actor is a contact talking to the agent in a direct chat and that
+ * contact does not hold the requested capability. Only the actor can answer a prompt posted
+ * into a direct chat, so such a prompt could never reach anyone allowed to decide it.
+ * Channel-neutral: it reads the actor and surface principals and the chat type the core
+ * already records for every conversation.
+ */
+function directChatRequesterCannotGrant(
+  context: ContextRecord,
+  capability: { permission: string; objectType: string; objectId: string },
+): boolean {
+  const actor = parseRuntimePrincipal(context.metadata?.actorPrincipal);
+  const surface = parseRuntimePrincipal(context.metadata?.surfacePrincipal);
+  if (actor?.type !== "contact" || surface?.type !== "chat") return false;
+  if (dbGetChat(surface.id)?.chatType !== "dm") return false;
+  const capabilities = materializeSubjectCapabilities("contact", actor.id);
+  return !canWithCapabilities(capabilities, capability.permission, capability.objectType, capability.objectId);
+}
+
+export function buildNoApproverInDirectChatReason(capability: {
+  permission: string;
+  objectType: string;
+  objectId: string;
+}): string {
+  const asked = formatCanonicalCapability(capability);
+  return `Ninguém nesta conversa pode aprovar ${asked}: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o Ravi pode ver o plano de menor privilégio para essa negativa com ravi permissions resolve <id-da-negativa>.`;
+}
+
 /**
  * What a Slack denial card may offer for this turn. Only a Slack turn with a
  * canonical chat and a resolvable subject gets grant metadata; every other
@@ -953,7 +1044,7 @@ function buildRuntimePermissionGrant(
   context: ContextRecord,
   capability: { permission: string; objectType: string; objectId: string },
 ): PermissionGrantMetadata | null {
-  const source = context.source;
+  const source = runtimeCommandSource(context);
   if (!source || !isSlackChannel(source.channel)) return null;
   const instanceId = source.instanceId ?? source.accountId;
   try {
@@ -1183,12 +1274,24 @@ async function waitForApprovalResponse(
     const finish = (result: { approved: boolean; reason?: string }) => {
       if (settled) return;
       clearTimeout(timer);
+      clearInterval(callerTimer);
       cleanup();
       resolve(result);
     };
 
+    const checkCaller = () => {
+      if (settled) return true;
+      const current = getApprovalRequest(requestId);
+      if (current?.status !== "expired" || current.reason !== APPROVAL_REFUSAL_REASON.callerInvalid) return false;
+      void finalizeApprovalMessage(current, "expired").catch((error) => {
+        log.warn("Failed to finalize approval after caller ended", { requestId, error });
+      });
+      finish({ approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid });
+      return true;
+    };
+    const callerTimer = getApprovalRequest(requestId)?.callerContextId ? setInterval(checkCaller, 100) : undefined;
     const timer = setTimeout(() => {
-      if (settled) return;
+      if (checkCaller()) return;
       const now = approvalServiceDependencies.now();
       const expired = expireApprovalRequest(requestId, now);
       if (expired) {
@@ -1200,9 +1303,11 @@ async function waitForApprovalResponse(
       finish({ approved: false, reason: APPROVAL_REFUSAL_REASON.timeout });
     }, timeoutMs);
 
+    if (checkCaller()) return;
     (async () => {
       try {
         for await (const event of stream) {
+          if (checkCaller()) return;
           const evaluation = evaluateApprovalInboundEvent(
             { topic: event.topic, data: event.data as Record<string, unknown> },
             approvalServiceDependencies.now(),
@@ -1436,7 +1541,17 @@ async function finalizeApprovalMessage(
   clicker?: { readonly actorId?: string; readonly responseUrlId?: string },
   detail?: string,
 ): Promise<void> {
-  if (!isSlackChannel(request.channel) || !request.messageId) return;
+  if (!request.messageId) return;
+  if (!isSlackChannel(request.channel)) {
+    if (request.callerContextId && outcome === "expired") {
+      await approvalServiceDependencies.requestReply(
+        "ravi.outbound.approval.finalize",
+        { requestId: request.id, messageId: request.messageId },
+        DEFAULT_APPROVAL_DELIVERY_TIMEOUT_MS,
+      );
+    }
+    return;
+  }
   const message = buildSlackApprovalFinalMessage({
     type: request.type,
     outcome,
@@ -1603,27 +1718,6 @@ function toApprovalTarget(source: ContextRecord["source"]): ApprovalTarget | und
     accountId: source.accountId,
     chatId: source.chatId,
     ...(source.threadId ? { threadId: source.threadId } : {}),
-  };
-}
-
-function getApprovalSourceFromMetadata(context: ContextRecord): ApprovalTarget | undefined {
-  const approvalSource = context.metadata?.approvalSource;
-  if (!approvalSource || typeof approvalSource !== "object") return undefined;
-  const candidate = approvalSource as Record<string, unknown>;
-  if (
-    typeof candidate.channel !== "string" ||
-    typeof candidate.accountId !== "string" ||
-    typeof candidate.chatId !== "string"
-  ) {
-    return undefined;
-  }
-
-  return {
-    channel: candidate.channel,
-    accountId: candidate.accountId,
-    chatId: candidate.chatId,
-    ...(typeof candidate.threadId === "string" ? { threadId: candidate.threadId } : {}),
-    ...(typeof candidate.instanceId === "string" ? { instanceId: candidate.instanceId } : {}),
   };
 }
 

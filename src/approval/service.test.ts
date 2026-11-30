@@ -27,6 +27,7 @@ import {
   type ApprovalRespondSlackInput,
   type ApprovalServiceDependencies,
   APPROVAL_REFUSAL_REASON,
+  buildNoApproverInDirectChatReason,
   isFixedApprovalRefusalReason,
   MAX_PERSON_ANSWER_OPTION_LENGTH,
   MAX_PERSON_ANSWER_QUESTION_LENGTH,
@@ -955,6 +956,128 @@ describe("approval service", () => {
     expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
   });
 
+  describe("a direct chat whose requester cannot grant", () => {
+    function seedRequesterTurn(input: { id: string; chatType: "dm" | "group"; phone: string; tags: string[] }) {
+      const requester = seedApprovalContact({ phone: input.phone, name: "Requester", tags: input.tags });
+      const platformChatId = input.chatType === "dm" ? input.phone : "120363000000000001@g.us";
+      const chat = dbUpsertChat({
+        channel: "whatsapp",
+        instanceId: "main",
+        platformChatId,
+        chatType: input.chatType,
+      });
+      const context = dbCreateContext({
+        contextId: input.id,
+        contextKey: `r${input.id}`,
+        kind: "agent-runtime",
+        sessionName: "dev-main",
+        capabilities: [],
+        source: { channel: "whatsapp", accountId: "main", chatId: platformChatId },
+        metadata: {
+          actorPrincipal: `contact:${requester.id}`,
+          actorResolution: "resolved",
+          surfacePrincipal: `chat:${chat.id}`,
+        },
+        createdAt: 1000,
+      });
+      createdContextIds.add(context.contextId);
+      return { requester, chat, context };
+    }
+
+    it("refuses without posting the prompt to the requester's own chat", async () => {
+      seedWhatsAppOwner();
+      const { context } = seedRequesterTurn({
+        id: "ctx_dm_requester_cannot_grant",
+        chatType: "dm",
+        phone: APPROVAL_TEST_STRANGER_PHONE,
+        tags: ["lead"],
+      });
+
+      const result = await authorizeRuntimeContext({
+        context,
+        permission: "execute",
+        objectType: "group",
+        objectId: "daemon",
+        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+      });
+
+      expect(result).toMatchObject({ allowed: false, approved: false, inherited: false });
+      expect(result.reason).toBe(
+        buildNoApproverInDirectChatReason({ permission: "execute", objectType: "group", objectId: "daemon" }),
+      );
+      expect(deliveredRequests).toEqual([]);
+      expect(emitted.map((entry) => entry.topic)).not.toContain("ravi.approval.request");
+      expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
+    });
+
+    it("still posts the prompt in a group, where someone else may decide it", async () => {
+      seedWhatsAppOwner();
+      subscribeEvents = [
+        { topic: "ravi.inbound.reaction", data: { targetMessageId: "msg_1", emoji: "👍", senderId: OWNER_PHONE } },
+      ];
+      const { context } = seedRequesterTurn({
+        id: "ctx_group_requester_cannot_grant",
+        chatType: "group",
+        phone: APPROVAL_TEST_STRANGER_PHONE,
+        tags: ["lead"],
+      });
+
+      const result = await authorizeRuntimeContext({
+        context,
+        permission: "execute",
+        objectType: "group",
+        objectId: "daemon",
+        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+      });
+
+      expect(deliveredRequests[0]?.topic).toBe("ravi.outbound.deliver");
+      expect(result.approved).toBe(true);
+    });
+
+    it("still asks a requester who can grant, in their own direct chat", async () => {
+      subscribeEvents = [
+        { topic: "ravi.inbound.reaction", data: { targetMessageId: "msg_1", emoji: "👍", senderId: OWNER_PHONE } },
+      ];
+      const { context } = seedRequesterTurn({
+        id: "ctx_dm_requester_can_grant",
+        chatType: "dm",
+        phone: OWNER_PHONE,
+        tags: ["permission.admin"],
+      });
+
+      const result = await authorizeRuntimeContext({
+        context,
+        permission: "execute",
+        objectType: "group",
+        objectId: "daemon",
+        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+      });
+
+      expect(deliveredRequests[0]?.topic).toBe("ravi.outbound.deliver");
+      expect(result.approved).toBe(true);
+    });
+
+    it("never lets the requester approve their own request by reacting", async () => {
+      seedWhatsAppOwner();
+      seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Requester", tags: ["lead"] });
+      subscribeEvents = [
+        {
+          topic: "ravi.inbound.reaction",
+          data: { targetMessageId: "msg_1", emoji: "👍", senderId: APPROVAL_TEST_STRANGER_PHONE },
+        },
+      ];
+
+      const result = await requestApproval(
+        { channel: "whatsapp", accountId: "main", chatId: "120363000000000001@g.us" },
+        "permission request",
+        { timeoutMs: APPROVAL_TEST_TIMEOUT_MS, permission: "execute", objectType: "group", objectId: "daemon" },
+      );
+
+      expect(result.approved).toBe(false);
+      expect(result.reason ?? "").toMatch(/Timeout/);
+    });
+  });
+
   it("publishes approval.response once per messageId even when reaction traffic retries", async () => {
     const first = await emitApprovalResponseOnce({
       type: "permission",
@@ -1172,7 +1295,7 @@ describe("approval service", () => {
       allowed: false,
       approved: false,
       inherited: false,
-      reason: "No approval source available.",
+      reason: "Não há chat de origem para pedir aprovação.",
     });
     expect(emitted).toHaveLength(0);
     expect(externalOrder).toEqual([]);
@@ -1258,9 +1381,9 @@ describe("approval service", () => {
           type: "scope",
           agentId: "dev",
           denied: "group:daemon",
-          reason: "[REDACTED:content length=29]",
+          reason: "[REDACTED:content length=43]",
           denialId: expect.any(Number),
-          dedupeKey: "audit.denied:scope:dev:group:daemon:[REDACTED:content length=29]",
+          dedupeKey: "audit.denied:scope:dev:group:daemon:[REDACTED:content length=43]",
           context: expect.objectContaining({
             contextId: "ctx_audit_denied",
             sessionName: "dev-main",
@@ -1836,7 +1959,9 @@ describe("isFixedApprovalRefusalReason", () => {
 
   it("accepts fixed text this service writes, including the no-grantor reason for the same request", () => {
     expect(isFixedApprovalRefusalReason("Timeout — nenhuma resposta em 5 minutos.", "permission", options)).toBe(true);
-    expect(isFixedApprovalRefusalReason("No approval source available.", "permission", options)).toBe(true);
+    expect(isFixedApprovalRefusalReason("Não há chat de origem para pedir aprovação.", "permission", options)).toBe(
+      true,
+    );
     const noGrantor =
       "Ninguém neste Slack pode aprovar execute:slack:conversations.create: nenhuma pessoa vinculada a um usuário do Slack tem a permissão execute:slack:conversations.create. Nenhum pedido foi enviado. Quem tem essa permissão precisa vincular o próprio usuário do Slack ao seu contato, ou conceder a permissão direto ao agente.";
     expect(isFixedApprovalRefusalReason(noGrantor, "permission", options)).toBe(true);

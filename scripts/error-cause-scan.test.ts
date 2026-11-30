@@ -7,10 +7,12 @@ import {
   BASELINE_COMMIT,
   BASELINE_PATH,
   FROZEN_PATH,
+  INVENTORY_PATH,
   checkSurfaceCoverage,
   concreteNoCauseReason,
   makeBaseline,
   renderInventory,
+  byCodePoint,
   scanSource,
   scanSources,
   validateAllowlist,
@@ -285,6 +287,28 @@ describe("error cause AST gate", () => {
     expect(checkSurfaceCoverage(sites, ["media-send", "transcription"])).toEqual([]);
   });
 
+  it("inventory_ignores_line_shifts", () => {
+    const before = scan("try {} catch {}\nwork().catch((e)=>fail(e));");
+    const after = scan("\n\n\n// moved\n\ntry {} catch {}\n\n\nwork().catch((e)=>fail(e));");
+    expect(after.map((site) => site.line)).not.toEqual(before.map((site) => site.line));
+    expect(renderInventory(after, makeBaseline(after))).toBe(renderInventory(before, makeBaseline(before)));
+  });
+
+  it("inventory_order_is_locale_independent", () => {
+    const sites = scanSources([
+      { file: "src/a.ts", text: "try {} catch {}" },
+      { file: "src/B.ts", text: "try {} catch {}" },
+      { file: "src/_x.ts", text: "try {} catch {}" },
+      { file: "src/é.ts", text: "try {} catch {}" },
+    ]);
+    const text = renderInventory(sites, makeBaseline(sites));
+    const order = ["src/B.ts", "src/_x.ts", "src/a.ts", "src/é.ts"];
+    const positions = order.map((name) => text.indexOf(`| ${name} |`));
+    expect(positions.every((pos) => pos > 0)).toBe(true);
+    expect([...positions].sort((x, y) => x - y)).toEqual(positions);
+    expect(byCodePoint("B", "a")).toBe(-1);
+  });
+
   it("inventory_has_a_row_for_every_site_and_public_totals", () => {
     const sites = scan("try {} catch {}\nwork().catch((e)=>fail(e));");
     const text = renderInventory(sites, makeBaseline(sites));
@@ -292,5 +316,24 @@ describe("error cause AST gate", () => {
     for (const site of sites) expect(text).toContain(site.id);
     expect(text).toContain("triaged-follow-up");
     expect(text).toContain("fixed");
+  });
+});
+
+describe("error cause inventory is generated, not versioned", () => {
+  // A checked-in inventory conflicted between almost every pair of open PRs (its
+  // totals line moves with any catch site), and a PR in conflict gets no CI.
+  const root = resolve(import.meta.dir, "..");
+  const env = { ...process.env };
+  for (const key of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).trim().split("\n")) {
+    delete env[key];
+  }
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" });
+
+  it("is ignored by git", () => {
+    expect(git("check-ignore", "--no-index", INVENTORY_PATH).trim()).toBe(INVENTORY_PATH);
+  });
+
+  it("is not tracked", () => {
+    expect(git("ls-files", "--", INVENTORY_PATH).trim()).toBe("");
   });
 });

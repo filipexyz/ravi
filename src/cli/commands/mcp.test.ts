@@ -1217,7 +1217,7 @@ describe("the documented explicit-only MCP examples", () => {
     const originalLog = console.log;
     console.log = () => {};
     try {
-      await new AgentsCommands().permissions(agentId, "explicit-only", capabilities, true, undefined, true);
+      await new AgentsCommands().permissions(agentId, "explicit-only", capabilities, true, undefined, undefined, true);
     } finally {
       console.log = originalLog;
     }

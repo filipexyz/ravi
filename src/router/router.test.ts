@@ -10,6 +10,8 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import { createReadWatchdog } from "../db/read-watchdog.js";
 import {
   dbCreateAgent,
+  dbListActiveContactSessions,
+  dbUpsertSessionParticipant,
   trackReadIterator,
   dbCreateChatReadingList,
   dbCreateContext,
@@ -1116,5 +1118,53 @@ describe("agent defaults capability writer keeps the break-glass rule", () => {
       ).toBe(true);
     });
     expect(JSON.stringify(dbGetAgent("writer-victim")?.defaults ?? {})).not.toContain("admin");
+  });
+});
+
+describe("active contacts per session (authority parity report)", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-router-active-contacts-test-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("lists contacts seen since a time, with each session's agent; agents and old activity are left out", () => {
+    const now = Date.now();
+    dbCreateAgent({ id: "agent-a", cwd: "/tmp/ravi-agent-a" });
+    dbCreateAgent({ id: "agent-b", cwd: "/tmp/ravi-agent-b" });
+    getOrCreateSession("agent:agent-a:main", "agent-a", "/tmp/ravi-agent-a", { name: "agent-a-main" });
+    getOrCreateSession("agent:agent-b:main", "agent-b", "/tmp/ravi-agent-b", { name: "agent-b-main" });
+    dbUpsertSessionParticipant({
+      sessionKey: "agent:agent-a:main",
+      ownerType: "contact",
+      ownerId: "c-1",
+      seenAt: now - DAY,
+    });
+    dbUpsertSessionParticipant({
+      sessionKey: "agent:agent-b:main",
+      ownerType: "contact",
+      ownerId: "c-1",
+      seenAt: now - 2 * DAY,
+    });
+    dbUpsertSessionParticipant({
+      sessionKey: "agent:agent-a:main",
+      ownerType: "contact",
+      ownerId: "c-old",
+      seenAt: now - 40 * DAY,
+    });
+    dbUpsertSessionParticipant({
+      sessionKey: "agent:agent-a:main",
+      ownerType: "agent",
+      ownerId: "agent-b",
+      seenAt: now - DAY,
+    });
+
+    expect(dbListActiveContactSessions(now - 30 * DAY)).toEqual([
+      { contactId: "c-1", sessionKey: "agent:agent-a:main", agentId: "agent-a", lastSeenAt: now - DAY },
+      { contactId: "c-1", sessionKey: "agent:agent-b:main", agentId: "agent-b", lastSeenAt: now - 2 * DAY },
+    ]);
   });
 });

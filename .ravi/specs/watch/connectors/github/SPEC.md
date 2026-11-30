@@ -401,6 +401,8 @@ use a native HTTP client with the same REST semantics instead of shelling out to
 | `pull_request.ready_for_review` | pulls list | cached draft true -> false | `derived` |
 | `pull_request.converted_to_draft` | pulls list | cached draft false -> true | `derived` |
 | `pull_request.synchronize` | pulls list | cached head sha changed | `derived` |
+| `pull_request.conflict` | `gh pr list --json mergeable,baseRefName,baseRefOid` (same call as the PR snapshot) | last known `mergeable` -> `CONFLICTING`; `UNKNOWN` keeps the last known state | `derived` |
+| `pull_request.conflict_resolved` | same call | last known `CONFLICTING` -> `MERGEABLE` | `derived` |
 | `pull_request.review_requested` | pulls list + requested reviewers snapshot | reviewer/team added | `best_effort` |
 | `pull_request.closed` | pulls list | cached state open -> closed, `merged_at` null | `derived` |
 | `pull_request.merged` | pulls list | cached state open -> closed, `merged_at` set | `derived` |

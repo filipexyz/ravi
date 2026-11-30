@@ -5517,6 +5517,10 @@ public enum RaviSchemas {
         "description": "Remove explicit capabilities while preserving profile",
         "type": "boolean"
       },
+      "contactSandbox": {
+        "description": "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: operator terminal only",
+        "type": "string"
+      },
       "execute": {
         "description": "Actually change the runtime permission profile; default is a dry-run that only shows the plan (exit 3)",
         "type": "boolean"
@@ -9597,7 +9601,8 @@ public enum RaviSchemas {
                           "interface": {
                             "enum": [
                               "builtin",
-                              "cli"
+                              "cli",
+                              "script"
                             ],
                             "type": "string"
                           },
@@ -10449,7 +10454,8 @@ public enum RaviSchemas {
                         "interface": {
                           "enum": [
                             "builtin",
-                            "cli"
+                            "cli",
+                            "script"
                           ],
                           "type": "string"
                         },
@@ -10739,7 +10745,8 @@ public enum RaviSchemas {
                         "interface": {
                           "enum": [
                             "builtin",
-                            "cli"
+                            "cli",
+                            "script"
                           ],
                           "type": "string"
                         },
@@ -11119,7 +11126,8 @@ public enum RaviSchemas {
                           "interface": {
                             "enum": [
                               "builtin",
-                              "cli"
+                              "cli",
+                              "script"
                             ],
                             "type": "string"
                           },
@@ -11394,6 +11402,60 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let AppsRefreshInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  }
+  """#
+
+  public static let AppsRefreshReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "apps": {
+        "type": "number"
+      },
+      "blockSerial": {
+        "type": "number"
+      },
+      "changed": {
+        "type": "boolean"
+      },
+      "indexSerial": {
+        "type": "number"
+      },
+      "keysSerial": {
+        "type": "number"
+      },
+      "refreshedAt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "source": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "source",
+      "changed",
+      "keysSerial",
+      "indexSerial",
+      "blockSerial",
+      "apps",
+      "refreshedAt"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let AppsRunInputSchema = #"""
   {
     "additionalProperties": false,
@@ -11482,7 +11544,8 @@ public enum RaviSchemas {
           {
             "enum": [
               "builtin",
-              "cli"
+              "cli",
+              "script"
             ],
             "type": "string"
           },
@@ -11622,7 +11685,8 @@ public enum RaviSchemas {
           "interface": {
             "enum": [
               "builtin",
-              "cli"
+              "cli",
+              "script"
             ],
             "type": "string"
           },
@@ -11680,7 +11744,8 @@ public enum RaviSchemas {
           "interface": {
             "enum": [
               "builtin",
-              "cli"
+              "cli",
+              "script"
             ],
             "type": "string"
           },
@@ -11976,6 +12041,123 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let AppsSearchInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "description": "Text to match in id, name or description",
+        "type": "string"
+      },
+      "refresh": {
+        "description": "Fetch the signed index before searching",
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let AppsSearchReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "apps": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "blocked": {
+              "type": "boolean"
+            },
+            "class": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "compose",
+                    "connector",
+                    "code"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "latest": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "publisher": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "description",
+            "publisher",
+            "latest",
+            "class",
+            "installed",
+            "blocked"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "indexSerial": {
+        "type": "number"
+      },
+      "refreshedAt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "source": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "source",
+      "indexSerial",
+      "refreshedAt",
+      "apps"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let AppsShowInputSchema = #"""
   {
     "additionalProperties": false,
@@ -12128,7 +12310,8 @@ public enum RaviSchemas {
                       "interface": {
                         "enum": [
                           "builtin",
-                          "cli"
+                          "cli",
+                          "script"
                         ],
                         "type": "string"
                       },
@@ -12295,6 +12478,88 @@ public enum RaviSchemas {
     },
     "required": [
       "app"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsVerifyInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "description": "Installed app id. Omit to verify every store app.",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let AppsVerifyReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "apps": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "exposedTo": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "problems": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "enum": [
+                "official",
+                "local"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "active",
+                "quarantined"
+              ],
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "version",
+            "source",
+            "state",
+            "ok",
+            "problems",
+            "exposedTo"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok",
+      "apps"
     ],
     "type": "object"
   }
@@ -14682,6 +14947,487 @@ public enum RaviSchemas {
       "generatedAt",
       "hasMore",
       "voices"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AuthorityParityInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "days": {
+        "description": "How many days back counts as active (default 30)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let AuthorityParityReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "days": {
+        "type": "number"
+      },
+      "document": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "epoch": {
+                "type": "number"
+              },
+              "installationId": {
+                "type": "string"
+              },
+              "people": {
+                "type": "number"
+              },
+              "version": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "installationId",
+              "version",
+              "epoch",
+              "people"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "documentError": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "generatedAt": {
+        "type": "number"
+      },
+      "jobs": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "cron",
+                "trigger"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "enum": [
+                "linked_owner",
+                "operator",
+                "owner_not_linked",
+                "no_owner",
+                "owner_not_a_person"
+              ],
+              "type": "string"
+            },
+            "runsAfterCut": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "name",
+            "enabled",
+            "owner",
+            "runsAfterCut",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "rows": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "actions": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "agentId": {
+              "type": "string"
+            },
+            "chatId": {
+              "type": "string"
+            },
+            "consoleUserId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "contactId": {
+              "type": "string"
+            },
+            "contactName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "gains": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "lastSeenAt": {
+              "type": "number"
+            },
+            "linked": {
+              "type": "boolean"
+            },
+            "losses": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "mode": {
+              "const": "vinculado",
+              "type": "string"
+            },
+            "next": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "today": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "contactId",
+            "contactName",
+            "agentId",
+            "chatId",
+            "lastSeenAt",
+            "linked",
+            "consoleUserId",
+            "actions",
+            "mode",
+            "today",
+            "next",
+            "gains",
+            "losses"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "sessionsWithoutChat": {
+        "type": "number"
+      },
+      "summary": {
+        "additionalProperties": false,
+        "properties": {
+          "jobsStopping": {
+            "type": "number"
+          },
+          "linkedPeople": {
+            "type": "number"
+          },
+          "people": {
+            "type": "number"
+          },
+          "rows": {
+            "type": "number"
+          },
+          "rowsWithGains": {
+            "type": "number"
+          },
+          "rowsWithLosses": {
+            "type": "number"
+          },
+          "unlinkedPeople": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows",
+          "people",
+          "linkedPeople",
+          "unlinkedPeople",
+          "rowsWithGains",
+          "rowsWithLosses",
+          "jobsStopping"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "generatedAt",
+      "days",
+      "document",
+      "documentError",
+      "rows",
+      "sessionsWithoutChat",
+      "jobs",
+      "summary"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AuthorityStatusInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  }
+  """#
+
+  public static let AuthorityStatusReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "expiresInSeconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "record": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "consecutiveFailures": {
+                "type": "number"
+              },
+              "document": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "agents": {
+                        "type": "number"
+                      },
+                      "epoch": {
+                        "type": "number"
+                      },
+                      "expiresAt": {
+                        "type": "number"
+                      },
+                      "issuedAt": {
+                        "type": "number"
+                      },
+                      "kid": {
+                        "type": "string"
+                      },
+                      "organizationId": {
+                        "type": "string"
+                      },
+                      "people": {
+                        "type": "number"
+                      },
+                      "surfaces": {
+                        "type": "number"
+                      },
+                      "version": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "epoch",
+                      "issuedAt",
+                      "expiresAt",
+                      "kid",
+                      "organizationId",
+                      "people",
+                      "agents",
+                      "surfaces"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "held": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "epoch": {
+                        "type": "number"
+                      },
+                      "expiresAt": {
+                        "type": "number"
+                      },
+                      "version": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "epoch",
+                      "expiresAt"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "installationId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lastAttemptAt": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lastError": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "message"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lastSuccessAt": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "v": {
+                "const": 1,
+                "type": "number"
+              },
+              "writtenAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "v",
+              "writtenAt",
+              "installationId",
+              "document",
+              "held",
+              "lastAttemptAt",
+              "lastSuccessAt",
+              "consecutiveFailures",
+              "lastError"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "state": {
+        "enum": [
+          "current",
+          "expiring",
+          "no_document",
+          "no_login",
+          "not_reading"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "state",
+      "expiresInSeconds",
+      "record"
     ],
     "type": "object"
   }
@@ -68784,6 +69530,103 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let DaemonUpdateInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "expectedIntegrity": {
+        "description": "Require the npm sha512 SRI for an exact release",
+        "type": "string"
+      },
+      "next": {
+        "description": "Switch to dev builds (npm @next tag)",
+        "type": "boolean"
+      },
+      "runningRelease": {
+        "description": "The release the running daemon was started with, when it wrote no boot record",
+        "type": "string"
+      },
+      "stable": {
+        "description": "Switch to stable releases (npm @latest tag)",
+        "type": "boolean"
+      },
+      "version": {
+        "description": "Install one exact Ravi release",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let DaemonUpdateReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "const": "update",
+        "type": "string"
+      },
+      "changed": {
+        "const": true,
+        "type": "boolean"
+      },
+      "logPath": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      },
+      "mode": {
+        "const": "handoff",
+        "type": "string"
+      },
+      "origin": {
+        "additionalProperties": false,
+        "properties": {
+          "sessionName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionName"
+        ],
+        "type": "object"
+      },
+      "package": {
+        "type": "string"
+      },
+      "requested": {
+        "type": "string"
+      },
+      "resultPath": {
+        "type": "string"
+      },
+      "runId": {
+        "type": "string"
+      },
+      "success": {
+        "const": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "action",
+      "changed",
+      "success",
+      "mode",
+      "package",
+      "requested",
+      "runId",
+      "logPath",
+      "resultPath",
+      "message",
+      "origin"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let DecisionsAnswerInputSchema = #"""
   {
     "additionalProperties": false,
@@ -68798,6 +69641,22 @@ public enum RaviSchemas {
       },
       "id": {
         "description": "Decision id from ask/list",
+        "type": "string"
+      },
+      "scope": {
+        "description": "Where the answer applies: thread (default), agent:<id>, project:<id> or org; wider than the thread needs --source-message or the local operator",
+        "type": "string"
+      },
+      "sourceMessage": {
+        "description": "The owner's message that holds this answer (internal or provider message id), written after the question in its chat or a direct chat. Recorded as provenance; required to widen the scope",
+        "type": "string"
+      },
+      "sourceQuote": {
+        "description": "A passage of the source message that holds the answer; needed unless the message names the decision id",
+        "type": "string"
+      },
+      "supersedes": {
+        "description": "An answered decision this answer replaces",
         "type": "string"
       },
       "text": {
@@ -68940,8 +69799,60 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "revisedAt": {
+            "type": "number"
+          },
           "revision": {
             "type": "number"
+          },
+          "scope": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "origin",
+                  "agent",
+                  "project",
+                  "org"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          "sourceExcerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceMessageId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -68951,6 +69862,16 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "supersededBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "updatedAt": {
             "type": "number"
           }
@@ -68959,16 +69880,21 @@ public enum RaviSchemas {
           "id",
           "origin",
           "key",
+          "scope",
           "status",
           "ownerType",
           "ownerId",
           "ask",
           "askedBy",
           "askedAt",
+          "revisedAt",
           "answer",
           "answeredBy",
           "answeredAt",
           "blocks",
+          "sourceMessageId",
+          "sourceExcerpt",
+          "supersededBy",
           "revision",
           "createdAt",
           "updatedAt"
@@ -69081,6 +70007,10 @@ public enum RaviSchemas {
       },
       "owner": {
         "description": "human:<contact>|agent:<id>|unassigned; ownership is not approval authority",
+        "type": "string"
+      },
+      "scope": {
+        "description": "Proposed scope once answered: thread (default), agent:<id>, project:<id> or org; the answer settles it",
         "type": "string"
       },
       "task": {
@@ -69224,8 +70154,60 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "revisedAt": {
+            "type": "number"
+          },
           "revision": {
             "type": "number"
+          },
+          "scope": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "origin",
+                  "agent",
+                  "project",
+                  "org"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          "sourceExcerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceMessageId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -69235,6 +70217,16 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "supersededBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "updatedAt": {
             "type": "number"
           }
@@ -69243,16 +70235,21 @@ public enum RaviSchemas {
           "id",
           "origin",
           "key",
+          "scope",
           "status",
           "ownerType",
           "ownerId",
           "ask",
           "askedBy",
           "askedAt",
+          "revisedAt",
           "answer",
           "answeredBy",
           "answeredAt",
           "blocks",
+          "sourceMessageId",
+          "sourceExcerpt",
+          "supersededBy",
           "revision",
           "createdAt",
           "updatedAt"
@@ -69351,12 +70348,20 @@ public enum RaviSchemas {
         "description": "Include answered history",
         "type": "boolean"
       },
+      "answeredSince": {
+        "description": "Only decisions answered at or after this ISO time or epoch ms (implies --all)",
+        "type": "string"
+      },
       "limit": {
         "description": "Page size (default 50, maximum 500)",
         "type": "string"
       },
       "offset": {
         "description": "Page offset",
+        "type": "string"
+      },
+      "scope": {
+        "description": "Only decisions with this scope: thread, task, agent:<id>, project:<id> or org",
         "type": "string"
       },
       "task": {
@@ -69498,8 +70503,60 @@ public enum RaviSchemas {
               ],
               "type": "string"
             },
+            "revisedAt": {
+              "type": "number"
+            },
             "revision": {
               "type": "number"
+            },
+            "scope": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "enum": [
+                    "origin",
+                    "agent",
+                    "project",
+                    "org"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "type": "object"
+            },
+            "sourceExcerpt": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sourceMessageId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "status": {
               "enum": [
@@ -69509,6 +70566,16 @@ public enum RaviSchemas {
               ],
               "type": "string"
             },
+            "supersededBy": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "updatedAt": {
               "type": "number"
             }
@@ -69517,16 +70584,21 @@ public enum RaviSchemas {
             "id",
             "origin",
             "key",
+            "scope",
             "status",
             "ownerType",
             "ownerId",
             "ask",
             "askedBy",
             "askedAt",
+            "revisedAt",
             "answer",
             "answeredBy",
             "answeredAt",
             "blocks",
+            "sourceMessageId",
+            "sourceExcerpt",
+            "supersededBy",
             "revision",
             "createdAt",
             "updatedAt"
@@ -69747,8 +70819,60 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "revisedAt": {
+            "type": "number"
+          },
           "revision": {
             "type": "number"
+          },
+          "scope": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "origin",
+                  "agent",
+                  "project",
+                  "org"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          "sourceExcerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceMessageId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -69758,6 +70882,16 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "supersededBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "updatedAt": {
             "type": "number"
           }
@@ -69766,16 +70900,21 @@ public enum RaviSchemas {
           "id",
           "origin",
           "key",
+          "scope",
           "status",
           "ownerType",
           "ownerId",
           "ask",
           "askedBy",
           "askedAt",
+          "revisedAt",
           "answer",
           "answeredBy",
           "answeredAt",
           "blocks",
+          "sourceMessageId",
+          "sourceExcerpt",
+          "supersededBy",
           "revision",
           "createdAt",
           "updatedAt"
@@ -70014,8 +71153,60 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "revisedAt": {
+            "type": "number"
+          },
           "revision": {
             "type": "number"
+          },
+          "scope": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "origin",
+                  "agent",
+                  "project",
+                  "org"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          "sourceExcerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceMessageId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -70025,6 +71216,16 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "supersededBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "updatedAt": {
             "type": "number"
           }
@@ -70033,16 +71234,21 @@ public enum RaviSchemas {
           "id",
           "origin",
           "key",
+          "scope",
           "status",
           "ownerType",
           "ownerId",
           "ask",
           "askedBy",
           "askedAt",
+          "revisedAt",
           "answer",
           "answeredBy",
           "answeredAt",
           "blocks",
+          "sourceMessageId",
+          "sourceExcerpt",
+          "supersededBy",
           "revision",
           "createdAt",
           "updatedAt"
@@ -70277,8 +71483,60 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "revisedAt": {
+            "type": "number"
+          },
           "revision": {
             "type": "number"
+          },
+          "scope": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "origin",
+                  "agent",
+                  "project",
+                  "org"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          "sourceExcerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceMessageId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -70288,6 +71546,16 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "supersededBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "updatedAt": {
             "type": "number"
           }
@@ -70296,16 +71564,21 @@ public enum RaviSchemas {
           "id",
           "origin",
           "key",
+          "scope",
           "status",
           "ownerType",
           "ownerId",
           "ask",
           "askedBy",
           "askedAt",
+          "revisedAt",
           "answer",
           "answeredBy",
           "answeredAt",
           "blocks",
+          "sourceMessageId",
+          "sourceExcerpt",
+          "supersededBy",
           "revision",
           "createdAt",
           "updatedAt"
@@ -70430,6 +71703,287 @@ public enum RaviSchemas {
       "decision",
       "deliveries",
       "history"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let DecisionsSupersedeInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "by": {
+        "description": "Answered decision that replaces it",
+        "type": "string"
+      },
+      "execute": {
+        "description": "Record the replacement",
+        "type": "boolean"
+      },
+      "id": {
+        "description": "Answered decision to replace",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let DecisionsSupersedeReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "replaced": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "const": "superseded",
+            "type": "string"
+          },
+          "supersededBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "supersededBy"
+        ],
+        "type": "object"
+      },
+      "replacement": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "answeredAt": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "answeredBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ask": {
+            "type": "string"
+          },
+          "askedAt": {
+            "type": "number"
+          },
+          "askedBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocks": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "origin": {
+            "additionalProperties": false,
+            "properties": {
+              "chatId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "sessionKey": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "task",
+                  "thread"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "chatId",
+              "sessionKey"
+            ],
+            "type": "object"
+          },
+          "ownerId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ownerType": {
+            "enum": [
+              "human",
+              "agent",
+              "unassigned"
+            ],
+            "type": "string"
+          },
+          "revisedAt": {
+            "type": "number"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "scope": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "origin",
+                  "agent",
+                  "project",
+                  "org"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          "sourceExcerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceMessageId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "open",
+              "answered",
+              "superseded"
+            ],
+            "type": "string"
+          },
+          "supersededBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updatedAt": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "origin",
+          "key",
+          "scope",
+          "status",
+          "ownerType",
+          "ownerId",
+          "ask",
+          "askedBy",
+          "askedAt",
+          "revisedAt",
+          "answer",
+          "answeredBy",
+          "answeredAt",
+          "blocks",
+          "sourceMessageId",
+          "sourceExcerpt",
+          "supersededBy",
+          "revision",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "replaced",
+      "replacement"
     ],
     "type": "object"
   }
@@ -107810,6 +109364,10 @@ public enum RaviSchemas {
       "session": {
         "description": "Explicit Slack thread session (defaults to current session)",
         "type": "string"
+      },
+      "thread": {
+        "description": "Slack thread session to close (same as --session; defaults to the current session)",
+        "type": "string"
       }
     },
     "type": "object"
@@ -112112,6 +113670,10 @@ public enum RaviSchemas {
   {
     "additionalProperties": false,
     "properties": {
+      "ask": {
+        "description": "With --awaiting decision: the question in one line (up to 280 characters). The owner reads this, not the report",
+        "type": "string"
+      },
       "awaiting": {
         "description": "Declare that this thread now waits for the parent: review, decision, merge, dispatch, instruction. The parent is reminded after 15 min and the owner told once after 45 min until the parent acts on this thread",
         "type": "string"
@@ -112120,8 +113682,16 @@ public enum RaviSchemas {
         "description": "Progress, blocker or decision the parent session needs now",
         "type": "string"
       },
+      "options": {
+        "description": "With --awaiting decision and --ask: the choices the owner picks from, separated by \";\" (up to 6), e.g. --options \"vinculado; conversa\"",
+        "type": "string"
+      },
       "pr": {
         "description": "With --awaiting review and --ref <full SHA>: the PR to review. When that SHA is the PR head and its quality gate passed, the runtime opens the independent review itself (reviewer on another model)",
+        "type": "string"
+      },
+      "recommend": {
+        "description": "With --awaiting decision and --ask: what this thread recommends",
         "type": "string"
       },
       "ref": {
@@ -112150,9 +113720,15 @@ public enum RaviSchemas {
             "const": "thread.report",
             "type": "string"
           },
+          "decisionError": {
+            "type": "string"
+          },
           "handoff": {
             "additionalProperties": false,
             "properties": {
+              "decisionId": {
+                "type": "string"
+              },
               "id": {
                 "type": "string"
               },
@@ -115599,6 +117175,61 @@ public enum RaviSchemas {
           },
           "updatedAt": {
             "type": "number"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineAt": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "enum": [
+                      "ci",
+                      "task",
+                      "review",
+                      "decision",
+                      "merge",
+                      "dispatch",
+                      "instruction"
+                    ],
+                    "type": "string"
+                  },
+                  "parentInformed": {
+                    "type": "boolean"
+                  },
+                  "rechecks": {
+                    "type": "number"
+                  },
+                  "ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "since": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ref",
+                  "since",
+                  "deadlineAt",
+                  "rechecks",
+                  "parentInformed"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -115710,6 +117341,25 @@ public enum RaviSchemas {
       },
       "messageId": {
         "type": "string"
+      },
+      "openDecisionWaits": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "decisionId": {
+              "type": "string"
+            },
+            "handoffId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "handoffId",
+            "decisionId"
+          ],
+          "type": "object"
+        },
+        "type": "array"
       },
       "reopened": {
         "type": "boolean"
@@ -116032,6 +117682,61 @@ public enum RaviSchemas {
           },
           "updatedAt": {
             "type": "number"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineAt": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "enum": [
+                      "ci",
+                      "task",
+                      "review",
+                      "decision",
+                      "merge",
+                      "dispatch",
+                      "instruction"
+                    ],
+                    "type": "string"
+                  },
+                  "parentInformed": {
+                    "type": "boolean"
+                  },
+                  "rechecks": {
+                    "type": "number"
+                  },
+                  "ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "since": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ref",
+                  "since",
+                  "deadlineAt",
+                  "rechecks",
+                  "parentInformed"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -116420,6 +118125,61 @@ public enum RaviSchemas {
             },
             "updatedAt": {
               "type": "number"
+            },
+            "wait": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "deadlineAt": {
+                      "type": "number"
+                    },
+                    "kind": {
+                      "enum": [
+                        "ci",
+                        "task",
+                        "review",
+                        "decision",
+                        "merge",
+                        "dispatch",
+                        "instruction"
+                      ],
+                      "type": "string"
+                    },
+                    "parentInformed": {
+                      "type": "boolean"
+                    },
+                    "rechecks": {
+                      "type": "number"
+                    },
+                    "ref": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "since": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "ref",
+                    "since",
+                    "deadlineAt",
+                    "rechecks",
+                    "parentInformed"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -134239,6 +135999,400 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let TagsDoctorInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "description": "Max items per list section (default: 50, max: 500)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let TagsDoctorReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "bindingsByAssetType": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "assetType": {
+              "type": "string"
+            },
+            "assets": {
+              "type": "number"
+            },
+            "bindings": {
+              "type": "number"
+            },
+            "tags": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "assetType",
+            "bindings",
+            "assets",
+            "tags"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "chatGrantPower": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "breakGlass": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "capabilities": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "contactId": {
+              "type": "string"
+            },
+            "profile": {
+              "type": "string"
+            },
+            "scope": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "contactId",
+            "profile",
+            "scope",
+            "capabilities",
+            "breakGlass"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "consumers": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "kinds": {
+              "items": {
+                "enum": [
+                  "observer_rule",
+                  "tag_rule",
+                  "permission_provider"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "slug": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug",
+            "kinds",
+            "enabled"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "generatedAt": {
+        "type": "number"
+      },
+      "legacyMirrors": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "bindings": {
+              "type": "number"
+            },
+            "rewrites": {
+              "type": "number"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "bindings",
+            "rewrites"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "limit": {
+        "type": "number"
+      },
+      "orphanBindings": {
+        "additionalProperties": false,
+        "properties": {
+          "checked": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "assetType": {
+                  "type": "string"
+                },
+                "bindings": {
+                  "type": "number"
+                },
+                "orphans": {
+                  "type": "number"
+                },
+                "sampleAssetIds": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "assetType",
+                "bindings",
+                "orphans",
+                "sampleAssetIds"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "uncheckedAssetTypes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checked",
+          "uncheckedAssetTypes"
+        ],
+        "type": "object"
+      },
+      "power": {
+        "enum": [
+          "included",
+          "withheld"
+        ],
+        "type": "string"
+      },
+      "powerTags": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "breakGlass": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "capabilities": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "contactId": {
+              "type": "string"
+            },
+            "sources": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "contactId",
+            "capabilities",
+            "breakGlass",
+            "sources"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "summary": {
+        "additionalProperties": false,
+        "properties": {
+          "bindings": {
+            "type": "number"
+          },
+          "boundTagsWithoutConsumer": {
+            "type": "number"
+          },
+          "chatGrantsWithBreakGlass": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chatGrantsWithCapabilities": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contactsWithBreakGlass": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contactsWithCapabilities": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "definitions": {
+            "type": "number"
+          },
+          "legacyMirrorBindings": {
+            "type": "number"
+          },
+          "orphanBindings": {
+            "type": "number"
+          },
+          "unboundDefinitions": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "definitions",
+          "bindings",
+          "unboundDefinitions",
+          "orphanBindings",
+          "boundTagsWithoutConsumer",
+          "contactsWithCapabilities",
+          "contactsWithBreakGlass",
+          "legacyMirrorBindings"
+        ],
+        "type": "object"
+      },
+      "tagRuleErrors": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "error"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "tagsWithoutConsumer": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "assetTypes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "bindings": {
+              "type": "number"
+            },
+            "slug": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug",
+            "bindings",
+            "assetTypes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "unboundDefinitions": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "createdAt": {
+              "type": "number"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "slug": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug",
+            "kind",
+            "source",
+            "createdAt"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "generatedAt",
+      "summary",
+      "bindingsByAssetType",
+      "unboundDefinitions",
+      "orphanBindings",
+      "consumers",
+      "tagsWithoutConsumer",
+      "powerTags",
+      "legacyMirrors",
+      "tagRuleErrors",
+      "limit"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let TagsListInputSchema = #"""
   {
     "additionalProperties": false,
@@ -142025,6 +144179,3109 @@ public enum RaviSchemas {
       "artifact",
       "video",
       "options"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsActivityInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      },
+      "state": {
+        "description": "speaking or quiet",
+        "enum": [
+          "speaking",
+          "quiet"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "call",
+      "state"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsActivityReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "speaking": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "callId",
+      "speaking"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsApproveInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "approval": {
+        "description": "Approval id (from turn.approval_requested)",
+        "type": "string"
+      },
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      },
+      "digest": {
+        "description": "Approval digest shown in the call",
+        "type": "string"
+      },
+      "execute": {
+        "description": "Actually approve; default is a dry-run that only shows the plan (exit 3)",
+        "type": "boolean"
+      },
+      "version": {
+        "description": "Approval version shown in the call",
+        "type": "string"
+      }
+    },
+    "required": [
+      "approval",
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsApproveReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "approvalId": {
+        "type": "string"
+      },
+      "callId": {
+        "type": "string"
+      },
+      "decision": {
+        "enum": [
+          "approved",
+          "rejected",
+          "pending"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "callId",
+      "approvalId",
+      "decision"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsAudioInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      },
+      "item": {
+        "description": "Audio item id (from agent.transcript)",
+        "type": "string"
+      },
+      "out": {
+        "description": "Write the clip to this file instead of returning base64",
+        "type": "string"
+      }
+    },
+    "required": [
+      "call",
+      "item"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsAudioReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "audioBase64": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "number"
+      },
+      "callId": {
+        "type": "string"
+      },
+      "item": {
+        "type": "string"
+      },
+      "mime": {
+        "type": "string"
+      },
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "callId",
+      "item",
+      "mime",
+      "bytes"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsCancelTurnInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      },
+      "turn": {
+        "description": "Turn id (from turn.accepted)",
+        "type": "string"
+      }
+    },
+    "required": [
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsCancelTurnReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "cancelRequested": {
+        "const": true,
+        "type": "boolean"
+      },
+      "turnId": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "callId",
+      "turnId",
+      "cancelRequested"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsConnectInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      },
+      "offer": {
+        "description": "WebRTC SDP offer (live mode)",
+        "type": "string"
+      }
+    },
+    "required": [
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsConnectReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "connectionKind": {
+        "enum": [
+          "none",
+          "webrtc",
+          "room"
+        ],
+        "type": "string"
+      },
+      "lastSeq": {
+        "type": "number"
+      },
+      "roomToken": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "roomUrl": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sdpAnswer": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "callId",
+      "connectionKind",
+      "sdpAnswer",
+      "roomUrl",
+      "roomToken",
+      "lastSeq"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsDenyInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "approval": {
+        "description": "Approval id (from turn.approval_requested)",
+        "type": "string"
+      },
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "approval",
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsDenyReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "approvalId": {
+        "type": "string"
+      },
+      "callId": {
+        "type": "string"
+      },
+      "decision": {
+        "enum": [
+          "approved",
+          "rejected",
+          "pending"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "callId",
+      "approvalId",
+      "decision"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsEndInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsEndReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "ended": {
+        "const": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "callId",
+      "ended"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsEventsInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "after": {
+        "description": "Only events after this sequence number",
+        "type": "string"
+      },
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      },
+      "limit": {
+        "description": "Maximum events (default 500)",
+        "type": "string"
+      }
+    },
+    "required": [
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsEventsReturnSchema = #"""
+  {
+    "$defs": {
+      "__schema0": {
+        "anyOf": [
+          {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          {
+            "items": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "type": "array"
+          },
+          {
+            "additionalProperties": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "events": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "callId": {
+              "type": "string"
+            },
+            "createdAt": {
+              "type": "number"
+            },
+            "data": {
+              "additionalProperties": {
+                "$ref": "#/$defs/__schema0"
+              },
+              "propertyNames": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "seq": {
+              "type": "number"
+            },
+            "type": {
+              "enum": [
+                "call.snapshot",
+                "call.state",
+                "call.ended",
+                "agent.state",
+                "work.state",
+                "work.tool",
+                "user.transcript",
+                "agent.transcript",
+                "turn.accepted",
+                "turn.completed",
+                "turn.approval_requested",
+                "turn.approval_resolved",
+                "usage",
+                "error"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "callId",
+            "seq",
+            "type",
+            "data",
+            "createdAt"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "lastSeq": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "callId",
+      "events",
+      "lastSeq"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsListInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "active": {
+        "description": "Only calls that have not ended",
+        "type": "boolean"
+      },
+      "limit": {
+        "description": "Page size (default: 50, max: 500)",
+        "type": "string"
+      },
+      "offset": {
+        "description": "Items to skip (default: 0)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsListReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "calls": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "agentState": {
+              "enum": [
+                "listening",
+                "thinking",
+                "speaking",
+                "idle"
+              ],
+              "type": "string"
+            },
+            "connectionKind": {
+              "enum": [
+                "none",
+                "webrtc",
+                "room"
+              ],
+              "type": "string"
+            },
+            "createdAt": {
+              "type": "string"
+            },
+            "endedAt": {
+              "type": "string"
+            },
+            "endedReason": {
+              "type": "string"
+            },
+            "engine": {
+              "enum": [
+                "push",
+                "live",
+                "handsfree",
+                "mock"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "mode": {
+              "enum": [
+                "push",
+                "live",
+                "handsfree",
+                "mock"
+              ],
+              "type": "string"
+            },
+            "overrides": {
+              "additionalProperties": false,
+              "properties": {
+                "language": {
+                  "type": "string"
+                },
+                "liveVoice": {
+                  "type": "string"
+                },
+                "ttsModel": {
+                  "type": "string"
+                },
+                "voice": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "profileId": {
+              "type": "string"
+            },
+            "sessionName": {
+              "type": "string"
+            },
+            "speaker": {
+              "additionalProperties": false,
+              "properties": {
+                "contactId": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "operator",
+                    "device",
+                    "guest"
+                  ],
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "id"
+              ],
+              "type": "object"
+            },
+            "state": {
+              "enum": [
+                "starting",
+                "active",
+                "ending",
+                "ended"
+              ],
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "string"
+            },
+            "usage": {
+              "additionalProperties": false,
+              "properties": {
+                "audioInSeconds": {
+                  "type": "number"
+                },
+                "audioOutSeconds": {
+                  "type": "number"
+                },
+                "charactersSpoken": {
+                  "type": "number"
+                },
+                "engineSeconds": {
+                  "type": "number"
+                },
+                "estimatedCostUsd": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "audioInSeconds",
+                "audioOutSeconds",
+                "charactersSpoken",
+                "engineSeconds",
+                "estimatedCostUsd"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "id",
+            "sessionName",
+            "mode",
+            "engine",
+            "profileId",
+            "state",
+            "agentState",
+            "speaker",
+            "connectionKind",
+            "usage",
+            "createdAt",
+            "updatedAt"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "pagination": {
+        "additionalProperties": false,
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "nextCommand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset": {
+            "type": "number"
+          },
+          "returned": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "limit",
+          "offset",
+          "returned",
+          "total"
+        ],
+        "type": "object"
+      },
+      "total": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "calls",
+      "total",
+      "pagination"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsPushInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "audio": {
+        "description": "Audio clip file",
+        "type": "string"
+      },
+      "audioData": {
+        "description": "Audio clip as base64 (SDK and apps)",
+        "type": "string"
+      },
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      },
+      "mime": {
+        "description": "Audio type, e.g. audio/webm",
+        "type": "string"
+      }
+    },
+    "required": [
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsPushReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "turnId": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "callId",
+      "turnId",
+      "text"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsSendInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      },
+      "guest": {
+        "description": "Mark the speaker as a guest (third party)",
+        "type": "string"
+      },
+      "text": {
+        "description": "What to say",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "call",
+      "text"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsSendReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "turnId": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "callId",
+      "turnId",
+      "text"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsShowInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsShowReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "additionalProperties": false,
+        "properties": {
+          "agentState": {
+            "enum": [
+              "listening",
+              "thinking",
+              "speaking",
+              "idle"
+            ],
+            "type": "string"
+          },
+          "connectionKind": {
+            "enum": [
+              "none",
+              "webrtc",
+              "room"
+            ],
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "endedAt": {
+            "type": "string"
+          },
+          "endedReason": {
+            "type": "string"
+          },
+          "engine": {
+            "enum": [
+              "push",
+              "live",
+              "handsfree",
+              "mock"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "push",
+              "live",
+              "handsfree",
+              "mock"
+            ],
+            "type": "string"
+          },
+          "overrides": {
+            "additionalProperties": false,
+            "properties": {
+              "language": {
+                "type": "string"
+              },
+              "liveVoice": {
+                "type": "string"
+              },
+              "ttsModel": {
+                "type": "string"
+              },
+              "voice": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "profileId": {
+            "type": "string"
+          },
+          "sessionName": {
+            "type": "string"
+          },
+          "speaker": {
+            "additionalProperties": false,
+            "properties": {
+              "contactId": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "operator",
+                  "device",
+                  "guest"
+                ],
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          },
+          "state": {
+            "enum": [
+              "starting",
+              "active",
+              "ending",
+              "ended"
+            ],
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "usage": {
+            "additionalProperties": false,
+            "properties": {
+              "audioInSeconds": {
+                "type": "number"
+              },
+              "audioOutSeconds": {
+                "type": "number"
+              },
+              "charactersSpoken": {
+                "type": "number"
+              },
+              "engineSeconds": {
+                "type": "number"
+              },
+              "estimatedCostUsd": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "audioInSeconds",
+              "audioOutSeconds",
+              "charactersSpoken",
+              "engineSeconds",
+              "estimatedCostUsd"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "sessionName",
+          "mode",
+          "engine",
+          "profileId",
+          "state",
+          "agentState",
+          "speaker",
+          "connectionKind",
+          "usage",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "engine": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "additionalProperties": false,
+            "properties": {
+              "bargeIn": {
+                "type": "boolean"
+              },
+              "exactSpeech": {
+                "type": "boolean"
+              },
+              "needs": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "serverAudio": {
+                "type": "boolean"
+              },
+              "streamingAudio": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "bargeIn",
+              "streamingAudio",
+              "exactSpeech",
+              "serverAudio",
+              "needs"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "enum": [
+              "push",
+              "live",
+              "handsfree",
+              "mock"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "capabilities"
+        ],
+        "type": "object"
+      },
+      "lastSeq": {
+        "type": "number"
+      },
+      "openApprovals": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "approvalId": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "version": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "approvalId",
+            "version",
+            "digest",
+            "text"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "turns": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "createdAt": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "speaker": {
+              "additionalProperties": false,
+              "properties": {
+                "contactId": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "operator",
+                    "device",
+                    "guest"
+                  ],
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "id"
+              ],
+              "type": "object"
+            },
+            "state": {
+              "enum": [
+                "queued",
+                "running",
+                "done",
+                "failed",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "speaker",
+            "createdAt"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "call",
+      "engine",
+      "turns",
+      "openApprovals",
+      "lastSeq"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsSilenceInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsSilenceReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "silenced": {
+        "const": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "callId",
+      "silenced"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsStartInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "language": {
+        "description": "This call's language, if the profile allows it",
+        "type": "string"
+      },
+      "liveVoice": {
+        "description": "This call's GPT-Live voice, if the profile allows it",
+        "type": "string"
+      },
+      "mode": {
+        "description": "push|live|handsfree|mock (default: the profile's)",
+        "type": "string"
+      },
+      "offer": {
+        "description": "WebRTC SDP offer (live mode)",
+        "type": "string"
+      },
+      "profile": {
+        "description": "Voice profile (default: default)",
+        "type": "string"
+      },
+      "session": {
+        "description": "Session name or key",
+        "type": "string"
+      },
+      "ttsModel": {
+        "description": "This call's ElevenLabs model, if the profile allows it",
+        "type": "string"
+      },
+      "voice": {
+        "description": "This call's ElevenLabs voice, if the profile allows it",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsStartReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "capabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "bargeIn": {
+            "type": "boolean"
+          },
+          "exactSpeech": {
+            "type": "boolean"
+          },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "serverAudio": {
+            "type": "boolean"
+          },
+          "streamingAudio": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "bargeIn",
+          "streamingAudio",
+          "exactSpeech",
+          "serverAudio",
+          "needs"
+        ],
+        "type": "object"
+      },
+      "connectionKind": {
+        "enum": [
+          "none",
+          "webrtc",
+          "room"
+        ],
+        "type": "string"
+      },
+      "lastSeq": {
+        "type": "number"
+      },
+      "mode": {
+        "enum": [
+          "push",
+          "live",
+          "handsfree",
+          "mock"
+        ],
+        "type": "string"
+      },
+      "overrides": {
+        "additionalProperties": false,
+        "properties": {
+          "language": {
+            "type": "string"
+          },
+          "liveVoice": {
+            "type": "string"
+          },
+          "ttsModel": {
+            "type": "string"
+          },
+          "voice": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "profileId": {
+        "type": "string"
+      },
+      "roomToken": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "roomUrl": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sdpAnswer": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sessionName": {
+        "type": "string"
+      },
+      "state": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "callId",
+      "connectionKind",
+      "sdpAnswer",
+      "roomUrl",
+      "roomToken",
+      "lastSeq",
+      "sessionName",
+      "mode",
+      "profileId",
+      "state",
+      "capabilities"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsTranscriptInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "call": {
+        "description": "Call id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "call"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceCallsTranscriptReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "callId": {
+        "type": "string"
+      },
+      "lines": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "role": {
+              "enum": [
+                "user",
+                "assistant"
+              ],
+              "type": "string"
+            },
+            "seq": {
+              "type": "number"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "role",
+            "text",
+            "seq"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "callId",
+      "lines"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceDevicesListInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "all": {
+        "description": "Include revoked devices",
+        "type": "boolean"
+      },
+      "limit": {
+        "description": "Page size (default: 50, max: 500)",
+        "type": "string"
+      },
+      "offset": {
+        "description": "Items to skip (default: 0)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceDevicesListReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "devices": {
+        "items": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "contactId": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "expiresAt": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "lastSeenAt": {
+                  "type": "string"
+                },
+                "profiles": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "revoked": {
+                  "type": "boolean"
+                },
+                "sessions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "contactId",
+                "sessions",
+                "profiles",
+                "createdAt",
+                "expiresAt",
+                "revoked"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": "array"
+      },
+      "pagination": {
+        "additionalProperties": false,
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "nextCommand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset": {
+            "type": "number"
+          },
+          "returned": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "limit",
+          "offset",
+          "returned",
+          "total"
+        ],
+        "type": "object"
+      },
+      "total": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "devices",
+      "total",
+      "pagination"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceDevicesPairInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "contact": {
+        "description": "The person this device speaks for",
+        "type": "string"
+      },
+      "execute": {
+        "description": "Actually pair and print the key once; default is a dry-run that only shows the plan (exit 3)",
+        "type": "boolean"
+      },
+      "label": {
+        "description": "Device name, e.g. 'iPhone'",
+        "type": "string"
+      },
+      "profiles": {
+        "description": "Voice profiles it may start calls with (comma-separated; default '*', any)",
+        "type": "string"
+      },
+      "session": {
+        "description": "Sessions it may call (comma-separated; '*' only for the owner)",
+        "type": "string"
+      },
+      "worker": {
+        "description": "Issue a hands-free worker key instead of a person's device key",
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceDevicesPairReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "contextKey": {
+        "type": "string"
+      },
+      "device": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "contactId": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "lastSeenAt": {
+                "type": "string"
+              },
+              "profiles": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "revoked": {
+                "type": "boolean"
+              },
+              "sessions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "contactId",
+              "sessions",
+              "profiles",
+              "createdAt",
+              "expiresAt",
+              "revoked"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "shownOnce": {
+        "const": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "device",
+      "contextKey",
+      "shownOnce"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceDevicesRevokeInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "device": {
+        "description": "Device id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "device"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceDevicesRevokeReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "device": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "contactId": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "lastSeenAt": {
+                "type": "string"
+              },
+              "profiles": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "revoked": {
+                "type": "boolean"
+              },
+              "sessions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "contactId",
+              "sessions",
+              "profiles",
+              "createdAt",
+              "expiresAt",
+              "revoked"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "endDeferred": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "endRequested": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "device",
+      "endRequested",
+      "endDeferred"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceEnginesCheckInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceEnginesCheckReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "checks": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "engine": {
+              "enum": [
+                "push",
+                "live",
+                "handsfree",
+                "mock"
+              ],
+              "type": "string"
+            },
+            "missing": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "notes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "ready": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "engine",
+            "ready",
+            "missing",
+            "notes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "checks"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceEnginesListInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "description": "Page size (default: 50, max: 500)",
+        "type": "string"
+      },
+      "offset": {
+        "description": "Items to skip (default: 0)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceEnginesListReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "engines": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "capabilities": {
+              "additionalProperties": false,
+              "properties": {
+                "bargeIn": {
+                  "type": "boolean"
+                },
+                "exactSpeech": {
+                  "type": "boolean"
+                },
+                "needs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "serverAudio": {
+                  "type": "boolean"
+                },
+                "streamingAudio": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "bargeIn",
+                "streamingAudio",
+                "exactSpeech",
+                "serverAudio",
+                "needs"
+              ],
+              "type": "object"
+            },
+            "connectionKind": {
+              "enum": [
+                "none",
+                "webrtc",
+                "room"
+              ],
+              "type": "string"
+            },
+            "costPerMinuteUsd": {
+              "type": "number"
+            },
+            "id": {
+              "enum": [
+                "push",
+                "live",
+                "handsfree",
+                "mock"
+              ],
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "connectionKind",
+            "capabilities",
+            "costPerMinuteUsd"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "pagination": {
+        "additionalProperties": false,
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "nextCommand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset": {
+            "type": "number"
+          },
+          "returned": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "limit",
+          "offset",
+          "returned",
+          "total"
+        ],
+        "type": "object"
+      },
+      "total": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "engines",
+      "total",
+      "pagination"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesBindInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "description": "Profile id",
+        "type": "string"
+      },
+      "session": {
+        "description": "Session name or key",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "session"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesBindReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "profileId": {
+        "type": "string"
+      },
+      "sessionKey": {
+        "type": "string"
+      },
+      "sessionName": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "profileId",
+      "sessionKey",
+      "sessionName"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesCreateInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "allowGuests": {
+        "description": "Accept third-party speakers (speech only, never control)",
+        "type": "boolean"
+      },
+      "allowedVoices": {
+        "description": "Voices a call may pick when it overrides one ('*' clears)",
+        "type": "string"
+      },
+      "delivery": {
+        "description": "speak|when_idle|silent",
+        "type": "string"
+      },
+      "id": {
+        "description": "Profile id (letters, digits, - and _)",
+        "type": "string"
+      },
+      "label": {
+        "description": "Display name",
+        "type": "string"
+      },
+      "language": {
+        "description": "Language, e.g. pt or en",
+        "type": "string"
+      },
+      "liveModel": {
+        "description": "GPT-Live model",
+        "type": "string"
+      },
+      "liveVoice": {
+        "description": "GPT-Live voice",
+        "type": "string"
+      },
+      "maxCallCost": {
+        "description": "End a call at this estimated cost",
+        "type": "string"
+      },
+      "maxCallMinutes": {
+        "description": "End calls after this many minutes",
+        "type": "string"
+      },
+      "maxDailyCost": {
+        "description": "Refuse and end calls past this daily cost",
+        "type": "string"
+      },
+      "mode": {
+        "description": "push|live|handsfree|mock",
+        "type": "string"
+      },
+      "overridable": {
+        "description": "Fields a call may change at start: voice,language,ttsModel,liveVoice (none clears)",
+        "type": "string"
+      },
+      "sttLanguage": {
+        "description": "Transcription language when not --language (empty clears)",
+        "type": "string"
+      },
+      "sttModel": {
+        "description": "Transcription model (empty clears)",
+        "type": "string"
+      },
+      "sttProvider": {
+        "description": "Push transcription provider: auto|groq|openai",
+        "type": "string"
+      },
+      "ttsModel": {
+        "description": "ElevenLabs model id",
+        "type": "string"
+      },
+      "voice": {
+        "description": "ElevenLabs voice id (push and hands-free)",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesCreateReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "profile": {
+        "additionalProperties": false,
+        "properties": {
+          "allowGuests": {
+            "type": "boolean"
+          },
+          "allowedVoices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "type": "number"
+          },
+          "delivery": {
+            "enum": [
+              "speak",
+              "when_idle",
+              "silent"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "liveModel": {
+            "type": "string"
+          },
+          "liveVoice": {
+            "type": "string"
+          },
+          "maxCallCostUsd": {
+            "type": "number"
+          },
+          "maxCallMinutes": {
+            "type": "number"
+          },
+          "maxDailyCostUsd": {
+            "type": "number"
+          },
+          "mode": {
+            "enum": [
+              "push",
+              "live",
+              "handsfree",
+              "mock"
+            ],
+            "type": "string"
+          },
+          "overridable": {
+            "items": {
+              "enum": [
+                "voice",
+                "language",
+                "ttsModel",
+                "liveVoice"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sttLanguage": {
+            "type": "string"
+          },
+          "sttModel": {
+            "type": "string"
+          },
+          "sttProvider": {
+            "enum": [
+              "groq",
+              "openai"
+            ],
+            "type": "string"
+          },
+          "ttsModel": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "number"
+          },
+          "voice": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "mode",
+          "language",
+          "delivery",
+          "allowGuests",
+          "maxCallMinutes",
+          "maxCallCostUsd",
+          "maxDailyCostUsd",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "profile"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesDeleteInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "description": "Profile id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesDeleteReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "deleted": {
+        "const": true,
+        "type": "boolean"
+      },
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "deleted"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesListInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "description": "Page size (default: 50, max: 500)",
+        "type": "string"
+      },
+      "offset": {
+        "description": "Items to skip (default: 0)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesListReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "pagination": {
+        "additionalProperties": false,
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "nextCommand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset": {
+            "type": "number"
+          },
+          "returned": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "limit",
+          "offset",
+          "returned",
+          "total"
+        ],
+        "type": "object"
+      },
+      "profiles": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "allowGuests": {
+              "type": "boolean"
+            },
+            "allowedVoices": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "createdAt": {
+              "type": "number"
+            },
+            "delivery": {
+              "enum": [
+                "speak",
+                "when_idle",
+                "silent"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "liveModel": {
+              "type": "string"
+            },
+            "liveVoice": {
+              "type": "string"
+            },
+            "maxCallCostUsd": {
+              "type": "number"
+            },
+            "maxCallMinutes": {
+              "type": "number"
+            },
+            "maxDailyCostUsd": {
+              "type": "number"
+            },
+            "mode": {
+              "enum": [
+                "push",
+                "live",
+                "handsfree",
+                "mock"
+              ],
+              "type": "string"
+            },
+            "overridable": {
+              "items": {
+                "enum": [
+                  "voice",
+                  "language",
+                  "ttsModel",
+                  "liveVoice"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "sttLanguage": {
+              "type": "string"
+            },
+            "sttModel": {
+              "type": "string"
+            },
+            "sttProvider": {
+              "enum": [
+                "groq",
+                "openai"
+              ],
+              "type": "string"
+            },
+            "ttsModel": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "number"
+            },
+            "voice": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "mode",
+            "language",
+            "delivery",
+            "allowGuests",
+            "maxCallMinutes",
+            "maxCallCostUsd",
+            "maxDailyCostUsd",
+            "createdAt",
+            "updatedAt"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "total": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "profiles",
+      "total",
+      "pagination"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesShowInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "description": "Profile id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesShowReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "profile": {
+        "additionalProperties": false,
+        "properties": {
+          "allowGuests": {
+            "type": "boolean"
+          },
+          "allowedVoices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "type": "number"
+          },
+          "delivery": {
+            "enum": [
+              "speak",
+              "when_idle",
+              "silent"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "liveModel": {
+            "type": "string"
+          },
+          "liveVoice": {
+            "type": "string"
+          },
+          "maxCallCostUsd": {
+            "type": "number"
+          },
+          "maxCallMinutes": {
+            "type": "number"
+          },
+          "maxDailyCostUsd": {
+            "type": "number"
+          },
+          "mode": {
+            "enum": [
+              "push",
+              "live",
+              "handsfree",
+              "mock"
+            ],
+            "type": "string"
+          },
+          "overridable": {
+            "items": {
+              "enum": [
+                "voice",
+                "language",
+                "ttsModel",
+                "liveVoice"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sttLanguage": {
+            "type": "string"
+          },
+          "sttModel": {
+            "type": "string"
+          },
+          "sttProvider": {
+            "enum": [
+              "groq",
+              "openai"
+            ],
+            "type": "string"
+          },
+          "ttsModel": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "number"
+          },
+          "voice": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "mode",
+          "language",
+          "delivery",
+          "allowGuests",
+          "maxCallMinutes",
+          "maxCallCostUsd",
+          "maxDailyCostUsd",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "profile"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesUnbindInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "session": {
+        "description": "Session name or key",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesUnbindReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "sessionKey": {
+        "type": "string"
+      },
+      "unbound": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "sessionKey",
+      "unbound"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesUpdateInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "allowGuests": {
+        "description": "Accept third-party speakers",
+        "type": "boolean"
+      },
+      "allowedVoices": {
+        "description": "Voices a call may pick when it overrides one ('*' clears)",
+        "type": "string"
+      },
+      "delivery": {
+        "description": "speak|when_idle|silent",
+        "type": "string"
+      },
+      "id": {
+        "description": "Profile id",
+        "type": "string"
+      },
+      "label": {
+        "description": "Display name",
+        "type": "string"
+      },
+      "language": {
+        "description": "Language, e.g. pt or en",
+        "type": "string"
+      },
+      "liveModel": {
+        "description": "GPT-Live model",
+        "type": "string"
+      },
+      "liveVoice": {
+        "description": "GPT-Live voice",
+        "type": "string"
+      },
+      "maxCallCost": {
+        "description": "End a call at this estimated cost",
+        "type": "string"
+      },
+      "maxCallMinutes": {
+        "description": "End calls after this many minutes",
+        "type": "string"
+      },
+      "maxDailyCost": {
+        "description": "Refuse and end calls past this daily cost",
+        "type": "string"
+      },
+      "mode": {
+        "description": "push|live|handsfree|mock",
+        "type": "string"
+      },
+      "noGuests": {
+        "default": false,
+        "description": "Stop accepting third-party speakers",
+        "type": "boolean"
+      },
+      "overridable": {
+        "description": "Fields a call may change at start: voice,language,ttsModel,liveVoice (none clears)",
+        "type": "string"
+      },
+      "sttLanguage": {
+        "description": "Transcription language when not --language (empty clears)",
+        "type": "string"
+      },
+      "sttModel": {
+        "description": "Transcription model (empty clears)",
+        "type": "string"
+      },
+      "sttProvider": {
+        "description": "Push transcription provider: auto|groq|openai",
+        "type": "string"
+      },
+      "ttsModel": {
+        "description": "ElevenLabs model id",
+        "type": "string"
+      },
+      "voice": {
+        "description": "ElevenLabs voice id (push and hands-free)",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceProfilesUpdateReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "profile": {
+        "additionalProperties": false,
+        "properties": {
+          "allowGuests": {
+            "type": "boolean"
+          },
+          "allowedVoices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "type": "number"
+          },
+          "delivery": {
+            "enum": [
+              "speak",
+              "when_idle",
+              "silent"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "liveModel": {
+            "type": "string"
+          },
+          "liveVoice": {
+            "type": "string"
+          },
+          "maxCallCostUsd": {
+            "type": "number"
+          },
+          "maxCallMinutes": {
+            "type": "number"
+          },
+          "maxDailyCostUsd": {
+            "type": "number"
+          },
+          "mode": {
+            "enum": [
+              "push",
+              "live",
+              "handsfree",
+              "mock"
+            ],
+            "type": "string"
+          },
+          "overridable": {
+            "items": {
+              "enum": [
+                "voice",
+                "language",
+                "ttsModel",
+                "liveVoice"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sttLanguage": {
+            "type": "string"
+          },
+          "sttModel": {
+            "type": "string"
+          },
+          "sttProvider": {
+            "enum": [
+              "groq",
+              "openai"
+            ],
+            "type": "string"
+          },
+          "ttsModel": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "number"
+          },
+          "voice": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "mode",
+          "language",
+          "delivery",
+          "allowGuests",
+          "maxCallMinutes",
+          "maxCallCostUsd",
+          "maxDailyCostUsd",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "profile"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceTargetsListInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "description": "Page size (default: 50, max: 500)",
+        "type": "string"
+      },
+      "offset": {
+        "description": "Items to skip (default: 0)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceTargetsListReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "pagination": {
+        "additionalProperties": false,
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "nextCommand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset": {
+            "type": "number"
+          },
+          "returned": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "limit",
+          "offset",
+          "returned",
+          "total"
+        ],
+        "type": "object"
+      },
+      "targets": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "activeCalls": {
+              "type": "number"
+            },
+            "agentId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sessionName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sessionName",
+            "agentId",
+            "activeCalls"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "total": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "targets",
+      "total",
+      "pagination"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceVoicesListInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "description": "Page size (default: 50, max: 500)",
+        "type": "string"
+      },
+      "offset": {
+        "description": "Items to skip (default: 0)",
+        "type": "string"
+      },
+      "search": {
+        "description": "Filter by name or description",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let VoiceVoicesListReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "pagination": {
+        "additionalProperties": false,
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "nextCommand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset": {
+            "type": "number"
+          },
+          "returned": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "limit",
+          "offset",
+          "returned",
+          "total"
+        ],
+        "type": "object"
+      },
+      "total": {
+        "type": "number"
+      },
+      "voices": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "type": "string"
+            },
+            "labels": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "propertyNames": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "name": {
+              "type": "string"
+            },
+            "voiceId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "voiceId",
+            "name"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "voices",
+      "total",
+      "pagination"
     ],
     "type": "object"
   }

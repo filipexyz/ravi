@@ -23,6 +23,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   "src/channels/": [
+    // Owner DM guard: no one else's DM lands in an agent's shared DM session, on the key the commit lands in.
+    "src/channels/owner-dm-guard.test.ts",
+    "src/channels/owner-dm-guard.routing.test.ts",
     // Grant requests: the Slack adapter (reach approvers, private card, click handled by the core).
     "src/channels/slack/grant-request-adapter.test.ts",
     "src/channels/whatsapp/grant-request-adapter.test.ts",
@@ -83,6 +86,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/thread-turn-health.test.ts",
     // Thread → parent return rule: one follow-up per turn without a return, then an Inform; any provider.
     "src/channels/slack/thread-parent-return.test.ts",
+    // Stalled thread rule: an open thread with nothing running, queued or awaited is asked once, then the parent is told.
+    // Waiting thread rule: the wait is visible, has a deadline per kind and is rechecked; 3 rechecks without progress tell the parent.
+    "src/channels/slack/thread-stall.test.ts",
+    "src/channels/slack/thread-wait.test.ts",
     // Automation runs shown as Slack threads: the run's own launch at materialization, never the bootstrap.
     "src/channels/slack/automation-surface.test.ts",
     // Parent-owned thread runtime options: lifecycle authorization, validation and atomic configuration.
@@ -103,6 +110,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/subscription-precedence.test.ts",
   ],
   "src/omni/": [
+    "src/omni/workspace-inspection.test.ts",
     "src/omni/consumer-context.test.ts",
     "src/omni/consumer-policy.test.ts",
     "src/omni/session-stream.test.ts",
@@ -149,6 +157,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/cli/commands/mcp.test.ts",
   ],
   "src/router/": [
+    // session_asks: an open Ask lets the asked session answer the asker, and only answer.
+    "src/sessions/ask-grants.test.ts",
+    "src/cli/commands/sessions-ask-answer.test.ts",
     // Daemon/consumer initialization exercises the router's journal/schema boundary.
     "src/db/schema-owner.test.ts",
     "src/db/journal-mode-retry.test.ts",
@@ -159,6 +170,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/router/chat-schema.test.ts",
     "src/router/sessions.test.ts",
     "src/router/resolver.test.ts",
+    // Rename reports which routes followed it; the config projection keeps each route's channel.
+    "src/router/sessions.rename.test.ts",
+    "src/router/config.channel.test.ts",
     // Route-agent migration detaches inbound subscriptions so the next DM follows the new agent.
     "src/router/route-sticky-attach.test.ts",
     // Route CRUD persistence: pattern normalize, dmScope updates, soft-delete.
@@ -179,12 +193,25 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/crash-recovery-store.test.ts",
     // Agent delete: live contexts revoked, Library listing not inherited by a same-id agent.
     "src/router/agent-delete.test.ts",
+    "src/router/agent-defaults-patch.test.ts",
+    "src/router/router-db.agent-write-audit.test.ts",
     "src/runtime/session-goals.test.ts",
     // Skill-grant store (dbUpsert/List/DeleteSkillGrant*) is exercised here.
     "src/cli/commands/skills.test.ts",
     "src/runtime/allowed-skills.test.ts",
   ],
+  "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    "src/runtime/delivery-queue-pending-approval.test.ts",
+    "src/runtime/agent-instructions.test.ts",
+    "src/runtime/delivery-queue.test.ts",
+    // A native background task cut off by a restart wakes its session once at boot.
+    "src/runtime/restart-background-tasks.test.ts",
+    "src/runtime/ravi-rules.test.ts",
+    // Person credentials: a relay made with one person's key is that person's turn, never the agent's.
+    "src/runtime/person-credential.test.ts",
+    // A finishing session keeps its slot until its loop restarts the stashed recovery (pool reclaimer race).
+    "src/runtime/recoverable-interrupt-slot-release.test.ts",
     // Agent runtime env: the provider spawn carries no daemon secret (allowlist, per-provider login).
     "src/runtime/agent-env-policy.test.ts",
     // Codex stored-session control spawns through the same env filter.
@@ -195,12 +222,16 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/restart-reason.test.ts",
     // Reset refusal must still settle its captured logical request under ownership fences.
     "src/runtime/host-event-loop.reset-failure.test.ts",
+    // Exhausted credential cooldown ends at the provider's real reset (event, header or notice), not 24 h later.
+    "src/runtime/credential-reset-time.test.ts",
     // Real host/generator retention, owner and cancellation fences under memory-only isolation.
     "src/runtime/direct-interrupted-retention.test.ts",
     "src/channels/backend.test.ts",
     "src/channels/runtime-events.test.ts",
     // Signals piggyback: the transformTurnPrompt seam in the delivery queue.
     "src/signals/delivery-seam.test.ts",
+    // Session inbox: deferred notices drained only by a human (or opted-in heartbeat) turn.
+    "src/session-inbox/session-inbox.test.ts",
     "src/runtime/index.test.ts",
     "src/runtime/model-catalog.test.ts",
     // Fail-fast model existence (catalog-driven) on every runtime write path.
@@ -210,6 +241,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Atomic update: validate-before-write, probe pass/fail, full rollback.
     "src/runtime/session-runtime-update.test.ts",
     "src/runtime/context-registry.test.ts",
+    // Approval-only origin: never a command source; read only through approvalOrigin.
+    "src/runtime/context-source.test.ts",
+    // Context keys stored only as hashes: issuance, lookup, hash-as-key refusal, migration.
+    "src/runtime/context-key-hash.test.ts",
     "src/runtime/crash-recovery-store.test.ts",
     "src/runtime/observation-plane.test.ts",
     "src/runtime/runtime-request-context.test.ts",
@@ -229,6 +264,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/session-goals.test.ts",
     "src/runtime/session-resolver.test.ts",
     "src/runtime/session-trace.test.ts",
+    // Turn provenance: the origin, the automation id and the fired event topic every trigger wake carries.
+    "src/runtime/turn-provenance.test.ts",
     "src/runtime/daemon-restart-resume.test.ts",
     "src/runtime/compaction-announcement.test.ts",
     "src/runtime/codex-transport.test.ts",
@@ -373,8 +410,12 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/approval/decision.test.ts",
     // A revoked context held in memory no longer authorizes host tools.
     "src/runtime/context-liveness.test.ts",
+    // A new message does not supersede a turn whose request waits for a click.
+    "src/runtime/delivery-queue-pending-approval.test.ts",
   ],
   "src/apps/": [
+    "src/apps/permissions.test.ts",
+    "src/apps/restricted-turn.test.ts",
     "src/apps/router.test.ts",
     "src/apps/youtube/client.test.ts",
     "src/apps/youtube/credential-authority.test.ts",

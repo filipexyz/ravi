@@ -35,6 +35,8 @@ normative: true
 
 Slack threads are native branch points for Ravi sessions.
 
+> Superseded in part by `tasks/attempts` (draft target model, 29/11/2026): a Slack thread becomes the Slack adapter's surface for an attempt (`adapter` + opaque `surface_ref`), and opening one creates an implicit task and attempt #1. The execution facts recorded in `slack_thread_lifecycle` (open/closed, return, parent) move to the attempt; the lifecycle row keeps only Slack delivery state. Slack stays the first adapter, not the model. Every rule below stands until migration phase 2 lands.
+
 When a user replies in a Slack thread, Ravi MUST create or reuse a dedicated child session for that Slack `thread_ts`. The child session MUST remain separate from the channel-root session while inheriting the same agent, route, source identity, capabilities and permission boundary.
 
 ## Invariants
@@ -319,6 +321,7 @@ The existing thread reconciler also drains decision effects. Exact origin bindin
 
 ## Closing after runtime pruning
 
+- The session that opened a thread (the lifecycle's recorded parent session key) MUST be able to close it with `close-thread --session <child>` without a grant on the child, as it already sends to it with `thread-send`, provided it may modify itself. The caller is identified by the running turn's session key, never by a name. Any other session still needs its own grant on the child.
 - The durable lifecycle/card MUST remain closable after the child session is pruned. `close-thread --session` resolves its exact child name, key or lifecycle request id without recreating runtime state.
 - An orphan close MUST require modify authority over the child or its recorded parent. Missing, ambiguous and unauthorized references MUST be cloaked as `SESSION_NOT_FOUND`; public copy MUST distinguish this condition from an execution failure without revealing private names.
 - Closing an orphan uses the same card update, pending-decision guard, close sequence, parent-return delivery and idempotency as a live child.
@@ -331,7 +334,7 @@ The existing thread reconciler also drains decision effects. Exact origin bindin
 - Missing `session_turns.completed_at` MUST never be hidden by partial or final-looking output. After 15 minutes without provider/trace progress, report `no_signal`, never assert death. An open tool retains the runtime's declared inactivity budget. Host lease heartbeats are ownership, not progress.
 - Only the current runtime owner MAY update the live turn's progress signal. Late events from a replaced provider MUST NOT overwrite the successor's `turnId` or `lastSignalAt`.
 - Provider progress for owned attempts MUST be visible to every reconciler sharing the database. A bounded `runtime_turn_progress` watermark MUST bind the exact attempt, physical turn, session and boot; writes MUST validate running/unclaimed attempt ownership, live boot/attempt leases, and the latest turn/attempt before and after the write. Only real provider events advance it. Lease heartbeats MUST NOT advance it, and a process-local signal MUST NOT override the persisted owner fence. Sampling MAY coalesce events for five seconds; silence detection MUST include that uncertainty allowance even when a trace arrives just after the sampled watermark.
-- `owner_lost` requires a running `runtime_turn_attempts` row whose lease expired, or whose `runtime_boot_epochs` owner is absent, inactive or expired. No lease evidence means no claim of owner loss.
+- `owner_lost` requires a running `runtime_turn_attempts` row whose lease expired, or whose `runtime_boot_epochs` owner is absent, inactive or expired. No lease evidence means no claim of owner loss. The loss counts only after `THREAD_OWNER_LOST_GRACE_MS` (5 min) from the earlier of the attempt lease expiry and the owner's stop, and, for an attempt of an earlier boot, from the current boot's start: restart recovery claims and resumes such turns inside that window. An attempt whose restart recovery was applied is `interrupted`, never `owner_lost`; a claim still `claimed` past the window (the recovering boot died) or completed as `action_failed` hands the turn to nobody and is `owner_lost`. Inside the window the turn is judged like any other (`running` or `no_signal`).
 - With `completed_at`, interrupted/aborted turns become `interrupted`; failures/timeouts become `attention/failed`. A complete turn is `idle` for terminal `output_state=final|silent` or a canonical-turn-correlated final response/delivery. Otherwise, after a 60-second delivery grace, it is `attention/no_reply`.
 - A correlated final response/delivery MAY contain only media. Positive media count MUST NOT replace the final-answer, non-error and completed-turn requirements; commentary, failed delivery and unfinished work remain non-final.
 - Persist one notification receipt per physical turn, claim publication atomically, and use a stable transport message id. Repeated ticks, restart, or a reason change on the same turn MUST NOT produce another successful parent notice. Failed publication retries that same id. Recheck close/new-turn before publishing through the existing `session.return` path.

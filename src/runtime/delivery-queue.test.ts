@@ -92,6 +92,36 @@ describe("runtime turn authority cleanup", () => {
 });
 
 describe("runtime delivery queue", () => {
+  for (const acknowledged of [false, true]) {
+    it(`a message superseded before the provider acknowledged its turn rides with the successor (acknowledged=${acknowledged})`, async () => {
+      const first = createQueuedRuntimeUserMessage(channelPrompt("https://example.test/quota-axi/", "first-turn"));
+      const second = createQueuedRuntimeUserMessage(channelPrompt("tente ver agora", "second-turn"));
+      const session = makeStreamingSession({ pendingMessages: [first] });
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "queue-fixture",
+        session,
+        stashedMessages: new Map(),
+        beforeTurnStart: ({ deliverableMessages }) => {
+          session.currentSource = deliverableMessages[0]?.launchPrompt?.source;
+        },
+      });
+      await generator.next();
+      expect(session.currentTurnProviderAcknowledged).toBe(false);
+      if (acknowledged) session.currentTurnProviderAcknowledged = true;
+      session.pendingMessages.push(second);
+
+      const successor = prepareRuntimeInterruptSuccessor("queue-fixture", session);
+      expect(successor?.message.message.content).toContain("tente ver agora");
+      if (acknowledged) {
+        expect(successor?.message.message.content).not.toContain("quota-axi");
+      } else {
+        expect(successor?.message.message.content).toBe("https://example.test/quota-axi/\n\ntente ver agora");
+      }
+      // The interrupted turn keeps terminalizing its own input; only real successors are coalesced away.
+      expect(successor?.coalescedMessages).toEqual([]);
+    });
+  }
+
   it("waits only the remaining restored capacity delay and preserves the cohort's spent budget", async () => {
     const cohort = ["first", "second"].map((prompt) => {
       const message = createQueuedRuntimeUserMessage({ prompt });
@@ -1376,6 +1406,8 @@ describe("runtime delivery queue", () => {
     expect((await generator.next()).value).toMatchObject({
       message: { content: "old active work" },
     });
+    // The provider is already streaming the active turn, so its input is not carried forward.
+    session.currentTurnProviderAcknowledged = true;
     session.pendingMessages.push(queued, latest);
 
     const prepared = prepareRuntimeInterruptSuccessor("dev", session);

@@ -330,6 +330,63 @@ describe("matchRoute — WhatsApp LID identity", () => {
     expect(result?.route?.pattern).toBe("lid:224420715061374");
   });
 
+  it("matches a lid: route through phoneAliases when the LID resolved to a phone", () => {
+    const config = makeConfig(
+      [
+        { pattern: "lid:178035101794451", accountId: "main", agent: "john", priority: 0 },
+        { pattern: "*", accountId: "main", agent: "main", priority: -1 },
+      ],
+      { accountAgents: { main: "main" } },
+    );
+
+    const withAlias = matchRoute(config, {
+      phone: "5511947879044",
+      phoneAliases: ["lid:178035101794451"],
+      accountId: "main",
+      channel: "whatsapp",
+    });
+    expect(withAlias?.route?.pattern).toBe("lid:178035101794451");
+    expect(withAlias?.agentId).toBe("john");
+    // session key still keys on the resolved phone, not on the alias
+    expect(withAlias?.sessionKey).toContain("5511947879044");
+
+    // without the alias the resolved phone only reaches the catch-all (the 29/11 bug)
+    const withoutAlias = matchRoute(config, { phone: "5511947879044", accountId: "main", channel: "whatsapp" });
+    expect(withoutAlias?.route?.pattern).toBe("*");
+  });
+
+  it("an alias never outranks a higher-priority route on the primary identity", () => {
+    const config = makeConfig(
+      [
+        { pattern: "5511947879044", accountId: "main", agent: "john", priority: 10 },
+        { pattern: "lid:178035101794451", accountId: "main", agent: "main", priority: 0 },
+      ],
+      { accountAgents: { main: "main" } },
+    );
+    const result = matchRoute(config, {
+      phone: "5511947879044",
+      phoneAliases: ["lid:178035101794451"],
+      accountId: "main",
+      channel: "whatsapp",
+    });
+    expect(result?.agentId).toBe("john");
+  });
+
+  it("ignores phoneAliases for groups", () => {
+    const config = makeConfig([{ pattern: "lid:178035101794451", accountId: "main", agent: "john", priority: 10 }], {
+      accountAgents: { main: "main" },
+    });
+    const result = matchRoute(config, {
+      phone: "120363000000000001@g.us",
+      phoneAliases: ["lid:178035101794451"],
+      groupId: "120363000000000001@g.us",
+      isGroup: true,
+      accountId: "main",
+      channel: "whatsapp",
+    });
+    expect(result?.agentId).toBe("main");
+  });
+
   it("does not match bare digits against a lid: route", () => {
     const config = makeConfig(
       [

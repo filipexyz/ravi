@@ -57,8 +57,14 @@ export interface ConsoleApiClientOptions {
   startActorLink?: (contactId: string) => Promise<TurnLinkFlow>;
 }
 
-/** Calls that are about the `ravi login` session itself never name the turn's author. */
-const SESSION_PATHS = ["/api/cli/auth/", "/api/cli/me"];
+const AUTHORITY_DOCUMENT_PATH = "/api/cli/authority/document";
+const AUTHORITY_KEYS_PATH = "/api/cli/authority/jwks";
+
+/**
+ * Calls that are about the `ravi login` session itself, or about the whole installation (its authority document),
+ * never name the turn's author.
+ */
+const SESSION_PATHS = ["/api/cli/auth/", "/api/cli/me", "/api/cli/authority/"];
 
 export class ConsoleApiClient {
   readonly consoleUrl: string;
@@ -199,6 +205,29 @@ export class ConsoleApiClient {
     return { unlinked: true, binding: parseOptionalActorBinding(payload) };
   }
 
+  /**
+   * Active bindings of this installation for a Console user. Without a
+   * contact the Console answers in the plural (`{ version, bindings: [...] }`);
+   * an entry that does not parse is skipped, never the whole list.
+   */
+  async listActorBindingsForUser(consoleUserId: string, accessToken: string): Promise<ActorBinding[]> {
+    const params = new URLSearchParams({ consoleUserId });
+    const payload = await this.requestJson<unknown>(
+      "GET",
+      `/api/cli/link?${params.toString()}`,
+      undefined,
+      accessToken,
+    );
+    const list = objectValue(payload)?.bindings;
+    if (!Array.isArray(list)) return [];
+    const bindings: ActorBinding[] = [];
+    for (const entry of list) {
+      const binding = parseOptionalActorBinding(entry);
+      if (binding) bindings.push(binding);
+    }
+    return bindings;
+  }
+
   /** Active binding of this installation for the contact, or null. */
   async resolveActorBinding(query: ActorBindingResolveQuery, accessToken: string): Promise<ActorBinding | null> {
     const params = new URLSearchParams();
@@ -237,6 +266,35 @@ export class ConsoleApiClient {
     accessToken: string,
   ): Promise<PageSiteReleaseActivateResponse> {
     return this.requestJson<PageSiteReleaseActivateResponse>("POST", "/api/cli/artifacts/publish", input, accessToken);
+  }
+
+  /**
+   * The installation's signed authority document (spec cloud/authority), or `null` when the Console still serves the
+   * copy named by `etag` (304). Read for the whole installation, so it never names a turn's author.
+   */
+  async getAuthorityDocument(
+    accessToken: string,
+    etag?: string | null,
+  ): Promise<{ jws: string; etag: string | null } | null> {
+    const headers: Record<string, string> = { Accept: "application/json", Authorization: `Bearer ${accessToken}` };
+    if (etag) headers["If-None-Match"] = etag;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.consoleUrl}${AUTHORITY_DOCUMENT_PATH}`, { method: "GET", headers });
+    } catch (error) {
+      throw classifyConsoleNetworkError(error, inspectExecutionPlane());
+    }
+    if (response.status === 304) return null;
+    const payload = await readJsonBody(response);
+    if (!response.ok) throw mapConsoleError(response.status, payload, response.headers, AUTHORITY_DOCUMENT_PATH);
+    const jws = stringValue(objectValue(payload)?.document);
+    if (!jws) throw new CloudAuthError("PAYLOAD_INVALID", "Console returned no authority document.");
+    return { jws, etag: response.headers.get("etag") };
+  }
+
+  /** The keys the Console signs authority documents with (a public route). */
+  async getAuthorityKeys(): Promise<unknown> {
+    return this.requestJson<unknown>("GET", AUTHORITY_KEYS_PATH);
   }
 
   async requestJson<T>(

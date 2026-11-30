@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 const actualCliContextModule = await import("../context.js");
+const { mergeAgentDefaultsPatch, rebaseAgentDefaultsObject } = await import("../../router/agent-defaults-patch.js");
 const actualRouterDbModule = await import("../../router/router-db.js");
 const actualRouterSessionsModule = await import("../../router/sessions.js");
 
@@ -51,6 +52,7 @@ type SessionLike = {
 };
 
 let currentAgent: AgentLike | null = null;
+let beforeRebaseHook: (() => void) | null = null;
 let allAgents: AgentLike[] = [];
 let createAgentCalls: Array<Record<string, unknown>> = [];
 let updateAgentCalls: Array<{ id: string; partial: Record<string, unknown> }> = [];
@@ -151,6 +153,25 @@ mock.module("../../router/config.js", () => ({
     if (currentAgent?.id === id) {
       currentAgent = { ...currentAgent, ...partial };
     }
+  },
+  patchAgentDefaults: (id: string, patch: Record<string, unknown>) => {
+    const merged = mergeAgentDefaultsPatch(id, currentAgent?.id === id ? currentAgent.defaults : null, patch);
+    updateAgentCalls.push({ id, partial: { defaults: merged } });
+    if (currentAgent?.id === id) {
+      currentAgent = { ...currentAgent, defaults: merged };
+    }
+  },
+  rebaseAgentDefaults: (
+    id: string,
+    base: Record<string, unknown> | null | undefined,
+    next: Record<string, unknown> | null | undefined,
+  ) => {
+    // The real pure merge, not a copy (review N2 of #1057).
+    beforeRebaseHook?.();
+    const stored = currentAgent?.id === id ? (currentAgent.defaults ?? null) : null;
+    const merged = rebaseAgentDefaultsObject(stored, base, next);
+    updateAgentCalls.push({ id, partial: { defaults: merged } });
+    if (currentAgent?.id === id) currentAgent = { ...currentAgent, defaults: merged };
   },
   deleteAgent: (id: string) => {
     deleteAgentCalls.push(id);
@@ -583,6 +604,82 @@ describe("AgentsCommands set model validation", () => {
     const commands = new AgentsCommands();
 
     await expect(commands.set("dev", "effort", "turbo", true)).rejects.toThrow("Invalid effort: turbo");
+    expect(updateAgentCalls).toHaveLength(0);
+  });
+
+  it("agents permissions reports the stored grants, including one landed between its read and write", () => {
+    const gh = { permission: "execute", objectType: "executable", objectId: "gh" };
+    currentAgent = {
+      id: "dev",
+      cwd: "/tmp/dev",
+      provider: "pi",
+      defaults: { runtimePermissions: { profile: "explicit-only" } },
+    };
+    beforeRebaseHook = () => {
+      currentAgent = {
+        ...currentAgent!,
+        defaults: { runtimePermissions: { profile: "explicit-only", capabilities: [gh] } },
+      };
+    };
+    try {
+      const payload = new AgentsCommands().permissions(
+        "dev",
+        "explicit-only",
+        "execute:executable:jq",
+        true,
+        undefined,
+        undefined,
+        true,
+      ) as { after: { capabilities?: Array<{ objectId: string }> } | null; defaults: Record<string, unknown> | null };
+      expect(payload.after?.capabilities?.map((cap) => cap.objectId).sort()).toEqual(["gh", "jq"]);
+      expect(JSON.stringify(payload.defaults)).toContain('"gh"');
+    } finally {
+      beforeRebaseHook = null;
+    }
+  });
+
+  it("merges a defaults write per key and keeps runtimePermissions (27/11 overlay TTS save)", async () => {
+    const runtimePermissions = { profile: "full-access" };
+    currentAgent = {
+      id: "dev",
+      cwd: "/tmp/dev",
+      provider: "pi",
+      defaults: { runtimePermissions, stickers: { enabled: true }, tts_voice: "old" },
+    };
+    const commands = new AgentsCommands();
+
+    await commands.set(
+      "dev",
+      "defaults",
+      JSON.stringify({ tts_provider: "elevenlabs", tts_voice: "new", tts_lang: null }),
+      true,
+    );
+
+    expect(updateAgentCalls).toEqual([
+      {
+        id: "dev",
+        partial: {
+          defaults: { runtimePermissions, stickers: { enabled: true }, tts_voice: "new", tts_provider: "elevenlabs" },
+        },
+      },
+    ]);
+  });
+
+  it("refuses a defaults write that changes runtimePermissions and writes nothing", async () => {
+    currentAgent = {
+      id: "dev",
+      cwd: "/tmp/dev",
+      provider: "pi",
+      defaults: { runtimePermissions: { profile: "full-access" } },
+    };
+    const commands = new AgentsCommands();
+
+    await expect(
+      commands.set("dev", "defaults", JSON.stringify({ runtimePermissions: { profile: "none" } }), true),
+    ).rejects.toThrow("cannot change runtimePermissions");
+    await expect(commands.set("dev", "defaults", JSON.stringify({ runtimePermissions: null }), true)).rejects.toThrow(
+      "cannot change runtimePermissions",
+    );
     expect(updateAgentCalls).toHaveLength(0);
   });
 
@@ -1185,7 +1282,7 @@ describe("AgentsCommands permissions", () => {
     };
 
     try {
-      const payload = commands.permissions("dev", "full-access", undefined, true, undefined, true);
+      const payload = commands.permissions("dev", "full-access", undefined, true, undefined, undefined, true);
 
       expect(payload).toMatchObject({
         action: "permissions",
@@ -1276,7 +1373,7 @@ describe("AgentsCommands permissions", () => {
     };
 
     try {
-      const payload = commands.permissions("dev", "none", undefined, true, undefined, true);
+      const payload = commands.permissions("dev", "none", undefined, true, undefined, undefined, true);
 
       expect(payload).toMatchObject({
         action: "permissions",
@@ -1314,7 +1411,7 @@ describe("AgentsCommands permissions", () => {
     console.log = () => {};
 
     try {
-      const payload = commands.permissions("dev", undefined, undefined, true, true, true);
+      const payload = commands.permissions("dev", undefined, undefined, true, true, undefined, true);
 
       expect(payload).toMatchObject({
         action: "permissions",
@@ -1513,7 +1610,7 @@ describe("AgentsCommands permissions", () => {
     };
 
     try {
-      const payload = commands.permissions("dev", undefined, "mutate:pages:ship", false, undefined, true);
+      const payload = commands.permissions("dev", undefined, "mutate:pages:ship", false, undefined, undefined, true);
       expect(payload).toMatchObject({
         action: "permissions",
         changed: true,

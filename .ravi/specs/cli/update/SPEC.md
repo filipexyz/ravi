@@ -12,6 +12,7 @@ tags:
 applies_to:
   - src/cli/commands/update.ts
   - src/managed-runtime-rebind.ts
+  - src/update-from-turn.ts
 owners:
   - ravi-dev
 status: active
@@ -393,5 +394,53 @@ CLI that run installed.
   request or stops anything in PM2, and it MUST leave
   `<state>/updates/supervisor-refused.json` with the reason. Only a CLI that
   predates detached execution starts a supervisor there.
-- The refusal of the root command in a runtime context (`CLI_ONLY`) is
-  unchanged by detached execution.
+- In a runtime context, `ravi update --rollback` stays refused with
+  `CLI_ONLY_COMMAND`; every other `ravi update` goes through the gateway as
+  `ravi daemon update` (next section).
+
+## From a turn (`ravi daemon update`)
+
+- `ravi update` from a turn MUST run in the daemon, through the gateway, as
+  `ravi daemon update`; the turn's own process MUST NOT install, stop or rebind
+  anything. From a terminal, `ravi daemon update` MUST answer `USAGE_ERROR` and
+  point to `ravi update`.
+- Who asked MUST be checked first, before anything is written or started:
+  only the operator's own turn passes (`resolveOperatorTurn`: their own direct
+  chat or their own relay). A contact, a routine (cron, trigger, heartbeat),
+  another agent, the operator in a group, and a turn that cannot be classified
+  MUST be refused with `UPDATE_NOT_OPERATOR`. Who asked comes from the verified
+  sender of the turn, never from the message text, and the check MUST NOT name
+  a channel. A gateway caller holding the operator's admin key counts as the
+  terminal (the same key already restarts the daemon).
+- One update at a time: while a turn's earlier run has no result (and is
+  younger than the 2 h limit) or the update supervisor holds `update.lock`, a
+  new request MUST be refused with `UPDATE_IN_PROGRESS` before any
+  `request.json` is written or a worker starts. A request whose worker could
+  not be started MUST be closed at once (`result.json` failed with
+  `UPDATE_DETACH_FAILED`, marked reported: the caller already got the
+  refusal), so it never holds later requests.
+- The install MUST be the detached run above, never inline in the daemon, and
+  `--rollback` MUST be refused (`USAGE_ERROR`): it stops the daemon without the
+  worker's convergence check. A turn without a session to report to MUST be
+  refused with `UPDATE_ORIGIN_UNKNOWN`.
+- The run's `request.json` MUST record the session that asked (`origin`:
+  `sessionName`, `sessionKey`, the operator's `actorPrincipal`,
+  `requestedAt`). The daemon MUST hand each such run's outcome to the session
+  with the recorded `sessionKey`, under its current name (a session can be
+  renamed meanwhile), falling back to the recorded name only when the key is
+  unknown, as a `[System] Inform` at least once (`reported.json` next to the result, written
+  after the publish; the publish carries `update-outcome:<runId>` as its stream
+  message id). Delivery is at least once: a lost outcome is worse than a
+  repeated one, so a daemon that stops between the publish and
+  `reported.json`, or cannot write it, publishes it again on later passes;
+  repeats inside the stream's duplicate window are collapsed, repeats past it
+  reach the session. It runs at
+  boot and then every 30 s, so both the new daemon after a rebind and the old
+  one after a failure before the stop report it. A run with no result after
+  2 h MUST be reported as unknown, pointing to its log. A failed hand-off MUST
+  leave the run for the next pass. A run without `origin` (a terminal update)
+  MUST NOT be reported. A run reported as unknown is closed: a result written
+  after that is not reported again. A failed update's Inform MUST NOT suggest
+  restarting the daemon or the channels by hand. Recorded text (a failure
+  message, the warnings) MUST go into the Inform on one line and within 500
+  characters.

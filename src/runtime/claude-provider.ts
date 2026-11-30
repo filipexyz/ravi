@@ -16,6 +16,7 @@ import type {
   RuntimeExecutionMetadata,
   RuntimePrepareSessionRequest,
   RuntimePrepareSessionResult,
+  RuntimeProviderLimitRejection,
   RuntimeReportedMcpServers,
   RuntimeSessionState,
   RuntimeSessionHandle,
@@ -34,6 +35,7 @@ import { logger } from "../utils/logger.js";
 import { coalesceAssistantTextBlocks } from "./assistant-transcript.js";
 import { applyClaudeRequiredPromptEnv } from "./claude-prompt-env.js";
 import { isRuntimeProviderLoginStub } from "./provider-login-stub.js";
+import { normalizeProviderResetEpochMs } from "./credential-reset-time.js";
 import {
   CLAUDE_INHERITED_AUTH_ENV_KEYS,
   RAVI_CLAUDE_MANAGED_AUTH_ENV,
@@ -278,6 +280,7 @@ async function* runClaudeTurns(
 
     const terminalTracker = createRuntimeTerminalEventTracker();
     let droppedSelfStartedTurn = false;
+    const leadingNotificationTurn = createLeadingNotificationTurnGuard();
     try {
       for await (const event of normalizeClaudeEvents(queryResult, Date.now, {
         declaredMcpServers: Object.keys(queryOptions.mcpServers ?? {}),
@@ -289,6 +292,15 @@ async function* runClaudeTurns(
           }
         },
       })) {
+        if (!terminalTracker.terminalEmitted && leadingNotificationTurn.shouldSkip(event)) {
+          // Claude Code drained a task notification it had queued (a subagent
+          // stopped by the interrupt that preceded this resume) as a turn of
+          // its own before the prompt. That turn's result is not this
+          // prompt's: completing on it would drop the real reply as a
+          // self-started turn and leave the person without an answer.
+          claudeLog.warn("Skipping the result of a turn Claude Code opened for a task notification before the prompt");
+          continue;
+        }
         if (terminalTracker.terminalEmitted) {
           // Claude Code keeps the query open while its own background tasks run
           // and starts a turn by itself when one finishes. Ravi handed that turn
@@ -868,6 +880,50 @@ function isRecoverableClaudeApiStatus(status: number): boolean {
  */
 export const CLAUDE_STREAM_ACTIVITY_INTERVAL_MS = 5_000;
 
+/**
+ * Recognizes the result of a turn Claude Code opened by itself for a queued
+ * task notification before the prompt of the current query. Only a result
+ * that arrives after a task notification and before any content of the
+ * prompt, with no model usage, qualifies: that is a notification turn the
+ * model never ran. Anything else is the prompt's own result.
+ */
+export function createLeadingNotificationTurnGuard(): { shouldSkip(event: RuntimeEvent): boolean } {
+  let promptContentSeen = false;
+  let notificationPending = false;
+  return {
+    shouldSkip(event: RuntimeEvent): boolean {
+      if (event.type === "provider.raw") {
+        const raw = event.rawEvent as { type?: unknown; subtype?: unknown } | undefined;
+        if (!promptContentSeen && raw?.type === "system" && raw.subtype === "task_notification") {
+          notificationPending = true;
+        }
+        return false;
+      }
+      if (event.type === "provider.activity" || event.type === "status") return false;
+      if (event.type === "turn.complete" && notificationPending && !promptContentSeen && isZeroUsage(event.usage)) {
+        notificationPending = false;
+        return true;
+      }
+      promptContentSeen = true;
+      return false;
+    },
+  };
+}
+
+function isZeroUsage(
+  usage:
+    | { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number }
+    | undefined,
+): boolean {
+  return (
+    !usage ||
+    ((usage.inputTokens ?? 0) === 0 &&
+      (usage.outputTokens ?? 0) === 0 &&
+      (usage.cacheReadTokens ?? 0) === 0 &&
+      (usage.cacheCreationTokens ?? 0) === 0)
+  );
+}
+
 export interface ClaudeEventNormalizationOptions {
   /**
    * Names of the MCP servers Ravi declared for this query (host servers plus
@@ -885,6 +941,10 @@ export async function* normalizeClaudeEvents(
   options: ClaudeEventNormalizationOptions = {},
 ): AsyncGenerator<RuntimeEvent> {
   let lastYieldAt = Number.NEGATIVE_INFINITY;
+  // The SDK reports subscription limits as `rate_limit_event` before the
+  // failing frame. Keep the latest rejection so the failure carries the real
+  // reset instead of a guessed cooldown.
+  let providerLimit: RuntimeProviderLimitRejection | undefined;
   for await (const message of queryResult as AsyncIterable<any>) {
     if (message.type === "stream_event") {
       const evt = message.event;
@@ -906,6 +966,11 @@ export async function* normalizeClaudeEvents(
 
     const rawEvent = message as Record<string, unknown>;
     yield { type: "provider.raw", rawEvent };
+
+    if (message.type === "rate_limit_event") {
+      providerLimit = readClaudeRateLimitRejection(message.rate_limit_info) ?? undefined;
+      continue;
+    }
 
     if (message.type === "system" && message.subtype === "init" && options.declaredMcpServers) {
       const check = checkClaudeInitMcpServers(message, options.declaredMcpServers);
@@ -969,6 +1034,7 @@ export async function* normalizeClaudeEvents(
             details: extractClaudeAssistantText(message),
           }),
           recoverable: isRecoverableClaudeAssistantError(assistantError),
+          ...(providerLimit ? { providerLimit } : {}),
           rawEvent,
         };
         return;
@@ -1034,6 +1100,7 @@ export async function* normalizeClaudeEvents(
               ? message.errors.join("; ")
               : "Claude turn failed",
           recoverable: true,
+          ...(providerLimit ? { providerLimit } : {}),
           rawEvent,
         };
         continue;
@@ -1058,6 +1125,7 @@ export async function* normalizeClaudeEvents(
           }),
           recoverable: apiErrorStatus !== undefined ? isRecoverableClaudeApiStatus(apiErrorStatus) : true,
           usage,
+          ...(providerLimit ? { providerLimit } : {}),
           rawEvent,
         };
         continue;
@@ -1078,6 +1146,24 @@ export async function* normalizeClaudeEvents(
       };
     }
   }
+}
+
+/**
+ * Reads a Claude `rate_limit_info`. Only `status: "rejected"` is a limit that
+ * failed the request; `allowed` and `allowed_warning` clear the previous
+ * rejection (returns `null`). `resetsAt` is epoch seconds in the Claude CLI
+ * (it renders the reset with `resetsAt * 1000`); it is normalized to ms.
+ */
+export function readClaudeRateLimitRejection(info: unknown): RuntimeProviderLimitRejection | null {
+  if (!info || typeof info !== "object") return null;
+  const record = info as Record<string, unknown>;
+  if (record.status !== "rejected") return null;
+  const resetAt = normalizeProviderResetEpochMs(record.resetsAt);
+  const limitType = typeof record.rateLimitType === "string" ? record.rateLimitType : undefined;
+  return {
+    ...(resetAt !== undefined ? { resetAt } : {}),
+    ...(limitType ? { limitType } : {}),
+  };
 }
 
 function buildClaudeSessionState(sessionId: string | undefined): RuntimeSessionState | undefined {

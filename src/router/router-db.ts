@@ -21,6 +21,13 @@ import { mkdirSync, existsSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { logger } from "../utils/logger.js";
+import {
+  agentDefaultsDiffIsEmpty,
+  describeAgentWriteActor,
+  diffAgentDefaults,
+  previousAgentDefaultsValues,
+} from "./agent-write-audit.js";
+import { mergeAgentDefaultsPatch, rebaseAgentDefaultsObject } from "./agent-defaults-patch.js";
 import { getCredentialConnection } from "../credentials/store.js";
 import { createReadWatchdog } from "../db/read-watchdog.js";
 import { getRaviStateDir } from "../utils/paths.js";
@@ -2038,9 +2045,22 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       UNIQUE(request_id, turn_id)
     );
 
-    -- One row per thread: the last return it sent its parent, and the single follow-up
-    -- (nudge, then Inform) owed for the last turn that ended without one. Written only by
-    -- this release (thread-parent-return.ts); no legacy writer, so it is outside the fence.
+    -- Open asks: 'ravi sessions ask' records that one session asked another, so the asked
+    -- session may send 'ravi sessions answer' back to the asker without general access to it.
+    -- Channel-free: keyed by session keys. Written only by this release (src/sessions/ask-grants.ts).
+    CREATE TABLE IF NOT EXISTS session_asks (
+      id TEXT PRIMARY KEY,
+      origin_session_key TEXT NOT NULL,
+      target_session_key TEXT NOT NULL,
+      sender TEXT,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      -- The incarnation of each session: a session recreated under the same key does not inherit the grant.
+      origin_session_created_at INTEGER NOT NULL,
+      target_session_created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_asks_pair ON session_asks(target_session_key, origin_session_key, expires_at);
+
     -- Handoffs: a child session (a thread) declares it waits for its parent session to act
     -- (review, decision, merge, dispatch, instruction). Channel-free: keyed by session keys.
     -- Written only by this release (src/handoffs); no legacy writer, so it is outside the fence.
@@ -2063,6 +2083,9 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_session_handoffs_open ON session_handoffs(status, parent_session_key);
     CREATE INDEX IF NOT EXISTS idx_session_handoffs_child ON session_handoffs(child_session_key, status);
 
+    -- One row per thread: the last return it sent its parent, and the single follow-up
+    -- (nudge, then Inform) owed for the last turn that ended without one. Written only by
+    -- this release (thread-parent-return.ts); no legacy writer, so it is outside the fence.
     CREATE TABLE IF NOT EXISTS slack_thread_return_watch (
       request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
       last_return_at INTEGER,
@@ -2073,6 +2096,26 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       nudged_at INTEGER,
       followup_turn_id TEXT,
       resolved_at INTEGER,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS slack_thread_stall_watch (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      turn_id TEXT NOT NULL,
+      stage TEXT NOT NULL CHECK(stage IN ('nudged','settled','informed')),
+      nudged_at INTEGER NOT NULL,
+      followup_turn_id TEXT,
+      resolved_at INTEGER,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS slack_thread_wait_watch (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      wait_key TEXT,
+      rechecks INTEGER NOT NULL DEFAULT 0 CHECK(rechecks >= 0),
+      last_recheck_at INTEGER,
+      informed_at INTEGER,
+      card_wait_key TEXT,
       updated_at INTEGER NOT NULL
     );
 
@@ -3706,6 +3749,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   migrateTriggerSessionCheck(db);
   migrateTriggerOwner(db);
   ensureColumn(db, "triggers", "thread_visible", "INTEGER NOT NULL DEFAULT 0");
+  // Additive and nullable: a decision wait points at the decision that holds its question and answer.
+  ensureColumn(db, "session_handoffs", "decision_id", "TEXT");
 
   // Migration: add account_id column to cron_jobs
   const cronColumns = db.prepare("PRAGMA table_info(cron_jobs)").all() as Array<{ name: string }>;
@@ -3901,6 +3946,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     db.exec("ALTER TABLE contexts ADD COLUMN revoked_at INTEGER");
   }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_contexts_key ON contexts(context_key)");
+  hashStoredContextKeys(db);
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent ON contexts(agent_id)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session ON contexts(session_key)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent_kind ON contexts(agent_id, kind, created_at DESC)");
@@ -4622,6 +4668,7 @@ function parseAgentDefaultsRecord(value: string | null): Record<string, unknown>
 function runtimePermissionsForBreakGlass(value: unknown): {
   profile?: string;
   capabilities?: Array<string | Record<string, string>>;
+  contactSandbox?: string;
 } {
   if (typeof value === "string") return { profile: value };
   const record = parseAgentRuntimePermissionsRecord(value);
@@ -4630,6 +4677,7 @@ function runtimePermissionsForBreakGlass(value: unknown): {
     ...(Array.isArray(record.capabilities)
       ? { capabilities: record.capabilities as Array<string | Record<string, string>> }
       : {}),
+    ...(typeof record.contactSandbox === "string" ? { contactSandbox: record.contactSandbox } : {}),
   };
 }
 
@@ -7304,7 +7352,8 @@ function rowToChannel(row: ChannelRow): ChannelConfig {
 function rowToContext(row: ContextRow): ContextRecord {
   const result: ContextRecord = {
     contextId: row.context_id,
-    contextKey: row.context_key,
+    // Rows hold only the hash; a record read by id carries no usable key.
+    contextKey: row.context_key.startsWith(CONTEXT_KEY_HASH_PREFIX) ? "" : row.context_key,
     kind: row.kind,
     capabilities: [],
     createdAt: row.created_at,
@@ -8568,6 +8617,40 @@ export function dbGetChatMessage(id: string): ChatMessageRecord | null {
   return row ? rowToChatMessage(row) : null;
 }
 
+/** Every stored message with this provider message id (a provider id is unique only within its chat). */
+/**
+ * Messages carrying a provider id. With `writtenBy`, only that contact's messages at or after `since` (provider
+ * time, read as seconds when below 10^12, else ingestion) in `chatId` or a direct chat: the filter runs before the limit, so an id repeated in other
+ * chats never hides the eligible one.
+ */
+export function dbListChatMessagesByProviderId(
+  providerMessageId: string,
+  writtenBy?: { contactId: string; since: number; chatId: string | null },
+): ChatMessageRecord[] {
+  if (!writtenBy) {
+    const rows = getDb()
+      .prepare("SELECT * FROM chat_messages WHERE provider_message_id = ? LIMIT 20")
+      .all(providerMessageId) as ChatMessageRow[];
+    return rows.map(rowToChatMessage);
+  }
+  const rows = getDb()
+    .prepare(
+      `SELECT m.* FROM chat_messages m JOIN chats c ON c.id = m.chat_id
+       WHERE m.provider_message_id = ? AND m.actor_type = 'contact' AND m.contact_id = ?
+         AND COALESCE(CASE WHEN m.provider_timestamp < 1000000000000 THEN m.provider_timestamp * 1000
+                           ELSE m.provider_timestamp END, m.created_at) >= ?
+         AND (m.chat_id = ? OR c.chat_type = 'dm'
+              OR (c.chat_type = 'thread' AND json_extract(c.metadata_json, '$.parentChatType') = 'dm')
+              OR (c.chat_type = 'thread' AND EXISTS (
+                    SELECT 1 FROM chats p
+                    WHERE p.channel = c.channel AND p.instance_id = c.instance_id AND p.chat_type = 'dm'
+                      AND c.platform_chat_id = p.platform_chat_id || '#' || substr(c.platform_chat_id, length(p.platform_chat_id) + 2))))
+       LIMIT 20`,
+    )
+    .all(providerMessageId, writtenBy.contactId, writtenBy.since, writtenBy.chatId) as ChatMessageRow[];
+  return rows.map(rowToChatMessage);
+}
+
 export function dbGetChatMessageWithSortKey(id: string): ChatMessageWithSortKey | null {
   const row = getDb()
     .prepare(
@@ -9543,6 +9626,30 @@ export function dbListSessionParticipants(sessionKey: string): SessionParticipan
   return rows.map(rowToSessionParticipant);
 }
 
+/**
+ * Contacts seen in any session since `sinceMs`, with the session's agent: one row per contact and session, newest
+ * first. Read-only, for the authority parity report (spec cloud/authority).
+ */
+export function dbListActiveContactSessions(
+  sinceMs: number,
+): Array<{ contactId: string; sessionKey: string; agentId: string; lastSeenAt: number }> {
+  const rows = getDb()
+    .prepare(
+      `SELECT p.owner_id AS contact_id, p.session_key, s.agent_id, p.last_seen_at
+         FROM session_participants p
+         JOIN sessions s ON s.session_key = p.session_key
+        WHERE p.owner_type = 'contact' AND p.owner_id IS NOT NULL AND p.last_seen_at >= ?
+        ORDER BY p.last_seen_at DESC, p.session_key, p.owner_id`,
+    )
+    .all(sinceMs) as Array<{ contact_id: string; session_key: string; agent_id: string; last_seen_at: number }>;
+  return rows.map((row) => ({
+    contactId: row.contact_id,
+    sessionKey: row.session_key,
+    agentId: row.agent_id,
+    lastSeenAt: row.last_seen_at,
+  }));
+}
+
 export function dbBackfillChatModel(): void {
   backfillChatModel(getDb());
 }
@@ -10142,8 +10249,97 @@ export function dbUpdateAgent(id: string, updates: AgentUpdateInput): AgentConfi
     id,
   );
 
-  log.info("Updated agent", { id });
+  recordAgentWriteAudit(id, row, updates, now);
   return dbGetAgent(id)!;
+}
+
+/**
+ * Apply a defaults patch (`agents set <id> defaults`) inside one IMMEDIATE
+ * transaction: the read of the current defaults, the per-key merge and the
+ * write happen under the write lock, so a concurrent writer in another
+ * process cannot slip between them and lose an update.
+ */
+export function dbPatchAgentDefaults(id: string, patch: Record<string, unknown>): AgentConfig {
+  const database = getDb();
+  return database
+    .transaction(() => {
+      const row = getStatements().getAgent.get(id) as AgentRow | undefined;
+      if (!row) throw new Error(`Agent not found: ${id}`);
+      const merged = mergeAgentDefaultsPatch(id, parseAgentDefaultsRecord(row.defaults ?? null), patch);
+      return dbUpdateAgent(id, { defaults: merged });
+    })
+    .immediate();
+}
+
+/**
+ * Writers that derive a whole defaults object from a copy they read earlier
+ * (agents permissions, model-broker, Library profile, capability provider)
+ * land only what they changed: inside one IMMEDIATE transaction, the top-level
+ * keys that differ between `base` (what the caller read) and `next` (what it
+ * built) are applied over the row as stored now. A key another writer added
+ * or changed in between survives.
+ */
+export function dbRebaseAgentDefaults(
+  id: string,
+  base: Record<string, unknown> | null | undefined,
+  next: Record<string, unknown> | null | undefined,
+): AgentConfig {
+  const database = getDb();
+  return database
+    .transaction(() => {
+      const row = getStatements().getAgent.get(id) as AgentRow | undefined;
+      if (!row) throw new Error(`Agent not found: ${id}`);
+      const stored = parseAgentDefaultsRecord(row.defaults ?? null);
+      // Deep three-way merge (objects per key, arrays as sets): two writers
+      // touching different entries of the same top-level key both survive.
+      const merged = rebaseAgentDefaultsObject(stored, base, next);
+      // dbUpdateAgent's break-glass sink guard reads the row inside this
+      // transaction, so it judges the state actually being replaced (not the
+      // copy the caller read earlier).
+      return dbUpdateAgent(id, { defaults: merged });
+    })
+    .immediate();
+}
+
+/**
+ * One audit_log row per agent write: who wrote and which fields/defaults keys
+ * changed. A write that drops runtimePermissions is logged as a warning, since
+ * it silently narrows (or widens) every future turn of the agent.
+ */
+function recordAgentWriteAudit(id: string, row: AgentRow, updates: AgentUpdateInput, now: number): void {
+  const fields = Object.keys(updates).filter(
+    (key) => (updates as Record<string, unknown>)[key] !== undefined && key !== "defaults",
+  );
+  const defaultsDiff =
+    updates.defaults !== undefined
+      ? diffAgentDefaults(parseAgentDefaultsRecord(row.defaults ?? null), updates.defaults ?? null)
+      : null;
+  const defaultsChanged = defaultsDiff !== null && !agentDefaultsDiffIsEmpty(defaultsDiff);
+  if (fields.length === 0 && !defaultsChanged) {
+    log.info("Updated agent", { id, changed: "none" });
+    return;
+  }
+  const actor = describeAgentWriteActor();
+  const runtimePermissionsTouched =
+    defaultsDiff !== null &&
+    [...defaultsDiff.added, ...defaultsDiff.removed, ...defaultsDiff.changed].includes("runtimePermissions");
+  const detail = {
+    fields,
+    ...(defaultsChanged ? { defaults: defaultsDiff } : {}),
+    // Only the old value of keys that changed or were removed, never the whole
+    // object: defaults is free-form JSON and a secret-looking key is redacted.
+    ...(defaultsChanged && defaultsDiff
+      ? { previous: previousAgentDefaultsValues(parseAgentDefaultsRecord(row.defaults ?? null), defaultsDiff) }
+      : {}),
+  };
+  try {
+    getStatements().insertAuditLog.run("agent.updated", "agent", id, JSON.stringify(detail), actor, now);
+  } catch (error) {
+    log.warn("Agent write audit failed", { id, error: error instanceof Error ? error.message : String(error) });
+  }
+  const summary = { id, actor, fields, defaults: defaultsChanged ? defaultsDiff : undefined };
+  if (runtimePermissionsTouched) log.warn("Updated agent runtimePermissions", summary);
+  else log.info("Updated agent", summary);
 }
 
 /**
@@ -10346,6 +10542,21 @@ export function dbRenameRouteSessionName(oldName: string, newName: string): numb
   getDb()
     .prepare("UPDATE routes SET session_name = ?, updated_at = ? WHERE session_name = ? AND deleted_at IS NULL")
     .run(newName, Date.now(), oldName);
+  return getDbChanges();
+}
+
+/**
+ * Rename the forced session name of specific routes (by id) after a session rename.
+ * Routes are selected by the caller; only active routes still carrying `oldName` move.
+ */
+export function dbRenameRouteSessionNameForIds(ids: number[], oldName: string, newName: string): number {
+  if (ids.length === 0) return 0;
+  const placeholders = ids.map(() => "?").join(",");
+  getDb()
+    .prepare(
+      `UPDATE routes SET session_name = ?, updated_at = ? WHERE session_name = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+    )
+    .run(newName, Date.now(), oldName, ...ids);
   return getDbChanges();
 }
 
@@ -10897,9 +11108,125 @@ export function dbListDeletedInstances(): InstanceConfig[] {
   return (s.listDeletedInstances.all() as InstanceRow[]).map(rowToInstance);
 }
 
+/**
+ * Replace every clear key still stored in `contexts` with its hash. Live holders
+ * keep working: they present the clear key, which hashes to the stored value.
+ */
+/**
+ * Older releases also copied the bound key into session adapter debug
+ * snapshots. Remove it there (the snapshot keeps the context id).
+ */
+function scrubStoredContextKeyCopies(db: Database): number {
+  const table = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_adapter_debug'")
+    .get();
+  if (!table) return 0;
+  return db
+    .prepare(`UPDATE session_adapter_debug
+    SET snapshot_json = json_remove(snapshot_json, '$.bind.contextKey')
+    WHERE json_valid(snapshot_json) AND json_extract(snapshot_json, '$.bind.contextKey') IS NOT NULL`)
+    .run().changes;
+}
+
+/** Run `work` with SQLite zeroing the bytes it frees, whatever the build's default is. */
+function withSecureDelete<T>(db: Database, work: () => T): T {
+  const previous = (db.prepare("PRAGMA secure_delete").get() as { secure_delete: number }).secure_delete;
+  db.exec("PRAGMA secure_delete = ON");
+  try {
+    return work();
+  } finally {
+    db.exec(`PRAGMA secure_delete = ${previous === 1 ? "ON" : previous === 2 ? "FAST" : "OFF"}`);
+  }
+}
+
+/** Fold the WAL into the main file and truncate it; retried in the background when busy. */
+function truncateWal(db: Database): boolean {
+  const checkpoint = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number } | undefined;
+  if (checkpoint?.busy) scheduleWalTruncateRetry(db);
+  return Boolean(checkpoint?.busy);
+}
+
+/** A busy truncate (another reader) leaves old frames in the WAL: try again shortly, a few times. */
+function scheduleWalTruncateRetry(db: Database, attempt = 1): void {
+  if (attempt > 5) {
+    log.warn("WAL still busy after retries; migrated context keys may remain in the WAL until the next checkpoint");
+    return;
+  }
+  const timer = setTimeout(() => {
+    try {
+      const result = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number } | undefined;
+      if (result?.busy) scheduleWalTruncateRetry(db, attempt + 1);
+    } catch (error) {
+      log.warn("WAL truncate retry failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }, 30_000 * attempt);
+  timer.unref?.();
+}
+
+export function hashStoredContextKeys(db: Database): number {
+  const rows = db
+    .prepare(`SELECT context_id, context_key FROM contexts WHERE context_key NOT LIKE '${"sha256:"}%'`)
+    .all() as Array<{ context_id: string; context_key: string }>;
+  if (rows.length === 0) {
+    // Snapshots written by an older release can hold a key even when every
+    // context is already hashed; wipe them the same way as the rewrite below.
+    if (withSecureDelete(db, () => scrubStoredContextKeyCopies(db)) > 0) truncateWal(db);
+    return 0;
+  }
+  const update = db.prepare("UPDATE contexts SET context_key = ? WHERE context_id = ?");
+  // Zero the bytes the clear keys occupied, then fold the WAL into the main file
+  // and truncate it, so the keys do not survive in free pages or old WAL frames.
+  withSecureDelete(db, () =>
+    db.transaction(() => {
+      for (const row of rows) update.run(hashContextKey(row.context_key), row.context_id);
+      scrubStoredContextKeyCopies(db);
+    })(),
+  );
+  const walCheckpointBusy = truncateWal(db);
+  const now = Date.now();
+  const stillLive = rows.length
+    ? (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM contexts WHERE context_id IN (${rows.map(() => "?").join(",")})
+               AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+          )
+          .get(...rows.map((row) => row.context_id), now) as { n: number }
+      ).n
+    : 0;
+  // Copies made before this migration (update rollback snapshots, backups) still
+  // hold these keys in the clear. They stay valid so paired devices and the
+  // operator's credentials keep working; rotate them once those copies are gone.
+  log.warn("Hashed stored context keys; earlier copies of the state database still hold them in the clear", {
+    count: rows.length,
+    stillLive,
+    walCheckpointBusy,
+    rotate: "ravi context revoke <contextId>, then issue a new key (see spec runtime/context-keys RUNBOOK)",
+  });
+  return rows.length;
+}
 // ============================================================================
 // Context Registry
 // ============================================================================
+
+/**
+ * Context keys are bearer secrets. The database keeps only a SHA-256 of each key
+ * (`sha256:<hex>` in `context_key`), so reading `ravi.db` never yields a usable
+ * key. The clear key exists only where it was issued (returned once by
+ * `dbCreateContext`) and where a caller presents it.
+ */
+export const CONTEXT_KEY_HASH_PREFIX = "sha256:";
+
+export function hashContextKey(contextKey: string): string {
+  if (contextKey.startsWith(CONTEXT_KEY_HASH_PREFIX)) return contextKey;
+  return `${CONTEXT_KEY_HASH_PREFIX}${createHash("sha256").update(contextKey, "utf8").digest("hex")}`;
+}
+
+/** Presented values that are already stored hashes are not keys: never resolve them. */
+function storedFormForLookup(contextKey: string): string | null {
+  if (!contextKey || contextKey.startsWith(CONTEXT_KEY_HASH_PREFIX)) return null;
+  return hashContextKey(contextKey);
+}
 
 export function dbCreateContext(input: z.input<typeof ContextInputSchema>): ContextRecord {
   const validated = ContextInputSchema.parse(input);
@@ -10913,7 +11240,7 @@ export function dbCreateContext(input: z.input<typeof ContextInputSchema>): Cont
   try {
     s.insertContext.run(
       validated.contextId,
-      validated.contextKey,
+      hashContextKey(validated.contextKey),
       validated.kind,
       validated.agentId ?? null,
       validated.sessionKey ?? null,
@@ -10933,7 +11260,9 @@ export function dbCreateContext(input: z.input<typeof ContextInputSchema>): Cont
     throw err;
   }
 
-  return dbGetContext(validated.contextId)!;
+  const created = dbGetContext(validated.contextId)!;
+  // The only place the clear key leaves the registry: the issuer gets it once.
+  return { ...created, contextKey: validated.contextKey };
 }
 
 export function dbGetContext(contextId: string): ContextRecord | null {
@@ -10944,8 +11273,10 @@ export function dbGetContext(contextId: string): ContextRecord | null {
 
 export function dbGetContextByKey(contextKey: string): ContextRecord | null {
   const s = getStatements();
-  const row = s.getContextByKey.get(contextKey) as ContextRow | undefined;
-  return row ? rowToContext(row) : null;
+  const stored = storedFormForLookup(contextKey);
+  if (!stored) return null;
+  const row = s.getContextByKey.get(stored) as ContextRow | undefined;
+  return row ? { ...rowToContext(row), contextKey } : null;
 }
 
 export function dbGetContextByKeyReadOnly(contextKey: string): ContextRecord | null {
@@ -10955,8 +11286,10 @@ export function dbGetContextByKeyReadOnly(contextKey: string): ContextRecord | n
   const db = new Database(dbPath, { readonly: true, create: false });
   try {
     db.exec("PRAGMA busy_timeout = 1000");
-    const row = db.prepare("SELECT * FROM contexts WHERE context_key = ?").get(contextKey) as ContextRow | undefined;
-    return row ? rowToContext(row) : null;
+    const stored = storedFormForLookup(contextKey);
+    if (!stored) return null;
+    const row = db.prepare("SELECT * FROM contexts WHERE context_key = ?").get(stored) as ContextRow | undefined;
+    return row ? { ...rowToContext(row), contextKey } : null;
   } catch (error) {
     if (error instanceof Error && /no such table: contexts/i.test(error.message)) {
       return null;
@@ -12192,7 +12525,9 @@ export function dbUpdateCostEventPricing(update: CostEventPricingUpdate): void {
 export function dbListAuditLog(entity?: string, limit = 100): AuditEntry[] {
   const db = getDb();
   const rows = entity
-    ? (db.prepare("SELECT * FROM audit_log WHERE entity = ? ORDER BY ts DESC LIMIT ?").all(entity, limit) as Array<{
+    ? (db
+        .prepare("SELECT * FROM audit_log WHERE entity = ? ORDER BY ts DESC, id DESC LIMIT ?")
+        .all(entity, limit) as Array<{
         id: number;
         action: string;
         entity: string;
@@ -12201,7 +12536,7 @@ export function dbListAuditLog(entity?: string, limit = 100): AuditEntry[] {
         actor: string;
         ts: number;
       }>)
-    : (db.prepare("SELECT * FROM audit_log ORDER BY ts DESC LIMIT ?").all(limit) as Array<{
+    : (db.prepare("SELECT * FROM audit_log ORDER BY ts DESC, id DESC LIMIT ?").all(limit) as Array<{
         id: number;
         action: string;
         entity: string;

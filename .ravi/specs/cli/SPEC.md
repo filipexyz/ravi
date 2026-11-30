@@ -196,6 +196,32 @@ The canonical failure value is a `ContractError` and its envelope:
   safe stable code before it reaches SDK callers or audit; provider response
   bodies are not forwarded as contract details.
 
+## Postcondition contract
+
+A command that mutates state or verifies it promises an effect. It MUST read
+that effect back from the same store or function the live path uses, and MUST
+fail with a stable code and exit `1` when the effect does not hold. Success
+with a false field inside (`delivered: true` for a dropped return, a
+"verified" for a route the live router never consults) is a contract
+violation, not a softer success.
+
+- A no-op is a success only when the promised state already holds: detaching
+  a chat that is not attached answers `detached: false, attached: false`,
+  exit `0`. A detach that leaves the chat attached is `DETACH_NOT_APPLIED`.
+- A requested side effect that this call did not perform is a failure:
+  `close-thread --return` on a thread that is already closed is
+  `THREAD_CLOSED` unless the text is the stored return of the close that
+  closed it (a retry). The same rule binds automation-run children.
+- A verification that fails names what it read: the PR publication's head and
+  CI-follow checks list each mismatched field in the message, so the caller
+  never reruns blind on a bare `PR_PUBLICATION_INCOMPLETE`.
+- A truncated listing says so (`pagination.hasMore`, `total`), never a page
+  presented as the whole. `sessions list` and `pages published` do this today.
+  Not yet implemented for `sessions threads --json`, which returns at most 50
+  threads with no `pagination` field (follow-up).
+
+Each guard has a test that fails when the guard is removed (mutant check).
+
 ## Mechanical regression gate
 
 `scripts/error-cause-scan.ts` scans the non-test `src` AST and blocks unannotated
@@ -207,8 +233,8 @@ Intentional non-error fallbacks require `// no-cause: <concrete reason>`.
 
 Existing debt is enumerated in `scripts/error-cause-baseline.json` against the
 frozen baseline. Entries/counts can only decrease; new entries, increased
-counts, and debt reintroduced after removal fail CI. The scan generates
-`design/error-cause-inventory.md` with directory counts and site states
+counts, and debt reintroduced after removal fail CI. Every scan writes the
+git-ignored `design/error-cause-inventory.md` (CI artifact `error-cause-inventory`) with directory counts and site states
 (`no-cause`, `fixed`, `triaged-follow-up`). Do not maintain a parallel handwritten
 follow-up list. A `fixed` static site means the configured AST rules pass; it
 does not establish end-to-end propagation through dynamic or aliased code.

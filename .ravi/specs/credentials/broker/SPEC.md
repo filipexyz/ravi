@@ -75,6 +75,26 @@ audit surfaces while still allowing Ravi to perform approved external actions.
   missing contexts MUST NOT fall back to a default credential or local operator.
 - The issued capability snapshot and current executor ceiling MUST both cover
   the request. Provider denial or `needs_approval` MUST stop before backend read.
+- Operation approval MUST bind durably to the exact caller context. Its deadline
+  MUST NOT exceed that context's remaining lease. Revocation or deletion MUST
+  atomically expire pending requests, including cascaded child revocation; a
+  lost waiter MUST NOT leave a claimable request behind.
+- Approval schema MUST participate in daemon state preparation/readiness. CLI
+  and channel consumers MUST NOT migrate the approval store on first use.
+- Delivery adapters MUST persist approval message correlation independently of
+  request-reply listeners and finalize terminal requests even on late delivery.
+- Approval decision claims MUST revalidate caller liveness. Active waiters MUST
+  settle and finalize delivered cards when the caller ends, including when it
+  ends during delivery. A late click MUST NOT revive the caller or read secrets.
+- Caller invalidation MUST surface as `caller_invalid` with a fixed, non-secret
+  explanation to start a new attempt, distinct from `approval_denied`.
+- Missing origin MUST fail closed as `approval_denied` with the fixed detail
+  "Não há chat de origem para pedir aprovação." Delivery/adapter failure MUST
+  also return a fixed diagnostic, never raw transport errors or human text.
+- Approval routing and lifetime MUST use generic channel/account/chat/thread
+  metadata. No provider-specific condition may grant authority or extend a
+  caller's life. Existing legacy requests without caller linkage expire at
+  their original deadline; no caller may be guessed from a session's latest turn.
 - Sensitive runtime actions MUST obtain operation approval without adding a
   capability grant. After waiting, the broker MUST revalidate caller, current
   permissions, provider decision and unchanged active connection before reading.
@@ -95,6 +115,51 @@ audit surfaces while still allowing Ravi to perform approved external actions.
   The agent's own context MUST still pass every check above this exception;
   the exception removes only the card that would ask the author to approve
   their own request.
+- Exception, Ravi's own link message: the `ravi link` DM (`identity-link`
+  host authority, `chat.postMessage` on Slack) MUST NOT ask
+  for an approval card, and MUST be audited with
+  `approval_status = host_link_message` and `approval_required = 1`. The
+  authority is host-only intent set by `identity-link/link-dm.ts`, never read
+  from a command argument or a gateway payload; the message has fixed text and
+  goes only to the turn's actor, in that actor's private chat. The invoking
+  context MUST still pass every check above. Any other host service keeps the
+  card. Origin: Convit 28/11 18:12Z, where `pages published` from a contact's
+  turn sent the link DM, the card held the gateway call, and the CLI gave up
+  after 30 s with `SERVER_UNAVAILABLE`.
+- Exception, a delivery into the turn's own conversation: a non-destructive
+  sensitive action MAY skip the approval card, and MUST then be audited with
+  `approval_status = turn_origin_delivery` and `approval_required = 1`, only
+  when all of these hold:
+  - the caller, which is host code and never a command argument or a gateway
+    payload, passes a `destination` (`channel`, `accountId`, `chatId` and an
+    optional `threadId`) taken from the same values it sends to the provider,
+    so the declared place is the place the action delivers into. Today only
+    the Slack file upload (`files.getUploadURLExternal`, which completes into
+    exactly `chatId`/`threadId`) declares one;
+  - the invoking context has an origin of its own (`runtimeCommandSource`: a
+    relay that only borrowed its caller's origin for approval cards has none
+    and keeps the card);
+  - the destination equals that origin on channel, account and chat, and on
+    thread (both absent, or equal);
+  - the action is not destructive (same two tests as above);
+  - the provider action is on the explicit list of actions whose host code
+    delivers into exactly the destination it declares
+    (`DESTINATION_DELIVERY_ACTIONS` in `src/credentials/authorization.ts`;
+    today only `slack` `files.getUploadURLExternal`). A destination declared
+    for any other action is ignored and the card stays. Adding an action to the
+    list is a security decision: it needs a test that the action completes into
+    the declared place and an entry in CHECKS.
+  It does NOT depend on who wrote the turn. Why: the agent's plain text reply
+  reaches the turn's origin through the host's delivery authority with no
+  card, in a person's turn, a `[System] Inform`, a cron or a thread report
+  alike, so a file or message put into that same conversation exposes nothing
+  that reply could not. A rule limited to human-origin turns would leave the
+  card on exactly the case that motivated this exception (a system notice that
+  woke the session, which then sent a file to the chat the notice came from).
+  The card stays for every destination that is not the turn's origin, so
+  untrusted content that steers an agent cannot use this exception to reach
+  another chat, thread, account or channel. The capability checks above this
+  exception still apply in full.
 - Destructive actions MUST always obtain operation approval, including on the
   author's own turn. An action is destructive when either:
   - its last dotted segment is `archive`, `kick`, `delete` or `remove` (for

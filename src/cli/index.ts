@@ -39,7 +39,7 @@ import {
 import { runDoctor } from "./commands/doctor.js";
 import { runSetup } from "./commands/setup.js";
 import { maybeRunManagedRuntimeRebindFromEnv } from "../managed-runtime-rebind.js";
-import { runUpdate, type RaviUpdateOptions } from "./commands/update.js";
+import { daemonUpdateArgs, runUpdate, type RaviUpdateOptions } from "./commands/update.js";
 import { runCloudAuthRootCommand, runLogin, runLogout, runWhoami } from "./commands/cloud-auth.js";
 import { emitCliAuditEvent, runWithCliAudit, wasContractErrorAudited } from "./audit.js";
 import { configureCliLogging } from "./logging.js";
@@ -160,6 +160,17 @@ program
   )
   .option("--json", "Print a machine-readable result")
   .action(async (options: RaviUpdateOptions) => {
+    // From a turn, the daemon runs it (`ravi daemon update`): it checks that the turn is the operator's own, hands the
+    // install to a detached worker and reports the outcome to the session after the restart. --rollback stays a
+    // terminal command.
+    if (runsForRuntimeContext() && !options.rollback && !options.execute) {
+      const leaf = program.commands
+        .find((command) => command.name() === "daemon")
+        ?.commands.find((command) => command.name() === "update");
+      if (!leaf) throw new Error("ravi daemon update is not registered");
+      await leaf.parseAsync(daemonUpdateArgs(options), { from: "user" });
+      return;
+    }
     refuseRootCommandInRuntimeSession("update", options.json);
     const update = () =>
       runWithCliAudit(

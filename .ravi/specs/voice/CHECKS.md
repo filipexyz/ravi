@@ -5,56 +5,86 @@ kind: domain
 domain: voice
 tags:
   - voice
-  - checks
 owners:
   - ravi-dev
-status: draft
+status: active
 normative: false
 ---
 
-# Voice Checks
+# Checks
 
-## Design Checks
-
-- `ravi voice` exists as the operator/agent-facing domain; provider names are transport options, not top-level CLI groups.
-- `ravi audio` remains file/TTS oriented.
-- A voice session references a canonical Ravi `session_key`.
-- A voice session references canonical `chat_id` when started from a chat surface.
-- Provider-native ids are stored as provenance only.
-- Voice start/connect responses do not expose OpenAI API keys, LiveKit API secrets, or long-lived credentials.
-- `openai-direct` profiles default to `gpt-realtime-2` unless explicitly overridden.
-- `gpt-realtime-2` profiles do not require structured outputs for correctness.
-- Realtime 2 reasoning effort is represented in profile/session config and defaults conservatively for latency.
-- Tool execution remains server-side.
-- Voice transcript persistence does not automatically send outbound chat messages.
-- Raw provider event capture is disabled by default or explicitly debug-only, redacted, size-limited, and TTL-bound.
-
-## CLI Checks
-
-- Every machine-consumed command supports `--json`.
-- List/history commands are paginated.
-- Human output includes next useful commands.
-- `start --json` includes `voiceSession`, `connection`, and `hints`.
-- `start --json` for `webrtc-sdp` does not include provider credentials and tells the client to call `connect` with an SDP offer.
-- `connect --json` for `webrtc-sdp` returns an SDP answer and redacted provider provenance without provider API keys.
-- `events --follow` is marked CLI-only or implemented through a dedicated streaming transport, not exposed as a fake single-shot SDK call.
-- SDK/gateway logs and traces redact `clientSecret`, `roomToken`, and `sdpAnswer`.
-
-## Runtime Checks
-
-- Voice tool calls flow through Ravi host services or equivalent permission checks.
-- Sideband disconnects result in explicit voice session state transition.
-- OpenAI sideband binds to the same provider call id created during WebRTC connection.
-- Interrupt records both requested and terminal state when provider confirms or adapter enforces interruption.
-- Stale tool results after interrupt/end are dropped and recorded instead of being sent to the provider.
-- Provider raw events are not consumed as product source of truth.
-- A second `start` for the same `(session_key, chat_id, client_kind)` is idempotent or returns `VOICE_SESSION_ALREADY_ACTIVE`, not a duplicate call.
-
-## Extension Checks
-
-- The overlay requests microphone permission only when the user starts a call.
-- The overlay stores no provider API key.
-- The overlay uses the active Ravi gateway/context-key model from `wa-overlay/auth`.
-- The overlay exposes compact call states: idle, connecting, listening, speaking, thinking/tooling, failed, ended.
-- Ending a call releases microphone tracks.
-- The overlay never stores `clientSecret`, `roomToken`, or `sdpAnswer` in browser storage.
+- `bun test src/voice` covers the store, speech extraction and sanitizer, engines (mock, push with
+  stubbed STT/TTS, live session creation and sideband handling with a fake socket, LiveKit token),
+  the door (utterance → prompt, turn completion, approvals, cancel, limits) and authority.
+- `bun test src/cli/commands/voice.test.ts` covers the command contract: agent turns refused,
+  write brake on `approve`, digest mismatch refused, device scope.
+- The SDK and OpenAPI drift checks in `bun run test` cover the generated `voice` surface.
+- A voice prompt never carries `source`, always carries `deliveryBarrier: "after_response"`,
+  `_cliDestination: true`, `_correlationId` (the turn id) and `_approvalSource.channel === "voice"`.
+- `src/voice/door.test.ts` ends a turn queued behind two others on a provider without
+  `turn.started`, never aborts another turn for a queued cancel, and frees a pending turn when its
+  call ends; `src/runtime/session-trace.test.ts` ("queues a second sessions.send…") checks that each
+  terminal carries only its own turn's `_correlationIds`.
+- The live sideband handler never emits `session.input_audio.append` or `session.output_audio.delta`
+  payloads to NATS or the event store.
+- `src/voice/engines/engines.test.ts` (live sideband): appends carry `content`, never `text`; the
+  provider `error` is read from `error.{code,type,message,param}`; two utterances split by a pause
+  both reach the delegation, in order; speech the model already answered is not resent; a barge-in
+  over a reply stays one request (with and without timestamps); `drain` publishes pending speech once.
+- `src/voice/door.test.ts`: live gets sanitized context (no secret-looking tokens, paths or links
+  from the screen text); ending a live call drains pending speech while the call is still `active`.
+- Append chunks stay at or under 900 characters, also when a sentence ends exactly at the limit.
+- Live delegation (`engines.test.ts`): everything since the previous delegation reaches it, split at
+  `offset_ms` (also inside one utterance); review repro S1-S3 at any delay; a paused request the
+  model acknowledged arrives whole; speech shows once (`displayText` excludes what is on screen); a
+  closed sideband starts no work. `door.test.ts`: a replaced sideband's late delegation is ignored.
+- Review of #1026 (`engines.test.ts`, `door.test.ts`): "E aí" answered and "para" 60 s later delegates
+  only "para", and the door cancels the running turn from the last utterance; an answered "não"
+  never flips a later request; speech before a pause over `REQUEST_GAP_MS` is conversation; answered
+  speech is dropped from the pending parts.
+- Review of #1026 @6621657: new speech while a delegation settles never erases its request (pruning
+  waits for pending delegations); words kept after the offset never reopen a closed utterance; a
+  sideband replaced while the transcript is published starts no turn (`door.test.ts`).
+- Daily limit per profile: `door.test.ts` shows another profile's spend neither ends a call nor
+  counts against its profile, and a call ends with `limit: max_daily_cost` when its own profile
+  reaches the limit; `voice.test.ts` shows `calls start` refuses only the profile that spent its day.
+  Both tests fail when the check reads another profile's meter.
+- `when_idle` (`door.test.ts`, "when_idle delivery"): the reply is held while the person talks and
+  spoken when they stop; spoken at the ceiling when the stop never comes; spoken at once with nobody
+  talking, and `speak` never waits; ending the call drops the held reply and frees the session for
+  the next call. The ceiling is not reached early, and a person who starts talking while the clip
+  is synthesized still holds it. Mutants that skip the hold, keep waiters on "quiet", keep them on
+  end, hold for every delivery, or drop the wait after synthesis each fail one of them. `voice.test.ts`: `calls activity` sends the control and
+  refuses a state other than speaking or quiet.
+- Configuration through the SDK (`voice.test.ts`, "configuration through the SDK"): an issued key
+  without `mutate:voice:profiles.*` is refused and one with it updates; a device key is refused update
+  and bind but lists profiles; STT provider, model and language are stored, `auto` and empty clear,
+  an unknown provider is a usage error, a pinned provider without its key refuses `calls start`, and
+  the push engine forwards provider and model; a device paired for one profile starts with it and is
+  refused another; a session's bound profile is used until unbound, and deleting the profile drops
+  the binding. Six mutants (issued-key path off, device accepted, device check off, session default
+  off, delete keeps bindings, push drops the provider) each fail one test.
+- Review of #1063 (Devin): the gateway's own candidate check lets a key holding only
+  `mutate:voice:profiles.*` run create, update, delete, bind and unbind, and not `devices pair`;
+  pairing with an empty `--profiles` list is a usage error, never `*`; GPT transcription models get
+  `response_format: json` and Whisper keeps `verbose_json` with segments; transcription is priced by
+  model, and an unknown model at its provider's highest known rate (`engines.test.ts`).
+- Per-call overrides and review follow-ups (`voice.test.ts`, "per-call overrides and review
+  follow-ups"): a closed profile refuses an override; an open one refuses fields it does not list and
+  voices outside `allowedVoices`, and stores and applies the allowed ones; a device skips a session
+  profile it was not paired for and its refusal names its profiles; a pinned Groq provider refuses
+  an OpenAI model; a manager key that cannot reach the session is refused bind and unbind.
+  `door.test.ts`: a person who talked longer than the ceiling still holds a new reply, and the call
+  shows `listening` while it is held. Six mutants (override field check, allowed voices, device skip,
+  STT pair, bind reach, listening while held) each fail one test.
+- Review of #1064 (Devin): one reply gets one `when_idle` ceiling across the waits before and after
+  synthesis (`door.test.ts`; resetting the deadline fails it); switching the STT provider while
+  clearing the model is checked on the saved profile; the provider/model pair is a push setting and
+  a push call on a mismatched profile is refused at start (`voice.test.ts`). The kit gives each
+  push-to-talk press its own recorder and chunks and sends "quiet" without delaying the clip;
+  `connectLive` forwards overrides; hands-free passes `ttsModel` to the worker; the start answer's
+  `overrides` is optional for SDKs talking to older daemons.
+- Review of #1064: a hold that reaches its ceiling with no "quiet" drops the stale "speaking", so
+  the next reply is spoken at once (`door.test.ts`; keeping the signal fails it); a `language`
+  override also clears the profile's `sttLanguage` (removing that fails the unit test). The kit
+  sends "quiet" only after its press's "speaking" settles.

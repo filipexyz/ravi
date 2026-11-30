@@ -23,7 +23,9 @@ import {
 import { runGhFollowMaintenance } from "../../hooks/gh-follow-sweep.js";
 import { askDecisionRecord } from "../../decisions/store.js";
 import { dbCreateAgent } from "../../router/router-db.js";
-import { dbUpsertChat } from "../../router/router-db.js";
+import { dbSetSetting, dbUpsertChat } from "../../router/router-db.js";
+import { INBOX_THREAD_NOTICES_SETTING } from "../../session-inbox/policy.js";
+import { listInboxItems } from "../../session-inbox/store.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import {
   closeSlackThread,
@@ -39,6 +41,7 @@ import {
   reconcileSlackThreadLifecycle,
   THREAD_SEND_DEFAULT_DELIVERY_BARRIER,
   updateReopenedSlackThreadCard,
+  updateSlackThreadCard,
 } from "./thread-lifecycle.js";
 import { reopenThreadsForDeliveredInstructions } from "./thread-instruction-delivery.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../../delivery-barriers.js";
@@ -381,6 +384,41 @@ describe("Slack thread lifecycle", () => {
     expect(findSlackThreadLifecycleByChildRef("unknown")).toBeNull();
   });
 
+  it("the card of a thread waiting on a decision shows only the question's first line", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    askDecisionRecord(
+      {
+        type: "thread",
+        id: fixture.requestId,
+        chatId: record.threadCanonicalChatId!,
+        sessionKey: record.childSessionKey!,
+      },
+      {
+        key: "default",
+        ask: "Qual modo é o padrão?\nOpções:\n- vinculado\n- conversa\nRecomendação: vinculado",
+      },
+    );
+    jobs.length = 0;
+    await updateSlackThreadCard(record, { status: "open" }, deps);
+    const content = jobs.find((job) => job.request.content.type === "chat_action")?.request.content;
+    const card =
+      content?.type === "chat_action" && content.actionId === "message.edit" ? content.threadCard : undefined;
+    expect(card).toMatchObject({
+      status: "waiting",
+      note: "Qual modo é o padrão?",
+    });
+  });
+
   it("materializes one child turn after durable root delivery and applies its model first", async () => {
     const fixture = seedPendingCreation();
     const prompts: Array<{
@@ -680,6 +718,79 @@ describe("Slack thread lifecycle", () => {
         }),
       },
     ]);
+  });
+
+  it("defers progress and results to the parent's inbox when the parent opted in; awaiting stays immediate", async () => {
+    const fixture = seedPendingCreation();
+    const prompts: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+    const dependencies = {
+      publishPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
+        prompts.push({ sessionName, payload });
+      }),
+      publishEvent: mock(async () => {}),
+      // The owner reaches the parent in a DM (runtime/session-inbox).
+      inboxPolicy: { isOwnerSession: () => true },
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    prompts.length = 0;
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    dbSetSetting(INBOX_THREAD_NOTICES_SETTING, "ravi-parent");
+
+    await reportSlackThreadProgress(child, "passo 1", dependencies);
+    await reportSlackThreadProgress(child, "passo 2", dependencies);
+    expect(prompts).toHaveLength(0);
+    let pending = listInboxItems({ targetSessionName: "ravi-parent", states: ["pending"] });
+    expect(pending.map((item) => item.body.split("\n")[0])).toEqual(["passo 2"]);
+
+    await reportSlackThreadProgress(child, "preciso de revisão", dependencies, { awaiting: true });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]?.payload.prompt).toContain("preciso de revisão");
+
+    const closed = await closeSlackThread(child, "pronto", dependencies);
+    expect(closed.parentReturnDelivered).toBe(true);
+    expect(prompts).toHaveLength(1);
+    pending = listInboxItems({ targetSessionName: "ravi-parent", states: ["pending"] });
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.title).toContain("concluída");
+    expect(pending[0]?.body.split("\n")[0]).toBe("pronto");
+  });
+
+  it("keeps notices immediate for a listed parent the owner cannot reach in a DM", async () => {
+    const fixture = seedPendingCreation();
+    const prompts: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+    const dependencies = {
+      publishPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
+        prompts.push({ sessionName, payload });
+      }),
+      publishEvent: mock(async () => {}),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    prompts.length = 0;
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    dbSetSetting(INBOX_THREAD_NOTICES_SETTING, "ravi-parent");
+    await reportSlackThreadProgress(child, "passo 1", dependencies);
+    await closeSlackThread(child, "pronto", dependencies);
+    expect(prompts).toHaveLength(2);
+    expect(listInboxItems({ targetSessionName: "ravi-parent" })).toHaveLength(0);
+  });
+
+  it("keeps every notice immediate while the parent is not listed", async () => {
+    const fixture = seedPendingCreation();
+    const prompts: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+    const dependencies = {
+      publishPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
+        prompts.push({ sessionName, payload });
+      }),
+      publishEvent: mock(async () => {}),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    prompts.length = 0;
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    dbSetSetting(INBOX_THREAD_NOTICES_SETTING, "other-session");
+    await reportSlackThreadProgress(child, "passo 1", dependencies);
+    await closeSlackThread(child, "pronto", dependencies);
+    expect(prompts).toHaveLength(2);
+    expect(listInboxItems({ targetSessionName: "ravi-parent" })).toHaveLength(0);
   });
 
   it("preserves a pending parent completion when inbound reopens the thread", async () => {
@@ -1033,6 +1144,91 @@ describe("Slack thread orchestration", () => {
     expect(dbGetTrigger(follow.id)!.replySource?.threadId).toBeUndefined();
     // The running trigger runner reloads its subscriptions, so the CI event reaches the parent.
     expect(dependencies.publishEvent).toHaveBeenCalledWith("ravi.triggers.refresh", {});
+  });
+
+  it("shows on the card that a Ravi thread waits on CI once it arms a follow, without telling the parent", async () => {
+    const fixture = seedPendingCreation();
+    const { dependencies, prompts } = capture();
+    const jobs: ChannelOutboundJob[] = [];
+    const withCards = {
+      ...dependencies,
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, withCards);
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const cards = () =>
+      jobs
+        .map(
+          (job) =>
+            (job.request.content as { threadCard?: { status?: string; waitingOn?: string; note?: string } }).threadCard,
+        )
+        .filter(Boolean);
+    jobs.length = 0;
+    const promptsBefore = prompts.length;
+
+    const follow = dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#9100",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: child.name!,
+    });
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(cards()).toEqual([
+      expect.objectContaining({ status: "waiting", waitingOn: "CI", note: "filipexyz/ravi#9100" }),
+    ]);
+    expect(prompts.slice(promptsBefore).filter((prompt) => prompt.sessionName === "ravi-parent")).toEqual([]);
+
+    // Same wait: the card is not rewritten on every tick.
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(cards()).toHaveLength(1);
+
+    // The follow ends: the card goes back to in progress.
+    dbDeleteTrigger(follow.id);
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(cards()).toHaveLength(2);
+    expect(cards()[1]).toMatchObject({ status: "open" });
+    expect(cards()[1]).not.toHaveProperty("waitingOn");
+  });
+
+  it("edits the waiting card again on the next tick when the edit failed, and after a report rewrote it", async () => {
+    const fixture = seedPendingCreation();
+    const { dependencies } = capture();
+    let fail = false;
+    const jobs: ChannelOutboundJob[] = [];
+    const withCards = {
+      ...dependencies,
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        if (fail) throw new Error("slack down");
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, withCards);
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const waitingCards = () =>
+      jobs.filter(
+        (job) => (job.request.content as { threadCard?: { waitingOn?: string } }).threadCard?.waitingOn === "CI",
+      );
+    dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#9101",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: child.name!,
+    });
+    fail = true;
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(waitingCards()).toHaveLength(0);
+    fail = false;
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(waitingCards()).toHaveLength(1);
+
+    // A progress report rewrites the card as in progress; the next tick shows the wait again.
+    await reportSlackThreadProgress(child, "Rodando o CI", withCards);
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(waitingCards()).toHaveLength(2);
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(waitingCards()).toHaveLength(2);
   });
 
   describe("PR follows a closing thread hands to its parent", () => {

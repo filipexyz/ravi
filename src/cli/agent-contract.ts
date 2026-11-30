@@ -46,6 +46,17 @@ export type ContractFailureOutcome = "blocked" | "usage_error" | "denied" | "fai
 
 export interface ContractErrorDetails {
   retryable?: boolean;
+  /**
+   * A Ravi infrastructure failure (daemon restarting, gateway unreachable),
+   * not a decision about the caller. Agents report it as such and retry; they
+   * must not describe it as a permission, read-only mode or missing service.
+   */
+  transient?: boolean;
+  /**
+   * The failure may have happened after the request reached the daemon, so
+   * the command may have run. Only meaningful with `transient`.
+   */
+  mayHaveRun?: boolean;
   suggestedAction?: string;
   suggestions?: string[];
   acceptedFlags?: string[];
@@ -78,6 +89,8 @@ export interface ContractErrorEnvelope {
 /** Existing control contracts are explicit; arbitrary exception properties are not controls. */
 const CONTROL_FIELDS = [
   "retryable",
+  "transient",
+  "mayHaveRun",
   "suggestedAction",
   "suggestions",
   "acceptedFlags",
@@ -635,11 +648,39 @@ export function stateNotReadyToContractError(op: string, error: unknown): Contra
   });
 }
 
+/**
+ * Another process (usually the running daemon) holds the state schema lock. It is a condition the operator resolves,
+ * not an internal failure: `daemon init-admin-key` and every command that needs the schema to itself land here.
+ */
+export function stateSchemaBusyToContractError(op: string, error: unknown): ContractError | null {
+  let source: unknown = error;
+  for (let depth = 0; depth < 8 && source; depth += 1) {
+    if ((source as { code?: unknown }).code === "STATE_SCHEMA_BUSY") break;
+    source = (source as { cause?: unknown }).cause;
+  }
+  if (!source || (source as { code?: unknown }).code !== "STATE_SCHEMA_BUSY") return null;
+  return new ContractError(
+    op,
+    "STATE_SCHEMA_BUSY",
+    "Another process owns the state schema (usually the running daemon), so this command cannot run now.",
+    CONTRACT_EXIT_ERROR,
+    {
+      ...errorDiagnostic(error, { operation: op }),
+      ...{
+        retryable: true,
+        suggestedAction:
+          "Stop the daemon with `ravi daemon stop`, run the command again, then `ravi daemon start`. If no daemon is running, wait for the other process to exit and retry. Never delete the lock file.",
+      },
+    },
+  );
+}
+
 export function mapExecutionErrorToContractError(op: string, error: unknown): ContractError {
   return (
     expectedErrorToContractError(op, error) ??
     runtimeContextErrorToContractError(op, error) ??
     stateNotReadyToContractError(op, error) ??
+    stateSchemaBusyToContractError(op, error) ??
     sqliteCapacityToContractError(op, error) ??
     unexpectedErrorToContractError(op, error)
   );
@@ -720,6 +761,18 @@ export function wasContractErrorRendered(error: ContractError): boolean {
   return renderedContractErrors.has(error);
 }
 
+/**
+ * Text-mode line for a transient failure. The plain renderer prints only the
+ * message, so without it an agent never sees the code nor that a retry is the
+ * answer, and fills the gap with an invented restriction.
+ */
+export function transientFailureNotice(code: string, mayHaveRun = false): string {
+  const next = mayHaveRun
+    ? "The command may have run: retry only a read-only command; for one that changes state, check the state before repeating it."
+    : "Nothing was run: retry the command.";
+  return `${code}: transient Ravi failure. ${next} If it keeps failing, report this code as is. It is not a permission, read-only mode or unavailable service.`;
+}
+
 export function renderContractError(error: ContractError, asJson: boolean | undefined): void {
   if (getContext({ localOnly: true })?.suppressCliOutput === true) return;
   renderedContractErrors.add(error);
@@ -729,6 +782,9 @@ export function renderContractError(error: ContractError, asJson: boolean | unde
     return;
   }
   console.error(envelope.error.message);
+  if (envelope.error.transient === true) {
+    console.error(transientFailureNotice(envelope.error.code, envelope.error.mayHaveRun === true));
+  }
   if (typeof envelope.error.cause === "string" && envelope.error.cause !== envelope.error.message) {
     console.error(`Cause: ${envelope.error.cause}`);
   }

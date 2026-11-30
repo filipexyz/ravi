@@ -2439,13 +2439,6 @@
       "count": 1
     },
     {
-      "id": "src/isolation/execution-plane.ts:1e00435bc427d26e062804f2",
-      "file": "src/isolation/execution-plane.ts",
-      "boundary": "isolation",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/jobs/detach-script.ts:55fc73ecc04df177cb3133ff",
       "file": "src/jobs/detach-script.ts",
       "boundary": "jobs",
@@ -2888,13 +2881,6 @@
     },
     {
       "id": "src/knowledge/turn/audience.ts:bf474fd2af202adc864fea56",
-      "file": "src/knowledge/turn/audience.ts",
-      "boundary": "knowledge",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/knowledge/turn/audience.ts:ea85140b674efc5bc81dd4d4",
       "file": "src/knowledge/turn/audience.ts",
       "boundary": "knowledge",
       "rule": "catch-without-binding",
@@ -3549,13 +3535,6 @@
       "file": "src/omni/client.ts",
       "boundary": "omni",
       "rule": "cause-not-forwarded-at-surface",
-      "count": 1
-    },
-    {
-      "id": "src/omni/consumer.ts:0a59ad0dd07833b1a237797d",
-      "file": "src/omni/consumer.ts",
-      "boundary": "omni",
-      "rule": "catch-without-binding",
       "count": 1
     },
     {
@@ -5723,7 +5702,7 @@
     }
   ],
   "totals": {
-    "violations": 856,
+    "violations": 853,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5763,7 +5742,6 @@
       "src/image": 1,
       "src/inbox": 3,
       "src/insights": 1,
-      "src/isolation": 1,
       "src/jobs": 7,
       "src/knowledge": 13,
       "src/knowledge/curator": 13,
@@ -5773,14 +5751,14 @@
       "src/knowledge/packet": 3,
       "src/knowledge/safety": 12,
       "src/knowledge/store": 6,
-      "src/knowledge/turn": 6,
+      "src/knowledge/turn": 5,
       "src/leader": 4,
       "src/library": 49,
       "src/link": 20,
       "src/mailbox": 2,
       "src/meetings": 4,
       "src/meetings/google-meet": 2,
-      "src/omni": 13,
+      "src/omni": 12,
       "src/pages": 14,
       "src/permissions": 20,
       "src/plugins": 1,

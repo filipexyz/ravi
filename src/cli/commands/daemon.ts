@@ -16,6 +16,8 @@ import { getRaviStateDir } from "../../utils/paths.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { getRestartReasonPath, resolveHandoffStateDir } from "../../runtime/restart-reason.js";
 import { readDaemonSchemaPhase } from "../../db/daemon-schema-owner.js";
+import { startUpdateFromTurn } from "../../update-from-turn.js";
+import { handOffUpdateFromTurn } from "./update.js";
 /**
  * Daemon Commands - Manage ravi via PM2
  */
@@ -44,6 +46,7 @@ import {
   daemonLogsReturnSchema,
   daemonMutationReturnSchema,
   daemonStatusReturnSchema,
+  daemonUpdateReturnSchema,
 } from "./operational-return-schemas.js";
 import { buildDaemonPm2StartArgs, maybeNeuterDaemonStdin } from "../../daemon-stdin.js";
 import {
@@ -796,6 +799,50 @@ export class DaemonCommands {
       );
     }
     if (!asJson) console.log(cutover.message);
+    return payload;
+  }
+
+  @Command({
+    name: "update",
+    description:
+      "Update Ravi from the operator's own turn: a detached worker installs the release and rebinds daemon and channels; the session that asked hears the outcome after the restart",
+  })
+  @CommandAccess({ kind: "mutate", resource: "daemon", action: "update", risk: "high" })
+  @Returns(daemonUpdateReturnSchema)
+  async update(
+    @Option({ flags: "--version <version>", description: "Install one exact Ravi release" }) version?: string,
+    @Option({ flags: "--expected-integrity <sri>", description: "Require the npm sha512 SRI for an exact release" })
+    expectedIntegrity?: string,
+    @Option({ flags: "--next", description: "Switch to dev builds (npm @next tag)" }) next?: boolean,
+    @Option({ flags: "--stable", description: "Switch to stable releases (npm @latest tag)" }) stable?: boolean,
+    @Option({
+      flags: "--running-release <release>",
+      description: "The release the running daemon was started with, when it wrote no boot record",
+    })
+    runningRelease?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const op = "daemon update";
+    if (!hasRuntimeInvocationContext()) {
+      // The terminal has the full command, with its progress, rollback and inline run.
+      contractFail(op, "USAGE_ERROR", "From a terminal, run ravi update (ravi daemon update is the entry for turns).", {
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: { suggestedAction: "Run ravi update --next (or --version, --stable) in the terminal." },
+        diagnostic: errorDiagnostic("ravi daemon update called outside a turn", { operation: op }),
+      });
+    }
+    // Who asked comes first: a contact, a routine or another agent never starts an install.
+    const handoff = await startUpdateFromTurn(
+      { version, expectedIntegrity, next, stable, runningRelease, json: true },
+      { handOff: (options, origin) => handOffUpdateFromTurn(options, origin) },
+    );
+    const payload = { ...handoff, action: "update" as const, changed: true as const };
+    if (asJson) printJson(payload);
+    else
+      console.log(
+        `${handoff.message} This turn may be cut by the restart; the outcome comes back to session ${handoff.origin.sessionName}. Log: ${handoff.logPath}`,
+      );
     return payload;
   }
 

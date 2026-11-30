@@ -27,6 +27,7 @@ let deleteInstanceCalls: string[] = [];
 let deleteRouteCalls: Array<{ pattern: string; accountId: string }> = [];
 let contactStatuses = new Map<string, { status: string }>();
 let allowContactCalls: string[] = [];
+let routerConfigOverride: Record<string, unknown> = {};
 let liveWinner: { route?: { pattern?: string | null } | null; agentId: string } | null = null;
 let matchRouteCalls: Array<{ phone?: string; isGroup?: boolean; groupId?: string }> = [];
 let sessions: Array<Partial<SessionEntry> & Pick<SessionEntry, "sessionKey" | "agentId">> = [];
@@ -192,7 +193,7 @@ mock.module("../../router/router-db.js", () => ({
 
 mock.module("../../router/index.js", () => ({
   ...actualRouterIndexModule,
-  loadRouterConfig: () => ({}),
+  loadRouterConfig: () => routerConfigOverride,
   matchRoute: (_config: unknown, params: { phone?: string; isGroup?: boolean; groupId?: string }) => {
     matchRouteCalls.push({ phone: params.phone, isGroup: params.isGroup, groupId: params.groupId });
     return liveWinner;
@@ -297,6 +298,7 @@ describe("RoutesCommands", () => {
     instanceNames = new Set(["main"]);
     contactStatuses = new Map();
     allowContactCalls = [];
+    routerConfigOverride = {};
     liveWinner = null;
     matchRouteCalls = [];
     sessions = [];
@@ -446,6 +448,75 @@ describe("RoutesCommands", () => {
 
     expect((payload.configuredRoute as Record<string, unknown>).agent).toBe("sales");
     expect((payload.liveEffect as Record<string, unknown>).status).toBe("verified");
+  });
+
+  it("refuses a forced session on a DM route whose scope resolves to the shared main session", () => {
+    routerConfigOverride = { defaultDmScope: "main", agents: { main: { id: "main" } } };
+    const add = (dmScope?: string) =>
+      new InstancesRoutesCommands().add(
+        "main",
+        "5511947879044",
+        "main",
+        undefined,
+        undefined,
+        "luis-dm",
+        dmScope,
+        undefined,
+        undefined,
+        true,
+      );
+
+    expect(() => add()).toThrow("would rename main's shared main session");
+    // explicit scope is a decision, not an accident
+    expect(() => captureJson(() => add("per-peer"))).not.toThrow();
+    expect(() => captureJson(() => add("main"))).not.toThrow();
+    // groups and threads are not DM scope
+    expect(() =>
+      captureJson(() =>
+        new InstancesRoutesCommands().add(
+          "main",
+          "group:120363000000000001",
+          "main",
+          undefined,
+          undefined,
+          "board",
+          undefined,
+          undefined,
+          undefined,
+          true,
+        ),
+      ),
+    ).not.toThrow();
+  });
+
+  it("guards routes set agent and dmScope clear when a forced session would rename the shared main session", () => {
+    routerConfigOverride = {
+      defaultDmScope: "main",
+      agents: { main: { id: "main" }, sales: { id: "sales", dmScope: "per-peer" } },
+    };
+    routes = [
+      {
+        id: 1,
+        accountId: "main",
+        pattern: "5511947879044",
+        agent: "sales",
+        priority: 0,
+        dmScope: "per-peer",
+        session: "luis-dm",
+      },
+    ];
+    const set = (key: string, value: string) =>
+      new InstancesRoutesCommands().set("main", "5511947879044", key, value, undefined, true);
+
+    // N1: clearing the explicit scope falls back to a main-scoped agent default
+    routes[0] = { ...routes[0], agent: "main" };
+    expect(() => set("dmScope", "-")).toThrow("would rename main's shared main session");
+    // N1: moving the route to a main-scoped agent while keeping the forced session
+    routes[0] = { ...routes[0], agent: "sales", dmScope: undefined };
+    expect(() => set("agent", "main")).toThrow("would rename main's shared main session");
+    // explicit per-peer scope keeps it fine
+    routes[0] = { ...routes[0], agent: "sales", dmScope: "per-peer" };
+    expect(() => captureJson(() => set("agent", "main"))).not.toThrow();
   });
 
   it("prints route mutation results in --json mode", () => {

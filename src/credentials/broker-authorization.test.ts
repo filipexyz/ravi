@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as approvalService from "../approval/service.js";
+import { getApprovalRequest, claimApprovalDecision } from "../approval/store.js";
+import { seedApprovalContact } from "../approval/test-support.js";
+import { setApprovalGrantorRouterConfigForTest } from "../channels/slack/grantors.js";
+import { getOrCreateSession } from "../router/sessions.js";
+import { buildRuntimeRequestContext } from "../runtime/runtime-request-context.js";
+import { buildSessionRelayTurnOrigin } from "../runtime/turn-origin.js";
 import * as contacts from "../contacts.js";
 import * as providerRuntime from "../permissions/provider-runtime.js";
 import { resolveSlackCredentialConfigFromEnv } from "../channels/slack/credentials.js";
@@ -17,6 +23,7 @@ import {
 } from "../permissions/external-authority-provider.js";
 import { PERMISSION_PROVIDER_IDS_SETTING } from "../permissions/provider-registry.js";
 import {
+  getDb,
   dbCreateAgent,
   dbDeleteAgent,
   dbDeleteContext,
@@ -30,7 +37,7 @@ import { createRuntimeContext, revokeRuntimeContext } from "../runtime/context-r
 import { writeCredentialsFile } from "../runtime/credentials-store.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import * as backends from "./backends.js";
-import { actorHoldsCredentialAction } from "./authorization.js";
+import { actorHoldsCredentialAction, deliversToTurnOrigin, mayDeclareDeliveryDestination } from "./authorization.js";
 import { execCredentialBroker, resolveCredentialSecret } from "./broker.js";
 import {
   closeCredentialsDb,
@@ -79,6 +86,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  approvalService.setApprovalServiceDependenciesForTest();
+  setApprovalGrantorRouterConfigForTest();
   mock.restore();
   resetExternalAuthorityCacheForTests();
   closeCredentialsDb();
@@ -668,5 +677,418 @@ describe("credential approval on the author's own turn", () => {
     );
     expect(approval).not.toHaveBeenCalled();
     expect(audits().at(-1)).toMatchObject({ approval_required: 0, result_status: "secret_resolved" });
+  });
+});
+
+describe("credential approval origin and caller lifetime", () => {
+  it("explains a genuinely missing approval source", async () => {
+    await expect(asCaller(caller(), () => resolve("chat.postMessage"))).rejects.toMatchObject({
+      code: "approval_denied",
+      detail: "Não há chat de origem para pedir aprovação.",
+    });
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  it("fails closed with a fixed diagnostic when the origin adapter cannot deliver approval", async () => {
+    let requestId = "";
+    approvalService.setApprovalServiceDependenciesForTest({
+      nats: {
+        emit: async () => {},
+        subscribe: (() =>
+          (async function* () {})()) as approvalService.ApprovalServiceDependencies["nats"]["subscribe"],
+      },
+      requestReply: (async (_topic: string, data: Record<string, unknown>) => {
+        requestId = String(data.approvalRequestId);
+        throw new Error("no adapter, private transport detail");
+      }) as approvalService.ApprovalServiceDependencies["requestReply"],
+    });
+    await expect(
+      asCaller(caller(undefined, { source: { channel: "unsupported", accountId: "main", chatId: "origin" } }), () =>
+        resolve("chat.postMessage"),
+      ),
+    ).rejects.toMatchObject({
+      code: "approval_denied",
+      detail: approvalService.APPROVAL_REFUSAL_REASON.sendFailed,
+    });
+    expect(getApprovalRequest(requestId)?.status).toBe("expired");
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  for (const channel of ["slack", "whatsapp"]) {
+    for (const end of ["revoke", "expire", "delete", "ttl"] as const) {
+      it(`${channel}: relay opens a card at its origin and ${end} cancels it before a late approval`, async () => {
+        setApprovalGrantorRouterConfigForTest(() => ({ instances: {}, instanceToAccount: {} }));
+        seedApprovalContact({
+          phone: "5511987009699",
+          name: "Approver",
+          tags: ["permission-admin"],
+          slack: { userId: "UAPPROVER", instanceId: "main" },
+        });
+        const source = { channel, accountId: "main", chatId: "origin-chat", threadId: "origin-thread" };
+        getOrCreateSession("agent:broker-test-agent:origin", agentId, stateDir, { name: "broker-origin" });
+        getOrCreateSession("agent:broker-test-agent:relay", agentId, stateDir, { name: "broker-relay" });
+        const origin = caller(undefined, { source, sessionKey: "agent:broker-test-agent:origin" });
+        const { runtimeContext: context } = buildRuntimeRequestContext({
+          dbSessionKey: "agent:broker-test-agent:relay",
+          sessionName: "broker-relay",
+          sessionCwd: stateDir,
+          agent: { id: agentId, cwd: stateDir },
+          prompt: {
+            prompt: "send the document",
+            _turnOrigin: buildSessionRelayTurnOrigin("execute", {
+              agentId,
+              contextId: origin.contextId,
+              sessionKey: origin.sessionKey,
+            }),
+          },
+          runtimeProviderId: "codex",
+          model: "test-model",
+          runtimeResolution: {
+            options: {},
+            sources: { model: null, effort: null, thinking: null },
+            hasTaskRuntimeContext: false,
+          },
+        });
+        if (end === "ttl") {
+          context.expiresAt = Date.now() + 300;
+          getDb()
+            .prepare("UPDATE contexts SET expires_at = ? WHERE context_id = ?")
+            .run(context.expiresAt, context.contextId);
+        }
+        // The borrowed origin is approval-only: commands, follows and deliveries never see it as this turn's source.
+        expect(context.source).toBeUndefined();
+        expect(context.metadata?.approvalSource).toEqual(source);
+        expect(context.metadata?.approvalSourceOnly).toBe(true);
+        expect(context.metadata?.actorPrincipal).toBe(`agent:${agentId}`);
+        let requestId = "";
+        let delivered!: () => void;
+        const delivery = new Promise<void>((resolve) => {
+          delivered = resolve;
+        });
+        const finalized: string[] = [];
+        approvalService.setApprovalServiceDependenciesForTest({
+          now: Date.now,
+          requestReply: (async (_topic: string, data: Record<string, unknown>) => {
+            if (_topic === "ravi.outbound.approval.finalize") {
+              finalized.push(String(data.requestId));
+              return { success: true };
+            }
+            requestId = String(data.approvalRequestId);
+            expect(data).toMatchObject({ channel, to: source.chatId, threadId: source.threadId });
+            expect(getApprovalRequest(requestId)).toMatchObject({
+              status: "pending",
+              callerContextId: context.contextId,
+            });
+            expect(getApprovalRequest(requestId)!.expiresAt).toBeLessThanOrEqual(context.expiresAt!);
+            delivered();
+            return { messageId: "card-1" };
+          }) as approvalService.ApprovalServiceDependencies["requestReply"],
+          nats: {
+            emit: async () => {},
+            subscribe: (() =>
+              (async function* () {})()) as approvalService.ApprovalServiceDependencies["nats"]["subscribe"],
+          },
+          finalizeSlackApproval: async (input) => {
+            finalized.push(input.requestId);
+          },
+        });
+        const result = asCaller(context, () => resolve("chat.postMessage")).catch((error) => error);
+        await delivery;
+        expect(readSecret).not.toHaveBeenCalled();
+        if (end === "revoke") revokeRuntimeContext(context.contextId);
+        else if (end === "delete") dbDeleteContext(context.contextId);
+        else if (end === "expire") {
+          getDb()
+            .prepare("UPDATE contexts SET expires_at = ? WHERE context_id = ?")
+            .run(Date.now() - 1, context.contextId);
+        }
+        if (end === "ttl") await result;
+        if (end === "revoke" || end === "delete") {
+          expect(getDb().query("SELECT status FROM approval_requests WHERE id = ?").get(requestId)).toEqual({
+            status: "expired",
+          });
+        }
+        // The durable request is terminal even before the waiter sees a click.
+        expect(getApprovalRequest(requestId)).toMatchObject({ status: "expired", decision: null });
+        expect(
+          claimApprovalDecision({ id: requestId, decision: "approved", decidedBy: "UAPPROVER", now: Date.now() }),
+        ).toBeNull();
+        expect(await result).toMatchObject({
+          code: "caller_invalid",
+          detail: expect.stringContaining("nova tentativa"),
+        });
+        expect(readSecret).not.toHaveBeenCalled();
+        expect(finalized).toContain(requestId);
+      });
+    }
+  }
+});
+
+describe("credential approval for a delivery into the turn's own conversation", () => {
+  const upload = { permission: "execute", objectType: "slack", objectId: "files.getUploadURLExternal" };
+  const deleteMessage = { permission: "execute", objectType: "slack", objectId: "chat.delete" };
+  const origin = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT", instanceId: "ravi-slack" };
+  const here = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" };
+
+  function turn(extra: Partial<ContextRecord> = {}) {
+    const capabilities = [
+      useCapability,
+      upload,
+      deleteMessage,
+      writeCapability,
+      { permission: "execute", objectType: "slack", objectId: "conversations.create" },
+    ];
+    setLiveCapabilities(capabilities);
+    return caller(capabilities, { source: origin, ...extra });
+  }
+
+  function deliver(
+    destination: Parameters<typeof resolveCredentialSecret>[0]["destination"],
+    action = "files.getUploadURLExternal",
+  ) {
+    return resolveCredentialSecret({ provider: "slack", connection: "fixture", action, destination });
+  }
+
+  function refuseCard() {
+    return spyOn(approvalService, "requestCascadingApproval").mockResolvedValue({
+      approved: false,
+      isDelegated: false,
+    } as never);
+  }
+
+  // The incident of 28/11: a system notice woke the main session, which sent a
+  // file to the very chat the notice came from, and a person had to approve it.
+  for (const origin of ["system", "cron", "agent", "unknown", "human"]) {
+    it(`skips the card for an upload into the turn's own chat on a ${origin}-origin turn and audits it`, async () => {
+      const approval = spyOn(approvalService, "requestCascadingApproval");
+      await asCaller(turn({ metadata: { turnProvenance: { origin } } }), () => deliver(here));
+      expect(approval).not.toHaveBeenCalled();
+      expect(readSecret).toHaveBeenCalledTimes(1);
+      expect(audits().at(-1)).toMatchObject({
+        action: "files.getUploadURLExternal",
+        decision: "allow",
+        approval_required: 1,
+        approval_status: "turn_origin_delivery",
+        result_status: "secret_resolved",
+      });
+    });
+  }
+
+  it("keeps the thread part of the origin when both carry the same thread", async () => {
+    const approval = spyOn(approvalService, "requestCascadingApproval");
+    await asCaller(turn({ source: { ...origin, threadId: "1795.01" } }), () =>
+      deliver({ ...here, threadId: "1795.01" }),
+    );
+    expect(approval).not.toHaveBeenCalled();
+    expect(audits().at(-1)).toMatchObject({ approval_status: "turn_origin_delivery" });
+  });
+
+  const elsewhere: Array<
+    [string, Partial<ContextRecord>, Parameters<typeof resolveCredentialSecret>[0]["destination"]]
+  > = [
+    ["another chat", {}, { ...here, chatId: "C0OTHER" }],
+    ["another account", {}, { ...here, accountId: "other-slack" }],
+    ["another channel", {}, { ...here, channel: "whatsapp" }],
+    ["the channel root when the turn is in a thread", { source: { ...origin, threadId: "1795.01" } }, here],
+    [
+      "another thread of the same chat",
+      { source: { ...origin, threadId: "1795.01" } },
+      { ...here, threadId: "9999.02" },
+    ],
+    ["a thread when the turn is at the chat root", {}, { ...here, threadId: "1795.01" }],
+    ["no declared destination", {}, undefined],
+    ["a turn without an origin of its own", { source: undefined }, here],
+    ["a relay that only borrowed its caller's origin", { metadata: { approvalSourceOnly: true } }, here],
+    [
+      "a relay that carries its caller's origin only as an approval hint",
+      {
+        source: undefined,
+        metadata: { approvalSource: { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" } },
+      },
+      here,
+    ],
+  ];
+  for (const [label, extra, destination] of elsewhere) {
+    it(`still asks for an upload to ${label}`, async () => {
+      const approval = refuseCard();
+      await denied(
+        asCaller(turn(extra), () => deliver(destination)),
+        "approval_denied",
+      );
+      expect(approval).toHaveBeenCalledTimes(1);
+      expect(audits().some((row) => row.approval_status === "turn_origin_delivery")).toBe(false);
+    });
+  }
+
+  it("still asks for a destructive action even when it targets the turn's own chat", async () => {
+    const approval = refuseCard();
+    await denied(
+      asCaller(turn(), () => deliver(here, "chat.delete")),
+      "approval_denied",
+    );
+    expect(approval).toHaveBeenCalledTimes(1);
+  });
+
+  it("still asks for a write its caller marks destructive on the turn's own chat", async () => {
+    const approval = refuseCard();
+    await denied(
+      asCaller(turn(), () =>
+        resolveCredentialSecret({
+          provider: "slack",
+          connection: "fixture",
+          action: "files.getUploadURLExternal",
+          destructive: true,
+          destination: here,
+        }),
+      ),
+      "approval_denied",
+    );
+    expect(approval).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not widen what the caller may do: a caller without the capability is denied before any card", async () => {
+    setLiveCapabilities([useCapability]);
+    const approval = spyOn(approvalService, "requestCascadingApproval");
+    await denied(
+      asCaller(caller([useCapability], { source: origin }), () => deliver(here)),
+      "authorization_denied",
+    );
+    expect(approval).not.toHaveBeenCalled();
+  });
+});
+
+describe("Ravi's own link message to the turn's actor", () => {
+  const post = { permission: "execute", objectType: "slack", objectId: "chat.postMessage" };
+  const origin = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT", instanceId: "ravi-slack" };
+
+  function heldTurn() {
+    setLiveCapabilities([useCapability, post]);
+    return caller([useCapability, post], { source: origin });
+  }
+
+  function send(service: "identity-link" | "slack-delivery") {
+    return resolveCredentialSecret({
+      provider: "slack",
+      connection: "fixture",
+      action: "chat.postMessage",
+      authority: { kind: "internal-service", service },
+    });
+  }
+
+  // Convit, 28/11 18:12Z: `pages published` from a contact's turn sent the `ravi link` DM, the
+  // broker asked grantors to approve it, and the CLI gave up after 30 s with SERVER_UNAVAILABLE.
+  it("sends the identity-link DM inside a turn without an approval card, and audits it", async () => {
+    const approval = spyOn(approvalService, "requestCascadingApproval");
+    await asCaller(heldTurn(), () => send("identity-link"));
+    expect(approval).not.toHaveBeenCalled();
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(audits().at(-1)).toMatchObject({
+      action: "chat.postMessage",
+      decision: "allow",
+      approval_required: 1,
+      approval_status: "host_link_message",
+      result_status: "secret_resolved",
+    });
+  });
+
+  it("still asks for the card when another host service posts inside the turn", async () => {
+    const approval = spyOn(approvalService, "requestCascadingApproval").mockResolvedValue({
+      approved: false,
+      isDelegated: false,
+    } as never);
+    await expect(asCaller(heldTurn(), () => send("slack-delivery"))).rejects.toThrow();
+    expect(approval).toHaveBeenCalledTimes(1);
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+});
+
+describe("who may declare a delivery destination", () => {
+  const origin = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" };
+  const here = { channel: "slack", accountId: "ravi-slack", chatId: "D0DIRECT" };
+  const post = { permission: "execute", objectType: "slack", objectId: "chat.postMessage" };
+  const create = { permission: "execute", objectType: "slack", objectId: "conversations.create" };
+
+  // Only the Slack file upload is a delivery whose host code completes into the
+  // exact destination it declares. Any other action that names a destination
+  // keeps the card, so a future caller cannot reach the exception by naming a
+  // place it does not deliver into.
+  for (const action of ["chat.postMessage", "conversations.create"]) {
+    it(`still asks for ${action} even when it declares the turn's own chat`, async () => {
+      const capabilities = [useCapability, post, create];
+      setLiveCapabilities(capabilities);
+      const approval = spyOn(approvalService, "requestCascadingApproval").mockResolvedValue({
+        approved: false,
+        isDelegated: false,
+      } as never);
+      await denied(
+        asCaller(caller(capabilities, { source: { ...origin, instanceId: "ravi-slack" } }), () =>
+          resolveCredentialSecret({ provider: "slack", connection: "fixture", action, destination: here }),
+        ),
+        "approval_denied",
+      );
+      expect(approval).toHaveBeenCalledTimes(1);
+      expect(audits().some((row) => row.approval_status === "turn_origin_delivery")).toBe(false);
+    });
+  }
+
+  it("lists exactly one action, scoped to its provider", () => {
+    expect(mayDeclareDeliveryDestination("slack", "files.getUploadURLExternal")).toBe(true);
+    expect(mayDeclareDeliveryDestination("github", "files.getUploadURLExternal")).toBe(false);
+    for (const action of ["chat.postMessage", "chat.update", "chat.postEphemeral", "files.completeUploadExternal"]) {
+      expect(mayDeclareDeliveryDestination("slack", action)).toBe(false);
+    }
+  });
+
+  it("never counts an origin a relay only borrowed from its caller", () => {
+    expect(deliversToTurnOrigin({ source: origin, metadata: {} }, here)).toBe(true);
+    // The same record marked as a borrowed origin: its `source` is for approval cards only.
+    expect(deliversToTurnOrigin({ source: origin, metadata: { approvalSourceOnly: true } }, here)).toBe(false);
+    // A relay with no origin of its own that carries the caller's origin as an approval hint.
+    expect(deliversToTurnOrigin({ source: undefined, metadata: { approvalSource: here } }, here)).toBe(false);
+    expect(deliversToTurnOrigin({ source: undefined, metadata: {} }, here)).toBe(false);
+    expect(deliversToTurnOrigin({ source: origin, metadata: {} }, undefined)).toBe(false);
+  });
+
+  // Contract: the destination plumbing lives in three files, and only the Slack
+  // media upload passes one. A new caller or a new place that touches it fails
+  // here and must be reviewed as a security decision (and added to
+  // DESTINATION_DELIVERY_ACTIONS and to credentials/broker CHECKS).
+  function sourceFiles(dir: string): string[] {
+    const found: string[] = [];
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) found.push(...sourceFiles(path));
+      else if (path.endsWith(".ts") && !path.endsWith(".test.ts")) found.push(path);
+    }
+    return found;
+  }
+  const srcRoot = join(import.meta.dir, "..");
+  const rel = (path: string) => path.slice(srcRoot.length + 1);
+
+  it("keeps the destination plumbing in the three files that own it", () => {
+    const touching = sourceFiles(srcRoot)
+      .filter((path) =>
+        /\b(CredentialDeliveryDestination|mayDeclareDeliveryDestination|deliversToTurnOrigin)\b/.test(
+          readFileSync(path, "utf8"),
+        ),
+      )
+      .map(rel)
+      .sort();
+    expect(touching).toEqual([
+      "channels/slack/credentials.ts",
+      "credentials/authorization.ts",
+      "credentials/broker.ts",
+    ]);
+  });
+
+  it("lets only the Slack media upload pass a destination to the credential resolver", () => {
+    const passing = sourceFiles(srcRoot)
+      .filter((path) => {
+        const text = readFileSync(path, "utf8");
+        const calls = text.match(/(?<!function )resolveSlackCredentialConfigFromEnv\([\s\S]*?\}\);/g) ?? [];
+        return calls.some((call) => /\bdestination\s*:/.test(call));
+      })
+      .map(rel);
+    expect(passing).toEqual(["channels/slack/media.ts"]);
   });
 });

@@ -111,6 +111,12 @@
 - [ ] The channel-root variant MUST route follow-ups on an existing thread's
       subject to that thread and relay between threads; the thread variant MUST
       ask for relays through `thread.report`.
+- [ ] `close-thread --session <child>` MUST accept the session that opened the
+      thread (the lifecycle's recorded parent session key, matched against the
+      running turn's session key, never a name) without a grant on the child,
+      provided it may modify itself; any other session still needs its own
+      grant on the child (test: `sessions.test.ts`, "lets the session that
+      opened a thread close it").
 - [ ] `report`, `close-thread` and `thread-send` refusals MUST carry a typed
       `THREAD_*` code (`THREAD_IDENTITY_MISMATCH` for a session holding an open
       thread's name under another key), and the remote relay MUST show local
@@ -232,3 +238,4 @@ bun run build
   successor delivery on the newly configured provider.
 
 - `src/channels/slack/thread-lifecycle.test.ts` checks a human initiating context survives durable root delivery into the bootstrap runtime actor, with agent producer provenance retained and Bases attribution restored.
+- `owner_lost` MUST wait `THREAD_OWNER_LOST_GRACE_MS` after the loss and, for an earlier boot's attempt, after the current boot started; an attempt with a recovery claim MUST be `interrupted` and publish no notice (`thread-turn-health.test.ts`).

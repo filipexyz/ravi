@@ -970,6 +970,7 @@ export type AgentsModelBrokerReturn = {
 export type AgentsPermissionsInput = {
   capabilities?: string;
   clearCapabilities?: boolean;
+  contactSandbox?: string;
   execute?: boolean;
   id: string;
   profile?: string;
@@ -1716,7 +1717,7 @@ export type AppsGuideReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -1861,7 +1862,7 @@ export type AppsListReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -1903,7 +1904,7 @@ export type AppsListReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -1965,7 +1966,7 @@ export type AppsPromptsReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -2008,6 +2009,20 @@ export type AppsPromptsReturn = {
   };
 };
 
+/** Input shape for `apps.refresh`. */
+export type AppsRefreshInput = Record<string, never>;
+
+/** Return shape for `apps.refresh`. */
+export type AppsRefreshReturn = {
+  apps: number;
+  blockSerial: number;
+  changed: boolean;
+  indexSerial: number;
+  keysSerial: number;
+  refreshedAt: string | null;
+  source: string;
+};
+
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -2029,7 +2044,7 @@ export type AppsRunReturn = {
   errorCode?: string;
   exitCode?: number | null;
   handler?: string;
-  interface: ("builtin" | "cli") | null;
+  interface: ("builtin" | "cli" | "script") | null;
   mutating: boolean;
   ok: boolean;
   operation: string | null;
@@ -2059,7 +2074,7 @@ export type AppsRunReturn = {
       };
       ttlSec?: number;
     };
-    interface: "builtin" | "cli";
+    interface: "builtin" | "cli" | "script";
     providerId: string;
     providerOperationId: string;
     providerVersion: string;
@@ -2071,7 +2086,7 @@ export type AppsRunReturn = {
   plan?: {
     appId: string;
     argumentCount: number;
-    interface: "builtin" | "cli";
+    interface: "builtin" | "cli" | "script";
     mutating: true;
     operationId: string;
   };
@@ -2122,6 +2137,29 @@ export type AppsScaffoldReturn = {
   specPath: string | null;
 };
 
+/** Input shape for `apps.search`. */
+export type AppsSearchInput = {
+  query?: string;
+  refresh?: boolean;
+};
+
+/** Return shape for `apps.search`. */
+export type AppsSearchReturn = {
+  apps: Array<{
+    blocked: boolean;
+    class: ("compose" | "connector" | "code") | null;
+    description: string;
+    id: string;
+    installed: string | null;
+    latest: string | null;
+    name: string;
+    publisher: string;
+  }>;
+  indexSerial: number;
+  refreshedAt: string | null;
+  source: string;
+};
+
 /** Input shape for `apps.show`. */
 export type AppsShowInput = {
   id: string;
@@ -2150,7 +2188,7 @@ export type AppsShowReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -2172,6 +2210,25 @@ export type AppsShowReturn = {
     version: string | null;
     warnings: string[];
   };
+};
+
+/** Input shape for `apps.verify`. */
+export type AppsVerifyInput = {
+  id?: string;
+};
+
+/** Return shape for `apps.verify`. */
+export type AppsVerifyReturn = {
+  apps: Array<{
+    exposedTo: string[];
+    id: string;
+    ok: boolean;
+    problems: string[];
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    version: string;
+  }>;
+  ok: boolean;
 };
 
 /** Input shape for `artifacts.archive`. */
@@ -2770,6 +2827,96 @@ export type AudioVoicesReturn = {
     }>;
     voiceId: string;
   }>;
+};
+
+/** Input shape for `authority.parity`. */
+export type AuthorityParityInput = {
+  days?: string;
+};
+
+/** Return shape for `authority.parity`. */
+export type AuthorityParityReturn = {
+  days: number;
+  document: ({
+    epoch: number;
+    installationId: string;
+    people: number;
+    version: number;
+  }) | null;
+  documentError: string | null;
+  generatedAt: number;
+  jobs: Array<{
+    enabled: boolean;
+    id: string;
+    kind: "cron" | "trigger";
+    name: string;
+    owner: string | null;
+    reason: "linked_owner" | "operator" | "owner_not_linked" | "no_owner" | "owner_not_a_person";
+    runsAfterCut: boolean;
+  }>;
+  rows: Array<{
+    actions: string[];
+    agentId: string;
+    chatId: string;
+    consoleUserId: string | null;
+    contactId: string;
+    contactName: string | null;
+    gains: string[];
+    lastSeenAt: number;
+    linked: boolean;
+    losses: string[];
+    mode: "vinculado";
+    next: string[];
+    today: string[];
+  }>;
+  sessionsWithoutChat: number;
+  summary: {
+    jobsStopping: number;
+    linkedPeople: number;
+    people: number;
+    rows: number;
+    rowsWithGains: number;
+    rowsWithLosses: number;
+    unlinkedPeople: string[];
+  };
+};
+
+/** Input shape for `authority.status`. */
+export type AuthorityStatusInput = Record<string, never>;
+
+/** Return shape for `authority.status`. */
+export type AuthorityStatusReturn = {
+  expiresInSeconds: number | null;
+  record: ({
+    consecutiveFailures: number;
+    document: ({
+      agents: number;
+      epoch: number;
+      expiresAt: number;
+      issuedAt: number;
+      kid: string;
+      organizationId: string;
+      people: number;
+      surfaces: number;
+      version: number;
+    }) | null;
+    held: ({
+      epoch: number;
+      expiresAt: number;
+      version: number;
+    }) | null;
+    installationId: string | null;
+    lastAttemptAt: number | null;
+    lastError: ({
+      code: string;
+      message: string;
+      reason?: string;
+    }) | null;
+    lastSuccessAt: number | null;
+    v: 1;
+    writtenAt: number;
+  }) | null;
+  state: "current" | "expiring" | "no_document" | "no_login" | "not_reading";
 };
 
 /** Input shape for `bases.aggregate`. */
@@ -12886,11 +13033,41 @@ export type DaemonUninstallReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `daemon.update`. */
+export type DaemonUpdateInput = {
+  expectedIntegrity?: string;
+  next?: boolean;
+  runningRelease?: string;
+  stable?: boolean;
+  version?: string;
+};
+
+/** Return shape for `daemon.update`. */
+export type DaemonUpdateReturn = {
+  action: "update";
+  changed: true;
+  logPath: string;
+  message: string;
+  mode: "handoff";
+  origin: {
+    sessionName: string;
+  };
+  package: string;
+  requested: string;
+  resultPath: string;
+  runId: string;
+  success: true;
+};
+
 /** Input shape for `decisions.answer`. */
 export type DecisionsAnswerInput = {
   by?: string;
   execute?: boolean;
   id: string;
+  scope?: string;
+  sourceMessage?: string;
+  sourceQuote?: string;
+  supersedes?: string;
   text?: string;
 };
 
@@ -12916,8 +13093,16 @@ export type DecisionsAnswerReturn = {
     };
     ownerId: string | null;
     ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
     revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
     status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
     updatedAt: number;
   };
   deliveries: Array<{
@@ -12940,6 +13125,7 @@ export type DecisionsAskInput = {
   execute?: boolean;
   key?: string;
   owner?: string;
+  scope?: string;
   task?: string;
   thread?: string;
 };
@@ -12966,8 +13152,16 @@ export type DecisionsAskReturn = {
     };
     ownerId: string | null;
     ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
     revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
     status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
     updatedAt: number;
   };
   deliveries: Array<{
@@ -12986,8 +13180,10 @@ export type DecisionsAskReturn = {
 /** Input shape for `decisions.list`. */
 export type DecisionsListInput = {
   all?: boolean;
+  answeredSince?: string;
   limit?: string;
   offset?: string;
+  scope?: string;
   task?: string;
   thread?: string;
 };
@@ -13013,8 +13209,16 @@ export type DecisionsListReturn = {
     };
     ownerId: string | null;
     ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
     revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
     status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
     updatedAt: number;
   }>;
   pagination: {
@@ -13058,8 +13262,16 @@ export type DecisionsResolveDeliveryReturn = {
     };
     ownerId: string | null;
     ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
     revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
     status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
     updatedAt: number;
   };
   deliveries: Array<{
@@ -13103,8 +13315,16 @@ export type DecisionsRetryReturn = {
     };
     ownerId: string | null;
     ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
     revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
     status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
     updatedAt: number;
   };
   deliveries: Array<{
@@ -13147,8 +13367,16 @@ export type DecisionsShowReturn = {
     };
     ownerId: string | null;
     ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
     revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
     status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
     updatedAt: number;
   };
   deliveries: Array<{
@@ -13169,6 +13397,53 @@ export type DecisionsShowReturn = {
     snapshot: string;
     type: string;
   }>;
+};
+
+/** Input shape for `decisions.supersede`. */
+export type DecisionsSupersedeInput = {
+  by?: string;
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `decisions.supersede`. */
+export type DecisionsSupersedeReturn = {
+  replaced: {
+    id: string;
+    status: "superseded";
+    supersededBy: string;
+  };
+  replacement: {
+    answer: string | null;
+    answeredAt: number | null;
+    answeredBy: string | null;
+    ask: string;
+    askedAt: number;
+    askedBy: string | null;
+    blocks: boolean;
+    createdAt: number;
+    id: string;
+    key: string;
+    origin: {
+      chatId: string | null;
+      id: string;
+      sessionKey: string | null;
+      type: "task" | "thread";
+    };
+    ownerId: string | null;
+    ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
+    revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
+    status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
+    updatedAt: number;
+  };
 };
 
 /** Input shape for `devin.auth.check`. */
@@ -20535,6 +20810,7 @@ export type SessionsCloneReturn = {
 export type SessionsCloseThreadInput = {
   return?: string;
   session?: string;
+  thread?: string;
 };
 
 /** Return shape for `sessions.close-thread`. */
@@ -21492,9 +21768,12 @@ export type SessionsRenameReturn = Record<string, unknown>;
 
 /** Input shape for `sessions.report`. */
 export type SessionsReportInput = {
+  ask?: string;
   awaiting?: string;
   message: string;
+  options?: string;
   pr?: string;
+  recommend?: string;
   ref?: string;
   session?: string;
 };
@@ -21502,7 +21781,9 @@ export type SessionsReportInput = {
 /** Return shape for `sessions.report`. */
 export type SessionsReportReturn = ({
   actionId: "thread.report";
+  decisionError?: string;
   handoff?: {
+    decisionId?: string;
     id: string;
     kind: "review" | "decision" | "merge" | "dispatch" | "instruction";
     ref: string | null;
@@ -22142,6 +22423,14 @@ export type SessionsThreadConfigureReturn = {
     }) | null;
     uncertainAnswerCount: number;
     updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
   };
 };
 
@@ -22163,6 +22452,10 @@ export type SessionsThreadSendReturn = {
     barrierSource: "explicit" | "default" | "inferred";
   };
   messageId: string;
+  openDecisionWaits?: Array<{
+    decisionId: string;
+    handoffId: string;
+  }>;
   reopened: boolean;
   requestId: string;
   status: "published";
@@ -22210,6 +22503,14 @@ export type SessionsThreadSendReturn = {
     }) | null;
     uncertainAnswerCount: number;
     updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
   };
 };
 
@@ -22270,6 +22571,14 @@ export type SessionsThreadsReturn = {
     }) | null;
     uncertainAnswerCount: number;
     updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
   }>;
 };
 
@@ -25699,6 +26008,83 @@ export type TagsDetachReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `tags.doctor`. */
+export type TagsDoctorInput = {
+  limit?: string;
+};
+
+/** Return shape for `tags.doctor`. */
+export type TagsDoctorReturn = {
+  bindingsByAssetType: Array<{
+    assetType: string;
+    assets: number;
+    bindings: number;
+    tags: number;
+  }>;
+  chatGrantPower?: Array<{
+    breakGlass: string[];
+    capabilities: string[];
+    contactId: string;
+    profile: string;
+    scope: string;
+  }>;
+  consumers: Array<{
+    enabled: boolean;
+    kinds: Array<"observer_rule" | "tag_rule" | "permission_provider">;
+    slug: string;
+  }>;
+  generatedAt: number;
+  legacyMirrors: Array<{
+    bindings: number;
+    rewrites: number;
+    source: string;
+  }>;
+  limit: number;
+  orphanBindings: {
+    checked: Array<{
+      assetType: string;
+      bindings: number;
+      orphans: number;
+      sampleAssetIds: string[];
+    }>;
+    uncheckedAssetTypes: string[];
+  };
+  power?: "included" | "withheld";
+  powerTags: Array<{
+    breakGlass: string[];
+    capabilities: string[];
+    contactId: string;
+    sources: string[];
+  }>;
+  summary: {
+    bindings: number;
+    boundTagsWithoutConsumer: number;
+    chatGrantsWithBreakGlass?: number | null;
+    chatGrantsWithCapabilities?: number | null;
+    contactsWithBreakGlass: number | null;
+    contactsWithCapabilities: number | null;
+    definitions: number;
+    legacyMirrorBindings: number;
+    orphanBindings: number;
+    unboundDefinitions: number;
+  };
+  tagRuleErrors: Array<{
+    error: string;
+    source: string;
+  }>;
+  tagsWithoutConsumer: Array<{
+    assetTypes: string[];
+    bindings: number;
+    slug: string;
+  }>;
+  unboundDefinitions: Array<{
+    createdAt: number;
+    kind: string;
+    slug: string;
+    source: string;
+  }>;
+};
+
 /** Input shape for `tags.list`. */
 export type TagsListInput = {
   cursor?: string;
@@ -27427,6 +27813,727 @@ export type VideoAnalyzeReturn = {
     [k: string]: unknown;
   };
   [k: string]: unknown;
+};
+
+/** Input shape for `voice.calls.activity`. */
+export type VoiceCallsActivityInput = {
+  call: string;
+  state: "speaking" | "quiet";
+};
+
+/** Return shape for `voice.calls.activity`. */
+export type VoiceCallsActivityReturn = {
+  callId: string;
+  speaking: boolean;
+};
+
+/** Input shape for `voice.calls.approve`. */
+export type VoiceCallsApproveInput = {
+  approval: string;
+  call: string;
+  digest?: string;
+  execute?: boolean;
+  version?: string;
+};
+
+/** Return shape for `voice.calls.approve`. */
+export type VoiceCallsApproveReturn = {
+  approvalId: string;
+  callId: string;
+  decision: "approved" | "rejected" | "pending";
+};
+
+/** Input shape for `voice.calls.audio`. */
+export type VoiceCallsAudioInput = {
+  call: string;
+  item: string;
+  out?: string;
+};
+
+/** Return shape for `voice.calls.audio`. */
+export type VoiceCallsAudioReturn = {
+  audioBase64?: string;
+  bytes: number;
+  callId: string;
+  item: string;
+  mime: string;
+  path?: string;
+};
+
+/** Input shape for `voice.calls.cancel-turn`. */
+export type VoiceCallsCancelTurnInput = {
+  call: string;
+  turn?: string;
+};
+
+/** Return shape for `voice.calls.cancel-turn`. */
+export type VoiceCallsCancelTurnReturn = {
+  callId: string;
+  cancelRequested: true;
+  turnId: string;
+};
+
+/** Input shape for `voice.calls.connect`. */
+export type VoiceCallsConnectInput = {
+  call: string;
+  offer?: string;
+};
+
+/** Return shape for `voice.calls.connect`. */
+export type VoiceCallsConnectReturn = {
+  callId: string;
+  connectionKind: "none" | "webrtc" | "room";
+  lastSeq: number;
+  roomToken: string | null;
+  roomUrl: string | null;
+  sdpAnswer: string | null;
+};
+
+/** Input shape for `voice.calls.deny`. */
+export type VoiceCallsDenyInput = {
+  approval: string;
+  call: string;
+};
+
+/** Return shape for `voice.calls.deny`. */
+export type VoiceCallsDenyReturn = {
+  approvalId: string;
+  callId: string;
+  decision: "approved" | "rejected" | "pending";
+};
+
+/** Input shape for `voice.calls.end`. */
+export type VoiceCallsEndInput = {
+  call: string;
+};
+
+/** Return shape for `voice.calls.end`. */
+export type VoiceCallsEndReturn = {
+  callId: string;
+  ended: true;
+};
+
+/** Input shape for `voice.calls.events`. */
+export type VoiceCallsEventsInput = {
+  after?: string;
+  call: string;
+  limit?: string;
+};
+
+/** Return shape for `voice.calls.events`. */
+export type VoiceCallsEventsReturn = {
+  callId: string;
+  events: Array<{
+    callId: string;
+    createdAt: number;
+    data: Record<string, unknown>;
+    seq: number;
+    type: "call.snapshot" | "call.state" | "call.ended" | "agent.state" | "work.state" | "work.tool" | "user.transcript" | "agent.transcript" | "turn.accepted" | "turn.completed" | "turn.approval_requested" | "turn.approval_resolved" | "usage" | "error";
+  }>;
+  lastSeq: number;
+};
+
+/** Input shape for `voice.calls.list`. */
+export type VoiceCallsListInput = {
+  active?: boolean;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.calls.list`. */
+export type VoiceCallsListReturn = {
+  calls: Array<{
+    agentState: "listening" | "thinking" | "speaking" | "idle";
+    connectionKind: "none" | "webrtc" | "room";
+    createdAt: string;
+    endedAt?: string;
+    endedReason?: string;
+    engine: "push" | "live" | "handsfree" | "mock";
+    id: string;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overrides?: {
+      language?: string;
+      liveVoice?: string;
+      ttsModel?: string;
+      voice?: string;
+    };
+    profileId: string;
+    sessionName: string;
+    speaker: {
+      contactId?: string;
+      id: string;
+      kind: "operator" | "device" | "guest";
+      label?: string;
+    };
+    state: "starting" | "active" | "ending" | "ended";
+    updatedAt: string;
+    usage: {
+      audioInSeconds: number;
+      audioOutSeconds: number;
+      charactersSpoken: number;
+      engineSeconds: number;
+      estimatedCostUsd: number;
+    };
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `voice.calls.push`. */
+export type VoiceCallsPushInput = {
+  audio?: string;
+  audioData?: string;
+  call: string;
+  mime?: string;
+};
+
+/** Return shape for `voice.calls.push`. */
+export type VoiceCallsPushReturn = {
+  callId: string;
+  text: string;
+  turnId: string | null;
+};
+
+/** Input shape for `voice.calls.send`. */
+export type VoiceCallsSendInput = {
+  call: string;
+  guest?: string;
+  text: string[];
+};
+
+/** Return shape for `voice.calls.send`. */
+export type VoiceCallsSendReturn = {
+  callId: string;
+  text: string;
+  turnId: string;
+};
+
+/** Input shape for `voice.calls.show`. */
+export type VoiceCallsShowInput = {
+  call: string;
+};
+
+/** Return shape for `voice.calls.show`. */
+export type VoiceCallsShowReturn = {
+  call: {
+    agentState: "listening" | "thinking" | "speaking" | "idle";
+    connectionKind: "none" | "webrtc" | "room";
+    createdAt: string;
+    endedAt?: string;
+    endedReason?: string;
+    engine: "push" | "live" | "handsfree" | "mock";
+    id: string;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overrides?: {
+      language?: string;
+      liveVoice?: string;
+      ttsModel?: string;
+      voice?: string;
+    };
+    profileId: string;
+    sessionName: string;
+    speaker: {
+      contactId?: string;
+      id: string;
+      kind: "operator" | "device" | "guest";
+      label?: string;
+    };
+    state: "starting" | "active" | "ending" | "ended";
+    updatedAt: string;
+    usage: {
+      audioInSeconds: number;
+      audioOutSeconds: number;
+      charactersSpoken: number;
+      engineSeconds: number;
+      estimatedCostUsd: number;
+    };
+  };
+  engine: {
+    capabilities: {
+      bargeIn: boolean;
+      exactSpeech: boolean;
+      needs: string[];
+      serverAudio: boolean;
+      streamingAudio: boolean;
+    };
+    id: "push" | "live" | "handsfree" | "mock";
+    label: string;
+  };
+  lastSeq: number;
+  openApprovals: Array<{
+    approvalId: string;
+    digest: string;
+    text: string;
+    version: number;
+  }>;
+  turns: Array<{
+    createdAt: string;
+    id: string;
+    speaker: {
+      contactId?: string;
+      id: string;
+      kind: "operator" | "device" | "guest";
+      label?: string;
+    };
+    state: "queued" | "running" | "done" | "failed" | "cancelled";
+  }>;
+};
+
+/** Input shape for `voice.calls.silence`. */
+export type VoiceCallsSilenceInput = {
+  call: string;
+};
+
+/** Return shape for `voice.calls.silence`. */
+export type VoiceCallsSilenceReturn = {
+  callId: string;
+  silenced: true;
+};
+
+/** Input shape for `voice.calls.start`. */
+export type VoiceCallsStartInput = {
+  language?: string;
+  liveVoice?: string;
+  mode?: string;
+  offer?: string;
+  profile?: string;
+  session: string;
+  ttsModel?: string;
+  voice?: string;
+};
+
+/** Return shape for `voice.calls.start`. */
+export type VoiceCallsStartReturn = {
+  callId: string;
+  capabilities: {
+    bargeIn: boolean;
+    exactSpeech: boolean;
+    needs: string[];
+    serverAudio: boolean;
+    streamingAudio: boolean;
+  };
+  connectionKind: "none" | "webrtc" | "room";
+  lastSeq: number;
+  mode: "push" | "live" | "handsfree" | "mock";
+  overrides?: {
+    language?: string;
+    liveVoice?: string;
+    ttsModel?: string;
+    voice?: string;
+  };
+  profileId: string;
+  roomToken: string | null;
+  roomUrl: string | null;
+  sdpAnswer: string | null;
+  sessionName: string;
+  state: string;
+};
+
+/** Input shape for `voice.calls.transcript`. */
+export type VoiceCallsTranscriptInput = {
+  call: string;
+};
+
+/** Return shape for `voice.calls.transcript`. */
+export type VoiceCallsTranscriptReturn = {
+  callId: string;
+  lines: Array<{
+    role: "user" | "assistant";
+    seq: number;
+    text: string;
+  }>;
+};
+
+/** Input shape for `voice.devices.list`. */
+export type VoiceDevicesListInput = {
+  all?: boolean;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.devices.list`. */
+export type VoiceDevicesListReturn = {
+  devices: Array<({
+    contactId: string;
+    createdAt: string;
+    expiresAt: string;
+    id: string;
+    label: string;
+    lastSeenAt?: string;
+    profiles: string[];
+    revoked: boolean;
+    sessions: string[];
+  }) | null>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `voice.devices.pair`. */
+export type VoiceDevicesPairInput = {
+  contact?: string;
+  execute?: boolean;
+  label?: string;
+  profiles?: string;
+  session?: string;
+  worker?: boolean;
+};
+
+/** Return shape for `voice.devices.pair`. */
+export type VoiceDevicesPairReturn = {
+  contextKey: string;
+  device: ({
+    contactId: string;
+    createdAt: string;
+    expiresAt: string;
+    id: string;
+    label: string;
+    lastSeenAt?: string;
+    profiles: string[];
+    revoked: boolean;
+    sessions: string[];
+  }) | null;
+  shownOnce: true;
+};
+
+/** Input shape for `voice.devices.revoke`. */
+export type VoiceDevicesRevokeInput = {
+  device: string;
+};
+
+/** Return shape for `voice.devices.revoke`. */
+export type VoiceDevicesRevokeReturn = {
+  device: ({
+    contactId: string;
+    createdAt: string;
+    expiresAt: string;
+    id: string;
+    label: string;
+    lastSeenAt?: string;
+    profiles: string[];
+    revoked: boolean;
+    sessions: string[];
+  }) | null;
+  endDeferred: string[];
+  endRequested: string[];
+};
+
+/** Input shape for `voice.engines.check`. */
+export type VoiceEnginesCheckInput = Record<string, never>;
+
+/** Return shape for `voice.engines.check`. */
+export type VoiceEnginesCheckReturn = {
+  checks: Array<{
+    engine: "push" | "live" | "handsfree" | "mock";
+    missing: string[];
+    notes: string[];
+    ready: boolean;
+  }>;
+};
+
+/** Input shape for `voice.engines.list`. */
+export type VoiceEnginesListInput = {
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.engines.list`. */
+export type VoiceEnginesListReturn = {
+  engines: Array<{
+    capabilities: {
+      bargeIn: boolean;
+      exactSpeech: boolean;
+      needs: string[];
+      serverAudio: boolean;
+      streamingAudio: boolean;
+    };
+    connectionKind: "none" | "webrtc" | "room";
+    costPerMinuteUsd: number;
+    id: "push" | "live" | "handsfree" | "mock";
+    label: string;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `voice.profiles.bind`. */
+export type VoiceProfilesBindInput = {
+  id: string;
+  session: string;
+};
+
+/** Return shape for `voice.profiles.bind`. */
+export type VoiceProfilesBindReturn = {
+  profileId: string;
+  sessionKey: string;
+  sessionName: string;
+};
+
+/** Input shape for `voice.profiles.create`. */
+export type VoiceProfilesCreateInput = {
+  allowGuests?: boolean;
+  allowedVoices?: string;
+  delivery?: string;
+  id: string;
+  label?: string;
+  language?: string;
+  liveModel?: string;
+  liveVoice?: string;
+  maxCallCost?: string;
+  maxCallMinutes?: string;
+  maxDailyCost?: string;
+  mode?: string;
+  overridable?: string;
+  sttLanguage?: string;
+  sttModel?: string;
+  sttProvider?: string;
+  ttsModel?: string;
+  voice?: string;
+};
+
+/** Return shape for `voice.profiles.create`. */
+export type VoiceProfilesCreateReturn = {
+  profile: {
+    allowGuests: boolean;
+    allowedVoices?: string[];
+    createdAt: number;
+    delivery: "speak" | "when_idle" | "silent";
+    id: string;
+    label: string;
+    language: string;
+    liveModel?: string;
+    liveVoice?: string;
+    maxCallCostUsd: number;
+    maxCallMinutes: number;
+    maxDailyCostUsd: number;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
+    ttsModel?: string;
+    updatedAt: number;
+    voice?: string;
+  };
+};
+
+/** Input shape for `voice.profiles.delete`. */
+export type VoiceProfilesDeleteInput = {
+  id: string;
+};
+
+/** Return shape for `voice.profiles.delete`. */
+export type VoiceProfilesDeleteReturn = {
+  deleted: true;
+  id: string;
+};
+
+/** Input shape for `voice.profiles.list`. */
+export type VoiceProfilesListInput = {
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.profiles.list`. */
+export type VoiceProfilesListReturn = {
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  profiles: Array<{
+    allowGuests: boolean;
+    allowedVoices?: string[];
+    createdAt: number;
+    delivery: "speak" | "when_idle" | "silent";
+    id: string;
+    label: string;
+    language: string;
+    liveModel?: string;
+    liveVoice?: string;
+    maxCallCostUsd: number;
+    maxCallMinutes: number;
+    maxDailyCostUsd: number;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
+    ttsModel?: string;
+    updatedAt: number;
+    voice?: string;
+  }>;
+  total: number;
+};
+
+/** Input shape for `voice.profiles.show`. */
+export type VoiceProfilesShowInput = {
+  id: string;
+};
+
+/** Return shape for `voice.profiles.show`. */
+export type VoiceProfilesShowReturn = {
+  profile: {
+    allowGuests: boolean;
+    allowedVoices?: string[];
+    createdAt: number;
+    delivery: "speak" | "when_idle" | "silent";
+    id: string;
+    label: string;
+    language: string;
+    liveModel?: string;
+    liveVoice?: string;
+    maxCallCostUsd: number;
+    maxCallMinutes: number;
+    maxDailyCostUsd: number;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
+    ttsModel?: string;
+    updatedAt: number;
+    voice?: string;
+  };
+};
+
+/** Input shape for `voice.profiles.unbind`. */
+export type VoiceProfilesUnbindInput = {
+  session: string;
+};
+
+/** Return shape for `voice.profiles.unbind`. */
+export type VoiceProfilesUnbindReturn = {
+  sessionKey: string;
+  unbound: boolean;
+};
+
+/** Input shape for `voice.profiles.update`. */
+export type VoiceProfilesUpdateInput = {
+  allowGuests?: boolean;
+  allowedVoices?: string;
+  delivery?: string;
+  id: string;
+  label?: string;
+  language?: string;
+  liveModel?: string;
+  liveVoice?: string;
+  maxCallCost?: string;
+  maxCallMinutes?: string;
+  maxDailyCost?: string;
+  mode?: string;
+  noGuests?: boolean;
+  overridable?: string;
+  sttLanguage?: string;
+  sttModel?: string;
+  sttProvider?: string;
+  ttsModel?: string;
+  voice?: string;
+};
+
+/** Return shape for `voice.profiles.update`. */
+export type VoiceProfilesUpdateReturn = {
+  profile: {
+    allowGuests: boolean;
+    allowedVoices?: string[];
+    createdAt: number;
+    delivery: "speak" | "when_idle" | "silent";
+    id: string;
+    label: string;
+    language: string;
+    liveModel?: string;
+    liveVoice?: string;
+    maxCallCostUsd: number;
+    maxCallMinutes: number;
+    maxDailyCostUsd: number;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
+    ttsModel?: string;
+    updatedAt: number;
+    voice?: string;
+  };
+};
+
+/** Input shape for `voice.targets.list`. */
+export type VoiceTargetsListInput = {
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.targets.list`. */
+export type VoiceTargetsListReturn = {
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  targets: Array<{
+    activeCalls: number;
+    agentId: string | null;
+    sessionName: string;
+  }>;
+  total: number;
+};
+
+/** Input shape for `voice.voices.list`. */
+export type VoiceVoicesListInput = {
+  limit?: string;
+  offset?: string;
+  search?: string;
+};
+
+/** Return shape for `voice.voices.list`. */
+export type VoiceVoicesListReturn = {
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+  voices: Array<{
+    category?: string;
+    labels?: Record<string, string>;
+    name: string;
+    voiceId: string;
+  }>;
 };
 
 /** Input shape for `watch.connectors`. */

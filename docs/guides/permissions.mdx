@@ -118,11 +118,11 @@ A `bootstrap` agent holds:
 - the CLI groups `sessions`, `tasks`, `specs`, `skills`, `self` and `doctor`;
 - Bases reads through views and charts: `ravi bases list|show`, `ravi bases views list|show|query` and `ravi bases charts list|show|data` (`read:bases:list`, `read:bases.views:query`, `read:bases.charts:data` and the like). The Console still decides what each view shows, and in a turn written by someone else it reads as that person through their `ravi link`; without a link it refuses reads too (`ACTOR_NOT_LINKED`). Direct row reads (`ravi bases rows query`, `ravi bases aggregate`) and every Bases write need an explicit capability, such as `mutate:bases.rows:add`; `ravi bases rows approve|reject` is in no default;
 - the MCP commands an agent uses for the servers attached to it: `ravi mcp tools`, `ravi mcp call`, `ravi mcp calls list|cancel` and `ravi mcp skills read` (`read:mcp.tools:list`, `mutate:mcp.tools:call`, `read:mcp.calls:list`, `mutate:mcp.calls:cancel`, `read:mcp.skills:read`). Each call is still checked for the server and the tool (see [MCP servers](/guides/mcp)), and a turn that is not your own sees and cancels only its session's calls on servers and tools it may use;
-- the executables `bun`, `cat`, `date`, `find`, `git`, `head`, `ls`, `nl`, `pwd`, `ravi`, `rg`, `sed`, `sort`, `tail`, `uniq`, `wc` and `xargs`;
+- the executables `bun`, `node`, `cat`, `date`, `find`, `git`, `head`, `ls`, `nl`, `pwd`, `ravi`, `rg`, `sed`, `sort`, `tail`, `uniq`, `wc` and `xargs`;
 - `read_own_contacts:system:*`.
 
 <Warning>
-The bootstrap floor is a convenience floor, not a sandbox. The Bash check refuses `bun -e`, a shell or interpreter started by `find -exec` or `xargs`, and `git` options that run a program, but `bun <file>` and git hooks still run whatever the file tools wrote. The provider's file read and write tools are allowed too. For agents that talk to untrusted people, use `chat-only` or `explicit-only`.
+The bootstrap floor is a convenience floor, not a sandbox. The Bash check refuses `bun -e` and `node -e`, a shell or interpreter started by `find -exec` or `xargs`, and `git` options that run a program, but `bun <file>`, `node <file>` and git hooks still run whatever the file tools wrote. The provider's file read and write tools are allowed too. For agents that talk to untrusted people, use `chat-only` or `explicit-only`.
 </Warning>
 
 ## What a turn may do

@@ -1,0 +1,479 @@
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { openHandoff } from "../../handoffs/store.js";
+import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
+import { createRuntimeContext } from "../../runtime/context-registry.js";
+import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
+import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import { dbCreateTrigger } from "../../triggers/triggers-db.js";
+import { reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
+import { registerInboundSlackThread } from "./thread-lifecycle-store.js";
+import { markThreadParentReturn } from "./thread-parent-return.js";
+import {
+  decideThreadStall,
+  getThreadStallWatch,
+  THREAD_STALL_IDLE_MS,
+  THREAD_STALL_NUDGE_TIMEOUT_MS,
+  THREAD_STALL_WATCH_WINDOW_MS,
+  type ThreadStallInput,
+  type ThreadStallTurn,
+  type ThreadStallWatch,
+} from "./thread-stall.js";
+
+const NOW = 1_800_000_000_000;
+
+function turn(overrides: Partial<ThreadStallTurn> = {}): ThreadStallTurn {
+  return {
+    turnId: "t1",
+    status: "complete",
+    startedAt: NOW - 20 * 60_000,
+    completedAt: NOW - THREAD_STALL_IDLE_MS - 1,
+    ...overrides,
+  };
+}
+
+function nudged(overrides: Partial<ThreadStallWatch> = {}): ThreadStallWatch {
+  return { requestId: "r1", turnId: "t1", stage: "nudged", nudgedAt: NOW - 60_000, followupTurnId: null, ...overrides };
+}
+
+function input(overrides: Partial<ThreadStallInput> = {}): ThreadStallInput {
+  return {
+    now: NOW,
+    threadOpen: true,
+    turn: turn(),
+    turnOrigin: "agent",
+    watch: null,
+    queuedPrompt: false,
+    returnRuleActive: false,
+    openHandoff: false,
+    openDecision: false,
+    liveWaker: false,
+    ...overrides,
+  };
+}
+
+describe("decideThreadStall", () => {
+  it("asks the thread to continue when it is open and nothing ran after a delegated turn", () => {
+    expect(decideThreadStall(input())).toMatchObject({ kind: "nudge", turnId: "t1" });
+  });
+
+  it("waits the idle time before calling it a stall", () => {
+    expect(decideThreadStall(input({ turn: turn({ completedAt: NOW - THREAD_STALL_IDLE_MS + 1 }) })).kind).toBe("none");
+  });
+
+  it("leaves alone a thread that declared a wait or will be woken", () => {
+    expect(decideThreadStall(input({ openHandoff: true })).kind).toBe("none");
+    expect(decideThreadStall(input({ openDecision: true })).kind).toBe("none");
+    expect(decideThreadStall(input({ liveWaker: true })).kind).toBe("none");
+    expect(decideThreadStall(input({ threadOpen: false })).kind).toBe("none");
+  });
+
+  it("does not depend on how the latest turn ended", () => {
+    expect(decideThreadStall(input({ turn: turn({ status: "failed" }) }))).toMatchObject({ kind: "nudge" });
+    expect(decideThreadStall(input({ turn: turn({ status: "interrupted" }) }))).toMatchObject({ kind: "nudge" });
+  });
+
+  it("waits while a prompt is queued for the thread", () => {
+    expect(decideThreadStall(input({ queuedPrompt: true })).kind).toBe("none");
+  });
+
+  it("waits while the return rule chases the thread or already told the parent about this turn", () => {
+    expect(decideThreadStall(input({ returnRuleActive: true })).kind).toBe("none");
+  });
+
+  it("leaves a person conversing in the thread alone, and turns without provenance", () => {
+    expect(decideThreadStall(input({ turnOrigin: "human" })).kind).toBe("none");
+    expect(decideThreadStall(input({ turnOrigin: "unknown" })).kind).toBe("none");
+    expect(decideThreadStall(input({ turnOrigin: null })).kind).toBe("none");
+  });
+
+  it("ignores running and backlog turns", () => {
+    expect(decideThreadStall(input({ turn: turn({ completedAt: null }) })).kind).toBe("none");
+    expect(decideThreadStall(input({ turn: turn({ completedAt: NOW - THREAD_STALL_WATCH_WINDOW_MS - 1 }) })).kind).toBe(
+      "none",
+    );
+  });
+
+  it("asks once per turn: the stalled turn and its follow-up are never asked again", () => {
+    const settled = nudged({ stage: "settled", followupTurnId: "f1" });
+    expect(decideThreadStall(input({ watch: settled })).kind).toBe("none");
+    expect(decideThreadStall(input({ watch: settled, turn: turn({ turnId: "f1" }) })).kind).toBe("none");
+  });
+
+  it("after the ask: settles when the thread declares a wait, closes or gets a waker", () => {
+    const watch = nudged();
+    const followup = turn({ turnId: "f1", startedAt: NOW - 50_000, completedAt: NOW - 40_000 });
+    expect(decideThreadStall(input({ watch, turn: followup, openHandoff: true }))).toMatchObject({ kind: "settle" });
+    expect(decideThreadStall(input({ watch, turn: followup, threadOpen: false }))).toMatchObject({ kind: "settle" });
+    expect(decideThreadStall(input({ watch, turn: followup, liveWaker: true }))).toMatchObject({ kind: "settle" });
+    expect(decideThreadStall(input({ watch, turn: null, openDecision: true }))).toMatchObject({ kind: "settle" });
+  });
+
+  it("after the ask: waits for the follow-up, then tells the parent if it stalls again", () => {
+    const watch = nudged({ nudgedAt: NOW - 20 * 60_000 });
+    const running = turn({ turnId: "f1", startedAt: NOW - 19 * 60_000, completedAt: null });
+    expect(decideThreadStall(input({ watch, turn: running })).kind).toBe("none");
+    const fresh = turn({ turnId: "f1", startedAt: NOW - 19 * 60_000, completedAt: NOW - 60_000 });
+    expect(decideThreadStall(input({ watch, turn: fresh })).kind).toBe("none");
+    const stale = turn({ turnId: "f1", startedAt: NOW - 19 * 60_000, completedAt: NOW - THREAD_STALL_IDLE_MS });
+    expect(decideThreadStall(input({ watch, turn: stale }))).toMatchObject({
+      kind: "inform",
+      reason: "stalled_after_nudge",
+      followupTurnId: "f1",
+    });
+  });
+
+  it("after the ask: tells the parent when no follow-up ever starts", () => {
+    expect(decideThreadStall(input({ watch: nudged({ nudgedAt: NOW - 60_000 }) })).kind).toBe("none");
+    expect(
+      decideThreadStall(input({ watch: nudged({ nudgedAt: NOW - THREAD_STALL_NUDGE_TIMEOUT_MS }) })),
+    ).toMatchObject({ kind: "inform", reason: "nudge_unanswered", followupTurnId: null });
+  });
+
+  it("after the ask: a failed follow-up that leaves the thread stopped is still a stall", () => {
+    const watch = nudged({ nudgedAt: NOW - 20 * 60_000 });
+    const failed = turn({
+      turnId: "f1",
+      status: "failed",
+      startedAt: NOW - 19 * 60_000,
+      completedAt: NOW - 10 * 60_000,
+    });
+    expect(decideThreadStall(input({ watch, turn: failed }))).toMatchObject({
+      kind: "inform",
+      reason: "stalled_after_nudge",
+    });
+  });
+
+  it("after the ask: waits while a prompt is queued behind the follow-up", () => {
+    const watch = nudged({ nudgedAt: NOW - 20 * 60_000 });
+    const stale = turn({ turnId: "f1", startedAt: NOW - 19 * 60_000, completedAt: NOW - 10 * 60_000 });
+    expect(decideThreadStall(input({ watch, turn: stale, queuedPrompt: true })).kind).toBe("none");
+  });
+});
+
+// The rule reads only Ravi's own records, so the same sequence must hold for any provider runtime.
+describe.each(["claude", "codex", "pi"])("stalled thread through the gateway reconciliation (%s)", (provider) => {
+  let stateDir: string | null = null;
+  const parentKey = "stall-parent";
+  const childKey = "stall-parent:thread:1713000000.000300";
+  const childName = "stall-child";
+  const requestId = "stall-thread";
+  let now: number;
+  let publishPrompt: ReturnType<typeof mock>;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-thread-stall-");
+    now = Date.now();
+    getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: parentKey });
+    getOrCreateSession(childKey, "main", "/tmp/ravi", { name: childName });
+    registerInboundSlackThread({
+      requestId,
+      parentSessionKey: parentKey,
+      parentSessionName: parentKey,
+      childSessionKey: childKey,
+      childSessionName: childName,
+      accountId: "test-slack",
+      instanceId: "test-slack",
+      platformChatId: "C_TEST",
+      threadCanonicalChatId: "chat-thread-stall",
+      providerThreadId: "1713000000.000300",
+      seenAt: now - 60 * 60_000,
+    });
+    publishPrompt = mock(async () => {});
+  });
+  afterEach(async () => {
+    closeSessionStore();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function seedTurn(input: {
+    turnId: string;
+    startedAt: number;
+    completedAt: number;
+    origin: string;
+    reply: string;
+    failed?: boolean;
+  }) {
+    upsertSessionTurn({
+      turnId: input.turnId,
+      sessionKey: childKey,
+      sessionName: childName,
+      runId: `run-${input.turnId}`,
+      provider,
+      status: "running",
+      startedAt: input.startedAt,
+      updatedAt: input.startedAt,
+    });
+    const context = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "main",
+      sessionKey: childKey,
+      sessionName: childName,
+      capabilities: [],
+      metadata: { actorAuthorizationMode: "invoke-only" },
+    });
+    recordSessionEvent({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId: input.turnId,
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: input.startedAt,
+      payloadJson: { context_id: context.contextId, provider, turn_provenance: { origin: input.origin } },
+    });
+    recordSessionEvent({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId: input.turnId,
+      eventType: "response.emitted",
+      eventGroup: "response",
+      timestamp: input.completedAt - 1,
+      payloadJson: { textLen: input.reply.length, mediaCount: 0, hasError: false },
+      preview: input.reply,
+    });
+    recordTerminalTurnTrace({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId: input.turnId,
+      status: input.failed ? "failed" : "complete",
+      eventType: input.failed ? "turn.failed" : "turn.complete",
+      outputState: input.failed ? null : "final",
+      completedAt: input.completedAt,
+    });
+  }
+
+  async function tick(at = now) {
+    const result = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => at,
+    });
+    expect(result.failures).toBe(0);
+  }
+
+  function calls(): Array<{ session: string; payload: Record<string, any>; options: { messageId?: string } }> {
+    return publishPrompt.mock.calls.map(([session, payload, options]) => ({
+      session: session as string,
+      payload: payload as Record<string, any>,
+      options: (options ?? {}) as { messageId?: string },
+    }));
+  }
+
+  /** A turn that reported "sigo nisso" to the parent and stopped. */
+  function seedReportedTurn(turnId: string, completedAt: number) {
+    seedTurn({ turnId, startedAt: completedAt - 5 * 60_000, completedAt, origin: "agent", reply: "Sigo nisso." });
+    markThreadParentReturn(requestId, completedAt - 60_000);
+  }
+
+  it("asks the stalled thread to continue once, then tells the parent when it stalls again", async () => {
+    seedReportedTurn("s1", now - THREAD_STALL_IDLE_MS - 1_000);
+
+    await tick();
+    expect(calls()).toHaveLength(1);
+    const nudge = calls()[0]!;
+    expect(nudge.session).toBe(childName);
+    expect(nudge.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.stall_nudge", turnId: "s1" });
+    expect(nudge.payload.prompt).toContain("--awaiting");
+    expect(nudge.payload.prompt).toContain("close-thread");
+    expect(nudge.options.messageId).toBe(`slack-thread-stall-nudge:${requestId}:s1`);
+
+    // Idempotent.
+    await tick(now + 60_000);
+    expect(calls()).toHaveLength(1);
+
+    // The follow-up says it continues and stops again, without declaring a wait.
+    seedTurn({
+      turnId: "s1f",
+      startedAt: now + 70_000,
+      completedAt: now + 90_000,
+      origin: "agent",
+      reply: "Continuo.",
+    });
+    markThreadParentReturn(requestId, now + 80_000);
+    await tick(now + 120_000);
+    expect(calls()).toHaveLength(1);
+
+    await tick(now + 90_000 + THREAD_STALL_IDLE_MS);
+    expect(calls()).toHaveLength(2);
+    const inform = calls()[1]!;
+    expect(inform.session).toBe(parentKey);
+    expect(inform.payload._slackThreadLifecycle).toMatchObject({
+      eventType: "thread.stalled",
+      turnId: "s1",
+      followupTurnId: "s1f",
+      reason: "stalled_after_nudge",
+    });
+    expect(inform.payload.prompt).toContain("[System] Inform:");
+    expect(inform.payload.prompt).toContain("Continuo.");
+    expect(getThreadStallWatch(requestId)).toMatchObject({ stage: "informed", followupTurnId: "s1f" });
+
+    // No loop, and the return rule does not chase the stall follow-up either.
+    await tick(now + 90_000 + 3 * THREAD_STALL_IDLE_MS);
+    expect(calls()).toHaveLength(2);
+  });
+
+  it("a follow-up that replies without reporting is judged by the stall rule only, never chased twice", async () => {
+    seedReportedTurn("s7", now - THREAD_STALL_IDLE_MS - 1_000);
+    await tick();
+    expect(calls()).toHaveLength(1);
+    seedTurn({ turnId: "s7f", startedAt: now + 70_000, completedAt: now + 90_000, origin: "agent", reply: "Ok." });
+    // The return rule would ask this turn for a return right away; the continuation belongs to the stall rule.
+    await tick(now + 120_000);
+    expect(calls()).toHaveLength(1);
+    await tick(now + 90_000 + THREAD_STALL_IDLE_MS);
+    expect(calls()).toHaveLength(2);
+    expect(calls()[1]!.payload._slackThreadLifecycle).toMatchObject({
+      eventType: "thread.stalled",
+      followupTurnId: "s7f",
+    });
+    await tick(now + 90_000 + 2 * THREAD_STALL_IDLE_MS);
+    expect(calls()).toHaveLength(2);
+  });
+
+  it("does nothing while a gh-follow trigger replies to the thread (waiting on CI)", async () => {
+    seedReportedTurn("s2", now - THREAD_STALL_IDLE_MS - 1_000);
+    dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#9999",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: childName,
+    });
+    await tick();
+    expect(calls()).toHaveLength(0);
+  });
+
+  it("does nothing while a background task of the thread is still running", async () => {
+    seedReportedTurn("s3", now - THREAD_STALL_IDLE_MS - 1_000);
+    recordSessionEvent({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId: "s3",
+      eventType: "background_task.started",
+      eventGroup: "runtime",
+      timestamp: now - 10 * 60_000,
+      payloadJson: { taskId: "bg-1", description: "pr publish" },
+    });
+    await tick();
+    expect(calls()).toHaveLength(0);
+
+    // The task ends: the thread is now stalled.
+    recordSessionEvent({
+      sessionKey: childKey,
+      sessionName: childName,
+      turnId: "s3",
+      eventType: "background_task.finished",
+      eventGroup: "runtime",
+      timestamp: now - 60_000,
+      payloadJson: { taskId: "bg-1", status: "completed" },
+    });
+    await tick();
+    expect(calls()).toHaveLength(1);
+    expect(calls()[0]!.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.stall_nudge" });
+  });
+
+  it("does nothing when the thread declared it waits on the parent with --awaiting", async () => {
+    seedReportedTurn("s4", now - THREAD_STALL_IDLE_MS - 1_000);
+    openHandoff({
+      childSessionKey: childKey,
+      parentSessionKey: parentKey,
+      kind: "review",
+      ref: "filipexyz/ravi#9998",
+      now: now - 4 * 60_000,
+    });
+    await tick();
+    expect(calls()).toHaveLength(0);
+  });
+
+  it("settles without telling the parent when the follow-up closes the thread or declares a wait", async () => {
+    seedReportedTurn("s5", now - THREAD_STALL_IDLE_MS - 1_000);
+    await tick();
+    expect(calls()).toHaveLength(1);
+    seedTurn({ turnId: "s5f", startedAt: now + 70_000, completedAt: now + 90_000, origin: "agent", reply: "Aguardo." });
+    openHandoff({
+      childSessionKey: childKey,
+      parentSessionKey: parentKey,
+      kind: "merge",
+      ref: "filipexyz/ravi#9997",
+      now: now + 85_000,
+    });
+    await tick(now + 90_000 + THREAD_STALL_IDLE_MS);
+    expect(calls()).toHaveLength(1);
+    expect(getThreadStallWatch(requestId)).toMatchObject({ stage: "settled", followupTurnId: "s5f" });
+  });
+
+  it("asks a thread whose latest turn failed and left it stopped", async () => {
+    const completedAt = now - THREAD_STALL_IDLE_MS - 1_000;
+    seedTurn({ turnId: "s8", startedAt: completedAt - 60_000, completedAt, origin: "agent", reply: "", failed: true });
+    await tick();
+    const stall = calls().filter((call) => call.payload._slackThreadLifecycle?.eventType === "thread.stall_nudge");
+    expect(stall).toHaveLength(1);
+    expect(stall[0]!.payload._slackThreadLifecycle).toMatchObject({ turnId: "s8" });
+  });
+
+  it("waits while a prompt is queued for the thread, and not past the queue window", async () => {
+    seedReportedTurn("s9", now - THREAD_STALL_IDLE_MS - 1_000);
+    recordSessionEvent({
+      sessionKey: childKey,
+      sessionName: childName,
+      eventType: "prompt.published",
+      eventGroup: "prompt",
+      timestamp: now - 2 * 60_000,
+      payloadJson: { promptChars: 10 },
+    });
+    await tick();
+    expect(calls()).toHaveLength(0);
+    // The prompt never started a turn: past the window the thread is idle again.
+    await tick(now - 2 * 60_000 + THREAD_STALL_NUDGE_TIMEOUT_MS + 1_000);
+    expect(calls()).toHaveLength(1);
+    expect(calls()[0]!.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.stall_nudge", turnId: "s9" });
+  });
+
+  it("lets the return rule ask first for a turn that told its parent nothing, then catches the stop after", async () => {
+    seedTurn({
+      turnId: "s10",
+      startedAt: now - 3 * 60_000,
+      completedAt: now - 2 * 60_000,
+      origin: "agent",
+      reply: "Feito o passo 1.",
+    });
+    await tick();
+    expect(calls()).toHaveLength(1);
+    expect(calls()[0]!.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.return_nudge" });
+
+    // Past the idle time while the return rule waits for its answer: the stall rule stays out.
+    await tick(now + THREAD_STALL_IDLE_MS);
+    expect(calls()).toHaveLength(1);
+
+    // The answer reports progress and stops: now it is a stall.
+    seedTurn({
+      turnId: "s10f",
+      startedAt: now + THREAD_STALL_IDLE_MS + 10_000,
+      completedAt: now + THREAD_STALL_IDLE_MS + 30_000,
+      origin: "agent",
+      reply: "Sigo.",
+    });
+    markThreadParentReturn(requestId, now + THREAD_STALL_IDLE_MS + 20_000);
+    await tick(now + THREAD_STALL_IDLE_MS + 40_000);
+    expect(calls()).toHaveLength(1);
+    await tick(now + 2 * THREAD_STALL_IDLE_MS + 40_000);
+    expect(calls()).toHaveLength(2);
+    expect(calls()[1]!.payload._slackThreadLifecycle).toMatchObject({
+      eventType: "thread.stall_nudge",
+      turnId: "s10f",
+    });
+  });
+
+  it("leaves a thread conversing with a person alone", async () => {
+    seedTurn({
+      turnId: "s6",
+      startedAt: now - 20 * 60_000,
+      completedAt: now - THREAD_STALL_IDLE_MS - 1_000,
+      origin: "human",
+      reply: "Respondi aqui.",
+    });
+    markThreadParentReturn(requestId, now - THREAD_STALL_IDLE_MS - 2_000);
+    await tick();
+    expect(calls()).toHaveLength(0);
+  });
+});

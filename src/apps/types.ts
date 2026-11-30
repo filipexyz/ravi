@@ -83,10 +83,36 @@ export interface RaviAppManifest {
   skills?: unknown;
   health?: unknown;
   versioning?: unknown;
+  /** Asks that turns held below the agent may call this app (spec apps/manifest, "Restricted Turn Calls"). */
+  sandbox?: RaviAppSandboxDeclaration;
   [key: string]: unknown;
 }
 
-export type RaviAppOperationInterface = "builtin" | "cli";
+export interface RaviAppSandboxDeclaration {
+  /**
+   * True asks that a restricted turn may call this app: only the `ravi apps run|show <id>` command leaves the
+   * provider's sandbox, and only after the operator trusts this exact manifest (`ravi apps trust`). Grants nothing.
+   */
+  callableFromRestrictedTurns?: boolean;
+}
+
+export type RaviAppOperationInterface = "builtin" | "cli" | "script";
+
+/**
+ * A script operation (spec apps/router, "Script Operations"): `script` is a JavaScript file in the app package run in
+ * the QuickJS sandbox. `input.dir` names the flag whose folder (inside the caller's working directory) becomes the
+ * script's input files. `handoff` runs one declared command with the script's files in a fresh folder passed through
+ * `handoff.outputFlag`; the script may add only `handoff.flags`, each with one value.
+ */
+export interface RaviAppScriptHandoffDeclaration {
+  command: string;
+  outputFlag: string;
+  flags?: string[];
+}
+
+export interface RaviAppScriptInputDeclaration {
+  dir?: string;
+}
 
 export type RaviAppOperationAuthorizationOwner = "actor" | "surface" | "executorAgent";
 
@@ -145,6 +171,9 @@ export interface RaviAppOperationDeclaration {
   interface: RaviAppOperationInterface;
   handler?: string;
   command?: string;
+  script?: string;
+  input?: RaviAppScriptInputDeclaration;
+  handoff?: RaviAppScriptHandoffDeclaration;
   namespace?: string;
   method?: string;
   name?: string;

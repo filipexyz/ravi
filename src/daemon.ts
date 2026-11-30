@@ -55,6 +55,7 @@ import { registerSlackAutomationSurface } from "./channels/slack/automation-surf
 import { startEphemeralRunner, stopEphemeralRunner } from "./ephemeral/index.js";
 import { startInboxRunner, stopInboxRunner } from "./inbox/index.js";
 import { startLinkRequestWatcher, stopLinkRequestWatcher } from "./identity-link/link-watcher.js";
+import { startAuthorityDocumentReader, stopAuthorityDocumentReader } from "./cloud-auth/authority-reader.js";
 import { startSlackApprovalClickFeedback, stopSlackApprovalClickFeedback } from "./approval/slack-click-feedback.js";
 import { startSlackGrantRequestRunner, stopSlackGrantRequestRunner } from "./channels/slack/grant-request-adapter.js";
 import { createSlackOmieConversationAuthority } from "./channels/slack/omie-conversation-authority.js";
@@ -75,7 +76,9 @@ import { startSignalsRunner, stopSignalsRunner } from "./signals/index.js";
 import { startKnowledgeLeaderRunners, stopKnowledgeLeaderRunners } from "./knowledge/runners.js";
 import { startSyncRunner, stopSyncRunner } from "./sync/index.js";
 import { startLibraryPinRunner, stopLibraryPinRunner } from "./library/pin-runner.js";
+import { startAppStoreRunner, stopAppStoreRunner } from "./apps/store/runner.js";
 import { startLibraryRequestRunner, stopLibraryRequestRunner } from "./library/request-runner.js";
+import { UpdateOutcomeReporter } from "./update-from-turn.js";
 import { startMcpCallFollower, stopMcpCallFollower } from "./mcp/call-follower.js";
 import { getMcpGateway, startMcpGateway, stopMcpGateway } from "./mcp/gateway.js";
 import { scheduleNativeMcpStartupWarning } from "./mcp/native-startup-warning.js";
@@ -84,7 +87,9 @@ import { startCloudWorkerRunner, stopCloudWorkerRunner } from "./cloud-agents/wo
 import { startCloudApprovalClicks, stopCloudApprovalClicks } from "./cloud-agents/chat-routing.js";
 import { startSlackCommandConsumer, stopSlackCommandConsumer } from "./channels/slack/slash-command-handler.js";
 import { startSlackThreadControls, stopSlackThreadControls } from "./channels/slack/thread-controls.js";
+import { startSlackDecisionAnswers, stopSlackDecisionAnswers } from "./channels/slack/decision-answer.js";
 import { startSlackThreadShortcuts, stopSlackThreadShortcuts } from "./channels/slack/thread-shortcuts.js";
+import { startVoiceDoor, stopVoiceDoor } from "./voice/door.js";
 import { startCloudDeliveryRunner, stopCloudDeliveryRunner } from "./cloud-agents/delivery-runner.js";
 import { startCalendarAssistantRunner, stopCalendarAssistantRunner } from "./calendar/assistant-runner.js";
 import { createSessionAdapterBus } from "./adapters/index.js";
@@ -95,7 +100,12 @@ import { startWebhookHttpServerFromEnv, type WebhookHttpServerHandle } from "./w
 import { startHostCliGateway, type HostCliGatewayHandle } from "./cli/host-cli-gateway.js";
 import type { MessageTarget } from "./runtime/message-types.js";
 import { deliverDaemonRestartSessionEvent, normalizeRestartResumeSource } from "./runtime/daemon-restart-resume.js";
-import { getRuntimeTurnAttempt, hasLaterRuntimeTurnAttempt } from "./runtime/crash-recovery-store.js";
+import {
+  getRuntimeBootEpoch,
+  getRuntimeTurnAttempt,
+  hasLaterRuntimeTurnAttempt,
+} from "./runtime/crash-recovery-store.js";
+import { createStoreLostBackgroundTaskDeps, recoverLostBackgroundTasks } from "./runtime/restart-background-tasks.js";
 import {
   buildOrphanedRestartTurnInput,
   createLedgerOrphanedRestartTurnDeps,
@@ -265,6 +275,7 @@ let humanBridge: { stop(): Promise<void> } | null = null;
 let bot: RaviBot | null = null;
 let gateway: ReturnType<typeof createGateway> | null = null;
 let handoffPullRequestListener: { stop(): Promise<void> } | null = null;
+let updateOutcomeReporter: UpdateOutcomeReporter | null = null;
 let sessionAdapterBus: ReturnType<typeof createSessionAdapterBus> | null = null;
 let shuttingDown = false;
 let omniConsumer: OmniConsumer | null = null;
@@ -335,13 +346,16 @@ async function shutdown(signal: string, exitCode = 0) {
       },
       { name: "inbox", stop: stopInboxRunner },
       { name: "link-request", stop: stopLinkRequestWatcher },
+      { name: "authority-document", stop: stopAuthorityDocumentReader },
       { name: "slack-approval-feedback", stop: stopSlackApprovalClickFeedback },
       { name: "grant-request-sweeper", stop: stopGrantRequestSweeper },
       { name: "slack-grant-request", stop: stopSlackGrantRequestRunner },
       { name: "whatsapp-grant-request", stop: stopWhatsAppGrantRequestRunner },
       { name: "sync", stop: stopSyncRunner },
       { name: "library-pin", stop: stopLibraryPinRunner },
+      { name: "app-store", stop: stopAppStoreRunner },
       { name: "library-request", stop: stopLibraryRequestRunner },
+      { name: "update-outcome", stop: () => updateOutcomeReporter?.stop() },
       { name: "mcp-call-follower", stop: () => stopMcpCallFollower(getMcpGateway()) },
       { name: "mcp-gateway", stop: stopMcpGateway },
       { name: "cloud-task", stop: stopCloudTaskWatcher },
@@ -350,7 +364,9 @@ async function shutdown(signal: string, exitCode = 0) {
       { name: "cloud-approval", stop: stopCloudApprovalClicks },
       { name: "slack-commands", stop: stopSlackCommandConsumer },
       { name: "slack-thread-controls", stop: stopSlackThreadControls },
+      { name: "slack-decision-answers", stop: stopSlackDecisionAnswers },
       { name: "slack-thread-shortcuts", stop: stopSlackThreadShortcuts },
+      { name: "voice-door", stop: stopVoiceDoor },
       { name: "calendar-assistant", stop: stopCalendarAssistantRunner },
       { name: "ephemeral", stop: stopEphemeralRunner },
       { name: "hook", stop: stopHookRunner },
@@ -509,7 +525,7 @@ export async function startDaemon() {
   // Step 1: Connect to NATS (with retry for PM2 parallel startup)
   const natsUrl = process.env.NATS_URL || "nats://127.0.0.1:4222";
   log.info("Connecting to NATS...", { natsUrl: redactNatsUrl(natsUrl) });
-  await connectNats(natsUrl, { explicit: true });
+  await connectNats(natsUrl, { explicit: true, role: "daemon" });
   await checkNatsExposureAtBoot(natsUrl);
   setChannelBackendEgressRequesterForRuntime(createChannelBackendEgressRequester());
 
@@ -667,6 +683,10 @@ export async function startDaemon() {
   await startLinkRequestWatcher();
   log.info("Link request watcher started");
 
+  // Reads and keeps the Console's authority document; nothing decides from it yet (spec cloud/authority).
+  await startAuthorityDocumentReader();
+  log.info("Authority document reader started");
+
   await startSlackApprovalClickFeedback();
   log.info("Slack approval click feedback started");
 
@@ -689,8 +709,26 @@ export async function startDaemon() {
   await startLibraryPinRunner();
   log.info("Library pin runner started");
 
+  await startAppStoreRunner();
+  log.info("App store runner started");
+
   await startLibraryRequestRunner();
   log.info("Library request runner started");
+
+  // An update asked from a turn restarts this daemon; the session that asked hears the outcome from here.
+  updateOutcomeReporter = new UpdateOutcomeReporter({
+    stateDir: () => getRaviStateDir(),
+    // By key: the session may have been renamed between the request and the outcome.
+    sessionNameForKey: (sessionKey) => getSession(sessionKey)?.name ?? null,
+    publish: (sessionName, prompt, messageId) =>
+      publishSessionPrompt(
+        sessionName,
+        { prompt, deliveryBarrier: "after_response", deliveryBarrierSource: "default" },
+        { messageId },
+      ),
+  });
+  updateOutcomeReporter.start();
+  log.info("Update outcome reporter started");
 
   // Registered MCP servers: one connection per server, opened on first use; stdio servers run as children.
   const mcpGateway = await startMcpGateway();
@@ -714,9 +752,17 @@ export async function startDaemon() {
   await startSlackCommandConsumer();
   log.info("Slack command consumer started");
   await startSlackThreadControls();
+  await startSlackDecisionAnswers();
   log.info("Slack thread controls started");
   await startSlackThreadShortcuts();
   log.info("Slack thread shortcuts started");
+  // Voice is optional: a failure here must never keep the daemon from serving chats.
+  try {
+    await startVoiceDoor();
+    log.info("Voice door started");
+  } catch (error) {
+    log.error("Voice door failed to start; voice calls are unavailable", { error });
+  }
 
   sessionAdapterBus = createSessionAdapterBus();
   await sessionAdapterBus.start();
@@ -836,6 +882,13 @@ async function notifyRestartReason() {
   // can say which sessions resume on their own and skip a session it resumed.
   const orphaned = await recoverOrphanedRestartTurnsNow(restartInfo);
   if (recoverOnly) {
+    await recoverLostBackgroundTasksNow(
+      restartInfo,
+      new Set([
+        ...orphaned.pendingSessionKeys,
+        ...[...orphaned.resumed, ...orphaned.noticed].map(resolveRestartSessionKey),
+      ]),
+    );
     scheduleDeferredOrphanedTurnRecovery(restartInfo, orphaned, undefined);
     return;
   }
@@ -888,7 +941,50 @@ async function notifyRestartReason() {
     await publishRestartResumeEvent(snapshot.sessionName, restartInfo, { kind: "active", snapshot });
   }
 
+  // Sessions this restart already wakes report their own open tasks on that turn.
+  const wokenByRestart = new Set<string>([
+    ...snapshots.map((snapshot) => snapshot.sessionKey),
+    ...orphaned.pendingSessionKeys,
+    ...[...orphaned.resumed, ...orphaned.noticed].map(resolveRestartSessionKey),
+    ...(callerEvent && !callerAwaitsRecovery ? [resolveRestartSessionKey(callerEvent.sessionName)] : []),
+  ]);
+  await recoverLostBackgroundTasksNow(restartInfo, wokenByRestart);
+
   scheduleDeferredOrphanedTurnRecovery(restartInfo, orphaned, callerAwaitsRecovery ? callerEvent : undefined);
+}
+
+/** Wake sessions whose native background task died with the previous process (never throws). */
+async function recoverLostBackgroundTasksNow(
+  restartInfo: RestartReasonInfo,
+  excludeSessionKeys: ReadonlySet<string>,
+): Promise<void> {
+  try {
+    const bootEpoch = bot?.crashRecoveryBootEpoch;
+    const boot = bootEpoch ? getRuntimeBootEpoch(bootEpoch) : null;
+    if (!boot) {
+      // Without this boot's start we cannot tell the dead process's tasks from this one's.
+      log.warn("Skipping lost background task recovery: current boot epoch unknown", {
+        restartEpoch: restartInfo.restartEpoch,
+      });
+      return;
+    }
+    const outcome = await recoverLostBackgroundTasks(
+      {
+        restartEpoch: restartInfo.restartEpoch,
+        reason: restartInfo.reason,
+        bootStartedAt: boot.startedAt,
+        excludeSessionKeys,
+      },
+      createStoreLostBackgroundTaskDeps(publishSessionPrompt),
+    );
+    log.info("Lost background task recovery finished", {
+      restartEpoch: restartInfo.restartEpoch,
+      woken: outcome.woken,
+      skipped: outcome.skipped,
+    });
+  } catch (error) {
+    log.error("Lost background task recovery failed", { restartEpoch: restartInfo.restartEpoch, error });
+  }
 }
 
 const ORPHANED_TURN_RETRY_MARGIN_MS = 2_000;

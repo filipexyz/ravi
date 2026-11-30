@@ -34,6 +34,8 @@ let providerRequestResponse: Record<string, unknown> = { success: true };
 let listedSessions: Array<Record<string, unknown>> = [];
 let orphanThread: Record<string, unknown> | null = null;
 let resolvedSession: Record<string, unknown> | null = null;
+// When set, `resolveSession` answers per reference (the caller and the thread resolve to different sessions).
+let resolvedSessionsByRef: Record<string, Record<string, unknown>> | null = null;
 const resolvedSessionRefs: string[] = [];
 let sessionDerivedSource: { channel: string; accountId: string; chatId: string; threadId?: string } | undefined;
 let listedContexts: Array<Record<string, unknown>> = [];
@@ -54,6 +56,8 @@ let chatHistoryByChat: Array<Record<string, unknown>> = [];
 let messageMetadataRows: Array<Record<string, unknown>> = [];
 const chatRecords = new Map<string, Record<string, unknown>>();
 let sessionSubscriptions: Array<Record<string, unknown>> = [];
+/** When true, the detach write reports success but leaves the subscription in place. */
+let detachLeavesSubscription = false;
 const sessionTurnUsageSummaries = new Map<string, Record<string, unknown>>();
 let agentChatMessagesPage: {
   total: number;
@@ -79,6 +83,8 @@ let blindLifecycleLookups = 0;
 const recentSlackThreadRequestQueries: Array<Record<string, any>> = [];
 let recentSlackThreadRequest: Record<string, unknown> | null = null;
 let closeThreadError: unknown = null;
+/** When set, the thread was already closed: the close changes nothing and keeps this stored return. */
+let alreadyClosedThread: { closeResult?: string } | null = null;
 let reportSlackThreadError: unknown = null;
 let sendSlackThreadError: unknown = null;
 const closedSlackThreads: Array<{ session: Record<string, unknown>; returnResult?: string }> = [];
@@ -145,6 +151,8 @@ let toolContext: Record<string, unknown> | undefined;
 let threadIdentityAssessment: Record<string, unknown> = { kind: "none" };
 let scopeEnforced = false;
 let sessionModifyAllowed = true;
+// When set, `canModifySession` allows only these references instead of answering one value for all.
+let modifyAllowedRefs: Set<string> | null = null;
 let canAccess = true;
 let sessionGoal: Record<string, unknown> | null = null;
 
@@ -283,7 +291,10 @@ mock.module("../../channels/slack/thread-lifecycle-store.js", () => ({
     return recentSlackThreadRequest;
   },
   findSlackThreadLifecycleByChildSession: () => childThreadLifecycle,
-  findSlackThreadLifecycleByChildRef: () => orphanThread,
+  findSlackThreadLifecycleByChildRef: (ref: string) =>
+    orphanThread && (orphanThread.childSessionKey === ref || orphanThread.childSessionName === ref)
+      ? orphanThread
+      : null,
 }));
 
 mock.module("../../router/thread-identity.js", () => ({
@@ -378,6 +389,26 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
   }),
   closeSlackThread: async (session: Record<string, unknown>, returnResult?: string) => {
     if (closeThreadError !== null) throw closeThreadError;
+    if (alreadyClosedThread) {
+      const stored = alreadyClosedThread.closeResult;
+      return {
+        changed: false,
+        parentReturnDelivered: false,
+        record: {
+          requestId: "slack-thread:req-1",
+          status: "closed",
+          parentSessionKey: "agent:dev:slack:ravi-slack:C123",
+          parentSessionName: "dev-slack",
+          childSessionKey: session.sessionKey,
+          childSessionName: session.name,
+          platformChatId: "C123",
+          providerThreadId: "1713000000.000100",
+          closeSequence: 1,
+          parentReturnRequested: Boolean(stored),
+          ...(stored ? { closeResult: stored, parentNotifiedAt: Date.now() } : {}),
+        },
+      };
+    }
     closedSlackThreads.push({ session, ...(returnResult ? { returnResult } : {}) });
     return {
       changed: true,
@@ -420,12 +451,19 @@ mock.module("../../router/sessions.js", () => ({
   },
   resolveSession: (ref: string) => {
     resolvedSessionRefs.push(ref);
-    return resolvedSession;
+    return resolvedSessionsByRef?.[ref] ?? resolvedSession;
   },
   getSessionTurnUsageSummary: (sessionKey: string) =>
     sessionTurnUsageSummaries.get(sessionKey) ?? defaultTurnUsageSummary(),
   listSessionSubscriptions: (sessionKey: string) =>
     sessionSubscriptions.filter((subscription) => subscription.sessionKey === sessionKey),
+  detachChatFromSession: (sessionKey: string, chatId: string) => {
+    const attached = sessionSubscriptions.some((s) => s.sessionKey === sessionKey && s.chatId === chatId);
+    if (attached && !detachLeavesSubscription) {
+      sessionSubscriptions = sessionSubscriptions.filter((s) => !(s.sessionKey === sessionKey && s.chatId === chatId));
+    }
+    return { detached: attached, outputDetached: false, sessionKey, chatId, attached: false };
+  },
   getOrCreateSession: () => null,
   findSessionByChatId: () => null,
   updateSessionDisplayName: (sessionKey: string, displayName: string) => {
@@ -450,6 +488,8 @@ mock.module("../../router/sessions.js", () => ({
       newName,
       changed: before.name !== newName,
       routeReferencesUpdated: before.name === newName ? 0 : renameRouteReferencesUpdated,
+      routePatternsUpdated: before.name === newName ? [] : ["main:5511947879044"],
+      routePatternsSkipped: [],
     };
   },
   updateSessionModelOverride: (sessionKey: string, model: string | null) => {
@@ -595,6 +635,26 @@ mock.module("../../adapters/index.js", () => ({
   getSessionAdapterDebugSnapshot: (adapterId: string) => adapterSnapshots.get(adapterId) ?? null,
 }));
 
+// Open Asks, keyed "<asked session key>|<asker session key>": the real store is a DB table.
+const openAsks = new Set<string>();
+const recordedAsks: Array<{ originSessionKey: string; targetSessionKey: string; sender: string | null }> = [];
+const revokedAsks: string[] = [];
+mock.module("../../sessions/ask-grants.js", () => ({
+  ASK_GRANT_TTL_MS: 1,
+  recordAskGrant: (input: { originSessionKey: string; targetSessionKey: string; sender?: string | null }) => {
+    recordedAsks.push({ ...input, sender: input.sender ?? null });
+    const id = `${input.targetSessionKey}|${input.originSessionKey}`;
+    openAsks.add(id);
+    return { id, ...input };
+  },
+  revokeAskGrant: (id: string) => {
+    revokedAsks.push(id);
+    openAsks.delete(id);
+  },
+  findOpenAskGrant: (originRef: string, caller: string | undefined) =>
+    caller && openAsks.has(`${caller}|${originRef}`) ? { id: "ask_test" } : null,
+}));
+
 const actualScopeModule = await import("../../permissions/scope.js");
 mock.module("../../permissions/scope.js", () => ({
   ...actualScopeModule,
@@ -603,7 +663,7 @@ mock.module("../../permissions/scope.js", () => ({
   canAccessSession: () => canAccess,
   canModifySession: (_scope: unknown, ref: string) => {
     modifiedSessionRefs.push(ref);
-    return sessionModifyAllowed;
+    return modifyAllowedRefs ? modifyAllowedRefs.has(ref) : sessionModifyAllowed;
   },
   canAccessResource: () => true,
   canAccessContact: () => true,
@@ -742,6 +802,8 @@ beforeEach(() => {
   toolContext = undefined;
   scopeEnforced = false;
   sessionModifyAllowed = true;
+  modifyAllowedRefs = null;
+  resolvedSessionsByRef = null;
   canAccess = true;
   sessionGoal = null;
   chatHistory = [];
@@ -751,6 +813,7 @@ beforeEach(() => {
   messageMetadataRows = [];
   chatRecords.clear();
   sessionSubscriptions = [];
+  detachLeavesSubscription = false;
   agentChatMessagesPage = { total: 0, limit: 10, offset: 0, items: [] };
   lastAgentChatMessagesQuery = null;
   lastAgentMessageLookup = null;
@@ -766,6 +829,7 @@ beforeEach(() => {
   recentSlackThreadRequest = null;
   closedSlackThreads.length = 0;
   closeThreadError = null;
+  alreadyClosedThread = null;
   reportSlackThreadError = null;
   sendSlackThreadError = null;
   reportedSlackThreads.length = 0;
@@ -1290,6 +1354,26 @@ describe("SessionCommands delivery barriers", () => {
     expect(output).toBe("");
   });
 
+  it("returns the receipt of ask, answer, execute and inform inside the gateway context, without --json", async () => {
+    toolContext = { suppressCliOutput: true, sessionKey: "agent:main:origin" };
+    const commands = new SessionCommands();
+    let receipts: Array<Record<string, unknown> | undefined> = [];
+
+    const output = await captureLogsAsync(async () => {
+      receipts = [
+        (await commands.ask("dev", "ask", "display-only")) as Record<string, unknown> | undefined,
+        (await commands.answer("dev", "answer", "display-only")) as Record<string, unknown> | undefined,
+        (await commands.execute("dev", "execute")) as Record<string, unknown> | undefined,
+        (await commands.inform("dev", "inform")) as Record<string, unknown> | undefined,
+      ];
+    });
+
+    // A gateway caller reads the return value; a handler that only printed left it with `{}`.
+    expect(receipts.map((receipt) => receipt?.action)).toEqual(["ask", "answer", "execute", "inform"]);
+    expect(receipts.every((receipt) => receipt?.published === true)).toBe(true);
+    expect(output).toBe("");
+  });
+
   it("returns the waited response when invoked through the SDK gateway context", async () => {
     toolContext = { suppressCliOutput: true, sessionKey: "agent:main:origin" };
     const commands = new SessionCommands();
@@ -1529,6 +1613,117 @@ describe("SessionCommands delivery barriers", () => {
     expect(publishedPrompts[0]?.payload.prompt).toBe("[System] Answer: [from: unknown] answer");
     expect(publishedPrompts[0]?.payload.deliveryBarrier).toBe("after_response");
     expect(publishedPrompts[0]?.payload.deliveryBarrierSource).toBe("default");
+  });
+});
+
+describe("SessionCommands answer through an open Ask", () => {
+  // 26/11: the asked agent had no access to the asker and the answer the Ask asked for was refused.
+  const ASKER = "agent:convit-omie:whatsapp:main:group:1203";
+  const ASKED = "agent:main:main";
+
+  beforeEach(() => {
+    publishedPrompts.length = 0;
+    openAsks.clear();
+    recordedAsks.length = 0;
+    revokedAsks.length = 0;
+    resolvedSession = { sessionKey: ASKER, name: "cassia-omie", agentId: "convit-omie", agentCwd: "/tmp/c" };
+    toolContext = { suppressCliOutput: true, agentId: "main", sessionKey: ASKED, sessionName: "main" };
+    scopeEnforced = true;
+    canAccess = false;
+  });
+
+  it("records the Ask so the asked session can answer it", async () => {
+    resolvedSession = { sessionKey: ASKED, name: "main", agentId: "main", agentCwd: "/tmp/m" };
+    toolContext = { suppressCliOutput: true, agentId: "convit-omie", sessionKey: ASKER };
+    canAccess = true;
+    await new SessionCommands().ask("main", "pergunta", "Luís Filipe");
+    expect(recordedAsks).toEqual([{ originSessionKey: ASKER, targetSessionKey: ASKED, sender: "Luís Filipe" }]);
+  });
+
+  it("withdraws the grant of an Ask that could not be delivered", async () => {
+    resolvedSession = { sessionKey: ASKED, name: "main", agentId: "main", agentCwd: "/tmp/m" };
+    toolContext = { suppressCliOutput: true, agentId: "convit-omie", sessionKey: ASKER };
+    canAccess = true;
+    publishSessionPromptError = new Error("NATS connection refused");
+    await expect(
+      new SessionCommands().ask(
+        "main",
+        "pergunta",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    ).rejects.toThrow();
+    expect(revokedAsks).toEqual([`${ASKED}|${ASKER}`]);
+    expect(openAsks.size).toBe(0);
+  });
+
+  it("gives no grant to an Ask from a trigger's own session, which takes no answers", async () => {
+    resolvedSession = { sessionKey: ASKED, name: "main", agentId: "main", agentCwd: "/tmp/m" };
+    toolContext = { suppressCliOutput: true, agentId: "main", sessionKey: "agent:main:trigger:abc123:own" };
+    canAccess = true;
+    await new SessionCommands().ask("main", "pergunta");
+    expect(recordedAsks).toEqual([]);
+  });
+
+  it("answers with a receipt that shows nothing of the asker beyond its key", async () => {
+    openAsks.add(`${ASKED}|${ASKER}`);
+    resolvedSession = {
+      sessionKey: ASKER,
+      name: "cassia-omie",
+      agentId: "convit-omie",
+      agentCwd: "/srv/convit/private",
+      lastTo: "120363431846316920@g.us",
+    };
+    const receipt = (await new SessionCommands().answer(ASKER, "resposta")) as Record<string, unknown>;
+    expect(receipt.session).toEqual({ sessionKey: ASKER });
+    // Delivery names the barrier only: no chat, channel or account of the asker.
+    expect(Object.keys(receipt.delivery as Record<string, unknown>).sort()).toEqual(["barrier", "barrierSource"]);
+    expect(JSON.stringify(receipt)).not.toContain("/srv/convit/private");
+    expect(JSON.stringify(receipt)).not.toContain("120363431846316920@g.us");
+  });
+
+  it("delivers the answer to the asker while the Ask is open", async () => {
+    openAsks.add(`${ASKED}|${ASKER}`);
+    const receipt = (await new SessionCommands().answer(ASKER, "resposta", "Luís Filipe")) as Record<string, unknown>;
+    expect(receipt).toMatchObject({ action: "answer", published: true });
+    expect(publishedPrompts).toHaveLength(1);
+    expect(publishedPrompts[0]?.payload.prompt).toBe(`[System] Answer: [from: ${ASKED}, sender: Luís Filipe] resposta`);
+  });
+
+  it("refuses the answer when the caller was never asked, as if the session did not exist", async () => {
+    await expect(new SessionCommands().answer(ASKER, "resposta")).rejects.toThrow("Session not found");
+    expect(publishedPrompts).toHaveLength(0);
+  });
+
+  it("refuses the answer from a session other than the one asked", async () => {
+    openAsks.add(`${ASKED}|${ASKER}`);
+    toolContext = { suppressCliOutput: true, agentId: "dev", sessionKey: "agent:dev:main" };
+    await expect(new SessionCommands().answer(ASKER, "resposta")).rejects.toThrow("Session not found");
+    expect(publishedPrompts).toHaveLength(0);
+  });
+
+  it("refuses to redirect an answer sent through an Ask", async () => {
+    openAsks.add(`${ASKED}|${ASKER}`);
+    await expect(new SessionCommands().answer(ASKER, "resposta", undefined, "whatsapp")).rejects.toThrow("--channel");
+    await expect(new SessionCommands().answer(ASKER, "resposta", undefined, undefined, "120@g.us")).rejects.toThrow(
+      "--channel",
+    );
+    expect(publishedPrompts).toHaveLength(0);
+  });
+
+  it("does not open read, send, ask, execute or inform on the asker", async () => {
+    openAsks.add(`${ASKED}|${ASKER}`);
+    const commands = new SessionCommands();
+    await expect(commands.send(ASKER, "x")).rejects.toThrow("Session not found");
+    await expect(commands.ask(ASKER, "x")).rejects.toThrow("Session not found");
+    await expect(commands.execute(ASKER, "x")).rejects.toThrow("Session not found");
+    await expect(commands.inform(ASKER, "x")).rejects.toThrow("Session not found");
+    expect(publishedPrompts).toHaveLength(0);
   });
 });
 
@@ -2116,6 +2311,114 @@ describe("SessionCommands attach hints", () => {
     await expect(new SessionCommands().closeThread(undefined, "missing", true)).rejects.toMatchObject({
       code: "SESSION_NOT_FOUND",
     });
+  });
+
+  it("lets the session that opened a thread close it without a grant on the child, and refuses any other", async () => {
+    const parentKey = "agent:main:main";
+    const childKey = "agent:main:main:thread:1795731344.857709";
+    const parent = { sessionKey: parentKey, name: "main", agentId: "main", agentCwd: "/tmp/main" };
+    const child = { sessionKey: childKey, name: "main-t-1795731344857709", agentId: "main", agentCwd: "/tmp/main" };
+    const other = { sessionKey: "agent:other:main", name: "other", agentId: "other", agentCwd: "/tmp/other" };
+    resolvedSessionsByRef = { main: parent, [child.name]: child, [childKey]: child, other };
+    orphanThread = {
+      requestId: "slack-thread:owned",
+      parentSessionKey: parentKey,
+      parentSessionName: "main",
+      childSessionKey: childKey,
+      childSessionName: child.name,
+      platformChatId: "C123",
+      providerThreadId: "1795731344.857709",
+    };
+    scopeEnforced = true;
+
+    // The parent may modify itself, not the child: that is the case that answered 422 before.
+    modifyAllowedRefs = new Set([parentKey]);
+    toolContext = { sessionKey: parentKey, sessionName: "main" };
+    const result = await new SessionCommands().closeThread("done", child.name, true);
+    expect(result).toMatchObject({ closed: true, childSession: { sessionKey: childKey } });
+    expect(closedSlackThreads).toHaveLength(1);
+    expect(closedSlackThreads[0]?.session).toMatchObject({ sessionKey: childKey });
+
+    // Another session is not the owner: with no grant on the child it is still refused.
+    closedSlackThreads.length = 0;
+    modifyAllowedRefs = new Set(["other"]);
+    toolContext = { sessionKey: other.sessionKey, sessionName: "other" };
+    await expect(new SessionCommands().closeThread("done", child.name, true)).rejects.toMatchObject({
+      code: "SESSION_NOT_FOUND",
+    });
+
+    // A turn that carries the parent's name but another session key (reused name) is not the owner.
+    closedSlackThreads.length = 0;
+    modifyAllowedRefs = new Set(["main", other.sessionKey]);
+    toolContext = { sessionKey: other.sessionKey, sessionName: "main" };
+    await expect(new SessionCommands().closeThread("done", child.name, true)).rejects.toMatchObject({
+      code: "SESSION_NOT_FOUND",
+    });
+
+    // The owner without the right to modify itself is not enough either.
+    modifyAllowedRefs = new Set();
+    toolContext = { sessionKey: parentKey, sessionName: "main" };
+    await expect(new SessionCommands().closeThread("done", child.name, true)).rejects.toMatchObject({
+      code: "SESSION_NOT_FOUND",
+    });
+    expect(closedSlackThreads).toHaveLength(0);
+  });
+
+  it("closes the thread named as an argument, the same as --session, and refuses two different threads", async () => {
+    const parentKey = "agent:main:main";
+    const childKey = "agent:main:main:thread:1795731344.857709";
+    const siblingKey = "agent:main:main:thread:1795731344.999999";
+    const parent = { sessionKey: parentKey, name: "main", agentId: "main", agentCwd: "/tmp/main" };
+    const child = { sessionKey: childKey, name: "main-t-1795731344857709", agentId: "main", agentCwd: "/tmp/main" };
+    const sibling = { sessionKey: siblingKey, name: "main-t-1795731344999999", agentId: "main", agentCwd: "/tmp/main" };
+    resolvedSessionsByRef = {
+      main: parent,
+      [child.name]: child,
+      [childKey]: child,
+      [sibling.name]: sibling,
+      [siblingKey]: sibling,
+    };
+    orphanThread = {
+      requestId: "slack-thread:owned",
+      parentSessionKey: parentKey,
+      parentSessionName: "main",
+      childSessionKey: childKey,
+      childSessionName: child.name,
+      platformChatId: "C123",
+      providerThreadId: "1795731344.857709",
+    };
+    scopeEnforced = true;
+    modifyAllowedRefs = new Set([parentKey]);
+    toolContext = { sessionKey: parentKey, sessionName: "main" };
+
+    // The argument names the thread; the caller's own (current) session is not the target.
+    const viaArgument = await new SessionCommands().closeThread("done", undefined, true, child.name);
+    expect(viaArgument).toMatchObject({ closed: true, childSession: { sessionKey: childKey } });
+    expect(closedSlackThreads).toHaveLength(1);
+    expect(closedSlackThreads[0]?.session).toMatchObject({ sessionKey: childKey });
+
+    // The same thread in both places is one thread, not a conflict.
+    closedSlackThreads.length = 0;
+    const same = await new SessionCommands().closeThread("done", child.name, true, child.name);
+    expect(same).toMatchObject({ closed: true, childSession: { sessionKey: childKey } });
+    expect(closedSlackThreads).toHaveLength(1);
+
+    // Two different threads: refuse with a usage error and close nothing, instead of picking one.
+    closedSlackThreads.length = 0;
+    await expect(new SessionCommands().closeThread("done", sibling.name, true, child.name)).rejects.toMatchObject({
+      code: "USAGE_ERROR",
+    });
+    expect(closedSlackThreads).toHaveLength(0);
+
+    // Blank values do not count as a thread: the flag alone still works.
+    const flagOnly = await new SessionCommands().closeThread("done", child.name, true, "  ");
+    expect(flagOnly).toMatchObject({ closed: true, childSession: { sessionKey: childKey } });
+
+    // ...and a blank flag does not shadow the argument either.
+    closedSlackThreads.length = 0;
+    const argOnly = await new SessionCommands().closeThread("done", "  ", true, child.name);
+    expect(argOnly).toMatchObject({ closed: true, childSession: { sessionKey: childKey } });
+    expect(closedSlackThreads).toHaveLength(1);
   });
 
   it("queues Slack thread creation with the selected child model", async () => {
@@ -2882,6 +3185,67 @@ describe("SessionCommands attach hints", () => {
     ]);
   });
 
+  it("detach fails when the chat is still attached afterwards, and stays a no-op when it was never attached", async () => {
+    resolvedSession = { sessionKey: "agent:main:main", name: "main", agentId: "main", agentCwd: "/tmp/main" };
+    chatRecords.set("chat_dm", {
+      id: "chat_dm",
+      title: "dm",
+      channel: "whatsapp",
+      instanceId: "main",
+      platformChatId: "1@lid",
+    });
+    sessionSubscriptions = [{ sessionKey: "agent:main:main", chatId: "chat_dm", role: "input" }];
+
+    // The write said it detached, the store still has the row: the promise did not hold.
+    detachLeavesSubscription = true;
+    expect(() => new SessionCommands().detach("main", "chat_dm", true)).toThrow(
+      expect.objectContaining({ code: "DETACH_NOT_APPLIED", exitCode: 1 }),
+    );
+
+    detachLeavesSubscription = false;
+    expect(new SessionCommands().detach("main", "chat_dm", true)).toMatchObject({ detached: true, attached: false });
+    expect(sessionSubscriptions).toHaveLength(0);
+
+    // Nothing attached: the chat is already off the session, which is what was asked.
+    expect(new SessionCommands().detach("main", "chat_dm", true)).toMatchObject({ detached: false, attached: false });
+  });
+
+  it("refuses a new return on a thread that was already closed instead of reporting it delivered", async () => {
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000100";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000100",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000100" };
+
+    // Closed earlier with another return: the new text is dropped, so the command fails and says so.
+    alreadyClosedThread = { closeResult: "first result" };
+    await expect(new SessionCommands().closeThread("second result", undefined, true)).rejects.toMatchObject({
+      code: "THREAD_CLOSED",
+      exitCode: 1,
+      message: expect.stringContaining("this return was not delivered to dev-slack"),
+    });
+
+    // Closed earlier without any return: the same.
+    alreadyClosedThread = {};
+    await expect(new SessionCommands().closeThread("late result", undefined, true)).rejects.toMatchObject({
+      code: "THREAD_CLOSED",
+    });
+
+    // A retry of the very return that closed it is the same close, not a dropped one.
+    alreadyClosedThread = { closeResult: "first result" };
+    const retried = (await new SessionCommands().closeThread("first result", undefined, true)) as Record<string, any>;
+    expect(retried).toMatchObject({ changed: false, parentReturn: { requested: true, delivered: true } });
+
+    // No return asked: closing a closed thread stays a no-op.
+    alreadyClosedThread = {};
+    const noop = (await new SessionCommands().closeThread(undefined, undefined, true)) as Record<string, any>;
+    expect(noop).toMatchObject({ changed: false, closed: true });
+    expect(closedSlackThreads).toHaveLength(0);
+  });
+
   it("reports progress from a Slack thread child and refuses outside one", async () => {
     const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000100";
     resolvedSession = {
@@ -2963,6 +3327,17 @@ describe("SessionCommands attach hints", () => {
     await expect(new SessionCommands().report("\\n", undefined, true, "merge")).rejects.toMatchObject({
       code: "USAGE_ERROR",
     });
+    // A decision wait never turns a long report into the owner's question: refused before anything is published.
+    const reportsBefore = reportedSlackThreads.length;
+    await expect(
+      new SessionCommands().report(`Desenho pronto. ${"contexto longo ".repeat(40)}`, undefined, true, "decision"),
+    ).rejects.toMatchObject({ code: "DECISION_QUESTION_INVALID" });
+    // The question flags only go with a decision wait.
+    await expect(
+      new SessionCommands().report("pronta", undefined, true, "merge", undefined, undefined, "Mergeio?"),
+    ).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    expect(reportedSlackThreads.length).toBe(reportsBefore);
+    expect(listOpenHandoffs(parentKey).map((h) => h.id)).toEqual([result.handoff.id]);
     // A replacement report that fails to publish leaves the current wait open and untouched.
     reportSlackThreadError = new Error("broker down");
     await expect(new SessionCommands().report("agora espera merge", undefined, true, "merge")).rejects.toThrow();
@@ -3007,6 +3382,30 @@ describe("SessionCommands attach hints", () => {
     toolContext = { sessionKey: parentKey, sessionName: "dev-slack" };
     await new SessionCommands().threadSend("handoff-child", "vai pelo caminho A", undefined, true);
     expect(listOpenHandoffs(parentKey)).toHaveLength(0);
+
+    // A decision wait's note (what the owner's reminder shows) is the short question, not the report.
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000100",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000100" };
+    const decisionWait = (await new SessionCommands().report(
+      `Desenho pronto. ${"contexto longo ".repeat(40)}`,
+      undefined,
+      true,
+      "decision",
+      undefined,
+      undefined,
+      "Qual modo é o padrão?",
+      "vinculado; conversa",
+      "vinculado",
+    )) as Record<string, any>;
+    expect(decisionWait.handoff).toMatchObject({ kind: "decision" });
+    expect(listOpenHandoffs(parentKey).find((h) => h.id === decisionWait.handoff.id)?.note).toBe(
+      "Qual modo é o padrão?",
+    );
   });
 
   it("report --awaiting review --pr opens the review only for the PR head with a green gate", async () => {

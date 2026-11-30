@@ -40,8 +40,36 @@ export const BREAK_GLASS_CAPABILITIES: readonly string[] = ["admin:system:*", "e
 // this module, so it must not import them back at load time: scope.js reaches
 // the provider registry and router-db. It is required lazily, on first call.
 function scopeAgentId(): string | undefined {
+  // The operator's terminal resolves the local default credential
+  // (`~/.ravi/credentials.json`, an admin-bootstrap key bound to the
+  // `bootstrap` identity) when no runtime context is set. That identity is the
+  // operator's own key, not an agent turn: the same rule as
+  // credentials/authorization.ts and voice/authority.ts. The same key presented
+  // through the gateway carries no `contextOrigin` and stays an agent/remote caller.
+  //
+  // Only an interactive terminal counts. A full-access agent's shell may drop
+  // its RAVI_* env (the Bash hook lets a superadmin do it) and resolve the same
+  // file; its tool shell has no TTY, so it stays an agent here (Devin on #1051).
+  const { getContext } = require("../cli/context.js") as typeof import("../cli/context.js");
+  if (getContext()?.contextOrigin === "default-credential" && operatorTerminalIsInteractive()) return undefined;
   const { getScopeContext } = require("./scope.js") as typeof import("./scope.js");
   return getScopeContext()?.agentId ?? undefined;
+}
+
+/** The operator at a keyboard: stdin and stdout are both a terminal. Overridable for tests. */
+let interactiveProbe: () => boolean = () => Boolean(process.stdin?.isTTY && process.stdout?.isTTY);
+
+function operatorTerminalIsInteractive(): boolean {
+  return interactiveProbe();
+}
+
+/** Test seam: replace the TTY probe; returns a function that restores the real one. */
+export function setInteractiveTerminalProbeForTests(probe: () => boolean): () => void {
+  const previous = interactiveProbe;
+  interactiveProbe = probe;
+  return () => {
+    interactiveProbe = previous;
+  };
 }
 
 /** Capabilities a permission profile definition carries (same shapes as readPermissionTagCapabilities). */
@@ -151,6 +179,7 @@ export function callerIsAgentOrRemote(): boolean {
 interface AgentPermissionsConfigLike {
   profile?: string | null;
   capabilities?: ReadonlyArray<string | Partial<CapabilityLike>> | null;
+  contactSandbox?: string | null;
 }
 
 /** Break-glass an agent runtime config carries: the full-access profile or break-glass capabilities. */
@@ -166,6 +195,8 @@ export function agentConfigBreakGlassReasons(
   // What it stores still counts ("stored"): another profile change would wake it.
   if (profile === "chat-only" && mode === "effective") return [];
   const reasons = profile === "full-access" ? ["full-access"] : [];
+  // A contact turn in the agent's own sandbox hands that person the agent's disk.
+  if (config.contactSandbox === "agent") reasons.push("contact-sandbox-agent");
   const capabilities = (config.capabilities ?? []).flatMap((value): CapabilityLike[] => {
     if (typeof value === "string") {
       const [permission, objectType, ...rest] = value.split(":");
@@ -191,6 +222,28 @@ export function agentConfigBreakGlassReasons(
  * keeping power is never refused; the operator terminal is not refused. An
  * agent's own ceiling is out of this check (spec permissions/break-glass).
  */
+/**
+ * `contactSandbox: "agent"` hands an agent's disk to the people who talk to it. That power is not the
+ * agent's own, so the usual exits do not apply: an agent that already holds break-glass, or an agent
+ * changing itself, is still refused. Only the operator terminal turns it on, outside any agent turn (not even an approval opens it).
+ */
+export function assertContactSandboxChangeAllowed(
+  action: string,
+  targetAgentId: string,
+  before: AgentPermissionsConfigLike | null | undefined,
+  after: AgentPermissionsConfigLike | null | undefined,
+): void {
+  if (after?.contactSandbox !== "agent" || before?.contactSandbox === "agent") return;
+  // Not even an open approval: the operator turns it on from a terminal, outside any agent turn.
+  if (!callerIsAgentOrRemote()) return;
+  throw new CliExpectedError(
+    `${action}: contactSandbox agent on ${targetAgentId} gives the agent's disk to its contacts and is for the operator terminal; no agent turns it on, for itself or another agent.`,
+    "FULL_ACCESS_APPROVAL_REQUIRED",
+    3,
+    `Ask the operator to run, from a terminal: ravi agents permissions ${targetAgentId} --contact-sandbox agent --execute`,
+  );
+}
+
 export function assertAgentBreakGlassRaiseAllowed(
   action: string,
   targetAgentId: string,
@@ -198,6 +251,7 @@ export function assertAgentBreakGlassRaiseAllowed(
   after: AgentPermissionsConfigLike | null | undefined,
   options: { warnOperator?: boolean } = {},
 ): void {
+  assertContactSandboxChangeAllowed(action, targetAgentId, before, after);
   // An agent that already holds break-glass effectively keeps it; nothing to judge.
   if (agentConfigBreakGlassReasons(before, "effective").length > 0) return;
   // Refused: break-glass becomes effective (a raise, or a dormant one woken by a
