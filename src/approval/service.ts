@@ -567,6 +567,11 @@ export interface PersonAnswerRequest {
   /** The choices of a `poll`: 2 to 12 distinct labels. */
   readonly options?: readonly string[];
   readonly timeoutMs?: number;
+  /**
+   * The caller stopped waiting: the question closes at once (`timeout`, reason
+   * `aborted`), so a reply that comes later is an ordinary message.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export type PersonAnswerValue =
@@ -588,8 +593,11 @@ export type PersonAnswerResult =
   | {
       readonly status: "timeout";
       readonly messageId: string;
-      /** `listener_failed`: the inbound stream ended in an error, so no answer could arrive. */
-      readonly reason: "expired" | "listener_failed";
+      /**
+       * `listener_failed`: the inbound stream ended in an error, so no answer could arrive.
+       * `aborted`: the caller stopped waiting (`signal`).
+       */
+      readonly reason: "expired" | "listener_failed" | "aborted";
       readonly ignoredAnswers: number;
     }
   | { readonly status: "send_failed"; readonly reason: PersonAnswerSendFailure }
@@ -610,6 +618,16 @@ interface OpenPersonQuestion {
  */
 const openPersonQuestions = new Set<OpenPersonQuestion>();
 
+/**
+ * Whether a `ravi.inbound.reply` event can be about a person-bound question at all: those are asked
+ * only in a direct chat without a thread, and a message id is not unique across chats on every
+ * platform. The consumer marks a reply written in a group or in a thread; an event without the marks
+ * is read as a direct chat.
+ */
+function replyIsInDirectChat(data: Record<string, unknown>): boolean {
+  return data.isGroup !== true && !stringField(data, "threadId");
+}
+
 /** Whether a `ravi.inbound.reply` event comes from the person asked, through the account they were asked on. */
 function replyIsFromPerson(target: ApprovalTarget, contactId: string, data: Record<string, unknown>): boolean {
   const eventAccountId = stringField(data, "accountId");
@@ -622,8 +640,8 @@ function replyIsFromPerson(target: ApprovalTarget, contactId: string, data: Reco
 /**
  * Whether a quote-reply, as the inbound consumer announces it on
  * `ravi.inbound.reply`, is the answer to a question `requestPersonAnswer`
- * still waits on: it quotes that question, has text, and comes from the person
- * asked through the account they were asked on. This is the waiter's own test,
+ * still waits on: it quotes that question, has text, was written in a direct
+ * chat, and comes from the person asked through the account they were asked on. This is the waiter's own test,
  * so the consumer records the message without a turn exactly when the waiter
  * takes it as the answer. Anyone else's reply, and a reply to a question that
  * was answered or timed out, is an ordinary message. Never throws: a reply
@@ -632,7 +650,7 @@ function replyIsFromPerson(target: ApprovalTarget, contactId: string, data: Reco
 export function answersOpenPersonQuestion(reply: Record<string, unknown>): boolean {
   if (openPersonQuestions.size === 0) return false;
   const targetMessageId = stringField(reply, "targetMessageId");
-  if (!targetMessageId || !stringField(reply, "text")) return false;
+  if (!targetMessageId || !stringField(reply, "text") || !replyIsInDirectChat(reply)) return false;
   try {
     for (const open of openPersonQuestions) {
       if (open.messageId === targetMessageId && replyIsFromPerson(open.target, open.contactId, reply)) return true;
@@ -735,6 +753,7 @@ export async function requestPersonAnswer(request: PersonAnswerRequest): Promise
       options: request.kind === "poll" ? options : [],
       nativePoll,
       timeoutMs,
+      ...(request.signal ? { signal: request.signal } : {}),
     });
   } finally {
     openPersonQuestions.delete(open);
@@ -812,8 +831,9 @@ async function waitForPersonAnswer(input: {
   options: readonly string[];
   nativePoll: boolean;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<PersonAnswerResult> {
-  const { messageId, target, contactId, options, nativePoll, timeoutMs } = input;
+  const { messageId, target, contactId, options, nativePoll, timeoutMs, signal } = input;
   const stream = nativePoll
     ? approvalServiceDependencies.nats.subscribe("ravi.inbound.reply", "ravi.inbound.pollVote")
     : approvalServiceDependencies.nats.subscribe("ravi.inbound.reply");
@@ -821,10 +841,12 @@ async function waitForPersonAnswer(input: {
 
   return new Promise((resolve) => {
     let settled = false;
+    const onAbort = () => finish({ status: "timeout", messageId, reason: "aborted", ignoredAnswers });
     const finish = (result: PersonAnswerResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       stream.return?.(undefined);
       resolve(result);
     };
@@ -832,6 +854,11 @@ async function waitForPersonAnswer(input: {
       log.warn("Person-bound question timed out", { messageId, ignoredAnswers });
       finish({ status: "timeout", messageId, reason: "expired", ignoredAnswers });
     }, timeoutMs);
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     const answered = (answer: PersonAnswerValue) =>
       finish({ status: "answered", messageId, contactId, answer, ignoredAnswers });
@@ -843,6 +870,8 @@ async function waitForPersonAnswer(input: {
           const data = (event.data ?? {}) as Record<string, unknown>;
           if (event.topic === "ravi.inbound.reply") {
             if (stringField(data, "targetMessageId") !== messageId) continue;
+            // Another chat's message that happens to carry the same id is not about this question.
+            if (!replyIsInDirectChat(data)) continue;
             if (!replyIsFromPerson(target, contactId, data)) {
               ignoredAnswers += 1;
               log.info("Ignoring an answer from someone else", { messageId });

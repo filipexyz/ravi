@@ -1106,6 +1106,94 @@ describe("a question and the turn that asked it", () => {
     expect(traces[2]).toMatchObject({ action: "cancel", reason: "timeout" });
   });
 
+  it("reads a settle that throws as a refused write: the answer is not sent and the row is closed", async () => {
+    registerOauth();
+    for (const [reply, action] of [
+      ["Sim", "accept"],
+      ["Não", "decline"],
+    ] as const) {
+      const settled: string[] = [];
+      const h = harness([reply], {
+        settleRow: (input) => {
+          settled.push(input.action);
+          if (input.action !== "cancel") throw new Error("database is locked");
+          return {};
+        },
+      });
+      expect(await h.handler(request("console", CONFIRM_FORM, { waits: [] }))).toEqual({ action: "cancel" });
+      expect(settled).toEqual([action, "cancel"]);
+    }
+    expect(traces.map((trace) => [trace.action, trace.reason])).toEqual([
+      ["cancel", "cancelled"],
+      ["cancel", "cancelled"],
+    ]);
+
+    // A cancel whose own write throws stays a cancel with its reason; nothing is tried twice.
+    const attempts: string[] = [];
+    const late = harness([], {
+      settleRow: (input) => {
+        attempts.push(input.action);
+        throw new Error("disk is full");
+      },
+    });
+    expect(await late.handler(request("console", CONFIRM_FORM))).toEqual({ action: "cancel" });
+    expect(attempts).toEqual(["cancel"]);
+    expect(traces[2]).toMatchObject({ action: "cancel", reason: "timeout" });
+  });
+
+  it("lets a bound question go of its turn when the call detaches, and stops listening once it ends", async () => {
+    registerOauth();
+    const released: string[] = [];
+    const listeners = new Set<() => void>();
+    const onDetach = (run: () => void) => {
+      listeners.add(run);
+      return () => {
+        listeners.delete(run);
+      };
+    };
+    let duringQuestion = 0;
+    const h = harness([], {
+      releaseRowCaller: (id) => released.push(id),
+      ask: async (asked) => {
+        duringQuestion = listeners.size;
+        // The call leaves its turn while the person is being asked.
+        for (const run of listeners) run();
+        return {
+          status: "answered",
+          messageId: "q_1",
+          contactId: asked.expectedActor.contactId,
+          answer: { kind: "choice", label: "Sim" },
+          ignoredAnswers: 0,
+        };
+      },
+    });
+    const bound = request("console", CONFIRM_FORM, { waits: [] });
+    bound.scope.onDetach = onDetach;
+    expect(await h.handler(bound)).toEqual({ action: "accept", content: { confirm: true } });
+    expect(duringQuestion).toBe(1);
+    expect(released).toEqual(["row_1"]);
+    expect(listeners.size).toBe(0);
+
+    // Without the lease the row was never bound: nothing to release, nothing registered.
+    const unbound = request("console", CONFIRM_FORM);
+    unbound.scope.onDetach = onDetach;
+    const free = harness(["Sim"], { releaseRowCaller: (id) => released.push(id) });
+    expect(await free.handler(unbound)).toEqual({ action: "accept", content: { confirm: true } });
+    expect(released).toEqual(["row_1"]);
+    expect(listeners.size).toBe(0);
+  });
+
+  it("hands the call's cancellation to the question, so it closes when the call stops waiting", async () => {
+    registerOauth();
+    const controller = new AbortController();
+    const h = harness(["Sim"]);
+    await h.handler(request("console", CONFIRM_FORM, { signal: controller.signal }));
+    expect(h.asked[0]!.signal).toBe(controller.signal);
+    const plain = harness(["Sim"]);
+    await plain.handler(request("console", CONFIRM_FORM));
+    expect("signal" in plain.asked[0]!).toBe(false);
+  });
+
   it("settles the row as cancel when asking fails, so a bound row stops holding its turn", async () => {
     registerOauth();
     const ctx = storedTurnContext();
@@ -1288,7 +1376,8 @@ describe("asking on Slack", () => {
 });
 
 describe("through the person-bound answer service", () => {
-  it("ignores another sender's reply and takes the operator's own, in their direct chat", async () => {
+  /** The real resolver and the real answer service, for a turn whose source names this channel. */
+  async function confirmInOwnersDirectChat(sourceChannel: string): Promise<void> {
     registerOauth();
     setApprovalGrantorRouterConfigForTest(() => ({ instances: {}, instanceToAccount: {} }));
     const owner = seedApprovalContact({ phone: APPROVAL_TEST_WA_OWNER_PHONE, name: "Owner", tags: [] });
@@ -1339,12 +1428,24 @@ describe("through the person-bound answer service", () => {
       questionTimeoutMs: 1_000,
       minQuestionMs: 100,
     });
-    const result = await handler(request("console", CONFIRM_FORM));
+    const result = await handler(
+      request("console", CONFIRM_FORM, {
+        ctx: context({ channel: sourceChannel, accountId: "main", chatId: OWNER_JID }),
+      }),
+    );
 
     expect(result).toEqual({ action: "accept", content: { confirm: true } });
     expect(sent).toHaveLength(1);
     expect(sent.every((entry) => entry.to === OWNER_JID && entry.channel === "whatsapp")).toBe(true);
     expect(String(sent[0]!.text)).toContain("Apply this change");
+  }
+
+  it("ignores another sender's reply and takes the operator's own, in their direct chat", async () => {
+    await confirmInOwnersDirectChat("whatsapp");
+  });
+
+  it("asks an Omni WhatsApp turn, whose source names the provider, under the canonical channel", async () => {
+    await confirmInOwnersDirectChat("whatsapp-baileys");
   });
 });
 

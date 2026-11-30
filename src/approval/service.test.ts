@@ -2360,6 +2360,47 @@ describe("person-bound answers", () => {
         expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
       });
 
+      it("closes at once when its caller stops waiting", async () => {
+        const { owner } = seedOwnerDm();
+        const stream = heldStream([{ topic: "ravi.inbound.reply", data: ownerReply }]);
+        const controller = new AbortController();
+        const pending = ask({ contactId: owner.id, signal: controller.signal, timeoutMs: 60_000 });
+        await stream.isWaiting;
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+
+        controller.abort();
+        expect(await pending).toEqual({ status: "timeout", messageId: "q_1", reason: "aborted", ignoredAnswers: 0 });
+        // The reply that comes now is an ordinary message.
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+        stream.release();
+
+        // A caller that had already stopped: the wait ends as soon as it starts.
+        expect(await ask({ contactId: owner.id, signal: controller.signal, timeoutMs: 60_000 })).toMatchObject({
+          status: "timeout",
+          reason: "aborted",
+        });
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+      });
+
+      it("is not answered by a reply written in a group or in a thread that carries the same message id", async () => {
+        const { owner } = seedOwnerDm();
+        const inGroup = { ...ownerReply, isGroup: true };
+        const inThread = { ...ownerReply, threadId: "1712345678.123456" };
+        const stream = heldStream([
+          { topic: "ravi.inbound.reply", data: inGroup },
+          { topic: "ravi.inbound.reply", data: inThread },
+        ]);
+        const pending = ask({ contactId: owner.id });
+        await stream.isWaiting;
+        expect(answersOpenPersonQuestion(inGroup)).toBe(false);
+        expect(answersOpenPersonQuestion(inThread)).toBe(false);
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+
+        // The waiter does not take them either, and they are not somebody else's answer.
+        stream.release();
+        expect(await pending).toEqual({ status: "timeout", messageId: "q_1", reason: "expired", ignoredAnswers: 0 });
+      });
+
       it("keeps two people's questions apart when their message ids collide", async () => {
         const { owner, stranger } = seedOwnerDm();
         const strangerJid = `${STRANGER_PHONE}@s.whatsapp.net`;

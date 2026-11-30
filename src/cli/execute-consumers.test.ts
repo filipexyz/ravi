@@ -1449,7 +1449,7 @@ function mcpBrakedInvocations(path: string): string[] {
 }
 
 describe("ravi mcp braked command lines", () => {
-  it("carry --execute in the MCP guide, the Console MCP page, the mcp skill, the command help and the login hints", () => {
+  it("carry --execute in the MCP guide, the mcp skill, the command help and the login hints", () => {
     for (const rule of mcpBrakeRules) {
       const invocations = mcpBrakedInvocations(rule.path);
       expect(invocations.length, rule.path).toBeGreaterThanOrEqual(rule.minimum);

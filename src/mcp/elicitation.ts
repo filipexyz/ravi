@@ -47,9 +47,11 @@
  *   lease) is bound to the turn: its row names the turn's context, so a newer
  *   message waits behind the turn instead of superseding it, and the row
  *   closes when the turn ends. An answer is sent only if the row could be
- *   settled with it; otherwise the server is told `cancel`. A question of
- *   `ravi mcp call`, which its turn waits for only briefly, is not bound and
- *   outlives the turn.
+ *   settled with it; otherwise (the row closed, or the write failed) the
+ *   server is told `cancel`. A question of `ravi mcp call`, which its turn
+ *   waits for only briefly, is not bound and outlives the turn; so does a
+ *   question still open when its call goes to the background, which lets go
+ *   of the turn at that moment (`scope.onDetach`).
  */
 
 import { randomUUID } from "node:crypto";
@@ -69,6 +71,7 @@ import {
   type CreateApprovalRequestInput,
   createApprovalRequest,
   type ElicitationApprovalAction,
+  releaseElicitationApprovalCaller,
   settleElicitationApprovalRequest,
 } from "../approval/store.js";
 import { DEFAULT_APPROVAL_TIMEOUT_MS } from "../approval/timeouts.js";
@@ -81,6 +84,7 @@ import {
 } from "../channels/slack/mcp-elicitation.js";
 import type { ConnectorTurnResult } from "../link/connector-turn.js";
 import { resolveOperatorTurnClassification } from "../library/turn.js";
+import { canonicalChannelId } from "../channels/capabilities.js";
 import type { ContextRecord } from "../router/router-db.js";
 import { runtimeCommandSource } from "../runtime/context-source.js";
 import { logger } from "../utils/logger.js";
@@ -220,8 +224,13 @@ export interface McpElicitationDeps {
   askSlack?: (ask: SlackMcpElicitationAsk) => Promise<SlackMcpElicitationAnswer>;
   /** Write the audit row. A returned record whose status is `expired` (its caller already ended) asks nobody. */
   createRow?: (input: CreateApprovalRequestInput) => unknown;
-  /** Record the action. Null means the row could not take it (it closed with its caller): an answer is not sent. */
+  /**
+   * Record the action. Null means the row could not take it (it closed with its caller), and so does a
+   * throw: an answer is not sent.
+   */
   settleRow?: (input: { id: string; action: ElicitationApprovalAction; decidedBy?: string; now: number }) => unknown;
+  /** Unbind the row from its turn when its call detaches (default: `releaseElicitationApprovalCaller`). */
+  releaseRowCaller?: (id: string) => unknown;
   now?: () => number;
   newId?: () => string;
   /** Longest wait for one answer (default: the approval timeout, 5 minutes). */
@@ -407,6 +416,13 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
       if ((created as { status?: unknown } | null | undefined)?.status === "expired") {
         return finish(cancel("cancelled"));
       }
+      // A call that goes to the background while this question is open takes the question with it: the
+      // row lets go of the turn, so the turn ending right after the detached result does not close it.
+      const forgetDetach = callerContextId
+        ? request.scope.onDetach?.(() => {
+            (deps.releaseRowCaller ?? releaseElicitationApprovalCaller)(rowId);
+          })
+        : undefined;
 
       let outcome: Outcome;
       let waiting = false;
@@ -443,6 +459,8 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
               text,
               ...(options.length > 0 ? { options } : {}),
               timeoutMs: Math.min(questionTimeoutMs, remaining),
+              // The question closes when this call stops waiting, so a later reply is an ordinary message.
+              ...(request.signal ? { signal: request.signal } : {}),
             });
             const signal = request.signal;
             let onAbort: (() => void) | null = null;
@@ -473,6 +491,7 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
         });
         outcome = cancel("error");
       } finally {
+        forgetDetach?.();
         if (waiting) {
           try {
             request.scope.approvalWait?.end();
@@ -493,11 +512,13 @@ export function createMcpElicitationHandler(deps: McpElicitationDeps = {}): McpE
       try {
         settled = settle(outcome.result.action);
       } catch {
-        // no-cause: the answer was already decided; a failed row update leaves the row to expire.
+        // no-cause: a row that could not be written took no answer; handled below like a refused write.
         log.warn("MCP elicitation row could not be settled", { server: request.server });
+        if (outcome.result.action !== "cancel") settled = null;
       }
-      // The row is the gate of an answer. Null means it closed under the person (its turn ended while
-      // they answered): the server is told `cancel`, and what the person answered goes nowhere.
+      // The row is the gate of an answer. Null means it did not take it: it closed under the person
+      // (its turn ended while they answered) or the write failed. The server is told `cancel`, and
+      // what the person answered goes nowhere.
       if (settled === null && outcome.result.action !== "cancel") {
         try {
           // Already closed with its caller in the usual case; this only closes a row the write refused.
@@ -528,7 +549,9 @@ function resolveSurface(context: ContextRecord, contactId: string, deps: McpElic
   // The turn's own origin only: a relayed turn's borrowed origin is for approval cards, never a place
   // to ask its person a question.
   const source = runtimeCommandSource(context);
-  const channel = source?.channel?.trim().toLowerCase() ?? "";
+  // The canonical channel: an Omni WhatsApp turn names its provider (`whatsapp-baileys`), while chats
+  // are stored, and questions sent, under `whatsapp`.
+  const channel = canonicalChannelId(source?.channel);
   if (!source || !source.accountId) return null;
 
   if (channel === SLACK_CHANNEL) {

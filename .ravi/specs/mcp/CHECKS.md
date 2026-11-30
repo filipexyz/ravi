@@ -485,7 +485,10 @@ with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
   MCP server's child), is
   refused with `MCP_NO_TURN` (exit 3) and forwards nothing; an empty or
   blank marker counts as one (`src/runtime/turn-origin.test.ts`); `ravi mcp
-  login` in such a process is `CLI_ONLY_COMMAND`.
+  login` in such a process is `CLI_ONLY_COMMAND`. From the CLI the job's
+  and the stdio child's process is refused before that by the command gate
+  (`PERMISSION_DENIED`, exit 1); for them `MCP_NO_TURN` is asserted on
+  `mcpTerminalForwardAllowed` and on the command method.
 - The Bash guard refuses a default (bootstrap) agent and an agent that may
   run only `ravi` the shell forms that run `ravi mcp` without the markers: an
   assignment prefix that blanks them, `env -u`, `env -i`, `unset`, `sh -c` and
@@ -565,8 +568,18 @@ with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
   of both and an unreadable turn keep the approval line.
 - A turn revoked before the person answers closes the row and the answer
   becomes `cancel` with no content; a row written already expired asks
-  nobody; a refused accept or decline (the settle returns null) becomes
-  `cancel`; a failure while asking settles the row as `cancel`.
+  nobody; a refused accept or decline (the settle returns null or throws)
+  becomes `cancel`; a failure while asking settles the row as `cancel`.
+- A question open when its call detaches is unbound at the detach: with the
+  turn's context revoked afterwards the row stays pending, the person's
+  answer is recorded and reaches the server, and the call's result arrives
+  (`src/mcp/call-follower.test.ts`); the listener is dropped when the
+  question ends first.
+- An Omni WhatsApp turn (`source.channel` `whatsapp-baileys`) asks in the
+  person's direct chat under `whatsapp`.
+- A person question whose caller aborts closes at once (reason `aborted`)
+  and no longer takes a reply; a reply marked as written in a group or in a
+  thread is neither the answer nor recorded without a turn.
 - A quote-reply the open-question check takes is asked about before it is
   announced, announced once on `ravi.inbound.reply`, and published with
   `_skipTurn` and no typing; a reply to a closed question or to anything else

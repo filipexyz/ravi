@@ -2011,6 +2011,10 @@ export class OmniConsumer {
         senderJid: payload.from,
         instanceId,
         accountId: effectiveAccountId,
+        // Marked only when true: a person-bound question lives in a direct chat without a thread, and
+        // a message id is not unique across chats on every platform.
+        ...(isGroup ? { isGroup: true } : {}),
+        ...(threadId ? { threadId } : {}),
       };
       // A quote-reply to a question Ravi asked this person and still waits on is the answer to it,
       // not a request to the agent: it is announced like any other and then recorded without a

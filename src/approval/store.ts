@@ -312,7 +312,8 @@ export function claimApprovalDecision(input: ClaimApprovalDecisionInput): Approv
  * action is stored, never the answer. Returns null when the row is not a
  * pending elicitation, and for `accept` or `decline` also when the row's caller
  * is no longer live at the write: an answer is recorded, and so sent, only for a
- * turn that still exists. `cancel` is written whatever became of the caller.
+ * turn that still exists. `cancel` carries no caller clause: it never leaves the row pending (it is
+ * written, or the row had already closed with its caller, and then this returns null too).
  */
 export function settleElicitationApprovalRequest(input: {
   readonly id: string;
@@ -346,6 +347,23 @@ export function settleElicitationApprovalRequest(input: {
       input.id,
     );
   return result.changes === 1 ? getApprovalRequest(input.id) : null;
+}
+
+/**
+ * Let a pending `elicitation` row go of its caller: the MCP call that asked left its turn (it went to
+ * the background), so the question no longer belongs to that turn. From here the row neither holds
+ * the turn's newer messages nor closes with it, like a question asked after the detach. Only a
+ * pending elicitation is touched; false when there was none to release.
+ */
+export function releaseElicitationApprovalCaller(id: string): boolean {
+  ensureApprovalRequestTable();
+  const result = getDb()
+    .prepare(
+      `UPDATE approval_requests SET caller_context_id = NULL
+        WHERE id = ? AND type = 'elicitation' AND status = 'pending' AND caller_context_id IS NOT NULL`,
+    )
+    .run(id);
+  return result.changes === 1;
 }
 
 /** Persist only the trusted executor's terminal result, never provider errors or message text. */

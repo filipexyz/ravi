@@ -33,8 +33,9 @@ desta skill (`ravi mcp calls`, `ravi mcp skills read`) roda no shell.
 - `ravi mcp call` é freado: sem `--execute` só mostra o plano (servidor,
   ferramenta, nomes dos argumentos) e sai com 3.
 - `ravi mcp tools` e `ravi mcp call` rodam no daemon, o dry-run também: sem
-  daemon saem com `MCP_DAEMON_REQUIRED`. O processo de um cron, trigger ou job
-  de shell não é um turno: sai com `MCP_NO_TURN`.
+  daemon saem com `MCP_DAEMON_REQUIRED`. O processo de um cron ou trigger de
+  shell não é um turno: sai com `MCP_NO_TURN`. O de um job sai antes, com
+  `PERMISSION_DENIED` (exit 1).
 
 ## Descobrir
 
@@ -105,9 +106,9 @@ sessão em servidores e ferramentas que o turno pode usar, além da chamada que
 este turno entrega.
 
 Um cancelamento pede ao servidor que pare; quem decide se o trabalho para é
-o servidor. Cancelar uma execução na nuvem só para de acompanhá-la: ela
-continua rodando, e a resposta diz qual ferramenta a encerra. Uma publicação
-se confirma em milissegundos, então cancelá-la quase nunca a impede. O cancelamento é confirmado por mais uma
+o servidor, e a resposta dele pode dizer o que continua rodando e qual
+ferramenta encerra. Trabalho que o servidor confirma na hora (uma
+publicação, por exemplo) quase nunca é impedido por um cancelamento. O cancelamento é confirmado por mais uma
 leitura da task: se o servidor já tinha terminado, chega o resultado com uma
 nota. `MCP_CALL_OUTCOME_UNKNOWN`
 quer dizer que o Ravi não sabe se a chamada rodou: confira no servidor antes
@@ -132,8 +133,8 @@ fica no trace da sessão (`mcp.skill`), nunca o conteúdo.
 `MCP_SKILL_STALE` diz por quê:
 
 - a skill mudou no servidor: o operador precisa fixá-la de novo;
-- o servidor não a serve mais (`gone`: despublicada, ou as skills da
-  organização desligadas): ela volta sozinha quando o servidor listá-la de
+- o servidor não a serve mais (`gone`: despublicada, ou o servidor com as
+  skills desligadas): ela volta sozinha quando o servidor listá-la de
   novo com o manifesto aprovado. Não tente de novo agora.
 
 Listar as skills de um servidor (`ravi mcp skills list`) é só do operador:

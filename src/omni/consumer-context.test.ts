@@ -703,6 +703,19 @@ describe("OmniConsumer channel context", () => {
         expect(sender.sendTyping).toHaveBeenCalled();
       });
 
+      it("marks a quote-reply written in a group, which is never the answer to a direct-chat question", async () => {
+        (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+        routeResult = defaultRouteResult();
+        const { consumer, asked } = consumerWithOpenQuestions([]);
+
+        await receiveReply(consumer, "group-reply", "question-1", { isGroup: true });
+
+        expect(asked).toHaveLength(1);
+        expect(asked[0]?.reply).toMatchObject({ targetMessageId: "question-1", isGroup: true });
+        expect(replyEmits().map(([, data]) => data.isGroup)).toEqual([true]);
+        expect(promptCalls[0]?.[1]._skipTurn).toBeUndefined();
+      });
+
       it("does not ask about a message that quotes nothing, nor about a grant prompt's reply", async () => {
         (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
         routeResult = defaultRouteResult();

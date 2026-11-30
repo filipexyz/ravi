@@ -166,6 +166,11 @@ export interface McpCallScope {
   agentId: string;
   /** Claude: the session's approval wait lease (spec mcp, Elicitation). */
   approvalWait?: McpPersonWait;
+  /**
+   * A call that may leave its turn: run `run` when it does (at once when it already has). Returns the
+   * unregister. A question open at that moment uses it to let go of the turn it was bound to.
+   */
+  onDetach?: (run: () => void) => () => void;
 }
 
 export interface McpCallInput {
@@ -2123,6 +2128,7 @@ export class McpGateway {
     input.signal?.addEventListener("abort", onCallerAbort, { once: true });
     const wait = detachableWait(scope.approvalWait);
     const gateway = this;
+    const atDetach = new Set<() => void>();
     const workScope: McpCallScope = {
       agentId: scope.agentId,
       // Gone with the detach: a question asked after the call left its turn is not that turn's own
@@ -2132,6 +2138,18 @@ export class McpGateway {
       },
       get context() {
         return detached ? (origin ? gateway.lateContext(origin) : null) : context;
+      },
+      // A question still open at the detach was bound to the turn when it was asked: it is told here,
+      // before the detached result reaches the model, so it stops belonging to a turn that is about to end.
+      onDetach(run) {
+        if (detached) {
+          run();
+          return () => {};
+        }
+        atDetach.add(run);
+        return () => {
+          atDetach.delete(run);
+        };
       },
     };
     const workDeadline = started + MCP_DETACHED_CALL_MAX_MS;
@@ -2189,6 +2207,15 @@ export class McpGateway {
       );
       detached = true;
       wait.release();
+      for (const run of atDetach) {
+        try {
+          run();
+        } catch {
+          // no-cause: a listener that fails leaves its question bound to the turn, which closes it; the call goes on.
+          log.warn("MCP detach listener failed", { server: server.name });
+        }
+      }
+      atDetach.clear();
       return id;
     };
     try {

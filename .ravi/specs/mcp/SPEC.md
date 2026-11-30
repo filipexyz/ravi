@@ -579,7 +579,11 @@ Code: `src/cli/commands/mcp.ts` (`tools`, `call`), `src/mcp/cli-pair.ts`.
   (`RAVI_AUTOMATION_PRINCIPAL`, even a
   malformed one). A marker counts once it is set, whatever its value: an
   empty or blank one too (fail closed). `ravi mcp login` and `ravi mcp
-  import` are refused (`CLI_ONLY_COMMAND`) in such a process too. The shell
+  import` are refused (`CLI_ONLY_COMMAND`) in such a process too. From the
+  CLI a job's or a stdio MCP server child's process reaches neither check:
+  the command gate (`cli/context`) refuses it first with `PERMISSION_DENIED`
+  (exit 1). `MCP_NO_TURN` is what a shell cron, a shell trigger and a
+  session process without its key get. The shell
   guard of every runtime (Claude's Bash hook, Codex's PreToolUse hook, the
   Grok and Pi command approvals, all `evaluateBashPermission`) refuses an
   agent without system admin any command that sets, blanks or drops a
@@ -719,11 +723,16 @@ Code: `src/mcp/gateway.ts` (calls, refresh), `src/mcp/list-cache.ts` (catalog fr
   after the declared keys, so a declared key of the same name never replaces
   it (a stored `automation:cron:<id>` there would keep the local operator).
   Like any process the daemon spawns, a `ravi` the server starts without a
-  context key is then refused as the local operator (`cli/context`), is never
-  the operator's terminal for a connector call (`cli/connectors`), and cannot
-  reach the daemon's MCP gateway (`MCP_NO_TURN`). The value is not one of the
-  kinds the marker readers name (cron, trigger, job), so they read it as a
-  set marker without a principal: refused, whatever the server's name. The
+  context key is then refused as the local operator by the command gate
+  (`cli/context`: `PERMISSION_DENIED`, exit 1, for every command that
+  declares an access), is never the operator's terminal for a connector call
+  (`cli/connectors`), and would not be forwarded to the daemon's MCP gateway
+  either (`mcpTerminalForwardAllowed`). The value is not one of the kinds
+  the marker pattern names (cron, trigger, job), so the gate reads it as a
+  set marker without a principal: refused, whatever the server's name. The root
+  commands outside the gate (`doctor`, `setup`, `update`, `login`, `whoami`,
+  `logout`) do not read the marker, here as for a cron's, a trigger's or a
+  job's child. The
   gateway spawns the child itself, because the SDK's stdio
   transport adds the daemon's HOME, LOGNAME, SHELL, TERM and USER. The child
   runs in its own process group, without a shell; closing the connection ends
@@ -864,8 +873,9 @@ that fails decides, and nothing is sent before step 6.
 5. The private surface. On a Slack turn it is the Slack user that person owns
    in the turn's workspace and the turn's own conversation, where the card is
    posted privately to them (`resolveSlackMcpElicitationSurface`). On any
-   other channel the source channel must deliver attributed quote-replies
-   (WhatsApp, Telegram, Discord) and the question goes to
+   other channel the source channel, read canonically (`canonicalChannelId`:
+   an Omni WhatsApp turn names `whatsapp-baileys`), must deliver attributed
+   quote-replies (WhatsApp, Telegram, Discord) and the question goes to
    `resolvePersonDirectChatTarget` for that person on the turn's instance. The
    turn's origin is read through `runtimeCommandSource`
    (`src/runtime/context-source.ts`), never `context.source`: an origin the
@@ -897,6 +907,12 @@ that fails decides, and nothing is sent before step 6.
    `cancel` (`cancelled`). A question asked without the lease (`ravi mcp
    call`, another provider's dynamic tool, a call that already detached)
    writes a row with no caller: it does not hold the turn and it outlives it.
+   A bound question still open when its call detaches lets go of the turn at
+   that moment (`scope.onDetach`, `releaseElicitationApprovalCaller`): the
+   row loses its caller before the detached result reaches the model, so it
+   stops holding the turn and the turn ending does not close it. A held turn
+   never detaches (Background Calls), so only a turn with the agent's whole
+   authority leaves a question behind.
 8. Asking, while the call's approval wait lease is held (`scope.approvalWait`;
    on Claude the session's `externalApprovalWait`, so the tool watchdog waits
    too). A Slack turn asks once, through the modal (Slack Modal). In a chat a
@@ -927,10 +943,12 @@ that fails decides, and nothing is sent before step 6.
     row is the gate of an answer: `accept` or `decline` is returned to the
     server only when `settleElicitationApprovalRequest` recorded it. When it
     returns null (the row closed with its turn while the person answered, or
-    its caller is no longer live at the write) the request answers `cancel`
-    (`cancelled`) and no content is sent. A cancel is always recorded, also
-    when asking itself fails (`error`), so a row bound to a turn never keeps
-    holding it. The
+    its caller is no longer live at the write) or fails (the write threw) the
+    request answers `cancel` (`cancelled`) and no content is sent. A cancel
+    is settled too, also when asking itself fails (`error`): it is written,
+    or the row had already closed with its caller, so a row bound to a turn
+    does not keep holding it. Only a row whose write fails stays pending, and
+    it expires at its deadline. The
     action and its reason code are reported back to the gateway
     (`request.report`), which uses them for Ravi's note and the
     `mcp.call` trace (Gateway).
@@ -1038,11 +1056,21 @@ its callers.
   (`answersOpenPersonQuestion`, in the daemon's memory, by message id and
   person). The Omni consumer asks it about each quote-reply before it
   announces the reply on `ravi.inbound.reply`. A reply the waiter takes as
-  the answer (the same quoted message, account and sender, with text) is
-  announced as always and published to the chat's session with `_skipTurn`,
-  like a `!!` message: recorded, no turn, no typing. A reply from anyone
-  else, a reply to a question already answered or timed out, and the edit of
-  a reply are ordinary messages.
+  the answer (the same quoted message, account and sender, with text, in a
+  direct chat) is announced as always and published to the chat's session
+  with `_skipTurn`, like a `!!` message: recorded, no turn, no typing. A
+  reply from anyone else, a reply to a question already answered or timed
+  out, and the edit of a reply are ordinary messages. A reply written in a
+  group or in a thread is never the answer, for the waiter and for the
+  consumer alike: the consumer marks it on the event (`isGroup`,
+  `threadId`), because a message id is not unique across chats on every
+  platform.
+- The wait ends with its caller's `signal`: the question closes at once
+  (`timeout`, reason `aborted`), so the reply to a question of a cancelled
+  or stopped call is an ordinary message. A bound question whose turn ended
+  without the call being cancelled stays open until its own timeout: a reply
+  in that window is still recorded without a turn, and the handler answers
+  `cancel`.
 - `poll` sends a native poll only on a channel whose `ravi.inbound.pollVote`
   events name each voter; a vote counts only when its voter resolves to the
   expected contact. No inbound source publishes poll votes today, so the
@@ -1065,8 +1093,11 @@ its callers.
   action and who answered, `cancel` expires the row. `accept` and `decline`
   carry the write-time caller clause of `claimApprovalDecision`: for a row
   bound to a caller that was revoked or whose lease lapsed (on the database
-  clock) nothing is written and the function returns null; `cancel` is
-  written whatever became of the caller. A reaction, reply or
+  clock) nothing is written and the function returns null; `cancel` carries
+  no caller clause, so it never leaves a row pending (it is written, or the
+  row had already closed with its caller). `releaseElicitationApprovalCaller`
+  clears the caller of a pending `elicitation` row and nothing else (the
+  call that asked detached). A reaction, reply or
   click on such a row never decides it through the approval path, and
   `claimApprovalDecision` never claims it.
 - On a legacy-era connection an `elicitation/create` request is attributed
@@ -1107,7 +1138,8 @@ Code: `src/mcp/call-follower.ts` (the follower), `src/mcp/calls-db.ts` (the
   not held and detach as before.
 - Once a call detaches, the approval wait lease leaves its scope: a question
   the server asks afterwards is asked under the origin turn (`lateContext`)
-  but is not bound to it (Elicitation, the handler, step 7).
+  but is not bound to it, and a question already open at the detach is
+  unbound then (Elicitation, the handler, step 7).
 - Such a call goes through the raw dispatch when its row qualifies
   (`mcpUsesRawDispatch`: a tasks-declaring modern HTTP server), else through
   the SDK client. It runs under its own cancellation and a 30-minute ceiling;

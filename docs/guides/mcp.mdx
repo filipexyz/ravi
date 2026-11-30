@@ -42,7 +42,7 @@ For an OAuth login Ravi opens the sign-in page in your browser. The sign-in addr
 
 A login holds the scopes you allowed. When a tool needs one more (a server's write scope, for example), only that call is refused: the answer names the missing scope, and the server's other tools keep working. Log in again and allow it.
 
-A local (stdio) server runs as a child of the daemon, with only `PATH`, the environment keys you declare and a marker Ravi sets (`RAVI_AUTOMATION_PRINCIPAL`). The marker makes any `ravi` command the server runs an automation, never you at your terminal, so that command is refused; a key you declare with the same name does not replace it. Values come from stdin, never the command line. It needs the superadmin scope:
+A local (stdio) server runs as a child of the daemon, with only `PATH`, the environment keys you declare and a marker Ravi sets (`RAVI_AUTOMATION_PRINCIPAL`). The marker makes a `ravi` command the server runs an automation, never you at your terminal: every command that needs a permission is refused (`PERMISSION_DENIED`). The few commands outside the permission system (`ravi doctor`, `ravi setup`, `ravi update`, `ravi login`, `ravi whoami`, `ravi logout`) do not read the marker. A key you declare with the same name does not replace it. Values come from stdin, never the command line. It needs the superadmin scope:
 
 ```bash
 ravi mcp add files --command some-mcp-server --env API_KEY --execute < values.env
@@ -129,7 +129,7 @@ ravi mcp tools docs --query search --json
 ravi mcp call docs search --input '{"query":"pricing"}' --execute --json
 ```
 
-`ravi mcp call` waits 45 seconds by default (`--wait`, at most 110). Pi's `mcp_call` tool waits at most 55 seconds. A call that takes longer continues in the background (below). `ravi mcp tools` and `ravi mcp call` run in the daemon, the dry run of a call too: without a running daemon they fail with `MCP_DAEMON_REQUIRED` (exit 1). The process of a shell cron job, trigger, job or local (stdio) MCP server is refused (`MCP_NO_TURN`, exit 3): it is not a turn Ravi can identify, and it never acts with your terminal's credential.
+`ravi mcp call` waits 45 seconds by default (`--wait`, at most 110). Pi's `mcp_call` tool waits at most 55 seconds. A call that takes longer continues in the background (below). `ravi mcp tools` and `ravi mcp call` run in the daemon, the dry run of a call too: without a running daemon they fail with `MCP_DAEMON_REQUIRED` (exit 1). The process of a shell cron job or a shell trigger is refused (`MCP_NO_TURN`, exit 3): it is not a turn Ravi can identify, and it never acts with your terminal's credential. The process of a job or of a local (stdio) MCP server is refused before that, like every `ravi` command it runs that needs a permission (`PERMISSION_DENIED`, exit 1).
 
 One `ravi mcp tools` answer lists at most 100 tools and 96 KB of tool entries, with servers taking turns. When more matched, the answer counts what was left out per server and a note says how to see it: list one server (`ravi mcp tools <server>`) or narrow with `--query`.
 
@@ -143,13 +143,13 @@ A server may ask the person for a confirmation or a few fields before it changes
 
 In every question, Ravi's first line names the server and the tool, the lines the server wrote start with `>` (a long text is cut at 12 lines) and field names sit in quotation marks, so a server cannot write lines that pass for Ravi's own. The line that says how to answer is Ravi's and always comes last. A write confirmation (one yes or no) is one question: Sim sends it, Não changes nothing. A form with more fields is asked field by field, then reviewed. The questions of one confirmation share 4 minutes, never more than the call waits; an unanswered question is cancelled and nothing changes. When Ravi answered for the person (nobody could be asked, nobody answered in time), the agent's result starts with a line marked `[Ravi note, not from the MCP server]` that says so. Only Ravi writes that marker: if a server's own text imitates it, the agent sees `[text from the MCP server]` in its place. If a confirmed change reached the server after its confirmation expired, the note says nothing changed and the tool must be called again only if the person still wants it.
 
-On WhatsApp, Telegram and Discord you answer by replying to (quoting) the question. That reply is only the answer: it is saved to the conversation without starting a turn, like a `!!` message, so a "Sim" never becomes a new request to the agent. In a Claude session, while a question asked by the agent's own tool call is open, a new message to that session waits for it instead of cutting the turn; an explicit stop still stops it. Such a question closes with its turn: if the turn ends or is stopped first, an answer given afterwards is not sent and the server is told the question was cancelled.
+On WhatsApp, Telegram and Discord you answer by replying to (quoting) the question. That reply is only the answer: it is saved to the conversation without starting a turn, like a `!!` message, so a "Sim" never becomes a new request to the agent. In a Claude session, while a question asked by the agent's own tool call is open, a new message to that session waits for it instead of cutting the turn; an explicit stop still stops it. Such a question closes with its turn: if the turn ends or is stopped first, an answer given afterwards is not sent and the server is told the question was cancelled. A call that goes to the background (below) takes its open question with it: the question stays open after the turn, and your answer still reaches the server.
 
 ## Long calls run in the background
 
 When a server answers with a task, or a call takes longer than the turn waits, the call leaves the turn: the agent gets a call id and the result arrives later in the same session as a new message. The agent must not call the tool again for the same request.
 
-A turn Ravi holds below the agent's own permissions does not leave background calls: a contact limited to the chat's grants, a thread or relay that comes from such a turn, or a person with no grant in the chat. The result of a background call arrives as a new turn with everything the agent may do, and those turns may not set that up. There the call ends when the wait ends (`MCP_CALL_TIMEOUT`: the outcome on the server is unknown and the call is not sent again), and a tool the server runs only in the background is refused by the server.
+A turn Ravi holds below the agent's own permissions does not leave background calls: a contact limited to the chat's grants, a thread or relay that comes from such a turn, or a person with no grant in the chat. The result of a background call arrives as a new turn with everything the agent may do, and those turns may not set that up. There the call ends when the wait ends: `ravi mcp call` and Pi's `mcp_call` answer `MCP_CALL_TIMEOUT`, and a Claude turn reads that the call did not finish within its wait. The outcome on the server is unknown and the call is not sent again. A tool the server runs only in the background is refused by the server.
 
 ```bash
 ravi mcp calls list --state open
@@ -158,7 +158,7 @@ ravi mcp calls cancel mc_...
 
 Your own turns and your terminal see and cancel every call. Any other turn sees and cancels only the calls of its own session on servers and tools it may use (the same check as making the call), and the turn that delivers a call sees that call.
 
-A cancel asks the server to stop the call; the server decides whether its work stops. Cancelling a cloud run stops following it, nothing more: the run keeps going, and the server's answer names the tool that stops it. A publish is committed within milliseconds of its start, so cancelling one almost never stops it. A cancel is confirmed by one more read of the task: if the server had already finished, you get its result with a note.
+A cancel asks the server to stop the call; the server decides whether its work stops, and its answer may say what keeps running and which tool stops it. Work a server commits at once (a publish, for example) is rarely stopped by a cancel. A cancel is confirmed by one more read of the task: if the server had already finished, you get its result with a note.
 
 ## Remote skills
 
@@ -182,7 +182,7 @@ If your login lacks the server's skills scope, the server lists nothing. The lis
 Every `skills list`, and the daemon on its own every 15 minutes, checks the pins against what the server lists:
 
 - a skill listed with another manifest: the pin turns `stale` (`manifest_changed`) and stops loading until you pin it again;
-- a skill missing from a listing that still holds other skills (it was unpublished), or that a read no longer finds (also while the organization's skills are off): the pin turns `stale` (`gone`) and its stub stops loading;
+- a skill missing from a listing that still holds other skills (it was unpublished), or that a read no longer finds (also while the server has its skills turned off): the pin turns `stale` (`gone`) and its stub stops loading;
 - a `gone` skill listed again with exactly the manifest you approved: the pin is active again by itself. Any other manifest needs a new pin.
 
 An empty listing changes no pin: the server answers it for no skills, for skills turned off and for a login without the skills scope, and Ravi cannot tell them apart. Pins of skills the server no longer lists appear apart in `skills list` (`unlistedPins`), and `ravi mcp show` lists every pin with its state and reason. `ravi mcp skills unpin <id> --agent main` removes a pin at once.
@@ -246,11 +246,11 @@ Commands print `{success:false, op, error:{code, message}}` with `--json`. Exit 
 |---|---|
 | `WRITE_REQUIRES_EXECUTE` | Dry run: repeat with `--execute`. |
 | `OPERATOR_TURN_REQUIRED` | Only your own turn may do this. |
-| `PERMISSION_DENIED` | A local server needs the superadmin scope, or the agent lacks the command itself (an `explicit-only` agent without the grants in [Grant the tools](#grant-the-tools)). |
+| `PERMISSION_DENIED` | A local server needs the superadmin scope, the agent lacks the command itself (an `explicit-only` agent without the grants in [Grant the tools](#grant-the-tools)), or the command ran in the process of a job or of a local (stdio) MCP server. |
 | `MCP_SERVER_NOT_FOUND`, `NOT_REGISTERED`, `MCP_NOT_ATTACHED`, `MCP_DISABLED`, `NOT_ATTACHED` | The server is not registered, not attached to the agent, or disabled. |
 | `MCP_AUDIENCE`, `MCP_AUDIENCE_LEGACY`, `AUDIENCE_LEGACY` | The server is operator-only for this turn. |
 | `MCP_CAPABILITY` | The turn lacks `use:tool:mcp__<server>__<tool>`. |
-| `MCP_NO_TURN`, `MCP_CONTEXT_REQUIRED` | The command ran outside a turn Ravi can identify, such as the process of a shell cron job, trigger, job or local (stdio) MCP server. |
+| `MCP_NO_TURN`, `MCP_CONTEXT_REQUIRED` | The command ran outside a turn Ravi can identify, such as the process of a shell cron job or a shell trigger. |
 | `CLI_ONLY_COMMAND` | `ravi mcp login` and `ravi mcp import` run only in your terminal on the host, never from a session turn or an automation's process. |
 | `MCP_NEEDS_LOGIN` | Run `ravi mcp login <name> --execute` (a bearer server: `ravi mcp login <name> --token-stdin --execute < token.txt`). The hint in the error names the exact command. |
 | `MCP_INVALID_REQUEST`, `MCP_AUTHORIZATION_FAILED` | The request or the permission check could not be read. |

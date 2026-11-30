@@ -9,7 +9,9 @@ import {
   expireApprovalRequest,
   getApprovalRequest,
   isApprovalRequestOpen,
+  hasOpenApprovalRequestForCaller,
   recordApprovalGrantOutcome,
+  releaseElicitationApprovalCaller,
   settleElicitationApprovalRequest,
   type CreateApprovalRequestInput,
 } from "./store.js";
@@ -394,6 +396,55 @@ describe("approval request store", () => {
         reason: APPROVAL_CALLER_INVALID_REASON,
       });
       expect(closed?.elicitation?.action).toBeUndefined();
+    });
+
+    it("lets go of its caller once: the row stops holding the turn, outlives it and still takes the answer", () => {
+      const caller = turnCaller("ctx_elicit_detached");
+      createApprovalRequest({
+        ...base,
+        id: "req_elicit_detached",
+        callerContextId: caller.contextId,
+        expiresAt: Date.now() + 60_000,
+      });
+      expect(hasOpenApprovalRequestForCaller(caller.contextId, Date.now())).toBe(true);
+
+      expect(releaseElicitationApprovalCaller("req_elicit_detached")).toBe(true);
+      expect(releaseElicitationApprovalCaller("req_elicit_detached")).toBe(false);
+      expect(getApprovalRequest("req_elicit_detached")?.callerContextId).toBeUndefined();
+      expect(hasOpenApprovalRequestForCaller(caller.contextId, Date.now())).toBe(false);
+
+      dbRevokeContext(caller.contextId);
+      expect(getApprovalRequest("req_elicit_detached")?.status).toBe("pending");
+      expect(
+        settleElicitationApprovalRequest({
+          id: "req_elicit_detached",
+          action: "accept",
+          decidedBy: "contact_1",
+          now: Date.now(),
+        }),
+      ).toMatchObject({ status: "decided", decision: "approved", elicitation: { action: "accept" } });
+    });
+
+    it("releases only a pending elicitation row: an approval card keeps its caller, a closed row is left alone", () => {
+      const caller = turnCaller("ctx_release_scope");
+      createApprovalRequest({
+        id: "req_card_bound",
+        type: "permission",
+        channel: "slack",
+        accountId: "main",
+        chatId: "C1",
+        callerContextId: caller.contextId,
+        createdAt: 1000,
+        expiresAt: Date.now() + 60_000,
+      });
+      createApprovalRequest({ ...base, id: "req_elicit_closed", callerContextId: caller.contextId });
+      settleElicitationApprovalRequest({ id: "req_elicit_closed", action: "cancel", now: Date.now() });
+
+      expect(releaseElicitationApprovalCaller("req_card_bound")).toBe(false);
+      expect(releaseElicitationApprovalCaller("req_elicit_closed")).toBe(false);
+      expect(releaseElicitationApprovalCaller("req_missing")).toBe(false);
+      expect(getApprovalRequest("req_card_bound")?.callerContextId).toBe(caller.contextId);
+      expect(getApprovalRequest("req_elicit_closed")?.callerContextId).toBe(caller.contextId);
     });
 
     it("is written already expired when its caller is no longer live", () => {

@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
+import type { PersonAnswerResult } from "../approval/service.js";
+import { getApprovalRequest } from "../approval/store.js";
 import type { ConnectorTurnResult } from "../link/connector-turn.js";
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
-import { type ContextRecord, dbCreateAgent, dbDeleteAgent, dbGetAgent } from "../router/router-db.js";
+import { type ContextRecord, dbCreateAgent, dbCreateContext, dbDeleteAgent, dbGetAgent } from "../router/router-db.js";
+import { revokeRuntimeContext } from "../runtime/context-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { authorizeMcpUse, type AuthorizeMcpUseDeps } from "./authorize.js";
 import {
@@ -20,6 +23,7 @@ import {
   requestMcpCallsCancelForServer,
   updateMcpCall,
 } from "./calls-db.js";
+import { createMcpElicitationHandler } from "./elicitation.js";
 import { McpGateway, type McpElicitationRequest, type McpGatewayOptions, type McpPersonWait } from "./gateway.js";
 import { MCP_MAX_INPUT_ROUNDS } from "./input-loop.js";
 import { MCP_TASKS_EXTENSION, type McpRawDispatcher } from "./raw-dispatch.js";
@@ -1161,6 +1165,115 @@ describe("MCP call follower: a kept request's question after it detached", () =>
     await waitFor(() => row(id).state === "delivering");
     expect(inner).toEqual({ begins: 1, ends: 1 });
     expect(row(id).result?.text).toBe("deployed to prod");
+  });
+
+  it("tells a question open at the detach once, before the detached result, and a later listener at once", async () => {
+    await registerSlowServer();
+    const heard: string[] = [];
+    let detached: () => void = () => {};
+    const afterDetach = new Promise<void>((resolve) => {
+      detached = resolve;
+    });
+    const gateway = newGateway({
+      elicit: async (request) => {
+        asked.push(request);
+        request.scope.onDetach?.(() => heard.push("open"));
+        const forget = request.scope.onDetach?.(() => heard.push("forgotten"));
+        forget?.();
+        request.scope.onDetach?.(() => {
+          throw new Error("a listener that fails stops nothing");
+        });
+        await afterDetach;
+        request.scope.onDetach?.(() => heard.push("late"));
+        return { action: "accept", content: { confirm: true } };
+      },
+    });
+    newFollower(gateway);
+    const lease: McpPersonWait = { begin() {}, end() {} };
+    const id = await slowDeploy(gateway, { approvalWait: lease }, 0);
+    expect(heard).toEqual(["open"]);
+    detached();
+    await waitFor(() => row(id).state === "delivering");
+    expect(heard).toEqual(["open", "late"]);
+    expect(row(id).result?.text).toBe("deployed to prod");
+  });
+
+  it("keeps a question open at the detach past its turn: an answer given after the turn ended reaches the server", async () => {
+    await registerSlowServer();
+    const TURN = "ctx_turn";
+    const source = { channel: "whatsapp-baileys", accountId: "main", chatId: "5511999999999@s.whatsapp.net" };
+    const turn = context({ contextId: TURN, contextKey: "rctx_turn", kind: "turn-runtime", source });
+    dbCreateContext({
+      contextId: TURN,
+      contextKey: "rctx_turn",
+      kind: "turn-runtime",
+      agentId: AGENT,
+      sessionName: SESSION,
+      source,
+      capabilities: [],
+      createdAt: Date.now(),
+    });
+    contexts.set(TURN, turn);
+    speaker = { kind: "owner", contactId: "c_owner" };
+    const owner = (): ConnectorTurnResult => resolveTurn();
+    let answer: ((result: PersonAnswerResult) => void) | null = null;
+    const targets: string[] = [];
+    setMcpTraceSinksForTests({ call: (input) => traces.push(input), catalog: () => {}, elicitation: () => {} });
+    try {
+      const gateway = newGateway({
+        elicit: createMcpElicitationHandler({
+          authorize,
+          resolveTurn: owner,
+          resolveTarget: (input) => {
+            targets.push(input.channel);
+            return { channel: input.channel, accountId: input.accountId, chatId: `${input.contactId}@dm` };
+          },
+          newId: () => "row_open",
+          ask: () =>
+            new Promise<PersonAnswerResult>((resolve) => {
+              answer = resolve;
+            }),
+        }),
+      });
+      newFollower(gateway);
+      const lease: McpPersonWait = { begin() {}, end() {} };
+      const result = await gateway.call(
+        { context: turn, agentId: AGENT, approvalWait: lease },
+        {
+          server: "console",
+          tool: "slow_deploy",
+          arguments: { env: "prod", ms: 0 },
+          surface: "claude",
+          detach: true,
+          budgetMs: 1_000,
+        },
+      );
+      if (!result.ok || result.outcome !== "detached" || !result.callId) throw new Error("not detached");
+      const id = result.callId;
+      expect(answer).not.toBeNull();
+      // Asked under the canonical channel of an Omni WhatsApp turn.
+      expect(targets).toEqual(["whatsapp"]);
+      // Written bound to its turn, the row let go of it when the call left the turn.
+      expect(getApprovalRequest("row_open")).toMatchObject({ status: "pending", type: "elicitation" });
+      expect(getApprovalRequest("row_open")?.callerContextId ?? null).toBeNull();
+
+      // The model read "continues in the background" and the turn ended.
+      revokeRuntimeContext(TURN, { cascade: false, reason: "turn_context_completed" });
+      expect(getApprovalRequest("row_open")?.status).toBe("pending");
+
+      answer!({
+        status: "answered",
+        messageId: "q_1",
+        contactId: "c_owner",
+        answer: { kind: "choice", label: "Sim" },
+        ignoredAnswers: 0,
+      });
+      await waitFor(() => row(id).state !== "running");
+      expect(row(id).result?.text).toBe("deployed to prod");
+      expect(getApprovalRequest("row_open")).toMatchObject({ status: "decided", decision: "approved" });
+    } finally {
+      setMcpTraceSinksForTests({ call: null, catalog: null, elicitation: null });
+    }
   });
 
   it("records an HTTP 429 on the SDK call path for ravi mcp show", async () => {
