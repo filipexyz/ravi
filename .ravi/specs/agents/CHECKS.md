@@ -30,6 +30,13 @@
   clear session model overrides as well as provider overrides.
 - The stranding refusal MUST state how many overrides `--force` would clear and
   that every other session keeps its own provider/model.
+- Stranding MUST be judged against the model a session actually inherits: the
+  preset's model, the direct model, or the global default (the built-in runtime
+  default is exempt). `agents set <id> modelPreset <p>` MUST refuse, like a
+  provider write, when the preset would strand a session, and `--force` MUST
+  clear exactly those overrides.
+- `--clear-session-overrides` MUST clear both the provider and the model
+  override on every runtime key (provider, model, modelPreset).
 - `agents set ... --dry-run` MUST write nothing (agent row and sessions
   unchanged), exit 3, and list cleared/kept/rematerialized sessions with counts
   identical to what the same write would do. On a key other than provider,

@@ -78,6 +78,12 @@ export interface SyncAgentSessionsToAgentRuntimeInput {
    * other override, including ones on another provider, is kept.
    */
   clearStrandedOverrides?: boolean;
+  /**
+   * The model a session without its own model override actually inherits from the agent: the preset's
+   * model, the direct model, or a global default (callers resolve it; a preset write stores `model: null`).
+   * Defaults to `agent.model`.
+   */
+  inheritedModel?: string | null;
   /** Compute the report without writing anything (preview). */
   dryRun?: boolean;
 }
@@ -235,11 +241,12 @@ export function syncAgentSessionsToAgentRuntime(
   const dryRun = input.dryRun === true;
   const clearProviderOverrides = input.force === true || input.clearProviderOverrides === true;
   const clearModelOverrides = input.force === true || input.clearModelOverrides === true;
+  const inheritedModel = (input.inheritedModel === undefined ? input.agent.model : input.inheritedModel)?.trim();
   const strandedKeys = new Set(
     input.clearStrandedOverrides === true
       ? findSessionsStrandedByAgentDefaults({
           provider: agentProvider,
-          ...(input.agent.model?.trim() ? { model: input.agent.model.trim() } : {}),
+          ...(inheritedModel ? { model: inheritedModel } : {}),
           sessions,
         }).map((session) => session.sessionKey)
       : [],

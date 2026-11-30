@@ -1151,6 +1151,21 @@ describe("AgentsCommands set session override reporting", () => {
       expect(updateAgentCalls).toHaveLength(0);
     });
 
+    it("--clear-session-overrides clears both axes even on a provider-only write", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "claude", model: "sonnet" };
+      sessionsByAgent = incidentSessions().filter((session) => session.name === "design-thread");
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      try {
+        await commands.set("main", "provider", "claude", true, false, undefined, true);
+      } finally {
+        console.log = originalLog;
+      }
+      expect(sessionsByAgent[0]?.runtimeProviderOverride).toBeUndefined();
+      expect(sessionsByAgent[0]?.modelOverride).toBeUndefined();
+    });
+
     it("refuses --dry-run on a key that does not move sessions", async () => {
       const commands = new AgentsCommands();
       await expect(commands.set("dev", "name", "Dev", true, false, undefined, false, true)).rejects.toThrow(
@@ -1401,6 +1416,80 @@ describe("AgentsCommands model preset mutations", () => {
     await commands.set("dev", "modelPreset", "fast-sonnet", true);
 
     expect(updateAgentCalls).toEqual([{ id: "dev", partial: { modelPresetId: "fast-sonnet", model: null } }]);
+  });
+
+  describe("stranding through a preset (the preset moves provider and model together)", () => {
+    function piPreset() {
+      presetsById["pi-flash"] = {
+        id: "pi-flash",
+        provider: "pi",
+        model: "deepseek/deepseek-flash",
+        enabled: true,
+        version: 1,
+      };
+      sessionsByAgent = [
+        {
+          // Pins claude without a model: it would inherit the preset's pi model.
+          sessionKey: "agent:dev:claude-pin",
+          name: "claude-pin",
+          agentId: "dev",
+          agentCwd: "/tmp/dev",
+          runtimeProvider: "claude",
+          runtimeProviderOverride: "claude",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          sessionKey: "agent:dev:codex-thread",
+          name: "codex-thread",
+          agentId: "dev",
+          agentCwd: "/tmp/dev",
+          runtimeProvider: "codex",
+          runtimeProviderOverride: "codex",
+          modelOverride: "gpt-5.5",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+    }
+
+    it("refuses a preset that strands a session, naming it", async () => {
+      piPreset();
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "modelPreset", "pi-flash", true)).rejects.toThrow("claude-pin");
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+
+    it("--dry-run lists the stranded session; --force clears only its provider pin", async () => {
+      piPreset();
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      let caught: unknown;
+      try {
+        await commands.set("dev", "modelPreset", "pi-flash", true, true, undefined, false, true);
+      } catch (error) {
+        caught = error;
+      }
+      const plan = ((caught as InstanceType<typeof ContractError>).details as { plan: Record<string, unknown> }).plan;
+      expect((plan.sessionsCleared as Array<{ sessionName: string }>).map((s) => s.sessionName)).toEqual([
+        "claude-pin",
+      ]);
+      expect(updateAgentCalls).toHaveLength(0);
+
+      try {
+        const payload = await commands.set("dev", "modelPreset", "pi-flash", true, true);
+        expect(payload.forcedClearedOverrides).toEqual([
+          { sessionName: "claude-pin", reasons: ["provider_override"], provider: "claude" },
+        ]);
+      } finally {
+        console.log = originalLog;
+      }
+      expect(sessionsByAgent.find((s) => s.name === "codex-thread")).toMatchObject({
+        runtimeProviderOverride: "codex",
+        modelOverride: "gpt-5.5",
+      });
+    });
   });
 
   it("clears a preset reference", async () => {

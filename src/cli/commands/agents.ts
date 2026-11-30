@@ -211,22 +211,31 @@ function syncAgentSetSessions(input: {
   dryRun?: boolean;
 }): AgentSessionRuntimeSyncResult {
   const rematerialize = isAgentRuntimeSyncKey(input.key);
+  // "Adopt the agent config" means both axes, on every runtime key.
   const clearAll = rematerialize && input.clearSessionOverrides === true;
   return syncAgentSessionsToAgentRuntime({
     agent: input.agent,
     rematerialize,
     dryRun: input.dryRun,
-    force: clearAll && input.key === "modelPreset",
-    clearProviderOverrides: clearAll && (input.key === "provider" || input.key === "modelPreset"),
-    clearModelOverrides:
-      clearAll &&
-      (input.key === "model" ||
-        input.key === "modelPreset" ||
-        (input.key === "provider" && input.pairedModel === true)),
-    // Once a provider pin is gone the session follows the new provider: drop the models it cannot run too.
-    clearIncompatibleModelOverrides: clearAll && input.key === "provider",
+    clearProviderOverrides: clearAll,
+    clearModelOverrides: clearAll,
     clearStrandedOverrides: rematerialize && input.force === true,
+    inheritedModel: agentInheritedModel(input.agent),
   });
+}
+
+/**
+ * The model a session without its own model override inherits: the preset's, the direct model, or the
+ * global default. The built-in runtime default is exempt: the launcher remaps it to each provider's own
+ * default model (runtime/defaults), so it never strands a session.
+ */
+function agentInheritedModel(agent: AgentConfig): string | null {
+  const defaults = resolveRuntimeDefaults();
+  const effective = resolveEffectiveAgentModel(agent, defaults.model.value, {
+    globalDefaultSource: defaults.model.source,
+  });
+  if (!effective.effectiveModel || effective.modelSource === "runtime_default") return null;
+  return effective.effectiveModel;
 }
 
 function buildAgentSetMutationPayload(input: {
@@ -1463,6 +1472,18 @@ SOURCES
         if (agent.provider && agent.provider !== preset.provider) {
           fail(
             `Agent provider '${agent.provider}' is incompatible with preset provider '${preset.provider}'. Clear the agent provider or choose a matching preset.`,
+          );
+        }
+        // Same stranding rule as a provider/model write: the preset moves provider and model together.
+        const strandedByPreset = findSessionsStrandedByAgentDefaults({
+          provider: preset.provider,
+          model: preset.model,
+          sessions: getSessionsByAgent(agent.id),
+        });
+        if (strandedByPreset.length > 0 && force !== true && clearSessionOverrides !== true && dryRun !== true) {
+          const names = strandedByPreset.map((session) => session.name?.trim() || session.sessionKey).join(", ");
+          fail(
+            `Preset '${preset.id}' would leave ${strandedByPreset.length} session(s) of ${id} on a provider/model pair they cannot run: ${names}. Re-run with --force to clear only those ${strandedByPreset.length} overrides (every other session keeps its own provider/model; preview with --dry-run), or change them first: ravi sessions set-provider <session> <provider|clear>.`,
           );
         }
         if (dryRun === true) {
