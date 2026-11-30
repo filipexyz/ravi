@@ -101,6 +101,7 @@ export function parseFrame(line: string): SidecarFrame {
   try {
     value = JSON.parse(line);
   } catch {
+    // no-cause: A JSON syntax error echoes a slice of the line, which can carry message text, so it is deliberately not attached.
     throw violation("line is not JSON");
   }
   if (!isRecord(value) || value.v !== 1 || typeof value.t !== "string" || !FRAME_TYPES.has(value.t)) {

@@ -146,6 +146,7 @@ export function createWhatsAppPresenceDelivery(instance: string, transport: What
       try {
         chat = toTransportChatJid(request.target.chatId);
       } catch {
+        // no-cause: A target that is not a WhatsApp chat is ordinary input for a typing indicator; the result carries invalid_target and the id stays out of diagnostics.
         return { provider: WHATSAPP_NATIVE_PROVIDER, status: "skipped", reason: "invalid_target" };
       }
       if (transport.snapshot().connection !== "connected") {

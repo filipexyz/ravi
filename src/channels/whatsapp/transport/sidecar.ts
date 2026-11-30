@@ -103,6 +103,7 @@ function deferred<T>(): Deferred<T> {
     reject = rej;
   });
   // The promise may settle with nobody waiting (a stop while launching); that is not an unhandled rejection.
+  // no-cause: The promise may settle with nobody waiting (a stop while launching); each waiter sees the rejection itself.
   promise.catch(() => {});
   return { promise, resolve, reject };
 }
