@@ -1,0 +1,1147 @@
+{
+  "_doc": "Golden captured from OmniConsumer helpers @ origin/dev e2577fdc2 (masked ids). names=nameTable for group/mention scenarios.",
+  "names": {
+    "5511999990001": "Alice",
+    "5511999990001@s.whatsapp.net": "Alice JID",
+    "120363000000000001@g.us": "Grupo Teste",
+    "group:120363000000000001": "Grupo por chave",
+    "5511999990002": "Bruno"
+  },
+  "stripJid": [
+    {
+      "input": "5511999990001@s.whatsapp.net",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "5511999990001:12@s.whatsapp.net",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "5511999990001:0@s.whatsapp.net",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "5511999990001@S.WHATSAPP.NET",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "  5511999990001@s.whatsapp.net  ",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "120363000000000001@g.us",
+      "expected": "120363000000000001"
+    },
+    {
+      "input": "120363000000000001-1600000000@g.us",
+      "expected": "120363000000000001-1600000000"
+    },
+    {
+      "input": "5511999990001",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "5511999990001:12",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "+55 11 99999-0001",
+      "expected": "+55 11 99999-0001"
+    },
+    {
+      "input": "100000000000001@lid",
+      "expected": "100000000000001"
+    },
+    {
+      "input": "100000000000001:7@lid",
+      "expected": "100000000000001"
+    },
+    {
+      "input": "100000000000001:7",
+      "expected": "100000000000001"
+    },
+    {
+      "input": "U0AAAAAAAAA",
+      "expected": "U0AAAAAAAAA"
+    },
+    {
+      "input": "C0AAAAAAAAA:1700000000.000100",
+      "expected": "C0AAAAAAAAA:1700000000.000100"
+    },
+    {
+      "input": "tg:123456",
+      "expected": "tg:123456"
+    },
+    {
+      "input": "group:120363000000000001@g.us",
+      "expected": "group"
+    },
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "@s.whatsapp.net",
+      "expected": ""
+    }
+  ],
+  "isLid": [
+    {
+      "input": "100000000000001@lid",
+      "expected": true
+    },
+    {
+      "input": "100000000000001:7@lid",
+      "expected": true
+    },
+    {
+      "input": "100000000000001@LID",
+      "expected": true
+    },
+    {
+      "input": " 100000000000001@lid ",
+      "expected": true
+    },
+    {
+      "input": "5511999990001@s.whatsapp.net",
+      "expected": false
+    },
+    {
+      "input": "lid:100000000000001",
+      "expected": false
+    },
+    {
+      "input": "",
+      "expected": false
+    },
+    {
+      "input": "x@lid.example",
+      "expected": false
+    }
+  ],
+  "explicitPhone": [
+    {
+      "input": "5511999990001",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "+55 11 99999-0001",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "5511999990001@s.whatsapp.net",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "5511999990001:12@s.whatsapp.net",
+      "expected": "5511999990001"
+    },
+    {
+      "input": "100000000000001@lid",
+      "expected": null
+    },
+    {
+      "input": "lid:100000000000001",
+      "expected": null
+    },
+    {
+      "input": "LID:100000000000001",
+      "expected": null
+    },
+    {
+      "input": "abc",
+      "expected": null
+    },
+    {
+      "input": "",
+      "expected": null
+    },
+    {
+      "input": "  ",
+      "expected": null
+    },
+    {
+      "input": null,
+      "expected": null
+    },
+    {
+      "input": "-",
+      "expected": null
+    }
+  ],
+  "senderPhone": [
+    {
+      "rawPayload": {
+        "resolvedSenderPhone": "5511999990001@s.whatsapp.net"
+      },
+      "fallback": "100000000000001",
+      "expected": "5511999990001"
+    },
+    {
+      "rawPayload": {
+        "resolvedSenderPhone": "-",
+        "key": {
+          "participantAlt": "5511999990002@s.whatsapp.net"
+        }
+      },
+      "fallback": "100000000000001",
+      "expected": "5511999990002"
+    },
+    {
+      "rawPayload": {
+        "key": {
+          "participantAlt": "5511999990002:9@s.whatsapp.net"
+        }
+      },
+      "fallback": "x",
+      "expected": "5511999990002"
+    },
+    {
+      "rawPayload": {
+        "key": {
+          "participantAlt": "  "
+        }
+      },
+      "fallback": "fallback",
+      "expected": "fallback"
+    },
+    {
+      "fallback": "fallback",
+      "expected": "fallback"
+    },
+    {
+      "rawPayload": {
+        "resolvedSenderPhone": 5511999990001
+      },
+      "fallback": "fallback",
+      "expected": "fallback"
+    }
+  ],
+  "routePeer": [
+    {
+      "input": {
+        "isGroup": true,
+        "inboundChannel": "whatsapp",
+        "from": "5511999990001@s.whatsapp.net",
+        "chatJid": "120363000000000001@g.us",
+        "senderPhone": "5511999990001",
+        "resolvedSenderPhone": "5511999990001",
+        "rawPayload": {}
+      },
+      "expected": {
+        "routePhone": "120363000000000001@g.us",
+        "routePhoneAliases": null
+      }
+    },
+    {
+      "input": {
+        "isGroup": false,
+        "inboundChannel": "whatsapp",
+        "from": "100000000000001@lid",
+        "chatJid": "100000000000001@lid",
+        "senderPhone": "100000000000001",
+        "resolvedSenderPhone": "100000000000001",
+        "rawPayload": {}
+      },
+      "expected": {
+        "routePhone": "lid:100000000000001",
+        "routePhoneAliases": null
+      }
+    },
+    {
+      "input": {
+        "isGroup": false,
+        "inboundChannel": "whatsapp",
+        "from": "100000000000001@lid",
+        "chatJid": "100000000000001@lid",
+        "senderPhone": "100000000000001",
+        "resolvedSenderPhone": "5511999990001",
+        "rawPayload": {
+          "resolvedSenderPhone": "5511999990001@s.whatsapp.net"
+        }
+      },
+      "expected": {
+        "routePhone": "5511999990001",
+        "routePhoneAliases": ["lid:100000000000001"]
+      }
+    },
+    {
+      "input": {
+        "isGroup": false,
+        "inboundChannel": "whatsapp",
+        "from": "100000000000001:7@lid",
+        "chatJid": "100000000000001@lid",
+        "senderPhone": "100000000000001",
+        "resolvedSenderPhone": "5511999990001",
+        "rawPayload": {
+          "key": {
+            "participantAlt": "5511999990001:12@s.whatsapp.net"
+          }
+        }
+      },
+      "expected": {
+        "routePhone": "5511999990001",
+        "routePhoneAliases": ["100000000000001:7@lid"]
+      }
+    },
+    {
+      "input": {
+        "isGroup": false,
+        "inboundChannel": "whatsapp",
+        "from": "100000000000001@lid",
+        "chatJid": "100000000000001@lid",
+        "senderPhone": "100000000000001",
+        "resolvedSenderPhone": "100000000000001",
+        "rawPayload": {
+          "resolvedSenderPhone": "lid:100000000000001"
+        }
+      },
+      "expected": {
+        "routePhone": "lid:100000000000001",
+        "routePhoneAliases": null
+      }
+    },
+    {
+      "input": {
+        "isGroup": false,
+        "inboundChannel": "whatsapp",
+        "from": "100000000000001@lid",
+        "chatJid": "100000000000001@lid",
+        "senderPhone": "100000000000001",
+        "resolvedSenderPhone": "100000000000001",
+        "rawPayload": {
+          "resolvedSenderPhone": "100000000000001@lid"
+        }
+      },
+      "expected": {
+        "routePhone": "lid:100000000000001",
+        "routePhoneAliases": null
+      }
+    },
+    {
+      "input": {
+        "isGroup": false,
+        "inboundChannel": "whatsapp",
+        "from": "5511999990001:12@s.whatsapp.net",
+        "chatJid": "5511999990001@s.whatsapp.net",
+        "senderPhone": "5511999990001",
+        "resolvedSenderPhone": "5511999990001",
+        "rawPayload": {}
+      },
+      "expected": {
+        "routePhone": "5511999990001",
+        "routePhoneAliases": null
+      }
+    },
+    {
+      "input": {
+        "isGroup": false,
+        "inboundChannel": "whatsapp",
+        "from": "+55 11 99999-0001",
+        "chatJid": "5511999990001@s.whatsapp.net",
+        "senderPhone": "+55 11 99999-0001",
+        "resolvedSenderPhone": "",
+        "rawPayload": {}
+      },
+      "expected": {
+        "routePhone": "5511999990001",
+        "routePhoneAliases": null
+      }
+    },
+    {
+      "input": {
+        "isGroup": false,
+        "inboundChannel": "slack",
+        "from": "U0AAAAAAAAA",
+        "chatJid": "D0AAAAAAAAA",
+        "senderPhone": "U0AAAAAAAAA",
+        "resolvedSenderPhone": "U0AAAAAAAAA",
+        "rawPayload": {}
+      },
+      "expected": {
+        "routePhone": "U0AAAAAAAAA",
+        "routePhoneAliases": null
+      }
+    },
+    {
+      "input": {
+        "isGroup": false,
+        "inboundChannel": "telegram",
+        "from": "123456",
+        "chatJid": "123456",
+        "senderPhone": "123456",
+        "resolvedSenderPhone": "",
+        "rawPayload": {}
+      },
+      "expected": {
+        "routePhone": "123456",
+        "routePhoneAliases": null
+      }
+    }
+  ],
+  "platformIdentity": [
+    {
+      "name": "phone sender hit on instance",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "5511999990001",
+        "rawSenderId": "5511999990001",
+        "rawProviderSenderId": "5511999990001@s.whatsapp.net"
+      },
+      "instanceTable": {
+        "whatsapp|inst-a|5511999990001": {
+          "ownerType": "contact",
+          "ownerId": "c1",
+          "id": "pi_c1"
+        }
+      },
+      "agentTable": {},
+      "expected": {
+        "result": {
+          "ownerType": "contact",
+          "ownerId": "c1",
+          "id": "pi_c1"
+        },
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "5511999990001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "phone sender hit only on agent identity",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "5511999990001",
+        "rawSenderId": "5511999990001",
+        "rawProviderSenderId": "5511999990001@s.whatsapp.net"
+      },
+      "instanceTable": {},
+      "agentTable": {
+        "whatsapp|5511999990001": {
+          "ownerType": "agent",
+          "ownerId": "ag1",
+          "id": "pi_ag1"
+        }
+      },
+      "expected": {
+        "result": {
+          "ownerType": "agent",
+          "ownerId": "ag1",
+          "id": "pi_ag1"
+        },
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "agent",
+            "channel": "whatsapp",
+            "platformUserId": "5511999990001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "phone sender hit on global whatsapp fallback",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "5511999990001",
+        "rawSenderId": "5511999990001",
+        "rawProviderSenderId": "5511999990001@s.whatsapp.net"
+      },
+      "instanceTable": {
+        "whatsapp||5511999990001": {
+          "ownerType": "contact",
+          "ownerId": "c2",
+          "id": "pi_c2"
+        }
+      },
+      "agentTable": {},
+      "expected": {
+        "result": {
+          "ownerType": "contact",
+          "ownerId": "c2",
+          "id": "pi_c2"
+        },
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "agent",
+            "channel": "whatsapp",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "",
+            "platformUserId": "5511999990001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "phone sender hit on legacy phone channel",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "5511999990001",
+        "rawSenderId": "5511999990001",
+        "rawProviderSenderId": "5511999990001@s.whatsapp.net"
+      },
+      "instanceTable": {
+        "phone||5511999990001": {
+          "ownerType": "contact",
+          "ownerId": "c3",
+          "id": "pi_c3"
+        }
+      },
+      "agentTable": {},
+      "expected": {
+        "result": {
+          "ownerType": "contact",
+          "ownerId": "c3",
+          "id": "pi_c3"
+        },
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "agent",
+            "channel": "whatsapp",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "instance",
+            "channel": "phone",
+            "instanceId": "",
+            "platformUserId": "5511999990001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "phone sender no hit",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "5511999990001",
+        "rawSenderId": "5511999990001",
+        "rawProviderSenderId": "5511999990001@s.whatsapp.net"
+      },
+      "instanceTable": {},
+      "agentTable": {},
+      "expected": {
+        "result": null,
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "agent",
+            "channel": "whatsapp",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "instance",
+            "channel": "phone",
+            "instanceId": "",
+            "platformUserId": "5511999990001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lid sender resolved to phone, hit on resolved phone",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "5511999990001",
+        "rawSenderId": "100000000000001",
+        "rawProviderSenderId": "100000000000001@lid"
+      },
+      "instanceTable": {
+        "whatsapp|inst-a|5511999990001": {
+          "ownerType": "contact",
+          "ownerId": "c4",
+          "id": "pi_c4"
+        }
+      },
+      "agentTable": {},
+      "expected": {
+        "result": {
+          "ownerType": "contact",
+          "ownerId": "c4",
+          "id": "pi_c4"
+        },
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "5511999990001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lid sender resolved to phone, hit on lid alias",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "5511999990001",
+        "rawSenderId": "100000000000001",
+        "rawProviderSenderId": "100000000000001@lid"
+      },
+      "instanceTable": {
+        "whatsapp|inst-a|lid:100000000000001": {
+          "ownerType": "contact",
+          "ownerId": "c5",
+          "id": "pi_c5"
+        }
+      },
+      "agentTable": {},
+      "expected": {
+        "result": {
+          "ownerType": "contact",
+          "ownerId": "c5",
+          "id": "pi_c5"
+        },
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "5511999990001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "100000000000001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "lid:100000000000001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lid sender unresolved (normalized equals raw), no phone fallback",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "100000000000001",
+        "rawSenderId": "100000000000001",
+        "rawProviderSenderId": "100000000000001@lid"
+      },
+      "instanceTable": {
+        "phone||100000000000001": {
+          "ownerType": "contact",
+          "ownerId": "cbad",
+          "id": "pi_cbad"
+        }
+      },
+      "agentTable": {},
+      "expected": {
+        "result": null,
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "100000000000001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "lid:100000000000001"
+          },
+          {
+            "kind": "agent",
+            "channel": "whatsapp",
+            "platformUserId": "100000000000001"
+          },
+          {
+            "kind": "agent",
+            "channel": "whatsapp",
+            "platformUserId": "lid:100000000000001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "",
+            "platformUserId": "100000000000001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "",
+            "platformUserId": "lid:100000000000001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lid sender unresolved, no hit",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "100000000000001",
+        "rawSenderId": "100000000000001",
+        "rawProviderSenderId": "100000000000001@lid"
+      },
+      "instanceTable": {},
+      "agentTable": {},
+      "expected": {
+        "result": null,
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "100000000000001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "inst-a",
+            "platformUserId": "lid:100000000000001"
+          },
+          {
+            "kind": "agent",
+            "channel": "whatsapp",
+            "platformUserId": "100000000000001"
+          },
+          {
+            "kind": "agent",
+            "channel": "whatsapp",
+            "platformUserId": "lid:100000000000001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "",
+            "platformUserId": "100000000000001"
+          },
+          {
+            "kind": "instance",
+            "channel": "whatsapp",
+            "instanceId": "",
+            "platformUserId": "lid:100000000000001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "slack sender hit",
+      "input": {
+        "channel": "slack",
+        "instanceId": "inst-s",
+        "normalizedSenderId": "U0AAAAAAAAA",
+        "rawSenderId": "U0AAAAAAAAA",
+        "rawProviderSenderId": "U0AAAAAAAAA"
+      },
+      "instanceTable": {
+        "slack|inst-s|U0AAAAAAAAA": {
+          "ownerType": "contact",
+          "ownerId": "c6",
+          "id": "pi_c6"
+        }
+      },
+      "agentTable": {},
+      "expected": {
+        "result": {
+          "ownerType": "contact",
+          "ownerId": "c6",
+          "id": "pi_c6"
+        },
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "slack",
+            "instanceId": "inst-s",
+            "platformUserId": "U0AAAAAAAAA"
+          }
+        ]
+      }
+    },
+    {
+      "name": "slack sender no phone fallback",
+      "input": {
+        "channel": "slack",
+        "instanceId": "inst-s",
+        "normalizedSenderId": "U0AAAAAAAAA",
+        "rawSenderId": "U0AAAAAAAAA",
+        "rawProviderSenderId": "U0AAAAAAAAA"
+      },
+      "instanceTable": {
+        "phone||U0AAAAAAAAA": {
+          "ownerType": "contact",
+          "ownerId": "cbad2",
+          "id": "pi_cbad2"
+        }
+      },
+      "agentTable": {},
+      "expected": {
+        "result": null,
+        "calls": [
+          {
+            "kind": "instance",
+            "channel": "slack",
+            "instanceId": "inst-s",
+            "platformUserId": "U0AAAAAAAAA"
+          },
+          {
+            "kind": "agent",
+            "channel": "slack",
+            "platformUserId": "U0AAAAAAAAA"
+          },
+          {
+            "kind": "instance",
+            "channel": "slack",
+            "instanceId": "",
+            "platformUserId": "U0AAAAAAAAA"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty ids",
+      "input": {
+        "channel": "whatsapp",
+        "instanceId": "inst-a",
+        "normalizedSenderId": "",
+        "rawSenderId": "",
+        "rawProviderSenderId": ""
+      },
+      "instanceTable": {},
+      "agentTable": {},
+      "expected": {
+        "result": null,
+        "calls": []
+      }
+    }
+  ],
+  "groupName": [
+    {
+      "rawPayload": {
+        "chatName": "Nome do payload"
+      },
+      "chatJid": "120363000000000001@g.us",
+      "expected": {
+        "result": "Nome do payload",
+        "calls": []
+      }
+    },
+    {
+      "rawPayload": {
+        "chatName": "-"
+      },
+      "chatJid": "120363000000000001@g.us",
+      "expected": {
+        "result": "Grupo Teste",
+        "calls": [
+          {
+            "kind": "name",
+            "id": "120363000000000001@g.us"
+          }
+        ]
+      }
+    },
+    {
+      "rawPayload": {},
+      "chatJid": "120363000000000001@g.us",
+      "expected": {
+        "result": "Grupo Teste",
+        "calls": [
+          {
+            "kind": "name",
+            "id": "120363000000000001@g.us"
+          }
+        ]
+      }
+    },
+    {
+      "rawPayload": {},
+      "chatJid": "120363000000000009@g.us",
+      "expected": {
+        "result": null,
+        "calls": [
+          {
+            "kind": "name",
+            "id": "120363000000000009@g.us"
+          },
+          {
+            "kind": "name",
+            "id": "group:120363000000000009"
+          }
+        ]
+      }
+    },
+    {
+      "chatJid": "120363000000000001-1600000000@g.us",
+      "expected": {
+        "result": null,
+        "calls": [
+          {
+            "kind": "name",
+            "id": "120363000000000001-1600000000@g.us"
+          },
+          {
+            "kind": "name",
+            "id": "group:120363000000000001-1600000000"
+          }
+        ]
+      }
+    }
+  ],
+  "groupMembers": [
+    {
+      "rawPayload": {
+        "participants": [
+          "5511999990001@s.whatsapp.net",
+          "5511999990002:12@s.whatsapp.net",
+          "5511999990003@s.whatsapp.net"
+        ]
+      },
+      "expected": {
+        "result": ["Alice", "Bruno", "5511999990003"],
+        "calls": [
+          {
+            "kind": "name",
+            "id": "5511999990001"
+          },
+          {
+            "kind": "name",
+            "id": "5511999990002"
+          },
+          {
+            "kind": "name",
+            "id": "5511999990003"
+          },
+          {
+            "kind": "name",
+            "id": "5511999990003@s.whatsapp.net"
+          }
+        ]
+      }
+    },
+    {
+      "rawPayload": {
+        "groupParticipants": [
+          {
+            "id": "5511999990001@s.whatsapp.net"
+          },
+          {
+            "name": "Carla"
+          },
+          {
+            "pushName": "Davi"
+          },
+          {
+            "notify": "Eva"
+          },
+          {
+            "jid": "100000000000001@lid"
+          },
+          {
+            "phone": "5511999990002"
+          },
+          {},
+          null,
+          7,
+          ["x"]
+        ]
+      },
+      "expected": {
+        "result": ["Alice", "Carla", "Davi", "Eva", "100000000000001", "Bruno"],
+        "calls": [
+          {
+            "kind": "name",
+            "id": "5511999990001"
+          },
+          {
+            "kind": "name",
+            "id": "100000000000001"
+          },
+          {
+            "kind": "name",
+            "id": "100000000000001@lid"
+          },
+          {
+            "kind": "name",
+            "id": "5511999990002"
+          }
+        ]
+      }
+    },
+    {
+      "rawPayload": {
+        "members": [
+          {
+            "id": "5511999990001@s.whatsapp.net"
+          },
+          {
+            "id": "5511999990001@s.whatsapp.net"
+          }
+        ]
+      },
+      "expected": {
+        "result": ["Alice"],
+        "calls": [
+          {
+            "kind": "name",
+            "id": "5511999990001"
+          },
+          {
+            "kind": "name",
+            "id": "5511999990001"
+          }
+        ]
+      }
+    },
+    {
+      "rawPayload": {
+        "participants": [],
+        "members": ["5511999990002@s.whatsapp.net"]
+      },
+      "expected": {
+        "result": ["Bruno"],
+        "calls": [
+          {
+            "kind": "name",
+            "id": "5511999990002"
+          }
+        ]
+      }
+    },
+    {
+      "rawPayload": {
+        "participants": "nope"
+      },
+      "expected": {
+        "result": null,
+        "calls": []
+      }
+    },
+    {
+      "expected": {
+        "result": null,
+        "calls": []
+      }
+    }
+  ],
+  "mentionName": [
+    {
+      "id": "5511999990001@s.whatsapp.net",
+      "expected": {
+        "result": "Alice JID",
+        "calls": [
+          {
+            "kind": "name",
+            "id": "5511999990001@s.whatsapp.net"
+          }
+        ]
+      }
+    },
+    {
+      "id": "5511999990001",
+      "expected": {
+        "result": "Alice",
+        "calls": [
+          {
+            "kind": "name",
+            "id": "5511999990001"
+          }
+        ]
+      }
+    },
+    {
+      "id": "5511999990002:12@s.whatsapp.net",
+      "expected": {
+        "result": "Bruno",
+        "calls": [
+          {
+            "kind": "name",
+            "id": "5511999990002:12@s.whatsapp.net"
+          },
+          {
+            "kind": "name",
+            "id": "5511999990002"
+          }
+        ]
+      }
+    },
+    {
+      "id": "5511999990009",
+      "expected": {
+        "result": null,
+        "calls": [
+          {
+            "kind": "name",
+            "id": "5511999990009"
+          },
+          {
+            "kind": "name",
+            "id": "5511999990009"
+          }
+        ]
+      }
+    },
+    {
+      "id": "100000000000001@lid",
+      "expected": {
+        "result": null,
+        "calls": [
+          {
+            "kind": "name",
+            "id": "100000000000001@lid"
+          },
+          {
+            "kind": "name",
+            "id": "100000000000001"
+          }
+        ]
+      }
+    }
+  ]
+}

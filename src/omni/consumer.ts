@@ -51,10 +51,7 @@ import {
   ensureContactFromInbound,
   isContactAllowedForAgent,
   recordInbound,
-  resolveAgentPlatformIdentity,
-  resolvePlatformIdentity,
   saveAccountPending,
-  type PlatformIdentity,
   upsertAgentPlatformIdentity,
 } from "../contacts.js";
 import {
@@ -79,7 +76,22 @@ import {
 } from "../session-trace/channel-trace.js";
 import { recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
 import { logger } from "../utils/logger.js";
-import { canonicalizeRouteIdentity, isBroadcastJid, normalizePhone, parseJid } from "../utils/phone.js";
+import { isBroadcastJid } from "../utils/phone.js";
+import {
+  resolveGroupMembers,
+  resolveGroupName,
+  resolveMentionDisplayName,
+} from "../channels/whatsapp/semantics/group-labels.js";
+import {
+  explicitResolvedSender as providerResolvedSender,
+  explicitResolvedWhatsAppPhone,
+  isWhatsAppLidSender,
+  resolveRoutePeer,
+  resolveSenderPhone,
+  resolveSenderPlatformIdentity,
+  stripJid,
+} from "../channels/whatsapp/semantics/identity.js";
+import { cleanString, rawPayloadString } from "../channels/whatsapp/semantics/raw-payload.js";
 import type {
   MessageActorMetadata,
   MessageContext,
@@ -209,33 +221,6 @@ interface ReactionReceivedPayload {
 }
 
 /**
- * Strip @-suffix from JID to get the phone/id portion.
- * "5511999999999@s.whatsapp.net" → "5511999999999"
- * "5511999999999:12@s.whatsapp.net" → "5511999999999" (device is transport)
- * "120363xxx@g.us" → "120363xxx"
- * "5511999999999" → "5511999999999"
- */
-function stripJid(jid: string): string {
-  const trimmed = jid.trim();
-  const parsed = parseJid(trimmed);
-  // parseJid removes the WhatsApp device suffix (`:12`), which is not part of
-  // the identity: the same number must resolve whether the provider includes
-  // it or not. LIDs/groups keep their own canonicalization downstream.
-  if (parsed && !parsed.isLid && !parsed.isGroup) return parsed.user;
-  const atIdx = trimmed.indexOf("@");
-  const bare = atIdx !== -1 ? trimmed.slice(0, atIdx) : trimmed;
-  // Only WhatsApp-shaped ids own a device suffix; other channels may use a
-  // colon inside their own opaque ids and must not be truncated.
-  const whatsappJid = /@(?:s\.whatsapp\.net|lid|g\.us)$/i.test(trimmed);
-  const barePhoneWithDevice = /^\d+:\d+$/.test(trimmed);
-  if (whatsappJid || barePhoneWithDevice) {
-    const deviceIdx = bare.indexOf(":");
-    if (deviceIdx !== -1) return bare.slice(0, deviceIdx);
-  }
-  return bare;
-}
-
-/**
  * Provider metadata that says the linked account itself sent this message.
  * It is a strong echo signal: keep the ledger row, never open a turn.
  */
@@ -265,17 +250,6 @@ function isUrgentInboundText(text: string): boolean {
     normalized.startsWith("urgente:") ||
     normalized.startsWith("p0:")
   );
-}
-
-function cleanString(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed === "-") return undefined;
-  return trimmed;
-}
-
-function rawPayloadString(rawPayload: Record<string, unknown> | undefined, key: string): string | undefined {
-  return cleanString(rawPayload?.[key]);
 }
 
 function rawPayloadNumber(rawPayload: Record<string, unknown> | undefined, key: string): number | undefined {
@@ -318,75 +292,6 @@ function parseSubject(subject: string): { channelType: string; instanceId: strin
   const instanceId = parts.slice(3).join(".");
   if (!channelType || !instanceId) return null;
   return { channelType, instanceId };
-}
-
-function uniqueStrings(values: Array<string | undefined | null>): string[] {
-  return Array.from(new Set(values.filter((value): value is string => Boolean(value && value.trim()))));
-}
-
-function isWhatsAppLidSender(value: string): boolean {
-  return value.trim().toLowerCase().endsWith("@lid");
-}
-
-/** Explicit provider phone for a LID sender. Bare LID digits are not a phone. */
-function explicitResolvedWhatsAppPhone(value: string | undefined): string | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  if (!trimmed || isWhatsAppLidSender(trimmed) || trimmed.toLowerCase().startsWith("lid:")) return null;
-  const normalized = normalizePhone(trimmed);
-  if (!/^\d+$/.test(normalized)) return null;
-  return normalized;
-}
-
-function resolveSenderPlatformIdentity(input: {
-  channel: string;
-  instanceId: string;
-  normalizedSenderId: string;
-  rawSenderId: string;
-  rawProviderSenderId: string;
-}): PlatformIdentity | null {
-  const rawSenderIsLid = input.channel === "whatsapp" && isWhatsAppLidSender(input.rawProviderSenderId);
-  const senderIds = uniqueStrings([
-    input.normalizedSenderId,
-    input.rawSenderId,
-    rawSenderIsLid ? `lid:${input.rawSenderId}` : undefined,
-  ]);
-  const phoneFallbackIds =
-    input.channel === "whatsapp" && rawSenderIsLid && input.normalizedSenderId === input.rawSenderId
-      ? []
-      : uniqueStrings([input.normalizedSenderId, input.rawSenderId]);
-
-  for (const platformUserId of senderIds) {
-    const identity = resolvePlatformIdentity({ channel: input.channel, instanceId: input.instanceId, platformUserId });
-    if (identity) return identity;
-  }
-
-  // Agent channel accounts are scoped to the instance they own, but in a
-  // shared WhatsApp group their messages are received by every connected
-  // Ravi instance in the group. Resolve exact agent-owned platform ids
-  // across instances before generic/global fallbacks so agent accounts do
-  // not get downgraded to legacy phone contacts on sibling accounts.
-  for (const platformUserId of senderIds) {
-    const identity = resolveAgentPlatformIdentity({ channel: input.channel, platformUserId });
-    if (identity) return identity;
-  }
-
-  const fallbackLookups = [
-    { channel: input.channel, instanceIds: [""], senderIds },
-    ...(input.channel === "whatsapp" ? [{ channel: "phone", instanceIds: [""], senderIds: phoneFallbackIds }] : []),
-  ];
-
-  for (const lookup of fallbackLookups) {
-    for (const instanceId of lookup.instanceIds) {
-      if (lookup.senderIds.length === 0) continue;
-      for (const platformUserId of lookup.senderIds) {
-        const identity = resolvePlatformIdentity({ channel: lookup.channel, instanceId, platformUserId });
-        if (identity) return identity;
-      }
-    }
-  }
-
-  return null;
 }
 
 export class OmniConsumer {
@@ -766,7 +671,7 @@ export class OmniConsumer {
     const normalizedMentionText = normalizeInboundMentionText({
       text: editInfo?.newText ?? payload.content?.text,
       rawPayload,
-      resolveName: (id) => this.resolveMentionDisplayName(id),
+      resolveName: (id) => resolveMentionDisplayName(id),
     });
     if (
       normalizedMentionText.text !== undefined &&
@@ -784,31 +689,18 @@ export class OmniConsumer {
       rawIsGroup === true ||
       (rawIsDm === false && (channelType === "slack" || channelType === "discord"));
     const senderPhone = stripJid(payload.from);
-    const resolvedSenderPhone = this.resolveSenderPhone(rawPayload, senderPhone);
+    const resolvedSenderPhone = resolveSenderPhone(rawPayload, senderPhone);
     const chatJid = payload.chatId;
     const inboundChannel = channelType.replace(/-baileys$/, "");
-    let routePhone: string;
-    // A WhatsApp LID DM may resolve to a phone; routes written as `lid:<id>`
-    // must keep matching it, so the LID stays a routing alias (not the key).
-    let routePhoneAliases: string[] | undefined;
-    if (isGroup) {
-      routePhone = chatJid;
-    } else if (inboundChannel === "whatsapp" && isWhatsAppLidSender(payload.from)) {
-      const explicitResolvedPhone =
-        rawPayloadString(rawPayload, "resolvedSenderPhone") ??
-        cleanString((rawPayload?.key as Record<string, unknown> | undefined)?.participantAlt);
-      const resolvedIsPhone =
-        explicitResolvedPhone != null &&
-        !isWhatsAppLidSender(explicitResolvedPhone) &&
-        !explicitResolvedPhone.trim().toLowerCase().startsWith("lid:");
-      routePhone = canonicalizeRouteIdentity(resolvedIsPhone ? explicitResolvedPhone : payload.from);
-      const lidRouteIdentity = canonicalizeRouteIdentity(payload.from);
-      if (lidRouteIdentity !== routePhone) routePhoneAliases = [lidRouteIdentity];
-    } else if (inboundChannel === "whatsapp") {
-      routePhone = canonicalizeRouteIdentity(resolvedSenderPhone || payload.from);
-    } else {
-      routePhone = resolvedSenderPhone || senderPhone;
-    }
+    const { routePhone, routePhoneAliases } = resolveRoutePeer({
+      isGroup,
+      channel: inboundChannel,
+      from: payload.from,
+      chatJid,
+      rawPayload,
+      senderPhone,
+      resolvedSenderPhone,
+    });
 
     // Channel detection: Slack/Discord non-DM channels use "channel" peerKind.
     // accountId is still included in the session key for full isolation.
@@ -931,9 +823,7 @@ export class OmniConsumer {
       });
     }
 
-    const explicitResolvedSender =
-      rawPayloadString(rawPayload, "resolvedSenderPhone") ??
-      cleanString((rawPayload?.key as Record<string, unknown> | undefined)?.participantAlt);
+    const explicitResolvedSender = providerResolvedSender(rawPayload);
     const rawSenderIsLid = sessionChannel === "whatsapp" && isWhatsAppLidSender(payload.from);
     const intakeMode = instanceConfig?.contactIntakeMode ?? "off";
     // Intake `off` does not create contacts. A provider-resolved phone that
@@ -1769,7 +1659,7 @@ export class OmniConsumer {
       pushName || getContactName(resolvedSenderPhone) || getContactName(senderPhone) || resolvedSenderPhone;
 
     // Resolve group metadata from local Omni cache/API, then fall back to the inbound payload.
-    const rawGroupName = isGroup ? this.resolveGroupName(rawPayload, chatJid) : undefined;
+    const rawGroupName = isGroup ? resolveGroupName(rawPayload, chatJid) : undefined;
     const resolveGroupMetadata = this.options.resolveGroupMetadata ?? resolveOmniGroupMetadata;
     const formatGroupMembers = this.options.formatGroupMembers ?? formatOmniGroupMembersForPrompt;
     const groupMetadata = isGroup
@@ -1784,8 +1674,7 @@ export class OmniConsumer {
         })
       : null;
     const groupName = groupMetadata?.name ?? rawGroupName;
-    const groupMembers =
-      formatGroupMembers(groupMetadata) ?? (isGroup ? this.resolveGroupMembers(rawPayload) : undefined);
+    const groupMembers = formatGroupMembers(groupMetadata) ?? (isGroup ? resolveGroupMembers(rawPayload) : undefined);
     const mentionedContactsContext = isGroup
       ? buildMentionedContactPromptContexts({
           channel: sessionChannel,
@@ -2944,66 +2833,6 @@ export class OmniConsumer {
       const header = `[${channelName} +${senderPhone}${nameTag}${midTag} ${ts} ${dow}]`;
       return replyBlock ? `${header}${replyBlock}${content}` : `${header} ${content}`;
     }
-  }
-
-  private resolveSenderPhone(rawPayload: Record<string, unknown> | undefined, fallback: string): string {
-    const resolved = rawPayloadString(rawPayload, "resolvedSenderPhone");
-    if (resolved) return stripJid(resolved);
-
-    const participantAlt = (rawPayload?.key as Record<string, unknown> | undefined)?.participantAlt;
-    const alt = cleanString(participantAlt);
-    if (alt) return stripJid(alt);
-
-    return fallback;
-  }
-
-  private resolveMentionDisplayName(id: string): string | null | undefined {
-    const stripped = stripJid(id);
-    return getContactName(id) ?? getContactName(stripped) ?? undefined;
-  }
-
-  private resolveGroupName(rawPayload: Record<string, unknown> | undefined, chatJid: string): string | undefined {
-    return (
-      rawPayloadString(rawPayload, "chatName") ??
-      getContactName(chatJid) ??
-      getContactName(`group:${stripJid(chatJid)}`) ??
-      undefined
-    );
-  }
-
-  private resolveGroupMembers(rawPayload: Record<string, unknown> | undefined): string[] | undefined {
-    const candidates = [rawPayload?.participants, rawPayload?.groupParticipants, rawPayload?.members];
-
-    for (const candidate of candidates) {
-      if (!Array.isArray(candidate)) continue;
-
-      const members = candidate
-        .map((entry) => this.formatGroupMember(entry))
-        .filter((entry): entry is string => Boolean(entry));
-
-      if (members.length > 0) return Array.from(new Set(members));
-    }
-
-    return undefined;
-  }
-
-  private formatGroupMember(entry: unknown): string | undefined {
-    if (typeof entry === "string") {
-      const id = stripJid(entry);
-      return getContactName(id) ?? getContactName(entry) ?? id;
-    }
-
-    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return undefined;
-
-    const record = entry as Record<string, unknown>;
-    const name = cleanString(record.name) ?? cleanString(record.pushName) ?? cleanString(record.notify);
-    if (name) return name;
-
-    const id = cleanString(record.id) ?? cleanString(record.jid) ?? cleanString(record.phone);
-    if (!id) return undefined;
-
-    const stripped = stripJid(id);
-    return getContactName(stripped) ?? getContactName(id) ?? stripped;
   }
 
   private buildContext(
