@@ -273,6 +273,16 @@ Required capability materializers:
   without inventing a missing executable capability from the first command token.
   Actual missing executable grants MUST remain distinct. Every denied decision
   MUST be denied by the SDK hook, including new policy categories.
+- A missing executable grant MUST be refused as `cannot execute: <names>`,
+  followed by `. Allowed executables here: <names>` listing, sorted, the named
+  executables the same context passes the same check for (its own grants, the
+  agent's materialized grants and the bootstrap floor). The list MUST NOT
+  include a wildcard, a pattern or a name the context would refuse, and the
+  suffix MUST be omitted when the list is empty. Why: Convit, 29/11, an agent
+  refused on `node` stopped instead of trying the allowed `bun`.
+- The bootstrap floor MUST hold `node` next to `bun`. Both run arbitrary
+  JavaScript from a file, and both keep the same inline-code refusal (`-e`,
+  `-p`, `--print`), so allowing one and refusing the other protects nothing.
 - Dangerous-pattern checks MUST distinguish active shell syntax from literal
   arguments. Ordinary single-quoted data, escaped metacharacters and inert
   operators inside double quotes MUST NOT be rejected just for containing a

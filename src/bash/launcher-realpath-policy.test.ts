@@ -1082,3 +1082,77 @@ describe("uutils_coreutils_root_is_trusted_and_nothing_beside_it", () => {
     if (!before.ok) expect(before.rule).toBe("untrusted_executable_path");
   });
 });
+
+// Convit, 29/11: a contact's turn refused `node` while `bun` was allowed, and
+// the agent stopped instead of trying `bun`. Both run arbitrary JavaScript, so
+// the bootstrap floor holds both, and a refusal names what the turn may run.
+describe("bootstrap_runs_node_like_bun", () => {
+  it("grants node next to bun in the bootstrap floor", () => {
+    const executables = bootstrapCapabilitiesFor("agent")
+      .filter((capability) => capability.permission === "execute" && capability.objectType === "executable")
+      .map((capability) => capability.objectId);
+    expect(executables).toContain("bun");
+    expect(executables).toContain("node");
+    expect(executables).not.toContain("*");
+  });
+
+  it("allows a node script where a bun script is allowed", () => {
+    for (const command of ["bun build-v4.mjs", "node build-v4.mjs"]) {
+      expect(evaluateBashPermission(command, bootstrap()).allowed, command).toBe(true);
+    }
+  });
+
+  it("still refuses node inline code, like bun inline code", () => {
+    for (const command of ["node -e 'require(\"child_process\")'", "bun -e 'Bun.spawn([\"id\"])'"]) {
+      expect(evaluateBashPermission(command, bootstrap()).allowed, command).toBe(false);
+    }
+  });
+
+  it("keeps node and bun for a person's turn held below the agent's break-glass", () => {
+    const held: BashPermissionContext = {
+      ...bootstrap(),
+      capabilities: [
+        ...bootstrapCapabilitiesFor("agent"),
+        ...grant("*"),
+        { permission: "deny_execute", objectType: "executable", objectId: "*" },
+      ],
+    };
+    expect(evaluateBashPermission("node build-v4.mjs", held).allowed).toBe(true);
+    expect(evaluateBashPermission("bun build-v4.mjs", held).allowed).toBe(true);
+    const refused = evaluateBashPermission("rm -f x", held);
+    expect(refused.allowed).toBe(false);
+    expect(refused.reason).toContain("cannot execute: rm");
+  });
+});
+
+describe("executable_refusal_names_what_the_turn_may_run", () => {
+  it("lists the allowed executables after the refused one", () => {
+    const decision = evaluateBashPermission("rm -f x", bootstrap());
+    expect(decision.allowed).toBe(false);
+    expect(decision.denialType).toBe("executable");
+    const [refusal, allowed] = (decision.reason ?? "").split(". Allowed executables here: ");
+    expect(refusal).toBe("Permission denied: agent:bash-bootstrap cannot execute: rm");
+    const names = (allowed ?? "").split(", ");
+    expect(names).toContain("bun");
+    expect(names).toContain("node");
+    expect(names).not.toContain("rm");
+    expect(names).toEqual([...names].sort());
+  });
+
+  it("never lists a name the same context would refuse, nor a wildcard", () => {
+    const held: BashPermissionContext = {
+      ...named("printf"),
+      capabilities: [...grant("printf", "*"), { permission: "deny_execute", objectType: "executable", objectId: "*" }],
+    };
+    const decision = evaluateBashPermission("rm -f x", held);
+    expect(decision.allowed).toBe(false);
+    expect(decision.reason).toBe(
+      "Permission denied: agent:bash-named cannot execute: rm. Allowed executables here: printf",
+    );
+  });
+
+  it("adds nothing when the context may run no named executable", () => {
+    const decision = evaluateBashPermission("rm -f x", named());
+    expect(decision.reason).toBe("Permission denied: agent:bash-named cannot execute: rm");
+  });
+});
