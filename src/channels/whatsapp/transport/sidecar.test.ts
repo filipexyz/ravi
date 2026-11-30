@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { SidecarTransport, type SidecarTimers } from "./sidecar.js";
-import { WhatsAppTransportError, rejectEventByPolicy, retryEvent } from "./port.js";
+import { acceptEvent, WhatsAppTransportError, rejectEventByPolicy, retryEvent } from "./port.js";
 import type {
   SidecarExit,
   SidecarProcess,
@@ -20,6 +20,8 @@ class FakeChild {
   readonly killed: string[] = [];
   closedInput = false;
   exitOnClose = true;
+  /** A stuck process: SIGTERM does nothing, only SIGKILL ends it. */
+  ignoreSigterm = false;
   helloVersions: number[] = [1];
   autoHello = true;
   /** Answers a request: return a result, or throw a WhatsAppTransportError to answer with an error frame. */
@@ -39,6 +41,7 @@ class FakeChild {
       },
       kill: (signal) => {
         this.killed.push(signal);
+        if (signal === "SIGTERM" && this.ignoreSigterm) return;
         queueMicrotask(() => this.exit(null, signal));
       },
     };
@@ -266,6 +269,49 @@ describe("SidecarTransport handshake", () => {
     expect(h.transport.snapshot().restartCount).toBe(1);
   });
 
+  it("waits for a stuck old process to leave before launching again on the same device database", async () => {
+    const h = harness({
+      configure: (child) => {
+        child.autoHello = false;
+        child.ignoreSigterm = true;
+      },
+    });
+    const started = h.transport.start();
+    await settle();
+    await h.timers.advance(5_000); // hello timeout: SIGTERM goes out, the process ignores it
+    expect(h.child(0).killed).toEqual(["SIGTERM"]);
+
+    await h.timers.advance(1_500); // the 1 s restart backoff has passed, but the old process is still alive
+    expect(h.children).toHaveLength(1);
+
+    await h.timers.advance(500); // 2 s of grace spent: SIGKILL
+    await started;
+    expect(h.child(0).killed).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(h.children).toHaveLength(1);
+
+    await h.timers.advance(1_000); // only now does the restart backoff run out
+    expect(h.children).toHaveLength(2);
+  });
+
+  it("terminates a stuck process that sent garbage before hello, and fails for good", async () => {
+    const h = harness({
+      configure: (child) => {
+        child.autoHello = false;
+        child.ignoreSigterm = true;
+        queueMicrotask(() => queueMicrotask(() => child.send("this is not json")));
+      },
+    });
+
+    const started = h.transport.start().catch((e) => e);
+    await settle();
+    expect(h.child(0).killed).toEqual(["SIGTERM"]);
+    await h.timers.advance(2_000);
+
+    expect(await started).toMatchObject({ code: "protocol_violation", retryable: false });
+    expect(h.child(0).killed).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(h.transport.snapshot()).toMatchObject({ phase: "failed", reason: "protocol_violation" });
+  });
+
   it("reports a number that was never paired as logged out, not as a failure", async () => {
     const h = harness({
       configure: (child) =>
@@ -309,11 +355,11 @@ describe("SidecarTransport requests", () => {
     expect(r1!.args).toEqual({ to: "5511900000001@s.whatsapp.net", text: "um", clientId: "c1" });
   });
 
-  it("surfaces a sidecar error as a typed error and treats queue_full as retryable", async () => {
+  it("surfaces a sidecar error as a typed error and treats rate_limited as retryable even if the frame says no", async () => {
     const h = harness({
       configure: (child) =>
         (child.respond = (op) => {
-          if (op === "sendText") throw new WhatsAppTransportError("queue_full", "full", false);
+          if (op === "sendText") throw new WhatsAppTransportError("rate_limited", "full", false);
           return { state: "connected" };
         }),
     });
@@ -321,7 +367,7 @@ describe("SidecarTransport requests", () => {
 
     const error = await h.transport.sendText({ to: "5511900000001@s.whatsapp.net", text: "oi" }).catch((e) => e);
     expect(error).toBeInstanceOf(WhatsAppTransportError);
-    expect(error).toMatchObject({ code: "queue_full", retryable: true });
+    expect(error).toMatchObject({ code: "rate_limited", retryable: true });
   });
 
   it("times out a request that is never answered with a retryable error", async () => {
@@ -357,11 +403,12 @@ describe("SidecarTransport events and acks", () => {
   }
   const messageEvent = { ack: true, key: "message:chat:1" };
 
-  it("acks accepted when the handler returns nothing", async () => {
+  it("acks accepted when a handler explicitly accepts", async () => {
     const h = await started();
     const seen: unknown[] = [];
     h.transport.onEvent((event) => {
       seen.push([event.name, event.key, event.ack]);
+      return acceptEvent();
     });
 
     h.child().event("message", { chat: "c" }, messageEvent);
@@ -369,6 +416,31 @@ describe("SidecarTransport events and acks", () => {
 
     expect(seen).toEqual([["message", "message:chat:1", true]]);
     expect(h.child().frames("ack")).toEqual([{ v: 1, t: "ack", eventId: expect.any(String), status: "accepted" }]);
+  });
+
+  it("answers retry, not accepted, when the only handler abstains (returns nothing)", async () => {
+    const h = await started();
+    const seen: string[] = [];
+    h.transport.onEvent((event) => {
+      seen.push(event.name);
+    });
+
+    h.child().event("message", { chat: "c" }, messageEvent);
+    await settle();
+
+    expect(seen).toEqual(["message"]);
+    expect(h.child().frames("ack")).toMatchObject([{ status: "retry", reason: "no_handler" }]);
+  });
+
+  it("accepts when an auxiliary handler abstains and another one explicitly accepts", async () => {
+    const h = await started();
+    h.transport.onEvent(() => undefined);
+    h.transport.onEvent(() => acceptEvent());
+
+    h.child().event("message", { chat: "c" }, messageEvent);
+    await settle();
+
+    expect(h.child().frames("ack")).toMatchObject([{ status: "accepted" }]);
   });
 
   it("answers retry, not accepted, when no handler is registered", async () => {
@@ -404,7 +476,7 @@ describe("SidecarTransport events and acks", () => {
 
   it("lets a retry win over an acceptance when two handlers disagree", async () => {
     const h = await started();
-    h.transport.onEvent(() => undefined);
+    h.transport.onEvent(() => acceptEvent());
     h.transport.onEvent(() => retryEvent("nats_down"));
 
     h.child().event("message", { chat: "c" }, messageEvent);
@@ -425,6 +497,30 @@ describe("SidecarTransport events and acks", () => {
 
     expect(seen).toEqual(["presence"]);
     expect(h.child().frames("ack")).toHaveLength(0);
+  });
+
+  it("treats a connection state outside the protocol as reconnecting with a stable reason", async () => {
+    const h = await started();
+
+    h.child().event("connection", { state: "hibernating", reason: "free text from a newer sidecar" });
+    await settle();
+
+    expect(h.transport.snapshot()).toMatchObject({ connection: "reconnecting", reason: "unknown_connection_state" });
+    expect(h.transport.snapshot().connectedAt).toBeUndefined();
+
+    h.child().event("connection", { state: "connected" });
+    await settle();
+    expect(h.transport.snapshot()).toMatchObject({ connection: "connected" });
+    expect(h.transport.snapshot().reason).toBeUndefined();
+  });
+
+  it("treats an unknown state in the answer to connect the same way", async () => {
+    const h = harness({
+      configure: (child) => (child.respond = (op) => (op === "connect" ? { state: "hibernating" } : {})),
+    });
+    await h.transport.start();
+
+    expect(h.transport.snapshot()).toMatchObject({ connection: "reconnecting", reason: "unknown_connection_state" });
   });
 
   it("follows connection events and undecryptable counters in the snapshot", async () => {

@@ -12,7 +12,8 @@ const USER_JID = /^(\d+)(?::\d+)?@(s\.whatsapp\.net|lid)$/i;
 const GROUP_JID = /^(\d+(?:-\d+)?)@g\.us$/i;
 const NORMALIZED_LID = /^lid:(\d+)$/i;
 const NORMALIZED_GROUP = /^group:(\d+(?:-\d+)?)$/i;
-const BARE_PHONE = /^\+?(\d{6,20})$/;
+/** E.164 allows at most 15 digits: a longer bare number is not a phone (a raw group id has 18). */
+const BARE_PHONE = /^\+?(\d{6,15})$/;
 
 export function toTransportChatJid(chatId: string): string {
   const value = chatId.trim();

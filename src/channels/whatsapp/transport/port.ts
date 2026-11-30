@@ -29,9 +29,9 @@ export type WhatsAppHostErrorCode =
   | "protocol_violation";
 
 /**
- * A failed transport operation. `code` is a sidecar code (`not_connected`, `rate_limited`, `queue_full`...) or a host
- * code. `retryable` says whether trying the same request again can succeed; `queue_full` is always retryable because
- * the text was not sent and a retry carries the same `clientId`.
+ * A failed transport operation. `code` is a sidecar code (`not_connected`, `rate_limited`...) or a host code.
+ * `retryable` says whether trying the same request again can succeed; `rate_limited` is always retryable because the
+ * request never ran (the chat queue was full) and a retry carries the same `clientId`.
  */
 export class WhatsAppTransportError extends Error {
   constructor(
@@ -45,7 +45,7 @@ export class WhatsAppTransportError extends Error {
 }
 
 /** Codes a retry can fix no matter what the sidecar said about them. */
-const ALWAYS_RETRYABLE_CODES = new Set(["queue_full", "transport_unavailable", "process_exited", "request_timeout"]);
+const ALWAYS_RETRYABLE_CODES = new Set(["rate_limited", "transport_unavailable", "process_exited", "request_timeout"]);
 
 export function transportErrorFromFrame(error: {
   code: string;
@@ -94,8 +94,10 @@ export const retryEvent = (reason?: string): WhatsAppAckOutcome => ({ status: "r
 export const rejectEventByPolicy = (reason: string): WhatsAppAckOutcome => ({ status: "rejected", reason });
 
 /**
- * A handler returns the outcome for events with `ack: true`. Returning nothing means `accepted`; throwing means
- * `retry`, never `rejected`. For events without an ack the return value is ignored.
+ * A handler returns the outcome for events with `ack: true`. Returning nothing is an abstention: the handler did not
+ * take the event, so it does not count as `accepted` (an auxiliary handler such as a metric or a presence observer
+ * must not confirm a stanza that no inbound handler saw). Throwing means `retry`, never `rejected`. For events without
+ * an ack the return value is ignored.
  */
 // A handler is often a plain callback that returns nothing, which TypeScript types as `void`, not `undefined`.
 // biome-ignore lint/suspicious/noConfusingVoidType: handlers may return nothing
@@ -105,17 +107,22 @@ export type WhatsAppEventHandler = (
   event: WhatsAppTransportEvent,
 ) => WhatsAppHandlerResult | Promise<WhatsAppHandlerResult>;
 
-/** A handler that returns nothing handled the event: `accepted`. */
-export function outcomeForHandlerResult(result: WhatsAppHandlerResult): WhatsAppAckOutcome {
-  return result === undefined ? acceptEvent() : (result as WhatsAppAckOutcome);
+/** What one handler answered: an explicit outcome, or `undefined` when it abstained (returned nothing). */
+export function outcomeForHandlerResult(result: WhatsAppHandlerResult): WhatsAppAckOutcome | undefined {
+  return result === undefined ? undefined : (result as WhatsAppAckOutcome);
 }
 
-/** Combines several handlers' outcomes. A retry wins over a rejection, a rejection over an acceptance. */
-export function combineAckOutcomes(outcomes: readonly WhatsAppAckOutcome[]): WhatsAppAckOutcome {
-  if (outcomes.length === 0) return retryEvent("no_handler");
-  const retry = outcomes.find((outcome) => outcome.status === "retry");
+/**
+ * Combines the handlers' outcomes. A retry wins over a rejection, a rejection over an acceptance, and `accepted` needs
+ * at least one explicit `acceptEvent()`: when nobody took the event (no handler, or only abstentions) the answer is
+ * `retry("no_handler")`, so the stanza is redelivered instead of confirmed and lost.
+ */
+export function combineAckOutcomes(outcomes: ReadonlyArray<WhatsAppAckOutcome | undefined>): WhatsAppAckOutcome {
+  const explicit = outcomes.filter((outcome): outcome is WhatsAppAckOutcome => outcome !== undefined);
+  if (explicit.length === 0) return retryEvent("no_handler");
+  const retry = explicit.find((outcome) => outcome.status === "retry");
   if (retry) return retry;
-  const rejected = outcomes.find((outcome) => outcome.status === "rejected");
+  const rejected = explicit.find((outcome) => outcome.status === "rejected");
   return rejected ?? acceptEvent();
 }
 

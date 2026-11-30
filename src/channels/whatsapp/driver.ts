@@ -15,6 +15,7 @@ import {
 import type { NativePresenceDelivery, NativeTextDelivery } from "../native/types.js";
 import { toTransportChatJid } from "./chat-id.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
+import { ChatSendLanes, type ChatSendLanesOptions } from "./send-lanes.js";
 import {
   retryEvent,
   WhatsAppTransportError,
@@ -43,6 +44,8 @@ export interface WhatsAppNativeChannelDriverOptions {
   readonly packageRoot?: string;
   /** Overrides the Ravi state dir for the device database path. */
   readonly stateDir?: string;
+  /** How a chat is held while the sidecar answers `rate_limited`. Tests inject timers; production uses the defaults. */
+  readonly sendLanes?: ChatSendLanesOptions;
 }
 
 /**
@@ -83,13 +86,15 @@ export function createWhatsAppNativeChannelDriver(
       });
       const transport = await (options.createTransport ?? createSidecarTransportFor(options))({ instance, env });
       const unregisterInboundGuard = transport.onEvent(inboundNotEnabledHandler);
+      const lanes = new ChatSendLanes(options.sendLanes);
       return {
         descriptor: runtimeDescriptor,
-        delivery: createWhatsAppTextDelivery(instance, transport),
+        delivery: createWhatsAppTextDelivery(instance, transport, lanes),
         presence: createWhatsAppPresenceDelivery(instance, transport),
         start: () => transport.start(),
         async stop() {
           unregisterInboundGuard();
+          lanes.close();
           await transport.stop();
         },
         health: () => whatsappNativeRuntimeHealth(transport.snapshot()),
@@ -116,7 +121,11 @@ export function clientIdForIdempotencyKey(key: string): string {
   return `rv-${createHash("sha256").update(key).digest("hex").slice(0, 48)}`;
 }
 
-export function createWhatsAppTextDelivery(instance: string, transport: WhatsAppTransport): NativeTextDelivery {
+export function createWhatsAppTextDelivery(
+  instance: string,
+  transport: WhatsAppTransport,
+  lanes: ChatSendLanes = new ChatSendLanes(),
+): NativeTextDelivery {
   return {
     channelId: WHATSAPP_NATIVE_PROVIDER,
     supports: (target) => supportsTarget(target, instance),
@@ -124,9 +133,11 @@ export function createWhatsAppTextDelivery(instance: string, transport: WhatsApp
       // Validate before the first await so concurrent calls reach the transport in call order.
       const to = toTransportChatJid(request.target.chatId);
       const clientId = clientIdForIdempotencyKey(request.idempotencyKey);
-      // A failure throws the typed transport error. The outbound consumer retries it, and the retry carries the same
-      // `clientId`, so a send that actually left is not sent twice (`queue_full`, timeouts, a restarting sidecar).
-      const sent = await transport.sendText({ to, text: request.text, clientId });
+      // A failure throws the typed transport error and the outbound consumer retries it with the same `clientId`. The
+      // sidecar sends a `clientId` once per sidecar process (memory of about an hour): a retry after a timeout or a
+      // `rate_limited` does not send twice, but a sidecar restart forgets it, so across a restart delivery is at least
+      // once. The chat lane keeps per-chat order while the sidecar answers `rate_limited` (see `send-lanes.ts`).
+      const sent = await lanes.run(to, () => transport.sendText({ to, text: request.text, clientId }));
       return {
         provider: WHATSAPP_NATIVE_PROVIDER,
         platformMessageId: sent.messageId,
