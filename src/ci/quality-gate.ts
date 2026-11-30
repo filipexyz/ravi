@@ -29,6 +29,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Grant requests: the Slack adapter (reach approvers, private card, click handled by the core).
     "src/channels/slack/grant-request-adapter.test.ts",
     "src/channels/whatsapp/grant-request-adapter.test.ts",
+    // WhatsApp sidecar protocol: the schema, its golden frames and the TypeScript mirror cannot drift apart.
+    "src/channels/whatsapp/protocol/transport.v1.test.ts",
+    "src/channels/whatsapp/protocol/sidecar-binary.test.ts",
     "src/channels/grant-request-cross-channel.test.ts",
     // The Slack conversation authority of the Omie read executor (turn proof, membership, capabilities).
     "src/channels/slack/omie-conversation-authority.test.ts",

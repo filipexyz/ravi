@@ -1,0 +1,104 @@
+package main
+
+import (
+	"context"
+	"regexp"
+)
+
+// ConnState mirrors the schema's connectionState.
+type ConnState string
+
+const (
+	StateDisconnected ConnState = "disconnected"
+	StateConnecting   ConnState = "connecting"
+	StateConnected    ConnState = "connected"
+	StateReconnecting ConnState = "reconnecting"
+	StatePairing      ConnState = "pairing"
+	StateLoggedOut    ConnState = "logged_out"
+	StateFailed       ConnState = "failed"
+)
+
+// Participant is a sender as the host sees it: JID is raw, LID and PN are non-device ids when known.
+type Participant struct {
+	JID string `json:"jid"`
+	LID string `json:"lid,omitempty"`
+	PN  string `json:"pn,omitempty"`
+}
+
+// Event is what a Transport hands to the Session. Whether it needs a host ack comes from ackEvents.
+type Event struct {
+	Name string
+	Key  string
+	Data any
+}
+
+// EventSink receives transport events. For ack events Emit blocks until the host accepted the event and returns true;
+// false means the host did not accept it in time (the transport must not acknowledge the stanza to WhatsApp).
+type EventSink interface {
+	Emit(ev Event) bool
+}
+
+// ackEvents is the list the schema marks as `ack: true`.
+var ackEvents = map[string]bool{
+	"message": true, "reaction": true, "edit": true, "revoke": true, "undecryptable": true,
+}
+
+type StatusResult struct {
+	State          ConnState `json:"state"`
+	JID            string    `json:"jid,omitempty"`
+	LID            string    `json:"lid,omitempty"`
+	Paired         bool      `json:"paired"`
+	Undecryptable  Counters  `json:"undecryptable"`
+	SidecarVersion string    `json:"sidecarVersion,omitempty"`
+}
+
+type SendTextArgs struct {
+	To           string   `json:"to"`
+	Text         string   `json:"text"`
+	QuotedID     string   `json:"quotedId,omitempty"`
+	QuotedSender string   `json:"quotedSender,omitempty"`
+	Mentions     []string `json:"mentions,omitempty"`
+	ClientID     string   `json:"clientId,omitempty"`
+}
+
+type MarkReadArgs struct {
+	Chat       string   `json:"chat"`
+	MessageIDs []string `json:"messageIds"`
+	Sender     string   `json:"sender,omitempty"`
+}
+
+type PairArgs struct {
+	Mode  string `json:"mode"`
+	Phone string `json:"phone,omitempty"`
+}
+
+type TypingArgs struct {
+	Chat  string `json:"chat"`
+	State string `json:"state"`
+}
+
+type Sent struct {
+	MessageID string `json:"messageId"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+// Transport is the port the Session drives. whatsmeow implements it (wm.go); tests and --selftest use the fake.
+// The minimum of slice 1 lives here; the other protocol operations are answered `unsupported` by the Session.
+type Transport interface {
+	Bind(sink EventSink)
+	Connect(ctx context.Context) (ConnState, error)
+	Pair(ctx context.Context, a PairArgs) error
+	Logout(ctx context.Context) error
+	Status() StatusResult
+	SendText(ctx context.Context, a SendTextArgs) (Sent, error)
+	SetTyping(ctx context.Context, a TypingArgs) error
+	MarkRead(ctx context.Context, a MarkReadArgs) error
+	// Close disconnects without logging out: the paired session survives.
+	Close()
+}
+
+var phonePattern = regexp.MustCompile(`^[0-9]{6,20}$`)
+
+var jidPattern = regexp.MustCompile(`^[^@\s]+@[a-z.]+$`)
+
+func validJID(s string) bool { return len(s) >= 3 && len(s) <= 160 && jidPattern.MatchString(s) }

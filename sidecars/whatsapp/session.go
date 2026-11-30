@@ -1,0 +1,406 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// knownOps are the operations in the schema. Only the first group is implemented by the minimum slice.
+var implementedOps = map[string]bool{
+	"connect": true, "pair": true, "logout": true, "status": true,
+	"sendText": true, "setTyping": true, "markRead": true,
+}
+
+var unsupportedOps = map[string]bool{
+	"sendMedia": true, "sendReaction": true, "editMessage": true, "deleteMessage": true,
+	"downloadMedia": true, "groupInfo": true, "groupAdmin": true,
+}
+
+// ErrHandshake means the host and the sidecar do not speak a common protocol version. main exits with EX_CONFIG.
+var ErrHandshake = errors.New("protocol handshake failed")
+
+type ackStatus string
+
+// Session runs the protocol over one reader/writer pair, in front of one Transport.
+type Session struct {
+	tr         Transport
+	w          *LineWriter
+	log        *Logger
+	build      BuildInfo
+	features   []string
+	ackTimeout time.Duration
+	now        func() time.Time
+
+	seq     atomic.Uint64
+	mu      sync.Mutex
+	pending map[string]chan ackStatus
+	closed  chan struct{}
+	locks   keyedLocks
+	wg      sync.WaitGroup
+}
+
+type SessionConfig struct {
+	Transport  Transport
+	Out        io.Writer
+	Log        *Logger
+	Build      BuildInfo
+	AckTimeout time.Duration
+	Now        func() time.Time
+}
+
+func NewSession(c SessionConfig) *Session {
+	if c.AckTimeout <= 0 {
+		c.AckTimeout = 15 * time.Second
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	s := &Session{
+		tr:         c.Transport,
+		w:          NewLineWriter(c.Out),
+		log:        c.Log,
+		build:      c.Build,
+		features:   []string{"ack_events", "undecryptable_counter", "idempotent_send"},
+		ackTimeout: c.AckTimeout,
+		now:        c.Now,
+		pending:    map[string]chan ackStatus{},
+		closed:     make(chan struct{}),
+	}
+	s.tr.Bind(s)
+	return s
+}
+
+func (s *Session) logf(level, format string, args ...any) { s.log.Logf(level, format, args...) }
+
+// Run performs the handshake, then serves requests until the input ends or ctx is cancelled.
+// It returns nil on a clean shutdown and ErrHandshake when the versions do not match.
+func (s *Session) Run(ctx context.Context, in io.Reader) error {
+	defer close(s.closed)
+	lines := NewLineReader(in, MaxLineBytes)
+	if err := s.w.Write(helloOut{V: ProtocolVersion, T: "hello", From: "sidecar", Protocol: ProtocolName,
+		Versions: []int{ProtocolVersion}, Build: s.build, Features: s.features}); err != nil {
+		return err
+	}
+	if err := s.handshake(lines); err != nil {
+		return err
+	}
+
+	type read struct {
+		line []byte
+		err  error
+	}
+	reads := make(chan read)
+	go func() {
+		for {
+			line, err := lines.Next()
+			select {
+			case reads <- read{line, err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil && !errors.Is(err, ErrLineTooLong) {
+				return
+			}
+		}
+	}()
+
+	var runErr error
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case r := <-reads:
+			if r.err != nil {
+				if errors.Is(r.err, ErrLineTooLong) {
+					s.logf("WARN", "dropped a line over %d bytes", MaxLineBytes)
+					continue
+				}
+				if !errors.Is(r.err, io.EOF) {
+					runErr = r.err
+				}
+				break loop
+			}
+			s.handleLine(ctx, r.line)
+		}
+	}
+	s.shutdown()
+	return runErr
+}
+
+func (s *Session) handshake(lines *LineReader) error {
+	line, err := lines.Next()
+	if err != nil {
+		return fmt.Errorf("%w: reading host hello: %v", ErrHandshake, err)
+	}
+	var f inFrame
+	if err := json.Unmarshal(line, &f); err != nil || f.T != "hello" || f.From != "host" || f.Protocol != ProtocolName {
+		_ = s.w.Write(fatalOut{V: ProtocolVersion, T: "fatal", Error: newErr(CodeProtocolVersion, false, "expected a host hello for %s", ProtocolName)})
+		return fmt.Errorf("%w: first frame is not a host hello", ErrHandshake)
+	}
+	if f.Version != ProtocolVersion {
+		_ = s.w.Write(fatalOut{V: ProtocolVersion, T: "fatal", Error: newErr(CodeProtocolVersion, false, "host selected version %d, sidecar supports [%d]", f.Version, ProtocolVersion)})
+		return fmt.Errorf("%w: host selected version %d", ErrHandshake, f.Version)
+	}
+	return nil
+}
+
+func (s *Session) handleLine(ctx context.Context, line []byte) {
+	var f inFrame
+	if err := json.Unmarshal(line, &f); err != nil || f.V != ProtocolVersion {
+		s.logf("WARN", "dropped a malformed or foreign-version frame (%d bytes)", len(line))
+		return
+	}
+	switch f.T {
+	case "req":
+		if f.ID == "" || f.Op == "" {
+			s.logf("WARN", "dropped a request without id or op")
+			return
+		}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.handleRequest(ctx, f)
+		}()
+	case "ack":
+		s.deliverAck(f)
+	default:
+		s.logf("WARN", "ignored frame of type %q", f.T)
+	}
+}
+
+func (s *Session) deliverAck(f inFrame) {
+	s.mu.Lock()
+	ch, ok := s.pending[f.EventID]
+	s.mu.Unlock()
+	if !ok {
+		s.logf("WARN", "ack for unknown or expired event %s", f.EventID)
+		return
+	}
+	select {
+	case ch <- ackStatus(f.Status):
+	default:
+	}
+}
+
+func (s *Session) shutdown() {
+	// Waiters see `closed` and answer false, so no stanza is acknowledged to WhatsApp for events the host never accepted.
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		s.logf("WARN", "shutdown with requests still in flight")
+	}
+	s.tr.Close()
+}
+
+// Emit implements EventSink.
+func (s *Session) Emit(ev Event) bool {
+	id := "e" + strconv.FormatUint(s.seq.Add(1), 10)
+	needsAck := ackEvents[ev.Name]
+	frame := evtOut{V: ProtocolVersion, T: "evt", EventID: id, Key: ev.Key, Ev: ev.Name, At: s.now().UnixMilli(), Ack: needsAck, Data: ev.Data}
+	if !needsAck {
+		if err := s.w.Write(frame); err != nil {
+			s.logf("ERROR", "writing event %s failed: %v", ev.Name, err)
+		}
+		return true
+	}
+	ch := make(chan ackStatus, 1)
+	s.mu.Lock()
+	s.pending[id] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+	}()
+	if err := s.w.Write(frame); err != nil {
+		s.logf("ERROR", "writing event %s failed: %v", ev.Name, err)
+		return false
+	}
+	timer := time.NewTimer(s.ackTimeout)
+	defer timer.Stop()
+	select {
+	case st := <-ch:
+		if st != "accepted" {
+			s.logf("WARN", "host answered %q for event %s (%s); the stanza stays unacknowledged", st, id, ev.Name)
+		}
+		return st == "accepted"
+	case <-timer.C:
+		s.logf("WARN", "no host ack for event %s (%s) in %s; the stanza stays unacknowledged", id, ev.Name, s.ackTimeout)
+		return false
+	case <-s.closed:
+		return false
+	}
+}
+
+func (s *Session) handleRequest(ctx context.Context, f inFrame) {
+	res, perr := s.dispatch(ctx, f.Op, f.Args)
+	var err error
+	if perr != nil {
+		err = s.w.Write(resErr{V: ProtocolVersion, T: "res", ID: f.ID, Op: f.Op, OK: false, Error: perr})
+	} else {
+		err = s.w.Write(resOK{V: ProtocolVersion, T: "res", ID: f.ID, Op: f.Op, OK: true, Result: res})
+	}
+	if err != nil {
+		s.logf("ERROR", "writing response for %s failed: %v", f.Op, err)
+	}
+}
+
+func strictDecode(raw json.RawMessage, into any) *ProtoError {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		raw = []byte("{}")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
+		return newErr(CodeInvalidArgs, false, "invalid args: %v", err)
+	}
+	if dec.More() {
+		return newErr(CodeInvalidArgs, false, "invalid args: trailing data")
+	}
+	return nil
+}
+
+func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) (any, *ProtoError) {
+	if unsupportedOps[op] {
+		return nil, newErr(CodeUnsupported, false, "%s is not implemented in sidecar %s", op, s.build.Sidecar)
+	}
+	if !implementedOps[op] {
+		return nil, newErr(CodeInvalidArgs, false, "unknown operation %q", op)
+	}
+	switch op {
+	case "connect":
+		var a struct{}
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		st, err := s.tr.Connect(ctx)
+		if err != nil {
+			return nil, asProtoError(err)
+		}
+		return map[string]any{"state": st}, nil
+	case "pair":
+		var a PairArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if a.Mode != "qr" && a.Mode != "code" {
+			return nil, newErr(CodeInvalidArgs, false, "mode must be qr or code")
+		}
+		if a.Mode == "code" && !phonePattern.MatchString(a.Phone) {
+			return nil, newErr(CodeInvalidArgs, false, "phone must be 6 to 20 digits for mode code")
+		}
+		if err := s.tr.Pair(ctx, a); err != nil {
+			return nil, asProtoError(err)
+		}
+		return map[string]any{"started": true}, nil
+	case "logout":
+		var a struct{}
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if err := s.tr.Logout(ctx); err != nil {
+			return nil, asProtoError(err)
+		}
+		return map[string]any{}, nil
+	case "status":
+		var a struct{}
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		st := s.tr.Status()
+		st.SidecarVersion = s.build.Sidecar
+		return st, nil
+	case "sendText":
+		var a SendTextArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if !validJID(a.To) || a.Text == "" || len(a.Text) > 65536 {
+			return nil, newErr(CodeInvalidArgs, false, "sendText needs a valid `to` and a text of 1 to 65536 bytes")
+		}
+		for _, m := range a.Mentions {
+			if !validJID(m) {
+				return nil, newErr(CodeInvalidArgs, false, "mentions must be JIDs")
+			}
+		}
+		defer s.locks.Lock(a.To)()
+		out, err := s.tr.SendText(ctx, a)
+		if err != nil {
+			return nil, asProtoError(err)
+		}
+		return out, nil
+	case "setTyping":
+		var a TypingArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if !validJID(a.Chat) || (a.State != "composing" && a.State != "recording" && a.State != "paused") {
+			return nil, newErr(CodeInvalidArgs, false, "setTyping needs a valid chat and a state of composing, recording or paused")
+		}
+		defer s.locks.Lock(a.Chat)()
+		if err := s.tr.SetTyping(ctx, a); err != nil {
+			return nil, asProtoError(err)
+		}
+		return map[string]any{}, nil
+	case "markRead":
+		var a MarkReadArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if !validJID(a.Chat) || len(a.MessageIDs) == 0 || len(a.MessageIDs) > 256 || (a.Sender != "" && !validJID(a.Sender)) {
+			return nil, newErr(CodeInvalidArgs, false, "markRead needs a valid chat, 1 to 256 message ids and an optional valid sender")
+		}
+		defer s.locks.Lock(a.Chat)()
+		if err := s.tr.MarkRead(ctx, a); err != nil {
+			return nil, asProtoError(err)
+		}
+		return map[string]any{}, nil
+	}
+	return nil, newErr(CodeInternal, false, "unhandled operation %q", op)
+}
+
+// keyedLocks serialises work per key (a chat), so sends to one chat keep their order while chats run in parallel.
+type keyedLocks struct {
+	mu sync.Mutex
+	m  map[string]*keyedEntry
+}
+
+type keyedEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (k *keyedLocks) Lock(key string) (unlock func()) {
+	k.mu.Lock()
+	if k.m == nil {
+		k.m = map[string]*keyedEntry{}
+	}
+	e := k.m[key]
+	if e == nil {
+		e = &keyedEntry{}
+		k.m[key] = e
+	}
+	e.refs++
+	k.mu.Unlock()
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		k.mu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(k.m, key)
+		}
+		k.mu.Unlock()
+	}
+}

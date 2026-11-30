@@ -1,0 +1,6 @@
+{"v":1,"t":"hello","from":"sidecar","protocol":"ravi.whatsapp.transport","versions":[1],"build":{"sidecar":"0.1.0","whatsmeow":"v0.0.0-20261130145216-f669d7f55764","go":"go1.26.0"},"features":["ack_events","undecryptable_counter"]}
+{"v":1,"t":"hello","from":"host","protocol":"ravi.whatsapp.transport","version":1}
+{"v":1,"t":"req","id":"r1","op":"connect","args":{}}
+{"v":1,"t":"res","id":"r1","op":"connect","ok":true,"result":{"state":"connected"}}
+{"v":1,"t":"req","id":"r2","op":"status","args":{}}
+{"v":1,"t":"res","id":"r2","op":"status","ok":true,"result":{"state":"connected","jid":"5511900000001:12@s.whatsapp.net","lid":"100000000000001:12@lid","paired":true,"undecryptable":{"lastHour":0,"total":0},"sidecarVersion":"0.1.0"}}
