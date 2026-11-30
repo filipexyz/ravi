@@ -6223,6 +6223,46 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     }
   });
 
+  it("restarts a reclaimed stuck session so prompts queued behind the stuck turn get an answer", async () => {
+    const dispatcher = createDispatcher(4, 0, crashRecoveryStub, {
+      idleSessionTtlMs: 60_000,
+      turnInactivityMs: 60_000,
+    });
+    const restarts: Array<{ sessionName: string; reason: string; stashed: number }> = [];
+    (
+      dispatcher as unknown as { restartStashedSession(sessionName: string, reason: string): Promise<void> }
+    ).restartStashedSession = async (sessionName, reason) => {
+      restarts.push({ sessionName, reason, stashed: dispatcher.stashedMessages.get(sessionName)?.length ?? 0 });
+    };
+    const now = Date.now();
+    dispatcher.streamingSessions.set(
+      "stuck-with-queue",
+      createActiveSession({
+        lastActivity: now - 120_000,
+        turnActive: true,
+        pendingMessages: [
+          {
+            type: "user",
+            message: { role: "user", content: "second question" },
+            session_id: "",
+            parent_tool_use_id: null,
+            pendingId: "p-2",
+          },
+        ],
+      }),
+    );
+    dispatcher.streamingSessions.set(
+      "stuck-alone",
+      createActiveSession({ lastActivity: now - 120_000, turnActive: true }),
+    );
+
+    const result = dispatcher.reclaimNonServingRuntimeSessions(now);
+    await Promise.resolve();
+
+    expect(result.stuckReleased.sort()).toEqual(["stuck-alone", "stuck-with-queue"]);
+    expect(restarts).toEqual([{ sessionName: "stuck-with-queue", reason: "stuck_session_reclaim", stashed: 1 }]);
+  });
+
   it("background_task_prevents_idle_eviction", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-background-idle-");
     try {
