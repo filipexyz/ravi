@@ -23,8 +23,17 @@
 - `agents set ... --model` with any key other than `provider`, or with an empty
   value, MUST be refused as `USAGE_ERROR` (exit 2) before any write, including
   for keys that return early (`description`, `modelPreset`, `groupDebounceMs`).
-- `agents set <id> provider <p> --model <m> --force` MUST clear session model
-  overrides as well as provider overrides.
+- `agents set <id> provider <p> --model <m> --force` MUST clear only the
+  overrides the new pair strands, and MUST keep a session pinned to its own
+  runnable provider/model pair (e.g. a thread on claude/opus or codex/gpt-5.5).
+- `agents set <id> provider <p> --model <m> --clear-session-overrides` MUST
+  clear session model overrides as well as provider overrides.
+- The stranding refusal MUST state how many overrides `--force` would clear and
+  that every other session keeps its own provider/model.
+- `agents set ... --dry-run` MUST write nothing (agent row and sessions
+  unchanged), exit 3, and list cleared/kept/rematerialized sessions with counts
+  identical to what the same write would do. On a key other than provider,
+  model or modelPreset it MUST be refused as `USAGE_ERROR` (exit 2).
 - A provider argument MUST be trimmed once, so validation and storage use the
   same value.
 - `agents show <id> --json` MUST expose `effectiveProvider`, `effectiveModel`,

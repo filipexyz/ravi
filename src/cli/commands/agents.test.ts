@@ -265,6 +265,16 @@ mock.module("../../router/sessions.js", () => ({
   updateRuntimeProviderState: (sessionKey: string, runtimeProvider: string | null) => {
     patchSession(sessionKey, { runtimeProvider: runtimeProvider ?? undefined });
   },
+  rematerializeSessionRuntimeProviderQuietly: (
+    sessionKey: string,
+    runtimeProvider: string | null,
+    options: { clearStoredSession: boolean },
+  ) => {
+    patchSession(sessionKey, {
+      runtimeProvider: runtimeProvider ?? undefined,
+      ...(options.clearStoredSession ? { providerSessionId: undefined, sdkSessionId: undefined } : {}),
+    });
+  },
   updateSessionRuntimeProviderOverride: (sessionKey: string, provider: string | null) => {
     patchSession(sessionKey, { runtimeProviderOverride: provider ?? undefined });
   },
@@ -480,7 +490,7 @@ describe("AgentsCommands set model validation", () => {
     ]);
   });
 
-  it("--force with --model also clears session model overrides, which the paired write made stale", async () => {
+  it("--clear-session-overrides with --model clears session model overrides, which the paired write made stale", async () => {
     currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
     sessionsByAgent = [
       {
@@ -499,12 +509,40 @@ describe("AgentsCommands set model validation", () => {
     const originalLog = console.log;
     console.log = () => {};
     try {
-      await commands.set("dev", "provider", "pi", true, true, "deepseek/deepseek-flash");
+      await commands.set("dev", "provider", "pi", true, false, "deepseek/deepseek-flash", true);
     } finally {
       console.log = originalLog;
     }
     expect(sessionsByAgent[0]?.runtimeProviderOverride).toBeUndefined();
     expect(sessionsByAgent[0]?.modelOverride).toBeUndefined();
+  });
+
+  it("--force with --model keeps a session pinned to its own runnable provider/model pair", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    sessionsByAgent = [
+      {
+        sessionKey: "agent:dev:pinned",
+        name: "pinned",
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+        runtimeProvider: "claude",
+        runtimeProviderOverride: "claude",
+        modelOverride: "opus",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      const payload = await commands.set("dev", "provider", "pi", true, true, "deepseek/deepseek-flash");
+      expect(payload.forcedClearedOverrides).toEqual([]);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(sessionsByAgent[0]?.runtimeProviderOverride).toBe("claude");
+    expect(sessionsByAgent[0]?.modelOverride).toBe("opus");
   });
 
   it("clears the model with 'model clear' without validating it, then the provider can change alone", async () => {
@@ -856,10 +894,10 @@ describe("AgentsCommands set session override reporting", () => {
 
       expect(logCalls).toEqual([
         "\u2713 model set: dev -> gpt-5.6",
-        "Warning: 2 sessions have runtime overrides:",
+        "Kept: 2 sessions keep their own runtime overrides:",
         "  - alpha-session: effort=max",
         "  - bravo-session: model=gpt-5.5, thinking=verbose",
-        "  Re-run with --force to clear those overrides and adopt the agent config.",
+        "  To make every one of them adopt the agent config instead: re-run with --clear-session-overrides (preview with --dry-run).",
       ]);
       expect(logCalls.join("\n")).not.toContain("raw-");
     } finally {
@@ -978,6 +1016,150 @@ describe("AgentsCommands set session override reporting", () => {
     expect(sessionsByAgent[0]?.modelOverride).toBe("sonnet");
   });
 
+  describe("--force on a provider switch (30/11 incident: pi -> claude cleared ~600 thread pins)", () => {
+    function incidentSessions(): typeof sessionsByAgent {
+      const base = { agentId: "main", agentCwd: "/tmp/main", createdAt: 1, updatedAt: 1 };
+      return [
+        // Pinned to pi without a model: it would inherit `sonnet`, which pi cannot run.
+        {
+          ...base,
+          sessionKey: "agent:main:old-pi",
+          name: "old-pi",
+          runtimeProvider: "pi",
+          runtimeProviderOverride: "pi",
+        },
+        // Follows the agent provider but pins a pi model: claude cannot run it.
+        {
+          ...base,
+          sessionKey: "agent:main:follower",
+          name: "follower",
+          runtimeProvider: "pi",
+          modelOverride: "deepseek/deepseek-flash",
+        },
+        // Threads pinned to their own runnable pair: never touched.
+        {
+          ...base,
+          sessionKey: "agent:main:design",
+          name: "design-thread",
+          runtimeProvider: "claude",
+          runtimeProviderOverride: "claude",
+          modelOverride: "opus",
+        },
+        {
+          ...base,
+          sessionKey: "agent:main:review",
+          name: "review-thread",
+          runtimeProvider: "codex",
+          runtimeProviderOverride: "codex",
+          modelOverride: "gpt-5.5",
+        },
+        {
+          ...base,
+          sessionKey: "agent:main:dm",
+          name: "luis-dm",
+          runtimeProvider: "claude",
+          runtimeProviderOverride: "claude",
+          modelOverride: "sonnet",
+        },
+      ];
+    }
+
+    it("clears only the overrides that would strand a session and keeps every runnable pin", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "pi", model: "deepseek/deepseek-flash" };
+      sessionsByAgent = incidentSessions();
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      try {
+        const payload = await commands.set("main", "provider", "claude", true, true, "sonnet");
+
+        expect(payload.forcedClearedOverrides).toEqual([
+          { sessionName: "follower", reasons: ["model_override"], model: "deepseek/deepseek-flash" },
+          { sessionName: "old-pi", reasons: ["provider_override"], provider: "pi" },
+        ]);
+        expect(payload.sessionOverrides.map((session) => session.sessionName)).toEqual([
+          "design-thread",
+          "luis-dm",
+          "review-thread",
+        ]);
+      } finally {
+        console.log = originalLog;
+      }
+      const byName = (name: string) => sessionsByAgent.find((session) => session.name === name);
+      expect(byName("design-thread")).toMatchObject({ runtimeProviderOverride: "claude", modelOverride: "opus" });
+      expect(byName("review-thread")).toMatchObject({ runtimeProviderOverride: "codex", modelOverride: "gpt-5.5" });
+      expect(byName("luis-dm")).toMatchObject({ runtimeProviderOverride: "claude", modelOverride: "sonnet" });
+      expect(byName("old-pi")?.runtimeProviderOverride).toBeUndefined();
+      expect(byName("follower")?.modelOverride).toBeUndefined();
+    });
+
+    it("names the exact count in the refusal and promises the others keep their pins", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "pi", model: "deepseek/deepseek-flash" };
+      sessionsByAgent = incidentSessions();
+      const commands = new AgentsCommands();
+      await expect(commands.set("main", "provider", "claude", true, false, "sonnet")).rejects.toThrow(
+        "Re-run with --force to clear only those 2 overrides (every other session keeps its own provider/model",
+      );
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+
+    it("--dry-run previews exactly what --force would clear and keep, and writes nothing", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "pi", model: "deepseek/deepseek-flash" };
+      sessionsByAgent = incidentSessions();
+      const before = structuredClone(sessionsByAgent);
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      let caught: unknown;
+      try {
+        await commands.set("main", "provider", "claude", true, true, "sonnet", false, true);
+      } catch (error) {
+        caught = error;
+      } finally {
+        console.log = originalLog;
+      }
+      expect(caught).toBeInstanceOf(ContractError);
+      const contract = caught as InstanceType<typeof ContractError>;
+      expect(contract.exitCode).toBe(3);
+      const plan = (contract.details as { plan: Record<string, unknown> }).plan;
+      expect(plan.counts).toEqual({ sessionsCleared: 2, sessionsKept: 3, sessionsRematerialized: 2 });
+      expect((plan.sessionsCleared as Array<{ sessionName: string }>).map((s) => s.sessionName)).toEqual([
+        "follower",
+        "old-pi",
+      ]);
+      expect(plan.after).toEqual({ provider: "claude", model: "sonnet", modelPresetId: null });
+      expect(updateAgentCalls).toHaveLength(0);
+      expect(sessionsByAgent).toEqual(before);
+    });
+
+    it("--dry-run with --clear-session-overrides lists every pin it would remove", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "pi", model: "deepseek/deepseek-flash" };
+      sessionsByAgent = incidentSessions();
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      let caught: unknown;
+      try {
+        await commands.set("main", "provider", "claude", true, false, "sonnet", true, true);
+      } catch (error) {
+        caught = error;
+      } finally {
+        console.log = originalLog;
+      }
+      const plan = ((caught as InstanceType<typeof ContractError>).details as { plan: Record<string, unknown> }).plan;
+      expect(plan.counts).toMatchObject({ sessionsCleared: 5, sessionsKept: 0 });
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+
+    it("refuses --dry-run on a key that does not move sessions", async () => {
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "name", "Dev", true, false, undefined, false, true)).rejects.toThrow(
+        "--dry-run applies to provider, model and modelPreset only",
+      );
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+  });
+
   it("refuses a switch that leaves a provider-pinned session inheriting a model its provider cannot run", async () => {
     currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "pi", model: "deepseek/deepseek-flash" };
     sessionsByAgent = [
@@ -1074,7 +1256,7 @@ describe("AgentsCommands set session override reporting", () => {
     }
   });
 
-  it("clears overrides with --force and rematerializes those sessions", async () => {
+  it("clears every override with --clear-session-overrides and rematerializes those sessions", async () => {
     if (currentAgent === null) throw new Error("Expected the agent fixture to be initialized");
     // Exercise provider reconciliation without a provider-specific agent model.
     currentAgent.model = undefined;
@@ -1096,7 +1278,7 @@ describe("AgentsCommands set session override reporting", () => {
     console.log = () => {};
 
     try {
-      const payload = await commands.set("dev", "provider", "pi", true, true);
+      const payload = await commands.set("dev", "provider", "pi", true, false, undefined, true);
 
       // Once the provider pin is gone the session follows pi, which cannot run `gpt-5.6`: that model
       // override is cleared with it instead of stranding the session on pi + gpt-5.6.
@@ -1164,9 +1346,9 @@ describe("AgentsCommands set session override reporting", () => {
         "\u2713 provider set: dev -> pi",
         "Rematerialized 1 session to follow the agent:",
         "  - wa-group: runtime_provider=codex → pi",
-        "Warning: 1 session has runtime overrides:",
+        "Kept: 1 session keeps its own runtime overrides:",
         "  - pinned: provider=claude",
-        "  Re-run with --force to clear those overrides and adopt the agent config.",
+        "  To make every one of them adopt the agent config instead: re-run with --clear-session-overrides (preview with --dry-run).",
       ]);
       expect(logCalls.join("\n")).not.toContain("raw-");
     } finally {

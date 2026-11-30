@@ -1380,20 +1380,32 @@ public struct AgentsSessionReturn: Codable, Sendable {
 }
 
 public struct AgentsSetOptions: Codable, Sendable {
+  public var clearSessionOverrides: Bool?
+  public var dryRun: Bool?
   public var force: Bool?
   public var model: String?
 
-  public init(force: Bool? = nil, model: String? = nil) {
+  public init(clearSessionOverrides: Bool? = nil, dryRun: Bool? = nil, force: Bool? = nil, model: String? = nil) {
+    self.clearSessionOverrides = clearSessionOverrides
+    self.dryRun = dryRun
     self.force = force
     self.model = model
   }
 
   enum CodingKeys: String, CodingKey {
+    case clearSessionOverrides = "clearSessionOverrides"
+    case dryRun = "dryRun"
     case force = "force"
     case model = "model"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.clearSessionOverrides {
+      body["clearSessionOverrides"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.force {
       body["force"] = try RaviJSON.fromEncodable(value)
     }

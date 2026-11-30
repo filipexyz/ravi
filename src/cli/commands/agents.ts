@@ -202,24 +202,30 @@ function isAgentRuntimeSyncKey(key: string): boolean {
 function syncAgentSetSessions(input: {
   agent: AgentConfig;
   key: string;
+  /** --force: clear only the overrides the new defaults would leave unable to run. */
   force?: boolean;
+  /** --clear-session-overrides: every session drops its provider/model and adopts the agent config. */
+  clearSessionOverrides?: boolean;
   /** `provider ... --model`: the write replaced the model default too, so session model overrides are stale. */
   pairedModel?: boolean;
+  dryRun?: boolean;
 }): AgentSessionRuntimeSyncResult {
   const rematerialize = isAgentRuntimeSyncKey(input.key);
-  const force = rematerialize && input.force === true;
+  const clearAll = rematerialize && input.clearSessionOverrides === true;
   return syncAgentSessionsToAgentRuntime({
     agent: input.agent,
     rematerialize,
-    force: force && input.key === "modelPreset",
-    clearProviderOverrides: force && (input.key === "provider" || input.key === "modelPreset"),
+    dryRun: input.dryRun,
+    force: clearAll && input.key === "modelPreset",
+    clearProviderOverrides: clearAll && (input.key === "provider" || input.key === "modelPreset"),
     clearModelOverrides:
-      force &&
+      clearAll &&
       (input.key === "model" ||
         input.key === "modelPreset" ||
         (input.key === "provider" && input.pairedModel === true)),
-    // A forced provider switch also drops the session model overrides the new provider cannot run.
-    clearIncompatibleModelOverrides: force && input.key === "provider",
+    // Once a provider pin is gone the session follows the new provider: drop the models it cannot run too.
+    clearIncompatibleModelOverrides: clearAll && input.key === "provider",
+    clearStrandedOverrides: rematerialize && input.force === true,
   });
 }
 
@@ -229,6 +235,7 @@ function buildAgentSetMutationPayload(input: {
   key: string;
   value: unknown;
   force?: boolean;
+  clearSessionOverrides?: boolean;
   pairedModel?: boolean;
 }): AgentSetMutationPayload {
   const updatedAgent = getAgent(input.agentId) ?? input.before;
@@ -236,6 +243,7 @@ function buildAgentSetMutationPayload(input: {
     agent: updatedAgent,
     key: input.key,
     force: input.force,
+    clearSessionOverrides: input.clearSessionOverrides,
     pairedModel: input.pairedModel,
   });
   return {
@@ -249,6 +257,61 @@ function buildAgentSetMutationPayload(input: {
     rematerializedSessions: sync.rematerializedSessions,
     forcedClearedOverrides: sync.forcedClearedOverrides,
   };
+}
+
+/**
+ * `agents set ... --dry-run`: run the same session sync against the planned agent config without
+ * writing anything, so the preview lists exactly the sessions the real write would clear, keep and
+ * rematerialize. Exits 3 (policy) like every other write brake.
+ */
+function failAgentSetDryRun(input: {
+  before: AgentConfig;
+  planned: AgentConfig;
+  key: string;
+  value: unknown;
+  force?: boolean;
+  clearSessionOverrides?: boolean;
+  pairedModel?: boolean;
+  asJson?: boolean;
+}): never {
+  const sync = syncAgentSetSessions({
+    agent: input.planned,
+    key: input.key,
+    force: input.force,
+    clearSessionOverrides: input.clearSessionOverrides,
+    pairedModel: input.pairedModel,
+    dryRun: true,
+  });
+  const runtimeOf = (agent: AgentConfig) => ({
+    provider: agent.provider ?? null,
+    model: agent.model ?? null,
+    modelPresetId: agent.modelPresetId ?? null,
+  });
+  contractDryRun(
+    "agents set",
+    {
+      agentId: input.before.id,
+      key: input.key,
+      value: input.value ?? null,
+      before: runtimeOf(input.before),
+      after: runtimeOf(input.planned),
+      counts: {
+        sessionsCleared: sync.forcedClearedOverrides.length,
+        sessionsKept: sync.sessionOverrides.length,
+        sessionsRematerialized: sync.rematerializedSessions.length,
+      },
+      sessionsCleared: sync.forcedClearedOverrides,
+      sessionsKept: sync.sessionOverrides,
+      sessionsRematerialized: sync.rematerializedSessions.map((session) => session.sessionName),
+    },
+    {
+      asJson: input.asJson,
+      rerun: {
+        message: "Re-run without --dry-run to perform the write.",
+        suggestedAction: "Re-run 'agents set' without --dry-run to perform the write",
+      },
+    },
+  );
 }
 
 function formatSessionOverrideFields(session: AgentSessionOverrideReport): string {
@@ -275,11 +338,12 @@ function printAgentSessionRuntimeSync(
 
   if (payload.forcedClearedOverrides.length > 0) {
     const subject = payload.forcedClearedOverrides.length === 1 ? "session override" : "session overrides";
-    console.log(`Cleared ${payload.forcedClearedOverrides.length} ${subject} with --force:`);
+    console.log(`Cleared ${payload.forcedClearedOverrides.length} ${subject}:`);
     for (const session of payload.forcedClearedOverrides) {
       const fields = formatSessionOverrideFields(session);
       console.log(`  - ${session.sessionName}: ${fields || session.reasons.join(", ")}`);
     }
+    console.log("  To restore one: ravi sessions set-provider <session> <provider> --model <model>");
   }
 
   if (payload.sessionOverrides.length === 0) {
@@ -287,14 +351,16 @@ function printAgentSessionRuntimeSync(
     return;
   }
 
-  const subject = payload.sessionOverrides.length === 1 ? "session has" : "sessions have";
-  console.log(`Warning: ${payload.sessionOverrides.length} ${subject} runtime overrides:`);
+  const subject = payload.sessionOverrides.length === 1 ? "session keeps its" : "sessions keep their";
+  console.log(`Kept: ${payload.sessionOverrides.length} ${subject} own runtime overrides:`);
   for (const session of payload.sessionOverrides) {
     const fields = formatSessionOverrideFields(session);
     console.log(`  - ${session.sessionName}: ${fields || session.reasons.join(", ")}`);
   }
   if (isAgentRuntimeSyncKey(payload.key)) {
-    console.log("  Re-run with --force to clear those overrides and adopt the agent config.");
+    console.log(
+      "  To make every one of them adopt the agent config instead: re-run with --clear-session-overrides (preview with --dry-run).",
+    );
   }
 }
 
@@ -1235,8 +1301,15 @@ DO NOT USE
 
 RULES
   Sessions with runtime_provider_override or model_override stay as-is and are
-  listed with reasons. --force clears those overrides and rematerializes them.
+  listed as kept. A thread pinned to its own provider/model keeps it.
+  --force clears only the overrides the new defaults would leave unable to run
+  (a session following the agent provider with a model that provider cannot
+  run, or a session pinning a provider that cannot run the inherited model).
+  --clear-session-overrides clears every session's provider/model override so
+  all of them adopt the agent config. Preview either with --dry-run (exit 3,
+  nothing written): it lists the sessions cleared, kept and rematerialized.
   Last-used runtime_provider without an override is drift and is rematerialized.
+  Changing overrides is configuration, not activity: session recency is unchanged.
 
   description is what the Library directory shows for this agent (at most 300
   characters; "clear" removes it). It is reported with the next pin sync.
@@ -1254,6 +1327,7 @@ EXAMPLES
   ravi agents set ravi-console model clear
   ravi agents set ravi-console model deepseek/deepseek-flash
   ravi agents set ravi-console provider pi --force --json
+  ravi agents set ravi-console provider claude --model sonnet --force --dry-run
 
 ON ERROR
   Invalid key/value: correct the property and rerun.
@@ -1280,7 +1354,7 @@ SOURCES
     asJson?: boolean,
     @Option({
       flags: "--force",
-      description: "Clear session provider/model overrides so those sessions adopt the agent config",
+      description: "Clear only the session overrides the new defaults would leave unable to run; others are kept",
     })
     force?: boolean,
     @Option({
@@ -1288,6 +1362,16 @@ SOURCES
       description: "With key=provider: set the model in the same write, so the pair is validated together",
     })
     pairedModel?: string,
+    @Option({
+      flags: "--clear-session-overrides",
+      description: "Clear every session's provider/model override so all sessions adopt the agent config",
+    })
+    clearSessionOverrides?: boolean,
+    @Option({
+      flags: "--dry-run",
+      description: "Show which sessions would be cleared, kept and rematerialized; write nothing (exit 3)",
+    })
+    dryRun?: boolean,
   ) {
     const agent = getAgent(id);
     if (!agent) {
@@ -1309,6 +1393,17 @@ SOURCES
         `--model cannot be 'clear': it names the model to set with the provider. To clear the model: ravi agents set ${id} model clear`,
         asJson,
       );
+    }
+
+    // The session flags only mean something where sessions follow the agent runtime.
+    if ((dryRun === true || clearSessionOverrides === true) && !isAgentRuntimeSyncKey(key)) {
+      const message = `${dryRun === true ? "--dry-run" : "--clear-session-overrides"} applies to provider, model and modelPreset only`;
+      contractFail("agents set", "USAGE_ERROR", message, {
+        asJson,
+        exitCode: 2,
+        details: { suggestedAction: `Drop the flag to set ${key}` },
+        diagnostic: errorDiagnostic(message, { operation: "agents set" }),
+      });
     }
 
     if (key === "description") return setAgentLibraryDescription(agent.id, value, asJson);
@@ -1341,6 +1436,17 @@ SOURCES
     if (key === "modelPreset") {
       const cleared = value === "clear" || value === "null" || value === "";
       if (cleared) {
+        if (dryRun === true) {
+          failAgentSetDryRun({
+            before: agent,
+            planned: { ...agent, modelPresetId: undefined },
+            key,
+            value: null,
+            force,
+            clearSessionOverrides,
+            asJson,
+          });
+        }
         try {
           updateAgent(id, { modelPresetId: null });
         } catch (err) {
@@ -1359,6 +1465,17 @@ SOURCES
             `Agent provider '${agent.provider}' is incompatible with preset provider '${preset.provider}'. Clear the agent provider or choose a matching preset.`,
           );
         }
+        if (dryRun === true) {
+          failAgentSetDryRun({
+            before: agent,
+            planned: { ...agent, modelPresetId: preset.id, model: undefined },
+            key,
+            value,
+            force,
+            clearSessionOverrides,
+            asJson,
+          });
+        }
         try {
           updateAgent(id, { modelPresetId: preset.id, model: null });
         } catch (err) {
@@ -1371,6 +1488,7 @@ SOURCES
         key,
         value: cleared ? null : value,
         force,
+        clearSessionOverrides,
       });
       if (asJson) {
         printJson(presetPayload);
@@ -1404,6 +1522,7 @@ SOURCES
           key,
           value: parsed === 0 ? null : parsed,
           force,
+          clearSessionOverrides,
         });
         if (asJson) {
           printJson(debouncePayload);
@@ -1479,10 +1598,10 @@ SOURCES
         ...(pairedModel !== undefined ? { model: pairedModel.trim() } : {}),
         sessions: getSessionsByAgent(agent.id),
       });
-      if (strandedSessions.length > 0 && force !== true) {
+      if (strandedSessions.length > 0 && force !== true && clearSessionOverrides !== true && dryRun !== true) {
         const names = strandedSessions.map((session) => session.name?.trim() || session.sessionKey).join(", ");
         fail(
-          `This change would leave ${strandedSessions.length} session(s) of ${id} on a provider/model pair they cannot run: ${names}. Re-run with --force to clear their incompatible overrides, or change them first: ravi sessions set-model <session> <model|clear>.`,
+          `This change would leave ${strandedSessions.length} session(s) of ${id} on a provider/model pair they cannot run: ${names}. Re-run with --force to clear only those ${strandedSessions.length} overrides (every other session keeps its own provider/model; preview with --dry-run), or change them first: ravi sessions set-model <session> <model|clear>.`,
         );
       }
       // A provider write must stay compatible with any selected preset.
@@ -1594,6 +1713,30 @@ SOURCES
       );
     }
 
+    if (dryRun === true) {
+      const planned: AgentConfig = modelCleared
+        ? { ...agent, model: undefined }
+        : key === "model"
+          ? { ...agent, model: parsedValue as string, modelPresetId: undefined }
+          : key === "provider"
+            ? {
+                ...agent,
+                provider: providerValue as AgentConfig["provider"],
+                ...(pairedModel !== undefined ? { model: pairedModel.trim(), modelPresetId: undefined } : {}),
+              }
+            : agent;
+      failAgentSetDryRun({
+        before: agent,
+        planned,
+        key,
+        value: modelCleared ? null : parsedValue,
+        force,
+        clearSessionOverrides,
+        pairedModel: key === "provider" && pairedModel !== undefined,
+        asJson,
+      });
+    }
+
     try {
       // A direct model write clears any existing preset reference atomically so
       // the two never coexist (mutual exclusion).
@@ -1623,6 +1766,7 @@ SOURCES
         key,
         value: modelCleared ? null : parsedValue,
         force,
+        clearSessionOverrides,
         pairedModel: key === "provider" && pairedModel !== undefined,
       });
       if (asJson) {

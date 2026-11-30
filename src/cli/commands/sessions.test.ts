@@ -560,6 +560,22 @@ mock.module("../../router/sessions.js", () => ({
       session.sessionKey === sessionKey ? { ...session, runtimeProvider: runtimeProvider ?? undefined } : session,
     );
   },
+  rematerializeSessionRuntimeProviderQuietly: (
+    sessionKey: string,
+    runtimeProvider: string | null,
+    options: { clearStoredSession: boolean },
+  ) => {
+    const patch = {
+      runtimeProvider: runtimeProvider ?? undefined,
+      ...(options.clearStoredSession ? { providerSessionId: undefined, sdkSessionId: undefined } : {}),
+    };
+    if (resolvedSession?.sessionKey === sessionKey) {
+      resolvedSession = { ...resolvedSession, ...patch };
+    }
+    listedSessions = listedSessions.map((session) =>
+      session.sessionKey === sessionKey ? { ...session, ...patch } : session,
+    );
+  },
   updateSessionEffortOverride: (sessionKey: string, effort: string | null) => {
     effortUpdates.push({ sessionKey, effort });
     if (dropSessionOverrideWrites) return;
