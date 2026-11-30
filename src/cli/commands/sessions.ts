@@ -8100,8 +8100,18 @@ export class SessionCommands {
           "List this session's threads with: ravi sessions threads --all",
         );
       }
+      // The context names the earlier thread by its session, which a thread has from the moment it
+      // opens and never loses. A thread still being created has none yet; naming it by request id now
+      // and by session name on a retry would change the request text, the replay identity.
+      if (!earlier.childSessionName) {
+        throw slackThreadError(
+          "THREAD_NOT_STARTED",
+          `--from: the thread has not started yet: ${fromRef}`,
+          "Retry once it is open: ravi sessions threads --all",
+        );
+      }
       initialMessage = `${initialMessage}\n\n${buildThreadFromContext({
-        threadRef: earlier.childSessionName ?? earlier.requestId,
+        threadRef: earlier.childSessionName,
         title: slackThreadTitle(earlier),
       })}`;
     }

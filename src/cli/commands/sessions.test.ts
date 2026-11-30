@@ -333,16 +333,18 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
       .join(" · ") || undefined,
   slackThreadTitle: (record: { initialPrompt?: string }) => record.initialPrompt?.split("\n")[0]?.trim() || undefined,
   findSlackThreadForParent: (_parentSessionKey: string, ref: string) =>
-    ref === "earlier-thread"
-      ? {
-          requestId: "slack-thread:earlier",
-          childSessionName: "dev-slack-t-earlier",
-          status: "closed",
-          closedAt: Date.UTC(2026, 10, 30, 13, 47),
-          closeResult: "Estudo entregue",
-          initialPrompt: "ESTUDO: o Console está pronto?\nlonger brief",
-        }
-      : null,
+    ref === "queued-thread"
+      ? { requestId: "slack-thread:queued", status: "starting", initialPrompt: "Still opening" }
+      : ref === "earlier-thread"
+        ? {
+            requestId: "slack-thread:earlier",
+            childSessionName: "dev-slack-t-earlier",
+            status: "closed",
+            closedAt: Date.UTC(2026, 10, 30, 13, 47),
+            closeResult: "Estudo entregue",
+            initialPrompt: "ESTUDO: o Console está pronto?\nlonger brief",
+          }
+        : null,
   summarizeSlackThread: () => fakeSlackThreadSummary,
   listSlackThreadsForSession: (session: Record<string, unknown>) => ({
     parentSessionKey: String(session.sessionKey).split(":thread:")[0],
@@ -2626,6 +2628,23 @@ describe("SessionCommands attach hints", () => {
         "missing-thread",
       ),
     ).rejects.toMatchObject({ code: "THREAD_NOT_FOUND" });
+
+    // A thread still being created has no session name yet: naming it by request id now and by
+    // session name on a retry would change the request text, so --from waits until it opens.
+    await expect(
+      new SessionCommands().createThread(
+        "Ship the console",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        "queued-thread",
+      ),
+    ).rejects.toMatchObject({ code: "THREAD_NOT_STARTED" });
+    expect(createdSlackThreadLifecycles).toHaveLength(1);
   });
 
   function seedWhatsAppTurnInSlackAttachedSession(waChatType: "dm" | "group") {
