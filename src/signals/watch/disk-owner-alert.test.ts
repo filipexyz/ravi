@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeRouterDb, dbSetSetting } from "../../router/router-db.js";
+import type { OwnerDirectTarget } from "../../knowledge/owner.js";
 import { tickSignals } from "../tick.js";
+import { runDiskOwnerAlert } from "./disk-owner-alert.js";
 
 let root = "";
 const originalStateDir = process.env.RAVI_STATE_DIR;
@@ -52,6 +54,38 @@ describe("disk owner alert with signals off", () => {
     await tickSignals({ execute: true, now: now + 2 * day, probe: diskProbe(25) as never, notifyOwner });
     await tickSignals({ execute: true, now: now + 2 * day + 1, probe: diskProbe(5) as never, notifyOwner });
     expect(sent).toHaveLength(2);
+  });
+
+  it("tries the owner's chats in order and only counts a delivered notice", async () => {
+    const targets: OwnerDirectTarget[] = [
+      { channel: "whatsapp", accountId: "luis", to: "551100", chatId: "551100", contactId: "c1" },
+      { channel: "slack", accountId: "ravi-slack", to: "U1", chatId: "D1", contactId: "c1" },
+    ];
+    let slackUp = false;
+    const delivered: string[] = [];
+    const deliver = async (target: OwnerDirectTarget) => {
+      if (target.channel === "whatsapp") throw new Error("instance luis is not connected");
+      if (!slackUp) throw new Error("slack unavailable");
+      delivered.push(target.channel);
+    };
+    const now = Date.now();
+    const input = { execute: true, probe: diskProbe(3) as never, resolveTargets: () => targets, deliver };
+
+    // Every chat fails: no notice, and no marker either, so the next sweep tries again.
+    const failed = await runDiskOwnerAlert({ ...input, now });
+    expect(failed.notified).toBe(false);
+    expect(failed.error).toContain("instance luis is not connected");
+
+    // The WhatsApp line is still down; Slack is back. The second chat gets it.
+    slackUp = true;
+    const sent = await runDiskOwnerAlert({ ...input, now: now + 300_000 });
+    expect(sent.notified).toBe(true);
+    expect(delivered).toEqual(["slack"]);
+
+    // Delivered once: the same episode stays quiet.
+    const again = await runDiskOwnerAlert({ ...input, now: now + 600_000 });
+    expect(again.skipped).toBe("already_notified");
+    expect(delivered).toEqual(["slack"]);
   });
 
   it("stays quiet above the threshold and on a dry run", async () => {

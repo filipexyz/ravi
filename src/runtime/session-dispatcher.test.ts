@@ -6263,6 +6263,69 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     expect(restarts).toEqual([{ sessionName: "stuck-with-queue", reason: "stuck_session_reclaim", stashed: 1 }]);
   });
 
+  it("restarts a reclaimed stuck session once; a second reclaim is suppressed, keeps the queue and frees the slot", async () => {
+    const emitted: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    const alerts: RuntimeRecoveryExhaustedAlertInput[] = [];
+    spyOn(nats, "emit").mockImplementation(async () => {});
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      turnInactivityMs: 60_000,
+      idleSessionTtlMs: 60_000,
+      safeEmit: async (topic, data) => {
+        emitted.push({ topic, data });
+      },
+      notifyRuntimeRecoveryExhausted: async (input) => {
+        alerts.push(input);
+      },
+      getConfigModel: () => "test-model",
+      crashRecovery: crashRecoveryStub,
+    });
+    let starts = 0;
+    dispatcher.startStreamingSession = mock(async () => {
+      starts++;
+    });
+    let drains = 0;
+    const drain = dispatcher.drainPendingStarts.bind(dispatcher);
+    dispatcher.drainPendingStarts = () => {
+      drains++;
+      drain();
+    };
+    const stuckWithQueue = (now: number) =>
+      createActiveSession({
+        lastActivity: now - 120_000,
+        turnActive: true,
+        pendingMessages: [
+          {
+            ...createQueuedRuntimeUserMessage({ prompt: "second question", _agentId: "main" }),
+            pendingId: "p-2",
+          },
+        ],
+      });
+    const settle = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+
+    const now = Date.now();
+    dispatcher.streamingSessions.set("stuck-dm", stuckWithQueue(now));
+    dispatcher.reclaimNonServingRuntimeSessions(now);
+    await settle();
+    expect(starts).toBe(1);
+    const drainsAfterFirst = drains;
+    expect(drainsAfterFirst).toBeGreaterThan(0);
+
+    // The provider hangs again before any new prompt arrives: the limit of 1 stops the restart.
+    dispatcher.streamingSessions.set("stuck-dm", stuckWithQueue(now + 200_000));
+    dispatcher.reclaimNonServingRuntimeSessions(now + 200_000);
+    await settle();
+    expect(starts).toBe(1);
+    expect(emitted.map((event) => event.data.type)).toContain("dispatch.restart_suppressed");
+    expect(alerts).toEqual([expect.objectContaining({ sessionName: "stuck-dm", reason: "stuck_session_reclaim" })]);
+    expect(dispatcher.stashedMessages.has("stuck-dm")).toBe(true);
+    expect(drains).toBeGreaterThan(drainsAfterFirst);
+  });
+
   it("background_task_prevents_idle_eviction", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-background-idle-");
     try {

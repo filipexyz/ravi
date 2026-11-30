@@ -2654,12 +2654,17 @@ export class RuntimeSessionDispatcher {
           // Prompts that arrived while the turn was stuck never reached the
           // provider. Without a restart they wait in the stash until the
           // person writes again, so the reply they asked for never comes.
-          void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON).catch((error) => {
-            log.error("Could not restart a reclaimed session to deliver its queued prompts", {
-              sessionName,
-              error,
-            });
-          });
+          // The slot was released without draining so the restart can take it.
+          // A suppressed restart (limit reached) or a failed one must still
+          // hand the slot to other waiting starts; draining is idempotent.
+          void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON)
+            .catch((error) => {
+              log.error("Could not restart a reclaimed session to deliver its queued prompts", {
+                sessionName,
+                error,
+              });
+            })
+            .finally(() => this.drainPendingStarts());
         }
       }
     }
