@@ -1,5 +1,6 @@
 import { seedPreparedThreadState, preparedThreadStateTables } from "../../test/prepared-thread-state.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -75,6 +76,12 @@ function statefulFakePm2Script(): string {
     "    replace)",
     '      if [ "$deleted" = "1" ]; then printf "[%s]\\n" "$succ"',
     '      elif [ "$started" = "1" ]; then printf "[%s,%s]\\n" "$pred" "$succ"',
+    '      else printf "[%s]\\n" "$pred"; fi',
+    "      ;;",
+    "    upgrade)",
+    // An upgrade from a pre-fence daemon: the predecessor stays listed until `pm2 delete ravi`, then nothing, then the successor.
+    '      if [ "$started" = "1" ]; then printf "[%s]\\n" "$succ"',
+    '      elif [ -f "$DAEMON_TEST_DELETED" ] && grep -qx "ravi" "$DAEMON_TEST_DELETED"; then printf "[]\\n"',
     '      else printf "[%s]\\n" "$pred"; fi',
     "      ;;",
     "    stuck)",
@@ -401,6 +408,57 @@ describe("daemon runtime target", () => {
     expect(entries.indexOf("/opt/login-only/bin")).toBeGreaterThan(entries.indexOf(fakeBinDir));
     expect(env.PATH?.split(delimiter)).not.toContain("/opt/login-only/bin");
   }, 20_000);
+
+  it("starts the upgraded daemon with the PATH of the one it removed, read before the remove", () => {
+    // adopt-on-start: a database written before the thread fence, so the daemon is stopped, removed and started anew.
+    const tempRoot = makeTempDir("ravi-daemon-restart-adopt-path-");
+    const fakeBinDir = join(tempRoot, "bin");
+    const bundlePath = join(tempRoot, "runtime", "index.js");
+    const pm2LogPath = join(tempRoot, "pm2.log");
+    mkdirSync(fakeBinDir, { recursive: true });
+    mkdirSync(join(bundlePath, ".."), { recursive: true });
+    mkdirSync(join(tempRoot, "state"), { recursive: true });
+    writeFileSync(join(fakeBinDir, "pm2"), statefulFakePm2Script(), "utf8");
+    chmodSync(join(fakeBinDir, "pm2"), 0o755);
+    writeFileSync(bundlePath, "export {};\n", "utf8");
+    const legacy = new Database(join(tempRoot, "state", "ravi.db"));
+    legacy.run("create table sessions (name text)");
+    legacy.close();
+
+    const env = restartCliEnv(
+      tempRoot,
+      pm2LogPath,
+      {
+        DAEMON_TEST_PM2_MODE: "upgrade",
+        DAEMON_TEST_PRED_PATH: "/opt/login-only/bin:/usr/bin",
+        RAVI_DAEMON_RESTART_HANDOFF: "1",
+        RAVI_DAEMON_RESTART_HANDOFF_WORKER: "1",
+        RAVI_SESSION_NAME: "main",
+        RAVI_DAEMON_RESTART_POLL_MS: "20",
+        RAVI_DAEMON_RESTART_READY_TIMEOUT_MS: "4000",
+      },
+      { seed: false },
+    );
+    const result = spawnSync(
+      "bun",
+      ["src/cli/index.ts", "daemon", "restart", "-m", "adopt and keep the path", "--json"],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env,
+      },
+    );
+    const lines = readFileSync(pm2LogPath, "utf8").split("\n").filter(Boolean);
+    expect(lines.some((line) => line === "delete ravi")).toBe(true);
+    expect(lines.findIndex((line) => line.startsWith("start "))).toBeGreaterThan(lines.indexOf("delete ravi"));
+
+    const started = readFileSync(`${pm2LogPath}.start-path`, "utf8").trim().split("\n");
+    expect(started).toHaveLength(1);
+    expect(started[0]!.split(delimiter)).toContain("/opt/login-only/bin");
+    // The fake daemon never adopts the database, so the restart ends THREAD_FENCE_UPGRADE_TIMEOUT; what is proven
+    // here is that the adopt-on-start branch ran and its start carried the removed daemon's PATH.
+    expect(result.stdout).toContain('"mode": "upgrade"');
+  }, 30_000);
 
   it("refuses to stop the running daemon when no successor stays supervised", () => {
     const tempRoot = makeTempDir("ravi-daemon-restart-abort-");

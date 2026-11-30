@@ -231,6 +231,15 @@
   reordered or repeated, relative and empty entries are skipped, nothing to add
   returns the PATH untouched, and `parsePm2Processes` reads `pm2_env.PATH` only
   when PM2 recorded one.
+- `bun test src/pm2.test.ts src/update-preflight.test.ts` MUST also prove the
+  known tool directories: `globalBunBinOf` recognises only the bun global
+  install layout, `knownRuntimeBinDirs` keeps absolute directories that exist,
+  and an update whose target package sits under `<home>/install/global/...`
+  starts the daemon and the runner with `<home>/bin` after the caller's PATH even
+  when no predecessor recorded it. Dropping the append MUST fail them.
+- `bun test src/cli/commands/daemon.test.ts` MUST prove that the restart that
+  adopts a pre-fence database starts the daemon with the PATH the removed one
+  had, read before the remove.
 - `bun test src/update-preflight.test.ts` MUST prove, with a fake PM2, that an
   update run with an SSH-shaped PATH starts the daemon and the runner with the
   bun bin their predecessors had, each with its own predecessor's PATH, and

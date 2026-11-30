@@ -5,8 +5,8 @@
  */
 
 import { execSync, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { delimiter, isAbsolute } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { delimiter, dirname, isAbsolute } from "node:path";
 import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
 
@@ -71,6 +71,44 @@ export function mergePathEntries(
   return [...(current ? [current] : []), ...added].join(delimiter);
 }
 
+/**
+ * `<install>/bin` of the bun global install that holds `packagePath` (`<install>/install/global/node_modules/ravi.bot/...`),
+ * where `bun add -g` links `omni`, `claude`, `pm2` and `ravi` itself. Null for any other layout.
+ */
+export function globalBunBinOf(packagePath: string | null | undefined): string | null {
+  const match = /^(.+)\/install\/global\/node_modules\/ravi\.bot(?:\/|$)/.exec(packagePath ?? "");
+  return match?.[1] ? `${match[1]}/bin` : null;
+}
+
+/**
+ * The directories this installation of Ravi already knows hold its tools: the one of the bun that runs it
+ * (`RAVI_PM2_EXECUTABLE`) and the bin of the bun global install that holds its package. Only absolute directories
+ * that exist. A process that lost them (started from a non-interactive shell, by a release that carried no PATH)
+ * gets them back at its next update or restart.
+ */
+export function knownRuntimeBinDirs(
+  env: Record<string, string | undefined>,
+  deps: { exists?: (path: string) => boolean; realpath?: (path: string) => string; argv1?: string | undefined } = {},
+): string[] {
+  const exists = deps.exists ?? existsSync;
+  const realpath = deps.realpath ?? realpathSync;
+  const candidates: string[] = [];
+  const bun = env.RAVI_PM2_EXECUTABLE;
+  if (bun && isAbsolute(bun)) candidates.push(dirname(bun));
+  const packagePath = env.RAVI_BUNDLE || (deps.argv1 ?? process.argv[1]);
+  if (packagePath) {
+    let resolved = packagePath;
+    try {
+      resolved = realpath(packagePath);
+    } catch {
+      // no-cause: an unresolvable path is matched as written; the lookup of the install's bin dir is best effort.
+    }
+    const bin = globalBunBinOf(resolved);
+    if (bin) candidates.push(bin);
+  }
+  return [...new Set(candidates)].filter((dir) => isAbsolute(dir) && exists(dir));
+}
+
 export interface Pm2EnvOptions {
   /**
    * The PATH of the registration this process replaces. PM2 gives a new process the environment of whoever
@@ -78,6 +116,8 @@ export interface Pm2EnvOptions {
    * shell adds, such as `~/.bun/bin`. Without this the successor cannot run what the predecessor ran.
    */
   inheritPath?: string | null;
+  /** The known tool directories to append (default: `knownRuntimeBinDirs`). A seam for tests. */
+  knownDirs?: readonly string[];
 }
 
 export function buildPm2Env(
@@ -90,7 +130,9 @@ export function buildPm2Env(
     ...envOverrides,
     ...clearedPm2ContextEnv(),
   } as Record<string, string>;
-  const path = mergePathEntries(env.PATH, options.inheritPath);
+  // The predecessor's entries first, then the directories Ravi knows hold its tools; both only appended.
+  const inherited = mergePathEntries(env.PATH, options.inheritPath);
+  const path = mergePathEntries(inherited, (options.knownDirs ?? knownRuntimeBinDirs(env)).join(delimiter));
   if (path !== undefined) env.PATH = path;
   return env;
 }

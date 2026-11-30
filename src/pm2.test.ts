@@ -1,10 +1,18 @@
 import { describe, expect, it } from "bun:test";
 
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePm2Jlist } from "./pm2-output.js";
-import { buildPm2Env, mergePathEntries, parsePm2Processes, pm2RegistrationLauncherMissing, runPm2 } from "./pm2.js";
+import {
+  buildPm2Env,
+  globalBunBinOf,
+  knownRuntimeBinDirs,
+  mergePathEntries,
+  parsePm2Processes,
+  pm2RegistrationLauncherMissing,
+  runPm2,
+} from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
 
 describe("PM2 jlist output", () => {
@@ -166,14 +174,14 @@ describe("the PATH a successor keeps", () => {
     const previous = process.env.PATH;
     try {
       process.env.PATH = THIN;
-      expect(buildPm2Env({}, { inheritPath: LOGIN }).PATH).toBe(`${THIN}:/root/.bun/bin`);
-      expect(buildPm2Env({ PATH: "/x/bin" }, { inheritPath: LOGIN }).PATH).toBe(
+      expect(buildPm2Env({}, { inheritPath: LOGIN, knownDirs: [] }).PATH).toBe(`${THIN}:/root/.bun/bin`);
+      expect(buildPm2Env({ PATH: "/x/bin" }, { inheritPath: LOGIN, knownDirs: [] }).PATH).toBe(
         `/x/bin:/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
       );
       // No predecessor: the environment is what it always was.
-      expect(buildPm2Env({}).PATH).toBe(THIN);
+      expect(buildPm2Env({}, { knownDirs: [] }).PATH).toBe(THIN);
       // The retained context is still cleared next to it.
-      expect(buildPm2Env({}, { inheritPath: LOGIN }).RAVI_CONTEXT_KEY).toBe("");
+      expect(buildPm2Env({}, { inheritPath: LOGIN, knownDirs: [] }).RAVI_CONTEXT_KEY).toBe("");
     } finally {
       if (previous === undefined) delete process.env.PATH;
       else process.env.PATH = previous;
@@ -191,6 +199,65 @@ describe("the PATH a successor keeps", () => {
     expect(daemon?.pathEnv).toBe(LOGIN);
     expect(channels?.pathEnv).toBe(THIN);
     expect(bare && "pathEnv" in bare).toBe(false);
+  });
+});
+
+describe("the tool directories Ravi already knows", () => {
+  const INSTALL = "/root/.bun/install/global/node_modules/ravi.bot";
+
+  it("finds the bin of the bun global install that holds the package, and nothing for another layout", () => {
+    expect(globalBunBinOf(`${INSTALL}/dist/bundle/index.js`)).toBe("/root/.bun/bin");
+    expect(globalBunBinOf(INSTALL)).toBe("/root/.bun/bin");
+    expect(globalBunBinOf("/home/ravi/.bun/install/global/node_modules/ravi.bot/bin/ravi")).toBe("/home/ravi/.bun/bin");
+    expect(globalBunBinOf("/usr/lib/node_modules/ravi.bot/dist/bundle/index.js")).toBeNull();
+    expect(globalBunBinOf("/root/.bun/install/global/node_modules/ravi.bot-extra/x")).toBeNull();
+    expect(globalBunBinOf(undefined)).toBeNull();
+  });
+
+  it("lists the dir of the running bun and the install's bin, only those that exist", () => {
+    const exists = (path: string) => path === "/usr/local/bin" || path === "/root/.bun/bin";
+    const env = { RAVI_PM2_EXECUTABLE: "/usr/local/bin/bun", RAVI_BUNDLE: `${INSTALL}/dist/bundle/index.js` };
+    const deps = { exists, realpath: (path: string) => path };
+    expect(knownRuntimeBinDirs(env, deps)).toEqual(["/usr/local/bin", "/root/.bun/bin"]);
+    expect(knownRuntimeBinDirs(env, { ...deps, exists: (path) => path === "/usr/local/bin" })).toEqual([
+      "/usr/local/bin",
+    ]);
+    expect(knownRuntimeBinDirs({ RAVI_PM2_EXECUTABLE: "bun" }, { ...deps, argv1: "" })).toEqual([]);
+  });
+
+  it("takes the install's bin from the CLI's own script when no bundle is named, following a symlink", () => {
+    const deps = {
+      exists: () => true,
+      realpath: (path: string) => (path === "/root/.bun/bin/ravi" ? `${INSTALL}/bin/ravi` : path),
+      argv1: "/root/.bun/bin/ravi",
+    };
+    expect(knownRuntimeBinDirs({}, deps)).toEqual(["/root/.bun/bin"]);
+  });
+
+  it("is appended to the PATH of a recreated process after the predecessor's entries, and never twice", () => {
+    const previous = process.env.PATH;
+    try {
+      process.env.PATH = "/usr/bin:/bin";
+      const env = { RAVI_PM2_EXECUTABLE: "/usr/local/bin/bun" };
+      expect(buildPm2Env(env, { inheritPath: "/opt/old/bin", knownDirs: ["/root/.bun/bin", "/usr/bin"] }).PATH).toBe(
+        "/usr/bin:/bin:/opt/old/bin:/root/.bun/bin",
+      );
+      // The default: what the install on this machine knows (a real layout on disk).
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "ravi-known-dirs-")));
+      try {
+        mkdirSync(join(root, "bin"), { recursive: true });
+        mkdirSync(join(root, "install", "global", "node_modules", "ravi.bot", "dist", "bundle"), { recursive: true });
+        const bundle = join(root, "install", "global", "node_modules", "ravi.bot", "dist", "bundle", "index.js");
+        writeFileSync(bundle, "");
+        const path = buildPm2Env({ RAVI_PM2_EXECUTABLE: "/nonexistent/bun", RAVI_BUNDLE: bundle }).PATH;
+        expect(path).toBe(`/usr/bin:/bin:${join(root, "bin")}`);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    } finally {
+      if (previous === undefined) delete process.env.PATH;
+      else process.env.PATH = previous;
+    }
   });
 });
 
