@@ -88,7 +88,7 @@ import {
   updateSessionEffortOverride,
   updateSessionThinkingLevel,
   updateSessionRuntimeProviderOverride,
-  clearProviderSession,
+  clearProviderSessionForConfigChange,
   setSessionEphemeral,
   extendSession,
   makeSessionPermanent,
@@ -4426,7 +4426,7 @@ export class SessionCommands {
       if (modelPair) updateSessionModelOverride(s.sessionKey, modelPair);
     });
     if (providerOverride && s.providerSessionId && s.runtimeProvider && s.runtimeProvider !== providerOverride) {
-      clearProviderSession(s.sessionKey);
+      clearProviderSessionForConfigChange(s.sessionKey);
     }
 
     let rematerializedSessions: ReturnType<typeof syncAgentSessionsToAgentRuntime>["rematerializedSessions"] = [];

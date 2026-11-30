@@ -552,6 +552,21 @@ mock.module("../../router/sessions.js", () => ({
         : session,
     );
   },
+  clearProviderSessionForConfigChange: (sessionKey: string) => {
+    if (resolvedSession?.sessionKey === sessionKey) {
+      resolvedSession = {
+        ...resolvedSession,
+        runtimeProvider: undefined,
+        providerSessionId: undefined,
+        sdkSessionId: undefined,
+      };
+    }
+    listedSessions = listedSessions.map((session) =>
+      session.sessionKey === sessionKey
+        ? { ...session, runtimeProvider: undefined, providerSessionId: undefined, sdkSessionId: undefined }
+        : session,
+    );
+  },
   updateRuntimeProviderState: (sessionKey: string, runtimeProvider: string | null) => {
     if (resolvedSession?.sessionKey === sessionKey) {
       resolvedSession = { ...resolvedSession, runtimeProvider: runtimeProvider ?? undefined };

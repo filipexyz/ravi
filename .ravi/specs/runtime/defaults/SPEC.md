@@ -69,7 +69,10 @@ explicit way to make every session adopt the agent config (see `agents`).
 Changing a session's runtime overrides (provider, model, effort, thinking) or
 rematerializing its provider from an agent write is configuration, not
 activity: it MUST NOT move `sessions.updated_at`, which orders recent sessions
-and picks a chat's latest session.
+and picks a chat's latest session. That includes dropping the stored provider
+session when a pin moves to another provider (`sessions set-provider`, the
+restore recipe `agents set` prints) and the owned restore/clear of an atomic
+runtime update.
 
 `settings set` stays unbraked. `settings delete` remains dry-run unless
 `--execute`.
