@@ -368,9 +368,24 @@ describe("regressions", () => {
     for (const command of ["bun -e 'console.log(1)'", "bun --print 1", "python3.11 -c 'print(1)'"]) {
       const decision = evaluateBashPermission(command, bootstrap("python3.11"));
       expect(decision.allowed, command).toBe(false);
-      expect(decision.syntaxRule, command).toBe("unparseable_command");
+      expect(decision.syntaxRule, command).toBe("inline_code");
+      expect(decision.reason, command).toContain("save the code in a file and run that file");
     }
     expect(evaluateBashPermission("bun test src/bash/", bootstrap()).allowed).toBe(true);
+  });
+
+  it("a long bun --eval is an inline_code refusal, not an unparseable command (NBA 30/11)", () => {
+    // The refused command was a ~7.6k-character test harness passed to bun --eval.
+    // It parses fine; the audit called it unparseable_command and hid the real rule.
+    const body = Array.from({ length: 160 }, (_, i) => `console.log("line ${i}", { ok: true });`).join("\n");
+    const command = `bun --eval '${body}'`;
+    expect(command.length).toBeGreaterThan(5000);
+    expect(parseBashCommand(command).code).toBe("inline_code");
+    const decision = evaluateBashPermission(command, bootstrap());
+    expect(decision.allowed).toBe(false);
+    expect(decision.syntaxRule).toBe("inline_code");
+    expect(decision.reason).toContain("bun with inline code flag is not allowed");
+    expect(evaluateBashPermission(command, arbitrary).allowed).toBe(true);
   });
 
   it("git options that run a program need arbitrary execution", () => {
@@ -403,6 +418,7 @@ function expectInlineCodeRefusal(command: string, ctx: BashPermissionContext): v
   expect(decision.allowed, command).toBe(false);
   expect(decision.denialType, command).toBe("shell_syntax");
   expect(decision.reason, command).toContain("inline code");
+  expect(decision.syntaxRule, command).toBe("inline_code");
 }
 
 describe("interpreter_heredoc_requires_inline_code_grant", () => {

@@ -25,6 +25,10 @@ import (
 	_ "modernc.org/sqlite" // pure Go driver: no cgo, so the sidecar cross-compiles to every release target
 )
 
+// pairingCodeWindow is how long a pairing code can be typed on the phone. whatsmeow emits QR codes for 60 s plus
+// 5 x 20 s and then closes the pairing websocket (qrchan.go), so the code is good for about 160 s.
+const pairingCodeWindow = 160 * time.Second
+
 // WMConfig configures the whatsmeow-backed transport.
 type WMConfig struct {
 	DeviceDB string // credential: the Signal keys live here
@@ -125,10 +129,19 @@ func (t *WMTransport) setState(st ConnState, reason string) {
 	if reason != "" {
 		data["reason"] = reason
 	}
-	if id := t.cli.Store.ID; id != nil {
-		data["jid"] = id.String()
+	if t.cli != nil {
+		if id := t.cli.Store.ID; id != nil {
+			data["jid"] = id.String()
+		}
 	}
 	t.emit("connection", "", data)
+}
+
+// failPairing returns a failed pairing attempt to `disconnected`, so status does not keep saying `pairing`.
+func (t *WMTransport) failPairing(reason string) {
+	if t.state() == StatePairing {
+		t.setState(StateDisconnected, reason)
+	}
 }
 
 func (t *WMTransport) state() ConnState { t.mu.Lock(); defer t.mu.Unlock(); return t.st }
@@ -166,19 +179,24 @@ func (t *WMTransport) Pair(ctx context.Context, a PairArgs) error {
 		}
 		qr, err := t.cli.GetQRChannel(context.Background()) // outlives this request
 		if err != nil {
+			t.failPairing("pairing failed")
 			return newErr(CodeInternal, true, "qr channel: %v", err)
 		}
 		if err := t.cli.Connect(); err != nil {
+			t.failPairing("pairing failed")
 			return newErr(CodeNotConnected, true, "connect for pairing failed: %v", err)
 		}
 		go t.pumpQR(qr, true)
 	case "code":
 		code, rest, err := pairByCode(ctx, t.cli, a.Phone, 30*time.Second)
 		if err != nil {
+			t.failPairing("pairing failed")
 			return err
 		}
 		go t.pumpQR(rest, false) // keep draining; only failures are forwarded
-		t.emit("pairing.code", "", map[string]any{"code": code, "phone": a.Phone})
+		t.emit("pairing.code", "", map[string]any{
+			"code": code, "phone": a.Phone, "expiresAt": time.Now().Add(pairingCodeWindow).UnixMilli(),
+		})
 	default:
 		return newErr(CodeInvalidArgs, false, "mode must be qr or code")
 	}

@@ -5,3 +5,4 @@
 {"v":1,"t":"res","id":"x2","op":"sendText","ok":false,"error":{"code":"not_connected","message":"client is not connected","retryable":true}}
 {"v":1,"t":"evt","eventId":"e41","ev":"connection","at":1796070410000,"ack":false,"data":{"state":"reconnecting","reason":"websocket closed"}}
 {"v":1,"t":"fatal","error":{"code":"protocol_version","message":"host selected version 2, sidecar supports [1]","retryable":false}}
+{"v":1,"t":"res","id":"x3","op":"sendText","ok":false,"error":{"code":"rate_limited","message":"this chat already has 256 requests waiting; retry later","retryable":true}}

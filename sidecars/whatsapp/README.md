@@ -27,6 +27,13 @@ golden frames live next to it in `golden/`.
   run one at a time per chat, in the order the sidecar read them, so a reply split in parts leaves in order. Responses of
   different chats may interleave, and `setTyping` and `markRead` are not held behind sends. The host does not have to
   wait for a `res` before sending the next request to the same chat.
+- Backpressure: each chat queue holds at most 256 requests behind the running one (`x-ravi.maxQueuedPerChat`). The next
+  one is answered `rate_limited` (retryable) at once and never runs.
+- Chat ids: the host sends the normalized chat id. The sidecar only drops a device suffix (`:12`) to pick the queue; it
+  does not unify the LID and phone-number forms of one user, because they are different JIDs.
+- A pairing code can be typed on the phone until `expiresAt` in the `pairing.code` event, about 160 s: whatsmeow closes
+  the pairing websocket after its QR codes run out (60 s plus 5 x 20 s). A failed `pair` returns the instance to
+  `disconnected`.
 - Implemented now: `connect`, `pair` (qr and code), `logout`, `status`, `sendText`, `setTyping`, `markRead`, and the
   events `connection`, `pairing.*`, `message`, `receipt`, `presence`, `reaction`, `edit`, `revoke`, `undecryptable`.
   The other operations are in the schema and answer `unsupported`.
@@ -77,7 +84,7 @@ Proved by reading the code:
 
 Only a real number proves (checklist for the final test):
 
-1. Pairing by QR and by code works (by code, the sidecar waits for the first QR item before `PairPhone`, as whatsmeow documents), and a killed process reconnects from `device.db` without pairing again.
+1. Pairing by QR and by code works, and a pairing code typed within its ~160 s window is accepted (by code, the sidecar waits for the first QR item before `PairPhone`, as whatsmeow documents), and a killed process reconnects from `device.db` without pairing again.
 2. A DM in and a reply out, with the reply arriving once.
 3. In a group addressed by LID, WhatsApp really attaches `participant_pn`: the `pn` of the sender arrives, or the LID
    store learns it. If a group hides phone numbers, the host must resolve them from `groupInfo` participants.

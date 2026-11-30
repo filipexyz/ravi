@@ -25,9 +25,18 @@ type harness struct {
 
 func newHarness(t *testing.T, fake *FakeTransport, ackTimeout time.Duration) *harness {
 	t.Helper()
+	return newHarnessWith(t, fake, ackTimeout, nil)
+}
+
+// newHarnessWith lets a test adjust the session before it starts running.
+func newHarnessWith(t *testing.T, fake *FakeTransport, ackTimeout time.Duration, tweak func(*Session)) *harness {
+	t.Helper()
 	pr, pw := io.Pipe()
 	h := &harness{t: t, fake: fake, in: pw, out: &syncBuffer{}, done: make(chan error, 1), build: BuildInfo{Sidecar: "0.0.0-test", Whatsmeow: "test"}}
 	h.sess = NewSession(SessionConfig{Transport: fake, Out: h.out, Log: nil, Build: h.build, AckTimeout: ackTimeout})
+	if tweak != nil {
+		tweak(h.sess)
+	}
 	go func() { h.done <- h.sess.Run(context.Background(), pr) }()
 	t.Cleanup(func() {
 		_ = pw.Close()
@@ -404,5 +413,58 @@ func TestChatChangingRequestsKeepTheirOrderPerChat(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "1,2,3,4" {
 		t.Fatalf("sends to one chat ran as %v, want 1,2,3,4", got)
+	}
+}
+
+func TestAFullChatQueueAnswersRateLimitedAtOnce(t *testing.T) {
+	fake := NewFakeTransport(true)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+	fake.SendGate = func(a SendTextArgs) {
+		if a.Text == "hold" {
+			started <- struct{}{}
+			<-gate
+		}
+	}
+	h := newHarnessWith(t, fake, time.Second, func(s *Session) { s.queues.max = 2 })
+	h.hello()
+	h.req("c", "connect", map[string]any{})
+	h.res("c")
+	const chat = "5511900000002@s.whatsapp.net"
+	h.req("r0", "sendText", map[string]any{"to": chat, "text": "hold"})
+	<-started
+	h.req("r1", "sendText", map[string]any{"to": chat + "", "text": "1"})
+	// The device-suffixed spelling of the same chat shares the queue.
+	h.req("r2", "sendText", map[string]any{"to": "5511900000002:12@s.whatsapp.net", "text": "2"})
+	h.req("r3", "sendText", map[string]any{"to": chat, "text": "3"})
+	r := h.res("r3")
+	if r["ok"] != false || errCode(r) != "rate_limited" {
+		t.Fatalf("overflow answer = %v", r)
+	}
+	if e, _ := r["error"].(map[string]any); e["retryable"] != true {
+		t.Fatalf("rate_limited must be retryable: %v", r)
+	}
+	close(gate)
+	for _, id := range []string{"r0", "r1", "r2"} {
+		if r := h.res(id); r["ok"] != true {
+			t.Fatalf("%s: %v", id, r)
+		}
+	}
+}
+
+func TestPairingByCodeReportsWhenTheCodeExpires(t *testing.T) {
+	fake := NewFakeTransport(false)
+	h := newHarness(t, fake, time.Second)
+	h.hello()
+	h.req("p", "pair", map[string]any{"mode": "code", "phone": "5511900000001"})
+	if r := h.res("p"); r["ok"] != true {
+		t.Fatalf("pair: %v", r)
+	}
+	evt := h.wait(func(m map[string]any) bool { return m["ev"] == "pairing.code" })
+	data, _ := evt["data"].(map[string]any)
+	exp, _ := data["expiresAt"].(float64)
+	at, _ := evt["at"].(float64)
+	if window := time.Duration(exp-at) * time.Millisecond; window < 150*time.Second || window > 170*time.Second {
+		t.Fatalf("pairing code window = %s, want about 160s", window)
 	}
 }
