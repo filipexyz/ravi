@@ -1258,6 +1258,22 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "dm reply to a document whose id has unsafe characters finds the attachment by the sanitized id",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      mkdirSync(join(agentCwd, "attachments"), { recursive: true });
+      writeFileSync(join(agentCwd, "attachments", "1790000000000-m_q19_x.pdf"), "pdf");
+    },
+    payload: {
+      externalId: "m-q20",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m.q19:x",
+      content: { type: "text", text: "o outro documento" },
+      rawPayload: quotedReplyPayload("m.q19:x", { documentMessage: { fileName: "outro.pdf" } }),
+    },
+  },
+  {
     name: "dm reply to media with no stored file leaves the file line out",
     setup: () => {
       routeResult = dmRoute(PHONE_A);
