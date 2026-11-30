@@ -42,8 +42,6 @@ import {
   previewCommittedSessionKey,
 } from "../router/index.js";
 import { configStore } from "../config-store.js";
-import { WHATSAPP_GRANT_REQUEST_CHANNEL } from "../channels/whatsapp/grant-request-adapter.js";
-import { findGrantRequestDeliveryByRef } from "../permissions/grant-requests/store.js";
 import {
   getContact,
   getContactName,
@@ -89,6 +87,12 @@ import {
   resolveEffectiveActor,
   resolveInboundChat,
 } from "../channels/whatsapp/semantics/inbound-ledger.js";
+import {
+  cloudChatInterceptInput,
+  grantQuoteReplyAnnouncement,
+  inboundDedupKey,
+  linkingDirectMessage,
+} from "../channels/whatsapp/semantics/inbound-guards.js";
 import { cleanString, rawPayloadString } from "../channels/whatsapp/semantics/raw-payload.js";
 import type {
   MessageActorMetadata,
@@ -872,7 +876,12 @@ export class OmniConsumer {
     // message id arriving twice) must not open a second turn. The ledger above
     // is idempotent on `providerMessageId`; edits keep their own event ids and
     // bypass this guard.
-    const dedupKey = !editInfo && payload.externalId ? `${instanceId}:${chatJid}:${payload.externalId}` : undefined;
+    const dedupKey = inboundDedupKey({
+      instanceId,
+      chatJid,
+      externalId: payload.externalId,
+      isEdit: Boolean(editInfo),
+    });
     if (dedupKey) {
       if (!this.claimInboundMessage(dedupKey)) {
         log.debug("Inbound message already dispatched; skipping duplicate turn", {
@@ -886,85 +895,62 @@ export class OmniConsumer {
       }
     }
 
-    // A quote-reply to a grant request prompt is announced as soon as the sender is known, before
-    // any route, mode or DM policy: a reply in a DM with no route, a sentinel DM or a closed DM is
-    // still the answer to the prompt it quotes. Only a reply that quotes a delivery the grant
-    // request flow recorded, and only from a live sender that is neither this bot's own echo nor an
-    // agent. Every other quote-reply keeps the later path, after route and policy. The instance and
-    // the raw sender jid travel with it so a listener resolves the sender the way this consumer did.
-    const quoteReplyText = payload.replyToId && payload.content.text ? payload.content.text : null;
-    let announcedQuoteReply = false;
-    if (
-      quoteReplyText &&
-      payload.replyToId &&
-      !providerSelfEcho &&
-      effectiveActorType !== "agent" &&
-      findGrantRequestDeliveryByRef(WHATSAPP_GRANT_REQUEST_CHANNEL, "messageId", payload.replyToId)
-    ) {
-      announcedQuoteReply = true;
+    const quoteReplyAnnouncement = grantQuoteReplyAnnouncement({
+      replyToId: payload.replyToId,
+      text: payload.content.text,
+      providerSelfEcho,
+      actorType: effectiveActorType,
+      senderPhone,
+      from: payload.from,
+      instanceId,
+      accountId: effectiveAccountId,
+    });
+    const announcedQuoteReply = quoteReplyAnnouncement !== null;
+    if (quoteReplyAnnouncement) {
       nats
-        .emit("ravi.inbound.reply", {
-          targetMessageId: payload.replyToId,
-          text: quoteReplyText,
-          senderId: senderPhone,
-          senderJid: payload.from,
-          instanceId,
-          accountId: effectiveAccountId,
-        })
+        .emit("ravi.inbound.reply", quoteReplyAnnouncement)
         .catch((error: unknown) => this.logQuoteReplyEmitFailure(error));
     }
 
-    // A person asked to link their Console account writes here in private:
-    // the daemon answers with the approval link, with no agent turn and
-    // before any route or DM policy, so it works even where unknown DMs are
-    // held for review (src/identity-link/link-dm-flow.ts).
-    if (
-      sessionChannel === "whatsapp" &&
-      !isGroup &&
-      !threadId &&
-      !editInfo &&
-      effectiveActorType === "contact" &&
-      effectiveContactId
-    ) {
-      const linkingDm: LinkingDirectMessage = {
-        contactId: effectiveContactId,
-        channel: sessionChannel,
+    const linkingDm = linkingDirectMessage({
+      channel: sessionChannel,
+      isGroup,
+      threadId,
+      isEdit: Boolean(editInfo),
+      actorType: effectiveActorType,
+      contactId: effectiveContactId,
+      accountId: effectiveAccountId,
+      chatJid,
+      routePattern: routePhone,
+      platformUserId: effectiveRawSenderId,
+      platformIdentityId: effectivePlatformIdentityId,
+      rawPayload,
+    });
+    if (linkingDm && (await this.answerLinkingDm(linkingDm))) {
+      log.info("Private message answered by the link flow", {
         accountId: effectiveAccountId,
-        chatId: chatJid,
-        routePattern: routePhone,
-        platformUserId: effectiveRawSenderId,
-        platformIdentityId: effectivePlatformIdentityId ?? null,
-        displayName: rawPayloadString(rawPayload, "pushName") ?? null,
-      };
-      if (await this.answerLinkingDm(linkingDm)) {
-        log.info("Private message answered by the link flow", {
-          accountId: effectiveAccountId,
-          canonicalChatId: canonicalChat.id,
-        });
-        this.completeInboundMessage(dedupKey);
-        return;
-      }
+        canonicalChatId: canonicalChat.id,
+      });
+      this.completeInboundMessage(dedupKey);
+      return;
     }
 
-    // A cloud run's person answering in chat (`aprovar <código>`, `@run ...`
-    // in a group bound to a run): the run gets it, not the agent, before any
-    // route or mention policy (src/cloud-agents/chat-routing.ts).
+    const cloudChatInput = cloudChatInterceptInput({
+      channel: sessionChannel,
+      accountId: effectiveAccountId,
+      instanceId,
+      chatJid,
+      isGroup,
+      isEdit: Boolean(editInfo),
+      actorType: effectiveActorType,
+      contactId: effectiveContactId,
+      text: payload.content.text,
+      replyToId: payload.replyToId,
+    });
     if (
-      !editInfo &&
-      effectiveActorType === "contact" &&
-      effectiveContactId &&
-      (await (this.options.interceptCloudChat ?? interceptCloudChatMessage)(
-        {
-          channel: sessionChannel,
-          accountId: effectiveAccountId,
-          instanceId,
-          chatId: chatJid,
-          isGroup,
-          contactId: effectiveContactId,
-          text: payload.content.text ?? "",
-          replyToId: payload.replyToId ?? null,
-        },
-        (text) => this.sender.send(instanceId, chatJid, text),
+      cloudChatInput &&
+      (await (this.options.interceptCloudChat ?? interceptCloudChatMessage)(cloudChatInput, (text) =>
+        this.sender.send(instanceId, chatJid, text),
       ))
     ) {
       this.completeInboundMessage(dedupKey);

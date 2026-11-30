@@ -8,6 +8,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 func TestMaskJID(t *testing.T) {
@@ -223,4 +228,99 @@ func (r *recordingSink) Emit(ev Event) bool {
 	defer r.mu.Unlock()
 	r.events = append(r.events, ev)
 	return true
+}
+
+func TestQRWindowExpiringReturnsAnUnpairedInstanceToDisconnected(t *testing.T) {
+	sink := &recordingSink{}
+	tr := &WMTransport{st: StatePairing, sink: sink}
+	ch := make(chan whatsmeow.QRChannelItem, 3)
+	ch <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "QR-1", Timeout: time.Minute}
+	ch <- whatsmeow.QRChannelTimeout
+	close(ch)
+	tr.pumpQR(ch, true)
+	if tr.state() != StateDisconnected {
+		t.Fatalf("state after the QR window expired = %s, want disconnected", tr.state())
+	}
+	var names []string
+	for _, e := range sink.events {
+		names = append(names, e.Name)
+	}
+	if strings.Join(names, ",") != "pairing.qr,pairing.failed,connection" {
+		t.Fatalf("events = %v", names)
+	}
+}
+
+func TestPairingFailureFromTheQRChannelKeepsAPairedInstanceAlone(t *testing.T) {
+	sink := &recordingSink{}
+	tr := &WMTransport{st: StateConnected, sink: sink}
+	ch := make(chan whatsmeow.QRChannelItem, 1)
+	ch <- whatsmeow.QRChannelTimeout
+	close(ch)
+	tr.pumpQR(ch, false)
+	if tr.state() != StateConnected {
+		t.Fatalf("a connected instance must not change state, got %s", tr.state())
+	}
+}
+
+func TestDisconnectedEventDependsOnWhetherTheInstanceIsPaired(t *testing.T) {
+	jid := types.JID{User: "5511900000001", Server: types.DefaultUserServer, Device: 12}
+	cases := []struct {
+		name string
+		cli  *whatsmeow.Client
+		want ConnState
+	}{
+		{"unpaired", &whatsmeow.Client{Store: &store.Device{}}, StateDisconnected},
+		{"paired", &whatsmeow.Client{Store: &store.Device{ID: &jid}}, StateReconnecting},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tr := &WMTransport{cli: c.cli, st: StateConnected, sink: &recordingSink{}}
+			if !tr.handle(&events.Disconnected{}) {
+				t.Fatal("handler must report success")
+			}
+			if tr.state() != c.want {
+				t.Fatalf("state = %s, want %s", tr.state(), c.want)
+			}
+		})
+	}
+}
+
+func TestAfterARefusalTheChatStaysRefusedUntilItsQueueDrains(t *testing.T) {
+	q := chatQueues{max: 2}
+	gate1, gate2 := make(chan struct{}), make(chan struct{})
+	started1, started2 := make(chan struct{}), make(chan struct{})
+	var done sync.WaitGroup
+	done.Add(3)
+	q.Submit("a", func() { defer done.Done(); close(started1); <-gate1 })
+	<-started1
+	q.Submit("a", func() { defer done.Done(); close(started2); <-gate2 })
+	q.Submit("a", func() { defer done.Done() })
+	if q.Submit("a", func() { t.Error("refused task ran") }) {
+		t.Fatal("the overflow request should be refused")
+	}
+	close(gate1)
+	<-started2 // one slot is free now: one task waits, one runs
+	if q.Submit("a", func() { t.Error("a request written behind the refused one ran ahead of it") }) {
+		t.Fatal("a request behind a refused one must be refused while the queue is draining")
+	}
+	close(gate2)
+	done.Wait()
+	deadline := time.Now().Add(time.Second)
+	for {
+		q.mu.Lock()
+		n := len(q.m)
+		q.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("queue entry leaked")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	ran := make(chan struct{})
+	if !q.Submit("a", func() { close(ran) }) {
+		t.Fatal("the chat must accept requests again once its queue drained")
+	}
+	<-ran
 }
