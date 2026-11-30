@@ -44,11 +44,11 @@ describe("ravi.whatsapp.transport v1 schema and TypeScript mirror", () => {
   });
 
   it("keeps the operation, event, error and state lists in sync with the schema", () => {
-    expect([...TRANSPORT_REQUEST_OPS]).toEqual(meta.ops);
-    expect([...TRANSPORT_EVENT_NAMES]).toEqual(meta.events);
-    expect([...TRANSPORT_ACK_EVENTS]).toEqual(meta.ackEvents);
-    expect([...TRANSPORT_ERROR_CODES]).toEqual(meta.errorCodes);
-    expect([...TRANSPORT_CONNECTION_STATES]).toEqual(meta.connectionStates);
+    expect([...TRANSPORT_REQUEST_OPS] as string[]).toEqual(meta.ops);
+    expect([...TRANSPORT_EVENT_NAMES] as string[]).toEqual(meta.events);
+    expect([...TRANSPORT_ACK_EVENTS] as string[]).toEqual(meta.ackEvents);
+    expect([...TRANSPORT_ERROR_CODES] as string[]).toEqual(meta.errorCodes);
+    expect([...TRANSPORT_CONNECTION_STATES] as string[]).toEqual(meta.connectionStates);
   });
 
   it("defines a request and a response schema for every operation and an event schema for every event", () => {
