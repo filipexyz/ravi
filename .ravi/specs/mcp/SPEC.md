@@ -406,8 +406,11 @@ The checks MUST run in this order, and the first failure decides:
    Login).
 
 - The operator's own turn means, in code: the terminal and operator relays, the
-  owner's own linked direct chat, heartbeat, and routines the operator owns.
-  Any other speaker, and any speaker Ravi cannot classify, fails closed.
+  owner's own message in a chat linked to the active Console user (a direct
+  chat in any session, shared or not, or a group or channel, where the result
+  enters that room's session: sharing there is the owner's choice, as in the
+  `cli/connectors` spec), heartbeat, and routines the operator owns. Any other
+  speaker, and any speaker Ravi cannot classify, fails closed.
 - A turn that delivers a background MCP result is an automation turn
   (`automation:mcp-call:<id>`), never an operator turn.
 - Denials MUST be recorded through `recordAndEmitPermissionDenial` with

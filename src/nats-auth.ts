@@ -45,8 +45,12 @@ export interface NatsRolePermissions {
   subscribe: { allow?: string[]; deny?: string[] };
 }
 
-/** Subjects only a channel runner (or the daemon) may publish: input that claims a verified sender. */
-export const CHANNEL_INPUT_SUBJECTS = ["ravi.inbound.>"];
+/**
+ * Subjects only a channel runner (or the daemon) may publish: input that claims a verified sender.
+ * `ravi.mcp.elicitation.>` carries a person's answer to an MCP server's question from the Slack
+ * modal to the waiting daemon, so it is held to the same rule as channel input.
+ */
+export const CHANNEL_INPUT_SUBJECTS = ["ravi.inbound.>", "ravi.mcp.elicitation.>"];
 
 /**
  * JetStream stream administration. A stream can republish what it stores to

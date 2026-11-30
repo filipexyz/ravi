@@ -194,7 +194,7 @@ Each block names the test file that proves the rules of one section of
 - `src/cli/execute-consumers.test.ts` holds the exact braked command strings of
   the `add` and `set` help, and pins every braked `ravi mcp` line (`add`,
   `attach`, `enable`, `login`, `import`, `call`, `skills pin`, and a widening
-  `set`) in `docs/guides/mcp.mdx`, `docs/console/mcp.mdx`, the `mcp` system
+  `set`) in `docs/guides/mcp.mdx`, the `mcp` system
   skill, the command help and the runtime login hints (`src/mcp/login-options.ts`
   and the modules that print them) to carry `--execute`, with a minimum count
   per file so a moved or renamed file fails; those modules hold no

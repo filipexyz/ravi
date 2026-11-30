@@ -305,9 +305,9 @@ const executeInstructions = [
     instruction: "ravi mcp set docs --uploads on --agent main --execute",
   },
   {
-    name: "mcp protocol pin on the Console MCP page",
-    path: "docs/console/mcp.mdx",
-    instruction: "ravi mcp set ravi-console --protocol 2026-07-28 --execute",
+    name: "mcp protocol pin in the MCP guide",
+    path: "docs/guides/mcp.mdx",
+    instruction: "ravi mcp set docs --protocol 2026-07-28 --execute",
   },
   {
     name: "session reset documentation",
@@ -1420,7 +1420,6 @@ const obsoleteExecuteConsumers = [
 const MCP_BRAKED_INVOCATION = /ravi mcp (add|attach|enable|login|import|call|set|skills pin)(?=[ \t])([^`\n]*)/g;
 const mcpBrakeRules: ReadonlyArray<{ path: string; dryRunExamples: readonly string[]; minimum: number }> = [
   { path: "docs/guides/mcp.mdx", dryRunExamples: ["ravi mcp skills pin docs <id> --agent main --json"], minimum: 12 },
-  { path: "docs/console/mcp.mdx", dryRunExamples: [], minimum: 5 },
   { path: "src/plugins/internal/ravi-system/skills/mcp/SKILL.md", dryRunExamples: [], minimum: 2 },
   {
     path: "src/cli/commands/mcp.ts",

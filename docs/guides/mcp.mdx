@@ -40,7 +40,7 @@ Its dry run checks the token too and shows only that one was received (`tokenRec
 
 For an OAuth login Ravi opens the sign-in page in your browser. The sign-in address carries the server's secret address, so Ravi prints it only on a terminal, never in `--json` output, a log or an error. Do not paste it into a chat or a ticket. Without a terminal, `--paste` is refused (`INVALID_OPTION`) before anything is sent. `ravi mcp logout docs` forgets the login and asks the server to revoke it; a new login revokes the login it replaces. The result says whether the server confirmed the revocation (`revocation` on logout, `previousGrant` on login: `revoked`, `not_confirmed` or `not_offered`); when it did not, the logout still happens.
 
-A login holds the scopes you allowed. When a tool needs one more (a server's write scope, for example), only that call is refused: the answer names the missing scope, and the server's other tools keep working. Log in again and allow it, or, on a Ravi Console server, turn **Allow changes** on for that bridge.
+A login holds the scopes you allowed. When a tool needs one more (a server's write scope, for example), only that call is refused: the answer names the missing scope, and the server's other tools keep working. Log in again and allow it.
 
 A local (stdio) server runs as a child of the daemon, with only `PATH` and the environment keys you declare. Values come from stdin, never the command line. It needs the superadmin scope:
 
@@ -80,7 +80,7 @@ ravi mcp attach docs main --execute
 ravi mcp show docs
 ```
 
-An attachment starts with audience `operator`: the agent may use the server only in your own turns (your terminal, your own direct chat, your heartbeat and routines). On an agent with the default profile, attaching gives it every tool of the server at once, writes included: its floor holds `use:tool:*` (see [Grant the tools](#grant-the-tools)). To let it serve other people's turns too:
+An attachment starts with audience `operator`: the agent may use the server only in your own turns (your terminal, your own messages in a chat linked to your Console account, direct or group, your heartbeat and routines). When you ask in a group, the answer goes to that group. On an agent with the default profile, attaching gives it every tool of the server at once, writes included: its floor holds `use:tool:*` (see [Grant the tools](#grant-the-tools)). To let it serve other people's turns too:
 
 ```bash
 ravi mcp set docs --audience any --execute
@@ -158,7 +158,7 @@ A cancel asks the server to stop the call; the server decides whether its work s
 
 ## Remote skills
 
-A server that offers skills (such as the Ravi Console) can lend them to an agent. Pinning reviews a manifest and its digest; the agent then reads the skill on demand, never a copy stored at pin time.
+A server that offers skills can lend them to an agent. Pinning reviews a manifest and its digest; the agent then reads the skill on demand, never a copy stored at pin time.
 
 ```bash
 ravi mcp skills list docs --json
@@ -187,7 +187,7 @@ Each read, allowed or refused, is recorded in the session trace (`mcp.skill`: se
 
 ## File uploads
 
-A server that takes files (the Ravi Console's page publish tool, for example) can receive files from the agent's workspace. Uploads are off per attachment:
+A server that takes files can receive files from the agent's workspace. Uploads are off per attachment:
 
 ```bash
 ravi mcp set docs --uploads on --agent main --execute
@@ -211,11 +211,11 @@ ravi mcp show docs --json
 
 `show` reports the display URL (never a token), status and protocol era, the extensions the server declared, its tools and the tools it dropped (with the reason), the login (`not_needed`; `logged_in`, with when the access token expires and whether it is renewed on use; `needs_login`; or `unknown` when the credentials store cannot be read; never a token), the attachments, open background calls, the last rate-limit answer, every pinned remote skill with its state and stale reason, the tools an attachment with uploads sees, and warnings.
 
-The daemon keeps each server's tool list and checks it again on its own. It looks for lists due a check every 15 minutes: when the server says how long its list stays fresh (the newer protocol revision sends this, the Ravi Console says 5 minutes), the list is checked at the first look after that time; otherwise once a day. A change to an attachment within that time reuses the list without asking the server. Changing the server's address, command, protocol or login always lists the tools again.
+The daemon keeps each server's tool list and checks it again on its own. It looks for lists due a check every 15 minutes: when the server says how long its list stays fresh (the newer protocol revision sends this), the list is checked at the first look after that time; otherwise once a day. A change to an attachment within that time reuses the list without asking the server. Changing the server's address, command, protocol or login always lists the tools again.
 
 Every call is recorded in the session trace (`mcp.call`) with server, tool, duration, outcome and byte counts, and how the server's questions were answered (`elicitation`: accepted, declined, cancelled or none, with a reason code), never arguments, results, answers or addresses. A server's tool list changing publishes `ravi.mcp.catalog.changed` (see [NATS events](/reference/nats-events)).
 
-To use a server for a while with only the newer protocol revision (the Ravi Console at `mcp.ravi.so`, for example):
+To use a server with only the newer protocol revision (a server that does not speak it then fails every call instead of falling back to the older one):
 
 ```bash
 ravi mcp set docs --protocol 2026-07-28 --execute
@@ -269,6 +269,6 @@ Commands print `{success:false, op, error:{code, message}}` with `--json`. Exit 
 
 ## Related
 
-- [Use the Console over MCP](/console/mcp): the Ravi Console as an MCP server, and Ravi as its client.
+- [Use the Console over MCP](/console/mcp): the Ravi Console as an MCP server.
 - [Permissions](/guides/permissions): capabilities and the per-turn check.
 - [NATS events](/reference/nats-events): `ravi.mcp.catalog.changed`.
