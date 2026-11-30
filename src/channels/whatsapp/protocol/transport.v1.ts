@@ -30,6 +30,18 @@ export const TRANSPORT_REQUEST_OPS = [
 ] as const;
 export type TransportRequestOp = (typeof TRANSPORT_REQUEST_OPS)[number];
 
+/**
+ * Requests that change a chat. For one chat the sidecar executes them one at a time, in the order it read them;
+ * responses of different chats may interleave. setTyping and markRead are not ordered.
+ */
+export const TRANSPORT_CHAT_ORDERED_OPS = [
+  "sendText",
+  "sendMedia",
+  "sendReaction",
+  "editMessage",
+  "deleteMessage",
+] as const;
+
 export const TRANSPORT_EVENT_NAMES = [
   "connection",
   "pairing.qr",

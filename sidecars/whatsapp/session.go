@@ -43,7 +43,8 @@ type Session struct {
 	mu      sync.Mutex
 	pending map[string]chan ackStatus
 	closed  chan struct{}
-	locks   keyedLocks
+	closeMu sync.Once
+	queues  chatQueues
 	wg      sync.WaitGroup
 }
 
@@ -83,7 +84,7 @@ func (s *Session) logf(level, format string, args ...any) { s.log.Logf(level, fo
 // Run performs the handshake, then serves requests until the input ends or ctx is cancelled.
 // It returns nil on a clean shutdown and ErrHandshake when the versions do not match.
 func (s *Session) Run(ctx context.Context, in io.Reader) error {
-	defer close(s.closed)
+	defer s.markClosed()
 	lines := NewLineReader(in, MaxLineBytes)
 	if err := s.w.Write(helloOut{V: ProtocolVersion, T: "hello", From: "sidecar", Protocol: ProtocolName,
 		Versions: []int{ProtocolVersion}, Build: s.build, Features: s.features}); err != nil {
@@ -166,10 +167,17 @@ func (s *Session) handleLine(ctx context.Context, line []byte) {
 			return
 		}
 		s.wg.Add(1)
-		go func() {
+		run := func() {
 			defer s.wg.Done()
 			s.handleRequest(ctx, f)
-		}()
+		}
+		// Requests that change a chat run one at a time per chat, in the order they were read. Everything else runs
+		// on its own goroutine.
+		if key := chatOrderKey(f.Op, f.Args); key != "" {
+			s.queues.Submit(key, run)
+		} else {
+			go run()
+		}
 	case "ack":
 		s.deliverAck(f)
 	default:
@@ -191,8 +199,13 @@ func (s *Session) deliverAck(f inFrame) {
 	}
 }
 
+// markClosed releases everyone blocked in Emit. It is idempotent.
+func (s *Session) markClosed() { s.closeMu.Do(func() { close(s.closed) }) }
+
 func (s *Session) shutdown() {
-	// Waiters see `closed` and answer false, so no stanza is acknowledged to WhatsApp for events the host never accepted.
+	// Release the ack waiters first: they answer false, so no stanza is acknowledged to WhatsApp for an event the host
+	// never accepted, and nothing holds the transport's handlers while it closes.
+	s.markClosed()
 	done := make(chan struct{})
 	go func() { s.wg.Wait(); close(done) }()
 	select {
@@ -231,10 +244,18 @@ func (s *Session) Emit(ev Event) bool {
 	defer timer.Stop()
 	select {
 	case st := <-ch:
-		if st != "accepted" {
+		switch st {
+		case "accepted":
+			return true
+		case "rejected":
+			// The host saw the event and refuses it for good. Acknowledge the stanza so WhatsApp stops redelivering it
+			// and the decrypted plaintext leaves the device database; the reason stays out of the log on purpose.
+			s.logf("WARN", "host rejected event %s (%s); acknowledging the stanza without delivering it", id, ev.Name)
+			return true
+		default:
 			s.logf("WARN", "host answered %q for event %s (%s); the stanza stays unacknowledged", st, id, ev.Name)
+			return false
 		}
-		return st == "accepted"
 	case <-timer.C:
 		s.logf("WARN", "no host ack for event %s (%s) in %s; the stanza stays unacknowledged", id, ev.Name, s.ackTimeout)
 		return false
@@ -334,7 +355,6 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 				return nil, newErr(CodeInvalidArgs, false, "mentions must be JIDs")
 			}
 		}
-		defer s.locks.Lock(a.To)()
 		out, err := s.tr.SendText(ctx, a)
 		if err != nil {
 			return nil, asProtoError(err)
@@ -348,7 +368,6 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 		if !validJID(a.Chat) || (a.State != "composing" && a.State != "recording" && a.State != "paused") {
 			return nil, newErr(CodeInvalidArgs, false, "setTyping needs a valid chat and a state of composing, recording or paused")
 		}
-		defer s.locks.Lock(a.Chat)()
 		if err := s.tr.SetTyping(ctx, a); err != nil {
 			return nil, asProtoError(err)
 		}
@@ -361,7 +380,6 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 		if !validJID(a.Chat) || len(a.MessageIDs) == 0 || len(a.MessageIDs) > 256 || (a.Sender != "" && !validJID(a.Sender)) {
 			return nil, newErr(CodeInvalidArgs, false, "markRead needs a valid chat, 1 to 256 message ids and an optional valid sender")
 		}
-		defer s.locks.Lock(a.Chat)()
 		if err := s.tr.MarkRead(ctx, a); err != nil {
 			return nil, asProtoError(err)
 		}
@@ -370,37 +388,72 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 	return nil, newErr(CodeInternal, false, "unhandled operation %q", op)
 }
 
-// keyedLocks serialises work per key (a chat), so sends to one chat keep their order while chats run in parallel.
-type keyedLocks struct {
+// chatOrderedOps are the requests that change a chat. For one chat they execute in the order the sidecar read them;
+// responses of different chats may interleave. setTyping and markRead are deliberately outside this order.
+var chatOrderedOps = map[string]bool{
+	"sendText": true, "sendMedia": true, "sendReaction": true, "editMessage": true, "deleteMessage": true,
+}
+
+// chatOrderKey returns the chat a request acts on, or "" when the request is not ordered or names no chat.
+func chatOrderKey(op string, raw json.RawMessage) string {
+	if !chatOrderedOps[op] {
+		return ""
+	}
+	var a struct {
+		To   string `json:"to"`
+		Chat string `json:"chat"`
+	}
+	if json.Unmarshal(raw, &a) != nil {
+		return ""
+	}
+	if a.Chat != "" {
+		return a.Chat
+	}
+	return a.To
+}
+
+// chatQueues runs tasks of one key one after another, in submission order, and different keys in parallel.
+// A key's worker exists only while it has work.
+type chatQueues struct {
 	mu sync.Mutex
-	m  map[string]*keyedEntry
+	m  map[string]*chatQueue
 }
 
-type keyedEntry struct {
-	mu   sync.Mutex
-	refs int
+type chatQueue struct {
+	tasks   []func()
+	running bool
 }
 
-func (k *keyedLocks) Lock(key string) (unlock func()) {
-	k.mu.Lock()
-	if k.m == nil {
-		k.m = map[string]*keyedEntry{}
+func (q *chatQueues) Submit(key string, fn func()) {
+	q.mu.Lock()
+	if q.m == nil {
+		q.m = map[string]*chatQueue{}
 	}
-	e := k.m[key]
-	if e == nil {
-		e = &keyedEntry{}
-		k.m[key] = e
+	cq := q.m[key]
+	if cq == nil {
+		cq = &chatQueue{}
+		q.m[key] = cq
 	}
-	e.refs++
-	k.mu.Unlock()
-	e.mu.Lock()
-	return func() {
-		e.mu.Unlock()
-		k.mu.Lock()
-		e.refs--
-		if e.refs == 0 {
-			delete(k.m, key)
+	cq.tasks = append(cq.tasks, fn)
+	if !cq.running {
+		cq.running = true
+		go q.drain(key, cq)
+	}
+	q.mu.Unlock()
+}
+
+func (q *chatQueues) drain(key string, cq *chatQueue) {
+	for {
+		q.mu.Lock()
+		if len(cq.tasks) == 0 {
+			cq.running = false
+			delete(q.m, key)
+			q.mu.Unlock()
+			return
 		}
-		k.mu.Unlock()
+		fn := cq.tasks[0]
+		cq.tasks = cq.tasks[1:]
+		q.mu.Unlock()
+		fn()
 	}
 }

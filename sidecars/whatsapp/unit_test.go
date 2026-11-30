@@ -92,36 +92,75 @@ func TestLineWriterEmitsOneFramePerLineWithoutHTMLEscaping(t *testing.T) {
 	}
 }
 
-func TestKeyedLocksSerialiseOneKeyAndFreeEntries(t *testing.T) {
-	var k keyedLocks
+func TestChatQueuesRunOneKeyInSubmissionOrderAndKeysInParallel(t *testing.T) {
+	var q chatQueues
 	var mu sync.Mutex
-	order := []int{}
+	var order []int
+	release := make(chan struct{})
+	started := make(chan struct{})
 	var wg sync.WaitGroup
-	unlock := k.Lock("chat")
-	for i := 1; i <= 3; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			defer k.Lock("chat")()
-			mu.Lock()
-			order = append(order, i)
-			mu.Unlock()
-		}(i)
+	wg.Add(5)
+	// The first task of "a" blocks; the next ones were submitted after it and must wait their turn.
+	q.Submit("a", func() {
+		defer wg.Done()
+		close(started)
+		<-release
+		mu.Lock()
+		order = append(order, 1)
+		mu.Unlock()
+	})
+	<-started
+	for i := 2; i <= 4; i++ {
+		i := i
+		q.Submit("a", func() { defer wg.Done(); mu.Lock(); order = append(order, i); mu.Unlock() })
 	}
-	time.Sleep(20 * time.Millisecond)
-	mu.Lock()
-	if len(order) != 0 {
-		t.Fatal("work ran while the key was held")
+	// Another key is not held up by "a".
+	other := make(chan struct{})
+	q.Submit("b", func() { defer wg.Done(); close(other) })
+	select {
+	case <-other:
+	case <-time.After(time.Second):
+		t.Fatal("a blocked chat held up another chat")
 	}
-	mu.Unlock()
-	unlock()
+	close(release)
 	wg.Wait()
-	if len(order) != 3 {
-		t.Fatalf("order = %v", order)
+	mu.Lock()
+	got := append([]int(nil), order...)
+	mu.Unlock()
+	if len(got) != 4 || got[0] != 1 || got[1] != 2 || got[2] != 3 || got[3] != 4 {
+		t.Fatalf("order = %v, want 1 2 3 4", got)
 	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if len(k.m) != 0 {
-		t.Fatalf("entries leaked: %d", len(k.m))
+	deadline := time.Now().Add(time.Second)
+	for {
+		q.mu.Lock()
+		n := len(q.m)
+		q.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("queue entries leaked: %d", n)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestChatOrderKey(t *testing.T) {
+	cases := []struct {
+		op, args, want string
+	}{
+		{"sendText", `{"to":"5511900000002@s.whatsapp.net","text":"x"}`, "5511900000002@s.whatsapp.net"},
+		{"sendReaction", `{"chat":"120363000000000001@g.us","messageId":"M","emoji":"x"}`, "120363000000000001@g.us"},
+		{"editMessage", `{"chat":"c@s.whatsapp.net"}`, "c@s.whatsapp.net"},
+		{"setTyping", `{"chat":"c@s.whatsapp.net","state":"composing"}`, ""},
+		{"markRead", `{"chat":"c@s.whatsapp.net"}`, ""},
+		{"status", `{}`, ""},
+		{"sendText", `not json`, ""},
+		{"sendText", `{}`, ""},
+	}
+	for _, c := range cases {
+		if got := chatOrderKey(c.op, []byte(c.args)); got != c.want {
+			t.Errorf("chatOrderKey(%s, %s) = %q, want %q", c.op, c.args, got, c.want)
+		}
 	}
 }

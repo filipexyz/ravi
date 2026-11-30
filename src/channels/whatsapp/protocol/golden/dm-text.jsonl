@@ -8,3 +8,4 @@
 {"v":1,"t":"res","id":"s3","op":"markRead","ok":true,"result":{}}
 {"v":1,"t":"evt","eventId":"e11","ev":"receipt","at":1796070102000,"ack":false,"data":{"chat":"5511900000002@s.whatsapp.net","messageIds":["3EB0FFEEDDCC"],"from":"5511900000002@s.whatsapp.net","receiptType":"read","timestamp":1796070102000}}
 {"v":1,"t":"evt","eventId":"e12","ev":"presence","at":1796070103000,"ack":false,"data":{"chat":"5511900000002@s.whatsapp.net","from":"5511900000002@s.whatsapp.net","state":"composing"}}
+{"v":1,"t":"ack","eventId":"e10","status":"rejected","reason":"sender blocked by policy"}

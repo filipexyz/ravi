@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   TRANSPORT_ACK_EVENTS,
+  TRANSPORT_CHAT_ORDERED_OPS,
   TRANSPORT_CONNECTION_STATES,
   TRANSPORT_ERROR_CODES,
   TRANSPORT_EVENT_NAMES,
@@ -24,6 +25,7 @@ const meta = schema["x-ravi"] as {
   ops: string[];
   events: string[];
   ackEvents: string[];
+  orderedOps: string[];
   errorCodes: string[];
   connectionStates: string[];
   maxLineBytes: number;
@@ -47,6 +49,8 @@ describe("ravi.whatsapp.transport v1 schema and TypeScript mirror", () => {
     expect([...TRANSPORT_REQUEST_OPS] as string[]).toEqual(meta.ops);
     expect([...TRANSPORT_EVENT_NAMES] as string[]).toEqual(meta.events);
     expect([...TRANSPORT_ACK_EVENTS] as string[]).toEqual(meta.ackEvents);
+    expect([...TRANSPORT_CHAT_ORDERED_OPS] as string[]).toEqual(meta.orderedOps);
+    for (const op of TRANSPORT_CHAT_ORDERED_OPS) expect(TRANSPORT_REQUEST_OPS as readonly string[]).toContain(op);
     expect([...TRANSPORT_ERROR_CODES] as string[]).toEqual(meta.errorCodes);
     expect([...TRANSPORT_CONNECTION_STATES] as string[]).toEqual(meta.connectionStates);
   });
