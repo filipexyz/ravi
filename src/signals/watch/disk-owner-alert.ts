@@ -26,7 +26,7 @@ export interface DiskOwnerAlertInput {
   now?: number;
   execute?: boolean;
   probe?: (probeId: string) => SignalProbeResult & { error?: string };
-  /** Sends the text to the owner. True only when a delivery was confirmed (or may have gone out). */
+  /** Sends the text to the owner. True only when a delivery was confirmed. */
   notifyOwner?: (text: string) => Promise<boolean>;
   /** The owner's direct chats, best first. Default: `resolveOwnerDirectTargets`. */
   resolveTargets?: () => OwnerDirectTarget[];
@@ -48,9 +48,9 @@ export function diskOwnerAlertText(fields: Record<string, unknown>): string {
 /**
  * Tries the owner's direct chats in order until one confirms. The first one can
  * be an instance that is offline for good (30/11: the WhatsApp `luis` line), so
- * stopping there would leave the owner unwarned. A timeout may still have
- * delivered: it counts as sent only if no later chat confirms, and the next chat
- * is tried anyway, because a duplicate notice beats a silent full disk.
+ * stopping there would leave the owner unwarned. Only a confirmed delivery
+ * counts: a timeout proves nothing, so the next sweep tries again (a rare
+ * duplicate beats a silent full disk).
  */
 async function notifyOwnerTargets(
   text: string,
@@ -58,14 +58,11 @@ async function notifyOwnerTargets(
   deliver: (target: OwnerDirectTarget, text: string) => Promise<void>,
 ): Promise<{ sent: boolean; failures: string[] }> {
   const failures: string[] = [];
-  let uncertain = false;
-  const { RequestReplyTimeoutError } = await import("../../utils/request-reply.js");
   for (const target of resolveTargets()) {
     try {
       await deliver(target, text);
       return { sent: true, failures };
     } catch (error) {
-      if (error instanceof RequestReplyTimeoutError) uncertain = true;
       const diagnostic = errorDiagnostic(error);
       log.warn("Disk notice did not reach this owner chat; trying the next", {
         channel: target.channel,
@@ -75,7 +72,7 @@ async function notifyOwnerTargets(
       failures.push(`${target.channel}:${target.accountId}: ${diagnostic.cause}`);
     }
   }
-  return { sent: uncertain, failures };
+  return { sent: false, failures };
 }
 
 async function defaultResolveTargets(): Promise<OwnerDirectTarget[]> {
@@ -137,7 +134,7 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   }
   if (!sent) {
     // No marker: the next sweep tries again. The episode counts as warned only
-    // once a notice reached (or may have reached) the owner.
+    // once a notice reached the owner.
     if (failures.length === 0) {
       log.warn("Disk is almost full and the owner has no direct chat to warn", { freePct });
       return { id: "signals.watch.disk.owner", notified: false, value: freePct, skipped: "no_owner_target" };
@@ -147,4 +144,18 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   }
   dbSetSetting(DISK_OWNER_ALERT_SETTING, String(now));
   return { id: "signals.watch.disk.owner", notified: true, value: freePct };
+}
+
+/**
+ * With signals on, the signal watcher owns the warning, but the owner-notice
+ * episode must still end when free space recovers; otherwise turning signals
+ * off later would skip the next crossing as "already notified".
+ */
+export function clearDiskOwnerAlertOnRecovery(input: Pick<DiskOwnerAlertInput, "execute" | "probe"> = {}): void {
+  if (!input.execute || !dbGetSetting(DISK_OWNER_ALERT_SETTING)) return;
+  const probe = input.probe ?? ((probeId: string) => probeSignal(probeId));
+  const result = probe("host.disk");
+  if (result.error) return;
+  const freePct = Number(result.fields.free_pct);
+  if (Number.isFinite(freePct) && freePct >= DISK_CLEAR_AT_OR_ABOVE_PCT) dbSetSetting(DISK_OWNER_ALERT_SETTING, "");
 }

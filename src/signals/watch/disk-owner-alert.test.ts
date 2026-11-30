@@ -88,6 +88,38 @@ describe("disk owner alert with signals off", () => {
     expect(delivered).toEqual(["slack"]);
   });
 
+  it("does not count a timed-out delivery as sent", async () => {
+    const { RequestReplyTimeoutError } = await import("../../utils/request-reply.js");
+    const targets: OwnerDirectTarget[] = [
+      { channel: "slack", accountId: "ravi-slack", to: "U1", chatId: "D1", contactId: "c1" },
+    ];
+    let attempts = 0;
+    const deliver = async () => {
+      attempts++;
+      if (attempts === 1) throw new RequestReplyTimeoutError("timed out waiting for the channel");
+    };
+    const input = { execute: true, probe: diskProbe(3) as never, resolveTargets: () => targets, deliver };
+    const first = await runDiskOwnerAlert({ ...input, now: Date.now() });
+    expect(first.notified).toBe(false);
+    const second = await runDiskOwnerAlert({ ...input, now: Date.now() + 300_000 });
+    expect(second.notified).toBe(true);
+    expect(attempts).toBe(2);
+  });
+
+  it("ends the episode on recovery observed while signals are on", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    await tickSignals({ execute: true, probe: diskProbe(3) as never, notifyOwner });
+    dbSetSetting("signals.enabled", "true");
+    await tickSignals({ execute: true, probe: diskProbe(25) as never, notifyOwner });
+    dbSetSetting("signals.enabled", "false");
+    await tickSignals({ execute: true, probe: diskProbe(3) as never, notifyOwner });
+    expect(sent).toHaveLength(2);
+  });
+
   it("stays quiet above the threshold and on a dry run", async () => {
     const sent: string[] = [];
     const notifyOwner = async (text: string) => {

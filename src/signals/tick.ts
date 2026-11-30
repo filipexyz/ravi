@@ -34,7 +34,7 @@ import { deliverSignalOutboxRow, drainSignalOutbox, reserveSignalOob } from "./o
 import { readSignalObservation } from "./observation.js";
 import { closeSignal, oobEnabled, unmuteSignal } from "./service.js";
 import { runDiskWatcher } from "./watch/disk.js";
-import { runDiskOwnerAlert } from "./watch/disk-owner-alert.js";
+import { clearDiskOwnerAlertOnRecovery, runDiskOwnerAlert } from "./watch/disk-owner-alert.js";
 
 const TICK_ACTOR = "signals.tick";
 /** A piggyback reservation never confirmed by its turn (a crash between render and send) is released after this. */
@@ -179,6 +179,10 @@ export async function tickSignals(deps: SignalTickDependencies = {}): Promise<Ti
       // One watcher failing must not stop the sweep: the clear, TTL and
       // out-of-band delivery passes below still run.
       try {
+        clearDiskOwnerAlertOnRecovery({
+          execute,
+          ...(deps.probe ? { probe: (probeId: string) => deps.probe!(probeId) } : {}),
+        });
         const watcher = runDiskWatcher({
           now,
           execute,
