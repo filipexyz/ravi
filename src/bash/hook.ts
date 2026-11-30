@@ -406,7 +406,8 @@ export interface BashPermissionContext {
 
 /**
  * Named shell-policy refusals. `unknown_parse`: the analyzer could not model the
- * command. `shell_launcher`: a launcher (xargs, find -exec, env, timeout, ...)
+ * command. `inline_code`: an interpreter would run code given as an argument,
+ * pipe or here-document instead of a file. `shell_launcher`: a launcher (xargs, find -exec, env, timeout, ...)
  * would start a shell or interpreter. `untrusted_executable_path`: the real
  * binary is outside trusted directories. `execution_override`: the command
  * changes which program runs (PATH, loader, git hooks/config).
@@ -414,6 +415,7 @@ export interface BashPermissionContext {
 export type BashSyntaxRule =
   | "restricted_syntax"
   | "unparseable_command"
+  | "inline_code"
   | "indirect_execution"
   | "unknown_parse"
   | "shell_launcher"
@@ -742,6 +744,17 @@ function unknownParseDenial(detail: string): BashPermissionDecision {
   );
 }
 
+/**
+ * The command parsed; what it would run is code handed to an interpreter inline.
+ * Labelled apart from `unparseable_command` so audits and agents see the real rule.
+ */
+function inlineCodeDenial(detail: string): BashPermissionDecision {
+  return shellSyntaxDenial(
+    "inline_code",
+    `${detail} (inline_code). Code given to an interpreter as an argument, pipe or here-document needs execute:executable:*; save the code in a file and run that file instead.`,
+  );
+}
+
 function checkExecutablePermissionsForContext(command: string, ctx: BashPermissionContext): BashPermissionDecision {
   // The restricted parser bounds named executable grants. It cannot make an
   // already-authorized arbitrary host process safer by refusing its shell form.
@@ -760,6 +773,7 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
   const parsed = parseBashCommand(command);
   if (!parsed.success) {
     if (parsed.code === "unknown_parse") return unknownParseDenial(parsed.error ?? "unsupported syntax");
+    if (parsed.code === "inline_code") return inlineCodeDenial(parsed.error ?? "inline code is not allowed");
     return shellSyntaxDenial("unparseable_command", parsed.error || "Failed to parse command");
   }
   const commands = parsed.commands ?? [];
