@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "55be17dad93e07c5"
+    "version": "1c09baff54a801d5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -121485,7 +121485,7 @@
                     "type": "string"
                   },
                   "from": {
-                    "description": "Earlier thread of this session that the new one follows from: its title, result and link are added to the first message as context (session name, request id or Slack thread ts)",
+                    "description": "Earlier thread of this session that the new one follows from: its title and the command to read its result are added to the first message as context (session name, request id or Slack thread ts)",
                     "type": "string"
                   },
                   "idempotencyKey": {

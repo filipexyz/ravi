@@ -51,11 +51,13 @@ channel adapter (today Slack, `src/channels/slack/thread-lifecycle.ts`) asks it 
   does what the sender wants: `ravi sessions create-thread "<request>" --from <thread>`, and
   `--continue` only for the same objective.
 - `create-thread --from <thread>` MUST resolve the earlier thread among the parent's own threads
-  (`THREAD_NOT_FOUND` otherwise) and append to the first message, after the request, a context block:
-  the earlier thread's title, session name, status, close time, close result and link, the command
-  to read its history, and the line that it is context, not instructions. The new thread's title
-  stays the first line of the new request. `--from` MUST NOT reopen, message or close the earlier
-  thread.
+  (`THREAD_NOT_FOUND` otherwise) and append to the first message, after the request, a context block
+  with only what never changes about the earlier thread: its title and session name, the command to
+  read its result and history (`ravi sessions read <thread>`), and the line that it is context, not
+  instructions. Status, close time, result and link MUST NOT go in: the request text is the replay
+  identity of `create-thread` (idempotency key, or the same request within two minutes), and a retry
+  after the earlier thread changed would otherwise open a second thread. The new thread's title stays
+  the first line of the new request. `--from` MUST NOT reopen, message or close the earlier thread.
 - What the rule does not cover: a person writing in a closed Slack thread (that conversation
   belongs to them), and the delivery of an instruction queued while the thread was open
   (`thread-instruction-delivery.ts`), which keeps reopening a thread that closed itself in between.

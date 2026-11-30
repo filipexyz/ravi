@@ -717,6 +717,17 @@ const THREAD_COMMAND_COPY: Readonly<Record<string, { message: string; suggestedA
     suggestedAction:
       "Repoint each trigger with ravi triggers set <id> replySession <parent-session>, verify the destination, then retry sessions close-thread.",
   },
+  THREAD_PARENT_RETURN_PENDING: {
+    message: "A previous return to the parent session is still pending.",
+    suggestedAction: "Retry after the parent session receives the pending return",
+  },
+};
+/**
+ * The same code means different things per command: `thread-send` refuses new work for a closed or idle
+ * thread (src/sessions/thread-reuse.ts), while `close-thread --return` on an already closed thread
+ * reports a return that was not delivered. Each gets its own copy, chosen by operation first.
+ */
+const THREAD_SEND_REUSE_COPY: Readonly<Record<string, { message: string; suggestedAction: string }>> = {
   THREAD_CLOSED: {
     message: "The thread is closed: it finished its work. New work goes to a new thread.",
     suggestedAction:
@@ -727,10 +738,11 @@ const THREAD_COMMAND_COPY: Readonly<Record<string, { message: string; suggestedA
     suggestedAction:
       'Start a new thread that carries it as context: ravi sessions create-thread "<request>" --from <thread>. Only if the message continues the same objective, send it again with --continue.',
   },
-  THREAD_PARENT_RETURN_PENDING: {
-    message: "A previous return to the parent session is still pending.",
-    suggestedAction: "Retry after the parent session receives the pending return",
-  },
+};
+const CLOSE_THREAD_RETURN_UNDELIVERED_COPY = {
+  message: "The thread was already closed; this return was not delivered to the parent session.",
+  suggestedAction:
+    'Send it with ravi sessions report --session <thread session> "<result>", or ask the parent session to relay it.',
 };
 const TASK_DISPATCH_COPY: Readonly<Record<string, { message: string; suggestedAction: string }>> = {
   TASK_SESSION_THREAD_IDENTITY_CONFLICT: {
@@ -782,6 +794,8 @@ const DECISION_COMMAND_COPY: Readonly<Record<string, { message: string; suggeste
 };
 
 function threadCommandCatalogCopy(op: string, code: string): { message: string; suggestedAction: string } | undefined {
+  if (op === "sessions thread-send" && Object.hasOwn(THREAD_SEND_REUSE_COPY, code)) return THREAD_SEND_REUSE_COPY[code];
+  if (op === "sessions close-thread" && code === "THREAD_CLOSED") return CLOSE_THREAD_RETURN_UNDELIVERED_COPY;
   const table = SESSIONS_THREAD_OPS.has(op)
     ? THREAD_COMMAND_COPY
     : TASK_DISPATCH_OPS.has(op)

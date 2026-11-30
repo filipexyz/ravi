@@ -185,7 +185,6 @@ import {
   findSlackThreadForParent,
   sendSlackThreadMessage,
   slackThreadError,
-  slackThreadLink,
   slackThreadParentSessionKey,
   slackThreadRuntimeLabel,
   slackThreadTitle,
@@ -1128,7 +1127,7 @@ function buildSessionActionToolHints(sessionRef: string): Record<string, Record<
         "Slack threads are siblings; calling this inside a thread does not nest it.",
         "--provider pins the runtime; without it the child inherits the parent's explicit provider override, else the agent default.",
         "--effort and --thinking shape the whole thread; a model from another vendor needs --provider too.",
-        "One thread, one objective: new work, even if it follows from an earlier thread, gets a new thread; --from <thread> carries that thread's title, result and link as context.",
+        "One thread, one objective: new work, even if it follows from an earlier thread, gets a new thread; --from <thread> points the new thread at that thread's title and result.",
       ],
       promptHint:
         'Use `ravi sessions create-thread "<initial-message>" --model <model>`; omit `--model` when the child should inherit the normal model. Add `--provider`, `--effort` and `--thinking` when the thread needs a different runtime shape than the parent.',
@@ -8014,7 +8013,7 @@ export class SessionCommands {
     @Option({
       flags: "--from <thread>",
       description:
-        "Earlier thread of this session that the new one follows from: its title, result and link are added to the first message as context (session name, request id or Slack thread ts)",
+        "Earlier thread of this session that the new one follows from: its title and the command to read its result are added to the first message as context (session name, request id or Slack thread ts)",
     })
     from?: string,
   ) {
@@ -8087,8 +8086,9 @@ export class SessionCommands {
     }
 
     const creationTarget = resolveSlackThreadCreationTarget(session);
-    // `--from`: the new thread starts with what the earlier one was and what it delivered, so the
-    // follow-up never has to reopen it. Only a thread of the same parent: its card is in this chat.
+    // `--from`: the new thread starts knowing which earlier thread it follows, so the follow-up never
+    // has to reopen it. Only a thread of the same parent: its card is in this chat. The appended text
+    // holds only what never changes about the earlier thread, so a retry replays to the same request.
     const fromRef = from?.trim();
     if (fromRef) {
       const parentKey = slackThreadParentSessionKey(creationTarget.parentSession.sessionKey);
@@ -8103,10 +8103,6 @@ export class SessionCommands {
       initialMessage = `${initialMessage}\n\n${buildThreadFromContext({
         threadRef: earlier.childSessionName ?? earlier.requestId,
         title: slackThreadTitle(earlier),
-        status: earlier.status,
-        closedAt: earlier.closedAt,
-        closeResult: earlier.closeResult,
-        link: slackThreadLink(earlier),
       })}`;
     }
     const normalizedModel = model?.trim() || undefined;

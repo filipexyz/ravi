@@ -3218,6 +3218,28 @@ describe("thread command remote relay", () => {
     expect(JSON.stringify(remote?.envelope())).not.toMatch(/PRIVATE|bad;command/);
   });
 
+  it("renders THREAD_CLOSED per command: new work for thread-send, an undelivered return for close-thread", async () => {
+    const relayed = (op: string, code: string) =>
+      relay(
+        op,
+        new ContractError(op, code, "Thread refused; token=PRIVATE_THREAD_TOKEN_1104", 1, {
+          ...errorDiagnostic("Thread refused; token=PRIVATE_THREAD_TOKEN_1104", { operation: op }),
+        }),
+      );
+    const send = await relayed("sessions thread-send", "THREAD_CLOSED");
+    expect(send?.message).toContain("New work goes to a new thread");
+    expect(send?.details.suggestedAction).toContain("--from <thread>");
+    expect(send?.details.suggestedAction).toContain("--continue");
+    const stale = await relayed("sessions thread-send", "THREAD_STALE");
+    expect(stale?.message).toContain("no activity for days");
+
+    const close = await relayed("sessions close-thread", "THREAD_CLOSED");
+    expect(close?.message).toContain("this return was not delivered");
+    expect(close?.details.suggestedAction).toContain("ravi sessions report --session");
+    expect(close?.details.suggestedAction).not.toContain("--from");
+    for (const remote of [send, stale, close]) expect(JSON.stringify(remote?.envelope())).not.toContain("PRIVATE");
+  });
+
   it("relays decision errors and pending closure with safe local guidance", async () => {
     for (const [op, code, copy] of [
       ["decisions answer", "DECISION_SELF_ANSWER", "waiting worker"],

@@ -332,8 +332,6 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
       .filter((value): value is string => Boolean(value))
       .join(" · ") || undefined,
   slackThreadTitle: (record: { initialPrompt?: string }) => record.initialPrompt?.split("\n")[0]?.trim() || undefined,
-  slackThreadLink: (record: { requestId?: string }) =>
-    record.requestId === "slack-thread:earlier" ? "slack://channel?team=T1&id=C123&thread_ts=1.2" : undefined,
   findSlackThreadForParent: (_parentSessionKey: string, ref: string) =>
     ref === "earlier-thread"
       ? {
@@ -2541,7 +2539,7 @@ describe("SessionCommands attach hints", () => {
     });
   });
 
-  it("starts a thread --from an earlier one with its title, result and link as context, never reopening it", async () => {
+  it("starts a thread --from an earlier one with its title as stable context, never reopening it", async () => {
     const sessionKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = {
       sessionKey,
@@ -2608,9 +2606,11 @@ describe("SessionCommands attach hints", () => {
     expect(result.title).toBe("Ship the console");
     const prompt = String((createdSlackThreadLifecycles[0] as any).initialPrompt);
     expect(prompt.startsWith("Ship the console\n\n---\nContext: this thread starts from an earlier one")).toBe(true);
-    expect(prompt).toContain('"ESTUDO: o Console está pronto?" (dev-slack-t-earlier, closed');
-    expect(prompt).toContain("Its result: Estudo entregue");
-    expect(prompt).toContain("Link: slack://channel?team=T1&id=C123&thread_ts=1.2");
+    expect(prompt).toContain('"ESTUDO: o Console está pronto?" (dev-slack-t-earlier).');
+    expect(prompt).toContain("ravi sessions read dev-slack-t-earlier");
+    // Mutable state of the earlier thread stays out: it is part of the replay identity.
+    expect(prompt).not.toContain("Estudo entregue");
+    expect(prompt).not.toContain("closed");
     expect(sentSlackThreadMessages).toHaveLength(0);
 
     await expect(

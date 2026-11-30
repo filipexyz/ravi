@@ -107866,7 +107866,7 @@ class RaviSchemas {
       "type": "string"
     },
     "from": {
-      "description": "Earlier thread of this session that the new one follows from: its title, result and link are added to the first message as context (session name, request id or Slack thread ts)",
+      "description": "Earlier thread of this session that the new one follows from: its title and the command to read its result are added to the first message as context (session name, request id or Slack thread ts)",
       "type": "string"
     },
     "idempotencyKey": {
