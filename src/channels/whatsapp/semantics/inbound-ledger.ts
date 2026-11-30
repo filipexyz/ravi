@@ -6,8 +6,20 @@
  * Moved verbatim from `src/omni/consumer.ts` (slice 0 of the native WhatsApp
  * channel). The transport tells this layer where the event came from through
  * `provenance`; the values persisted in `rawProvenance` keep their shape, so
- * the Omni path writes exactly what it wrote before. Behavior is pinned by the
- * pipeline golden of the consumer.
+ * the Omni path writes exactly what it wrote before.
+ *
+ * What `src/omni/consumer-golden.test.ts` pins for this layer, captured from the
+ * consumer before the move: the arguments of `dbUpsertChat` and
+ * `dbCanonicalizeDmChatForContact` (including their `rawProvenance`), the contact
+ * intake call, the message row and the chat participant (including the author
+ * inherited from an edited message), the tag-rule runs (DMs only), the reaction
+ * ledger row, and the `ravi.inbound.reply` / `ravi.inbound.reaction` emits. Cases:
+ * groups and DMs, LID with and without a resolved phone, intake off, discovered
+ * and pending, a known contact, an agent identity, the echo of the linked number,
+ * edits of known and unknown messages, and quote replies to a grant request prompt.
+ * Not pinned: log messages (the logger name changed from `omni:consumer` to
+ * `whatsapp:inbound-ledger`) and anything the golden has no scenario for, such as
+ * thread chats and non-WhatsApp channels.
  */
 
 import { type PlatformIdentity, ensureContactFromInbound, getContact } from "../../../contacts.js";
