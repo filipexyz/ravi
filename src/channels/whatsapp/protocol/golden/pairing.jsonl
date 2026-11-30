@@ -2,7 +2,7 @@
 {"v":1,"t":"res","id":"p1","op":"pair","ok":true,"result":{"started":true}}
 {"v":1,"t":"evt","eventId":"e1","ev":"pairing.qr","at":1796070000000,"ack":false,"data":{"code":"2@MASKED-QR-PAYLOAD,MASKED,MASKED,MASKED","expiresAt":1796070020000}}
 {"v":1,"t":"req","id":"p2","op":"pair","args":{"mode":"code","phone":"5511900000001"}}
-{"v":1,"t":"evt","eventId":"e2","ev":"pairing.code","at":1796070030000,"ack":false,"data":{"code":"ABCD-EFGH","phone":"5511900000001"}}
+{"v":1,"t":"evt","eventId":"e2","ev":"pairing.code","at":1796070030000,"ack":false,"data":{"code":"ABCD-EFGH","phone":"5511900000001","expiresAt":1796070190000}}
 {"v":1,"t":"evt","eventId":"e3","ev":"pairing.success","at":1796070040000,"ack":false,"data":{"jid":"5511900000001:12@s.whatsapp.net","lid":"100000000000001:12@lid","platform":"android"}}
 {"v":1,"t":"evt","eventId":"e4","ev":"connection","at":1796070041000,"ack":false,"data":{"state":"connected","jid":"5511900000001:12@s.whatsapp.net"}}
 {"v":1,"t":"evt","eventId":"e5","ev":"pairing.failed","at":1796070050000,"ack":false,"data":{"reason":"timeout"}}

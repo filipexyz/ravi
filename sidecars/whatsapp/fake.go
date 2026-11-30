@@ -79,7 +79,7 @@ func (f *FakeTransport) Pair(ctx context.Context, a PairArgs) error {
 	if a.Mode == "qr" {
 		go sink.Emit(Event{Name: "pairing.qr", Data: map[string]any{"code": "FAKE-QR-PAYLOAD", "expiresAt": time.Now().Add(20 * time.Second).UnixMilli()}})
 	} else {
-		go sink.Emit(Event{Name: "pairing.code", Data: map[string]any{"code": "ABCD-EFGH", "phone": a.Phone}})
+		go sink.Emit(Event{Name: "pairing.code", Data: map[string]any{"code": "ABCD-EFGH", "phone": a.Phone, "expiresAt": time.Now().Add(pairingCodeWindow).UnixMilli()}})
 	}
 	return nil
 }

@@ -128,6 +128,7 @@ func TestOperationListsMatchTheSchema(t *testing.T) {
 			Events     []string `json:"events"`
 			AckEvents  []string `json:"ackEvents"`
 			OrderedOps []string `json:"orderedOps"`
+			MaxQueued  int      `json:"maxQueuedPerChat"`
 		} `json:"x-ravi"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -165,5 +166,8 @@ func TestOperationListsMatchTheSchema(t *testing.T) {
 	sort.Strings(wantOrdered)
 	if strings.Join(gotOrdered, ",") != strings.Join(wantOrdered, ",") {
 		t.Errorf("ordered operations drifted\n go:     %v\n schema: %v", gotOrdered, wantOrdered)
+	}
+	if doc.Meta.MaxQueued != maxQueuedPerChat {
+		t.Errorf("maxQueuedPerChat drifted: go %d, schema %d", maxQueuedPerChat, doc.Meta.MaxQueued)
 	}
 }
