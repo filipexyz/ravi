@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,12 @@ const ORIGINAL_PATH = process.env.PATH ?? "";
 const ORIGINAL_OMNI_CLI_PATH = process.env.OMNI_CLI_PATH;
 const ORIGINAL_BUN_INSTALL = process.env.BUN_INSTALL;
 const tempDirs: string[] = [];
+
+// The resolver reads OMNI_CLI_PATH before the PATH: a value exported in the developer's shell would run that binary,
+// with the real `send` arguments, instead of the fixture of the case.
+beforeEach(() => {
+  delete process.env.OMNI_CLI_PATH;
+});
 
 afterEach(() => {
   process.env.PATH = ORIGINAL_PATH;
