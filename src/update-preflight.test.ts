@@ -452,8 +452,12 @@ describe("supervisor refusal reaches the CLI", () => {
   });
 });
 
-function runtimePackage(version: string) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "ravi-window-runtime-")));
+/** `under`: a bun home, so the package sits where `bun add -g` puts it (`<under>/install/global/node_modules/ravi.bot`). */
+function runtimePackage(version: string, under?: string) {
+  const root = under
+    ? join(under, "install", "global", "node_modules", "ravi.bot")
+    : realpathSync(mkdtempSync(join(tmpdir(), "ravi-window-runtime-")));
+  if (under) mkdirSync(root, { recursive: true });
   const bundlePath = join(root, "dist", "bundle", "index.js");
   mkdirSync(join(root, "dist", "bundle"), { recursive: true });
   writeFileSync(join(root, "package.json"), JSON.stringify({ name: "ravi.bot", version }), "utf8");
@@ -496,6 +500,8 @@ type WindowScenario = {
   channelsOnline?: boolean;
   /** The PATH PM2 recorded for each predecessor (`pm2_env.PATH`). */
   predecessorPaths?: { ravi?: string; "ravi-channels"?: string };
+  /** A bun home to install the target package under (the test creates and removes it). */
+  targetUnder?: string;
   /** The PATH of the shell that ran the update, as the supervisor inherits it. */
   callerPath?: string;
   /** Each `pm2 start`: the process and the PATH its environment carried. */
@@ -512,7 +518,7 @@ async function rebindWithWindow(scenario: WindowScenario): Promise<{ ok: boolean
   process.env.RAVI_STATE_DIR = stateDir;
   const inheritedPath = process.env.PATH;
   if (scenario.callerPath !== undefined) process.env.PATH = scenario.callerPath;
-  const next = runtimePackage("3.261119.9");
+  const next = runtimePackage("3.261119.9", scenario.targetUnder);
   const old = runtimePackage("3.261019.1");
   try {
     const recordedPath = (name: "ravi" | "ravi-channels") => {
@@ -635,7 +641,7 @@ describe("the update's successors keep the PATH of the processes they replace", 
       callerPath: SSH_PATH,
       predecessorPaths: { ravi: LOGIN_PATH, "ravi-channels": LOGIN_PATH },
     });
-    expect(started.ravi).toBe(`${SSH_PATH}:/root/.bun/bin`);
+    expect(started.ravi?.startsWith(`${SSH_PATH}:/root/.bun/bin`)).toBe(true);
     // The runner's own environment puts its bun directory in front; the inherited entry still arrives, last.
     expect(started["ravi-channels"]?.endsWith(`${SSH_PATH}:/root/.bun/bin`)).toBe(true);
   });
@@ -645,15 +651,35 @@ describe("the update's successors keep the PATH of the processes they replace", 
       callerPath: "/usr/bin:/bin",
       predecessorPaths: { ravi: "/opt/daemon/bin:/usr/bin", "ravi-channels": "/opt/runner/bin:/usr/bin" },
     });
-    expect(started.ravi).toBe("/usr/bin:/bin:/opt/daemon/bin");
+    expect(started.ravi?.startsWith("/usr/bin:/bin:/opt/daemon/bin")).toBe(true);
     expect(started["ravi-channels"]?.split(":")).toContain("/opt/runner/bin");
   });
 
   it("leaves the environment as it was when PM2 recorded no PATH for the old process", async () => {
     const started = await startedPaths({ callerPath: SSH_PATH });
-    expect(started.ravi).toBe(SSH_PATH);
-    expect(started["ravi-channels"]?.endsWith(SSH_PATH)).toBe(true);
+    expect(started.ravi?.startsWith(SSH_PATH)).toBe(true);
+    expect(started.ravi?.split(":")).not.toContain("/root/.bun/bin");
     expect(started["ravi-channels"]?.split(":")).not.toContain("/root/.bun/bin");
+  });
+
+  it("cures a host that already lost the bun bin: the install's own bin is appended even with nothing to inherit", async () => {
+    // The NBA after the 3.261130.3 update: no recorded PATH carries ~/.bun/bin any more, and the bun the daemon runs
+    // on lives elsewhere (/usr/local/bin), so only the package's location says where its tools are.
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "ravi-bun-home-")));
+    mkdirSync(join(home, "bin"), { recursive: true });
+    try {
+      const started = await startedPaths({
+        callerPath: SSH_PATH,
+        predecessorPaths: { ravi: SSH_PATH, "ravi-channels": SSH_PATH },
+        targetUnder: home,
+      });
+      expect(started.ravi?.split(":")).toContain(join(home, "bin"));
+      expect(started["ravi-channels"]?.split(":")).toContain(join(home, "bin"));
+      // After the caller's own entries, never before.
+      expect(started.ravi?.startsWith(SSH_PATH)).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

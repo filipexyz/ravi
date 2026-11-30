@@ -691,6 +691,8 @@ export class DaemonCommands {
     const daemonManaged = getPm2Processes().some((process) => process.name === PM2_PROCESS_NAME);
     if (!daemonManaged) this.cleanupLegacyServices({ silent: Boolean(asJson) });
 
+    // Read before the upgrade restart removes the registration: the new daemon keeps that process's PATH.
+    const predecessorPath = getPm2Processes().find((process) => process.name === PM2_PROCESS_NAME)?.pathEnv ?? null;
     const runPm2Status = (args: string[], cwd?: string, inheritPath?: string | null) =>
       (asJson ? runPm2Quiet(args, { cwd, inheritPath }) : runPm2(args, undefined, { cwd, inheritPath })).status;
     if (readiness === "adopt-on-start") {
@@ -710,7 +712,7 @@ export class DaemonCommands {
         stop: (name) => runPm2Status(["stop", name]),
         start: (name) => runPm2Status(["start", name]),
         remove: (name) => runPm2Status(["delete", name]),
-        startNew: () => runPm2Status(startDaemonPm2Args(target.bundlePath), target.cwd),
+        startNew: () => runPm2Status(startDaemonPm2Args(target.bundlePath), target.cwd, predecessorPath),
         daemonReady: () => {
           const daemon = getPm2Processes({ strict: true }).find(
             (process) => process.name === PM2_PROCESS_NAME && process.status === "online",
