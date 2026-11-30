@@ -60,9 +60,16 @@ command that fixes it. The runtime default is exempt: it is `sonnet` by default
 and the launcher remaps it to the provider's own default model
 (`applyProviderModelRule`), so a clear that falls back to it runs. An agent
 provider or model write MUST refuse to strand a session: one that follows the
-agent provider but pins a model override the new provider cannot run (`--force`
-clears those overrides), or one with its own provider and no model override that
-would inherit an agent model its provider cannot run.
+agent provider but pins a model override the new provider cannot run, or one
+with its own provider and no model override that would inherit an agent model
+its provider cannot run. `--force` clears exactly that one override on each
+stranded session and nothing else; `--clear-session-overrides` is the separate,
+explicit way to make every session adopt the agent config (see `agents`).
+
+Changing a session's runtime overrides (provider, model, effort, thinking) or
+rematerializing its provider from an agent write is configuration, not
+activity: it MUST NOT move `sessions.updated_at`, which orders recent sessions
+and picks a chat's latest session.
 
 `settings set` stays unbraked. `settings delete` remains dry-run unless
 `--execute`.

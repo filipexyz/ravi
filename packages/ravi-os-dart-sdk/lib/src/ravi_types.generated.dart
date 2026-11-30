@@ -1208,12 +1208,20 @@ class AgentsSessionReturn {
 AgentsSessionReturn agentsSessionReturnFromJson(Object? json) => AgentsSessionReturn.fromJsonValue(json);
 
 class AgentsSetOptions {
-  const AgentsSetOptions({this.force, this.model});
+  const AgentsSetOptions({this.clearSessionOverrides, this.dryRun, this.force, this.model});
 
+  final bool? clearSessionOverrides;
+  final bool? dryRun;
   final bool? force;
   final String? model;
 
   void encodeBody(Map<String, RaviJson> into) {
+    if (clearSessionOverrides != null) {
+      into["clearSessionOverrides"] = RaviJson.from(clearSessionOverrides);
+    }
+    if (dryRun != null) {
+      into["dryRun"] = RaviJson.from(dryRun);
+    }
     if (force != null) {
       into["force"] = RaviJson.from(force);
     }

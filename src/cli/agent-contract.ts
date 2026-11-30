@@ -853,18 +853,30 @@ export function contractFail(op: string, code: string, message: string, options:
  * mutation. The planned input is shown so the agent can inspect exactly what
  * `--execute` would do.
  */
-export function contractDryRun(op: string, plan: Record<string, unknown>, options: { asJson?: boolean } = {}): never {
+export function contractDryRun(
+  op: string,
+  plan: Record<string, unknown>,
+  options: {
+    asJson?: boolean;
+    /** How to perform the write; defaults to adding --execute (commands whose dry-run is opt-in say "without --dry-run"). */
+    rerun?: { message: string; suggestedAction: string };
+  } = {},
+): never {
+  const rerun = options.rerun ?? {
+    message: "Re-run with --execute to perform the write.",
+    suggestedAction: `Re-run '${op}' adding --execute to perform the write`,
+  };
   const error = new ContractError(
     op,
     "WRITE_REQUIRES_EXECUTE",
-    `Dry-run: nothing was written. Re-run with --execute to perform the write.`,
+    `Dry-run: nothing was written. ${rerun.message}`,
     CONTRACT_EXIT_POLICY,
     {
-      ...errorDiagnostic(`Dry-run: nothing was written. Re-run with --execute to perform the write.`, {
+      ...errorDiagnostic(`Dry-run: nothing was written. ${rerun.message}`, {
         operation: op,
       }),
       ...{
-        suggestedAction: `Re-run '${op}' adding --execute to perform the write`,
+        suggestedAction: rerun.suggestedAction,
         dryRun: true,
         plan,
       },
@@ -877,7 +889,7 @@ export function contractDryRun(op: string, plan: Record<string, unknown>, option
       console.log(`[dry-run] ${op}: nothing was written.`);
       console.log(`Planned input:`);
       console.log(JSON.stringify(error.details.plan, null, 2));
-      console.log(`Re-run with --execute to perform the write.`);
+      console.log(rerun.message);
     }
   }
   throw error;
