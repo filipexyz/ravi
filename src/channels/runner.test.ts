@@ -32,6 +32,7 @@ import {
   RUNNER_STATE_REFUSAL_PAUSE_MS,
   runChannelRunnerFromEnv,
   collectNativeRuntimeDeliveries,
+  createBuiltInNativeChannelDriverRegistry,
   pruneChannelOutboundPublishOutbox,
   pruneChannelOutboundReceiptLedger,
   resolveChannelRunnerLogLevel,
@@ -1079,5 +1080,24 @@ describe("channels runner refused by the state guard", () => {
     );
     expect(await pauseAfterRunnerStateRefusal(new Error("boom"), { pm_id: "3" }, wait)).toBe(false);
     expect(waits).toEqual([]);
+  });
+});
+
+describe("channel runner built-in native drivers", () => {
+  it("registers Slack and the inert WhatsApp driver, and starts nothing for WhatsApp without a configured channel", async () => {
+    const registry = createBuiltInNativeChannelDriverRegistry({});
+
+    expect(registry.get("slack")?.descriptor.driverId).toBe("ravi.slack");
+    expect(registry.get("whatsapp")?.descriptor).toMatchObject({
+      driverId: "ravi.whatsapp",
+      provider: "whatsapp",
+      capabilities: ["text_delivery", "presence"],
+    });
+
+    const manager = new nativeDrivers.NativeChannelDriverManager({ channels: {}, registry });
+    await manager.start();
+    expect(manager.health()).toEqual([]);
+    expect(manager.deliveries()).toEqual([]);
+    await manager.stop();
   });
 });

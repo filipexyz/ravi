@@ -36,6 +36,12 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // WhatsApp sidecar protocol: the schema, its golden frames and the TypeScript mirror cannot drift apart.
     "src/channels/whatsapp/protocol/transport.v1.test.ts",
     "src/channels/whatsapp/protocol/sidecar-binary.test.ts",
+    // WhatsApp native driver and its transports: lifecycle, delivery, acks and the fake the CI runs on.
+    "src/channels/whatsapp/driver.test.ts",
+    "src/channels/whatsapp/chat-id.test.ts",
+    "src/channels/whatsapp/transport/sidecar.test.ts",
+    "src/channels/whatsapp/transport/fake.test.ts",
+    "src/channels/whatsapp/transport/framing.test.ts",
     "src/channels/grant-request-cross-channel.test.ts",
     // The Slack conversation authority of the Omie read executor (turn proof, membership, capabilities).
     "src/channels/slack/omie-conversation-authority.test.ts",
