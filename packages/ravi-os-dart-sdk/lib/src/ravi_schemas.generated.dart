@@ -107865,6 +107865,10 @@ class RaviSchemas {
       "description": "Reasoning effort for the child session: none|minimal|low|medium|high|xhigh|max|ultra",
       "type": "string"
     },
+    "from": {
+      "description": "Earlier thread of this session that the new one follows from: its title, result and link are added to the first message as context (session name, request id or Slack thread ts)",
+      "type": "string"
+    },
     "idempotencyKey": {
       "description": "Stable key for this thread request: sending it again returns the request it created instead of creating another thread, whatever state that thread is in now. Without it, the same message and options from the same session within 2 minutes count as a repeat only while that request is still queued, root_delivered, starting or open; one that failed or was closed is not repeated",
       "type": "string"
@@ -113999,6 +114003,10 @@ class RaviSchemas {
       "description": "Delivery barrier: followup|steer|p0|p1|p2|p3 (default followup: queued behind the thread's current turn)",
       "type": "string"
     },
+    "continue": {
+      "description": "The message continues this thread's own objective. Needed to send to a closed thread (it reopens) or one idle for 72 h; new work goes to a new thread (create-thread --from)",
+      "type": "boolean"
+    },
     "immediate": {
       "description": "Interrupt the thread's active turn now instead of queueing behind it",
       "type": "boolean"
@@ -114035,6 +114043,9 @@ class RaviSchemas {
     "actionId": {
       "const": "thread.send",
       "type": "string"
+    },
+    "continued": {
+      "type": "boolean"
     },
     "delivery": {
       "additionalProperties": false,

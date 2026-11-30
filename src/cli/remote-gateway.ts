@@ -717,6 +717,16 @@ const THREAD_COMMAND_COPY: Readonly<Record<string, { message: string; suggestedA
     suggestedAction:
       "Repoint each trigger with ravi triggers set <id> replySession <parent-session>, verify the destination, then retry sessions close-thread.",
   },
+  THREAD_CLOSED: {
+    message: "The thread is closed: it finished its work. New work goes to a new thread.",
+    suggestedAction:
+      'Start a new thread that carries it as context: ravi sessions create-thread "<request>" --from <thread>. Only if the message continues the same objective, send it again with --continue.',
+  },
+  THREAD_STALE: {
+    message: "The thread has had no activity for days. New work goes to a new thread.",
+    suggestedAction:
+      'Start a new thread that carries it as context: ravi sessions create-thread "<request>" --from <thread>. Only if the message continues the same objective, send it again with --continue.',
+  },
   THREAD_PARENT_RETURN_PENDING: {
     message: "A previous return to the parent session is still pending.",
     suggestedAction: "Retry after the parent session receives the pending return",
