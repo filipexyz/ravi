@@ -8,6 +8,7 @@ import {
   TRANSPORT_ERROR_CODES,
   TRANSPORT_EVENT_NAMES,
   TRANSPORT_MAX_LINE_BYTES,
+  TRANSPORT_MAX_QUEUED_PER_CHAT,
   TRANSPORT_PROTOCOL,
   TRANSPORT_PROTOCOL_VERSION,
   TRANSPORT_REQUEST_OPS,
@@ -26,6 +27,7 @@ const meta = schema["x-ravi"] as {
   events: string[];
   ackEvents: string[];
   orderedOps: string[];
+  maxQueuedPerChat: number;
   errorCodes: string[];
   connectionStates: string[];
   maxLineBytes: number;
@@ -43,6 +45,7 @@ describe("ravi.whatsapp.transport v1 schema and TypeScript mirror", () => {
     expect(meta.protocol).toBe(TRANSPORT_PROTOCOL);
     expect(meta.version).toBe(TRANSPORT_PROTOCOL_VERSION);
     expect(meta.maxLineBytes).toBe(TRANSPORT_MAX_LINE_BYTES);
+    expect(meta.maxQueuedPerChat).toBe(TRANSPORT_MAX_QUEUED_PER_CHAT);
   });
 
   it("keeps the operation, event, error and state lists in sync with the schema", () => {
@@ -87,6 +90,9 @@ describe("ravi.whatsapp.transport v1 schema and TypeScript mirror", () => {
           expect(TRANSPORT_EVENT_NAMES as readonly string[]).toContain(frame.ev as string);
           expect(frame.ack).toBe(transportEventRequiresAck(frame.ev as never));
           seenEvents.add(frame.ev as string);
+          if (frame.ev === "pairing.code") {
+            expect(typeof (frame.data as { expiresAt?: unknown }).expiresAt).toBe("number");
+          }
         }
         if (frame.t === "res" && frame.ok === false) {
           const code = (frame.error as { code: string }).code;
@@ -98,7 +104,15 @@ describe("ravi.whatsapp.transport v1 schema and TypeScript mirror", () => {
     for (const op of ["connect", "status", "pair", "sendText", "setTyping", "markRead", "groupInfo", "downloadMedia"]) {
       expect(seenOps.has(op)).toBe(true);
     }
-    for (const ev of ["message", "receipt", "undecryptable", "pairing.qr", "connection", "group_update"]) {
+    for (const ev of [
+      "message",
+      "receipt",
+      "undecryptable",
+      "pairing.qr",
+      "pairing.code",
+      "connection",
+      "group_update",
+    ]) {
       expect(seenEvents.has(ev)).toBe(true);
     }
   });

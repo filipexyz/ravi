@@ -42,6 +42,9 @@ export const TRANSPORT_CHAT_ORDERED_OPS = [
   "deleteMessage",
 ] as const;
 
+/** Requests that may wait behind the running one for a single chat before the sidecar answers `rate_limited`. */
+export const TRANSPORT_MAX_QUEUED_PER_CHAT = 256 as const;
+
 export const TRANSPORT_EVENT_NAMES = [
   "connection",
   "pairing.qr",
@@ -140,6 +143,13 @@ export interface TransportUndecryptableEvent {
   isUnavailable: boolean;
   failureMode?: string;
   counters: { lastHour: number; total: number };
+}
+
+/** `expiresAt` is when the pairing code stops working (about 160 s after it is issued). */
+export interface TransportPairingCodeEvent {
+  code: string;
+  phone?: string;
+  expiresAt: number;
 }
 
 export interface TransportSidecarHello {

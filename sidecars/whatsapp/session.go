@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -174,7 +175,13 @@ func (s *Session) handleLine(ctx context.Context, line []byte) {
 		// Requests that change a chat run one at a time per chat, in the order they were read. Everything else runs
 		// on its own goroutine.
 		if key := chatOrderKey(f.Op, f.Args); key != "" {
-			s.queues.Submit(key, run)
+			if !s.queues.Submit(key, run) {
+				s.wg.Done()
+				perr := newErr(CodeRateLimited, true, "this chat already has %d requests waiting; retry later", s.queues.limit())
+				if err := s.w.Write(resErr{V: ProtocolVersion, T: "res", ID: f.ID, Op: f.Op, OK: false, Error: perr}); err != nil {
+					s.logf("ERROR", "writing response for %s failed: %v", f.Op, err)
+				}
+			}
 		} else {
 			go run()
 		}
@@ -394,7 +401,16 @@ var chatOrderedOps = map[string]bool{
 	"sendText": true, "sendMedia": true, "sendReaction": true, "editMessage": true, "deleteMessage": true,
 }
 
-// chatOrderKey returns the chat a request acts on, or "" when the request is not ordered or names no chat.
+// maxQueuedPerChat bounds how many requests may wait behind the running one for a single chat. Beyond it the sidecar
+// answers `rate_limited` at once instead of growing memory without pressure on the host.
+const maxQueuedPerChat = 256
+
+// deviceSuffix matches the ":<device>" part WhatsApp adds before the "@" of a device-specific JID.
+var deviceSuffix = regexp.MustCompile(`:[0-9]+@`)
+
+// chatOrderKey returns the chat a request acts on, or "" when the request is not ordered or names no chat. The device
+// suffix is dropped so one chat is one queue however the host spelled it; the host should still send the normalized
+// chat id (the contract says so), because LID and phone-number forms of one user are different JIDs.
 func chatOrderKey(op string, raw json.RawMessage) string {
 	if !chatOrderedOps[op] {
 		return ""
@@ -406,17 +422,19 @@ func chatOrderKey(op string, raw json.RawMessage) string {
 	if json.Unmarshal(raw, &a) != nil {
 		return ""
 	}
+	key := a.To
 	if a.Chat != "" {
-		return a.Chat
+		key = a.Chat
 	}
-	return a.To
+	return deviceSuffix.ReplaceAllString(key, "@")
 }
 
 // chatQueues runs tasks of one key one after another, in submission order, and different keys in parallel.
 // A key's worker exists only while it has work.
 type chatQueues struct {
-	mu sync.Mutex
-	m  map[string]*chatQueue
+	mu  sync.Mutex
+	m   map[string]*chatQueue
+	max int // pending tasks allowed behind the running one; 0 means maxQueuedPerChat
 }
 
 type chatQueue struct {
@@ -424,8 +442,18 @@ type chatQueue struct {
 	running bool
 }
 
-func (q *chatQueues) Submit(key string, fn func()) {
+func (q *chatQueues) limit() int {
+	if q.max > 0 {
+		return q.max
+	}
+	return maxQueuedPerChat
+}
+
+// Submit queues fn behind the earlier tasks of key. It returns false, without queueing, when the key already has the
+// maximum number of waiting tasks.
+func (q *chatQueues) Submit(key string, fn func()) bool {
 	q.mu.Lock()
+	defer q.mu.Unlock()
 	if q.m == nil {
 		q.m = map[string]*chatQueue{}
 	}
@@ -434,12 +462,19 @@ func (q *chatQueues) Submit(key string, fn func()) {
 		cq = &chatQueue{}
 		q.m[key] = cq
 	}
+	limit := q.max
+	if limit <= 0 {
+		limit = maxQueuedPerChat
+	}
+	if len(cq.tasks) >= limit {
+		return false
+	}
 	cq.tasks = append(cq.tasks, fn)
 	if !cq.running {
 		cq.running = true
 		go q.drain(key, cq)
 	}
-	q.mu.Unlock()
+	return true
 }
 
 func (q *chatQueues) drain(key string, cq *chatQueue) {

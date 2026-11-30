@@ -157,10 +157,70 @@ func TestChatOrderKey(t *testing.T) {
 		{"status", `{}`, ""},
 		{"sendText", `not json`, ""},
 		{"sendText", `{}`, ""},
+		// The device suffix does not split one chat into two queues.
+		{"sendText", `{"to":"5511900000002:12@s.whatsapp.net","text":"x"}`, "5511900000002@s.whatsapp.net"},
+		{"sendReaction", `{"chat":"100000000000002:3@lid","messageId":"M","emoji":"x"}`, "100000000000002@lid"},
+		{"sendText", `{"to":"120363000000000001@g.us","text":"x"}`, "120363000000000001@g.us"},
 	}
 	for _, c := range cases {
 		if got := chatOrderKey(c.op, []byte(c.args)); got != c.want {
 			t.Errorf("chatOrderKey(%s, %s) = %q, want %q", c.op, c.args, got, c.want)
 		}
 	}
+}
+
+func TestChatQueuesRefuseBeyondTheLimitWithoutQueueing(t *testing.T) {
+	q := chatQueues{max: 2}
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var ran sync.WaitGroup
+	ran.Add(3)
+	task := func() { defer ran.Done(); <-release }
+	if !q.Submit("a", func() { close(started); task() }) {
+		t.Fatal("first submit refused")
+	}
+	<-started // running, so it no longer counts as waiting
+	if !q.Submit("a", task) || !q.Submit("a", task) {
+		t.Fatal("two waiting tasks fit the limit of 2")
+	}
+	if q.Submit("a", func() { t.Error("a refused task must never run") }) {
+		t.Fatal("third waiting task should have been refused")
+	}
+	if !q.Submit("b", func() {}) {
+		t.Fatal("another chat has its own limit")
+	}
+	close(release)
+	ran.Wait()
+	if q.limit() != 2 || (&chatQueues{}).limit() != maxQueuedPerChat {
+		t.Fatalf("limits: %d and %d", q.limit(), (&chatQueues{}).limit())
+	}
+}
+
+func TestFailPairingOnlyResetsAPairingState(t *testing.T) {
+	sink := &recordingSink{}
+	tr := &WMTransport{st: StatePairing, sink: sink}
+	tr.failPairing("pairing failed")
+	if tr.state() != StateDisconnected {
+		t.Fatalf("state = %s", tr.state())
+	}
+	if len(sink.events) != 1 || sink.events[0].Name != "connection" {
+		t.Fatalf("events = %+v", sink.events)
+	}
+	tr = &WMTransport{st: StateConnected, sink: sink}
+	tr.failPairing("pairing failed")
+	if tr.state() != StateConnected || len(sink.events) != 1 {
+		t.Fatalf("a connected session must not be touched: %s, %d events", tr.state(), len(sink.events))
+	}
+}
+
+type recordingSink struct {
+	mu     sync.Mutex
+	events []Event
+}
+
+func (r *recordingSink) Emit(ev Event) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, ev)
+	return true
 }
