@@ -4,10 +4,20 @@ import { WhatsAppTransportError } from "./transport/port.js";
  * One send lane per chat, inside the driver.
  *
  * The sidecar runs chat-ordered requests one at a time per chat, in the order it read them, and answers `rate_limited`
- * (retryable) at once when a chat already has its queue full. A host that keeps sending after a `rate_limited` breaks
- * the per-chat order: the next message of that chat is read when the queue drains and leaves before the retry of the
- * refused one. So the driver holds the chat instead: the refused request is sent again, with the same `clientId`, after
- * a short delay, and everything queued behind it for the same chat waits. Other chats are not affected.
+ * (retryable) when a chat already has its queue full. It keeps refusing that chat until its queue has drained
+ * (`sidecars/whatsapp/README.md`, "Backpressure"). The contract only keeps the per-chat order if the host, after a
+ * `rate_limited` for a chat:
+ *
+ * 1. stops sending to that chat;
+ * 2. waits for the `res` of everything that was pending for it;
+ * 3. resends one at a time, in the original order, with no pipeline: the next goes out only after the previous one
+ *    answered ok;
+ * 4. when a resend is refused again, waits and tries the same message again, never moving on to the next.
+ *
+ * The lane does this by never pipelining: a chat has at most one request in flight, and the ones behind it wait in
+ * arrival order. So step 2 holds by construction (the refused request is the only one that was pending), step 3 is the
+ * queue itself, and step 4 is the retry of the head below. The retry carries the same `clientId`. Other chats are not
+ * affected.
  *
  * The hold is bounded, because the outbound consumer awaits each job (a long hold would stall every channel). When the
  * bound is spent the refused request fails with the retryable `rate_limited` error, and so does everything that was

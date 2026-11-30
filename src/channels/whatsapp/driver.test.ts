@@ -305,6 +305,52 @@ describe("whatsapp text delivery", () => {
     expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["C", "A", "B"]);
   });
 
+  it("resends one at a time: a second refusal repeats the same message and the next one still waits", async () => {
+    const timers = new ManualTimers();
+    const { runtime, fake } = await runtimeFor(undefined, "main", { timers });
+    await runtime.start();
+    fake.failNext("sendText", new WhatsAppTransportError("rate_limited", "full", true));
+    const deliver = (chat: string, text: string) =>
+      runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: `k-${text}`, target: target(chat), text });
+
+    const a = deliver(CHAT, "A");
+    const b = deliver(CHAT, "B");
+    const c = deliver(OTHER_CHAT, "C");
+    await settle();
+    expect(sendTexts(fake)).toEqual(["A", "C"]);
+
+    // The sidecar keeps refusing the chat until its queue drains: the first resend of A is refused again.
+    fake.failNext(
+      "sendText",
+      new WhatsAppTransportError("rate_limited", "this chat is refusing until its queue drains", true),
+    );
+    await timers.advance(250);
+    expect(sendTexts(fake)).toEqual(["A", "C", "A"]);
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["C"]);
+
+    await timers.advance(500); // A goes out, and only then B
+    await Promise.all([a, b, c]);
+    expect(sendTexts(fake)).toEqual(["A", "C", "A", "A", "B"]);
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["C", "A", "B"]);
+  });
+
+  it("never has two sends of one chat in flight: the next goes out only after the previous answered", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+    const hold = fake.holdNext("sendText");
+    const deliver = (text: string) =>
+      runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: `k-${text}`, target: target(), text });
+
+    const first = deliver("um");
+    const second = deliver("dois");
+    await settle();
+    expect(sendTexts(fake)).toEqual(["um"]);
+
+    hold.release();
+    await Promise.all([first, second]);
+    expect(sendTexts(fake)).toEqual(["um", "dois"]);
+  });
+
   it("gives up after a bounded hold: the refused message and the ones behind it fail retryably, unsent, in order", async () => {
     const timers = new ManualTimers();
     const { runtime, fake } = await runtimeFor(undefined, "main", {
