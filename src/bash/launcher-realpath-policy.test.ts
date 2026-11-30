@@ -1156,3 +1156,15 @@ describe("executable_refusal_names_what_the_turn_may_run", () => {
     expect(decision.reason).toBe("Permission denied: agent:bash-named cannot execute: rm");
   });
 });
+
+// CodeRabbit 4733900015: a shell is refused before any grant is read, so an
+// exact grant on it must not be offered as an alternative.
+describe("executable_refusal_never_offers_a_shell", () => {
+  it("leaves out a granted shell from the allowed list", () => {
+    const decision = evaluateBashPermission("rm -f x", named("printf", "bash", "zsh"));
+    expect(decision.allowed).toBe(false);
+    expect(decision.reason).toBe(
+      "Permission denied: agent:bash-named cannot execute: rm. Allowed executables here: printf",
+    );
+  });
+});

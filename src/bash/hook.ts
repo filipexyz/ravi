@@ -531,7 +531,8 @@ function hasTurnCapabilityNarrowing(ctx: Pick<BashPermissionContext, "metadata">
  * rather than stopping. Candidates are the exact names in the context, the
  * agent's materialized grants and the bootstrap list; each one is kept only
  * if this same context passes the same check, so the list never shows more
- * than the hook would allow. Wildcards and patterns are never listed.
+ * than the hook would allow. Wildcards, patterns and shells (refused before any
+ * grant is read) are never listed.
  */
 function allowedExecutables(ctx: BashPermissionContext): string[] {
   const candidates = new Set<string>(SAFE_EXECUTABLES);
@@ -545,7 +546,7 @@ function allowedExecutables(ctx: BashPermissionContext): string[] {
     }
   }
   return [...candidates]
-    .filter((name) => name && !name.includes("*"))
+    .filter((name) => name && !name.includes("*") && !isShellName(name))
     .filter((name) => canWithBashContext(ctx, "execute", "executable", name))
     .sort();
 }
