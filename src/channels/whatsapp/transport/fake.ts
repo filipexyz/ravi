@@ -34,7 +34,7 @@ export interface FakeWhatsAppTransportOptions {
   readonly now?: () => number;
   /** Connection state right after `start()`. Default `connected`. */
   readonly initialConnection?: TransportConnectionState;
-  /** Chat-ordered requests allowed in flight per chat before `queue_full`, like the sidecar's per-chat queue. */
+  /** Chat-ordered requests allowed in flight per chat before `rate_limited`, like the sidecar's per-chat queue. */
   readonly maxQueuePerChat?: number;
 }
 
@@ -65,8 +65,8 @@ function chatKey(chat: string): string {
 
 /**
  * In-memory transport for the CI. It mirrors the contract the driver relies on, not the whatsmeow behavior:
- * `sendText` with the same `clientId` sends once, chat-ordered requests run one at a time per chat in call order,
- * a full per-chat queue answers `queue_full`, and an event that needs an ack returns the outcome the sidecar would send.
+ * `sendText` with the same `clientId` sends once per process (a crash forgets it, as the sidecar does), chat-ordered requests run one at a time per chat in call order,
+ * a full per-chat queue answers `rate_limited` (the code the sidecar sends), and an event that needs an ack returns the outcome the sidecar would send.
  * Nothing here touches the network, a process or a clock other than the injected `now`.
  */
 export class FakeWhatsAppTransport implements WhatsAppTransport {
@@ -157,8 +157,12 @@ export class FakeWhatsAppTransport implements WhatsAppTransport {
     void this.emit("connection", { state, ...(reason ? { reason } : {}) });
   }
 
-  /** The process went away. Requests fail with `transport_unavailable` until `recover()`. */
+  /**
+   * The process went away. Requests fail with `transport_unavailable` until `recover()`. Like the real sidecar, whose
+   * `clientId` memory lives in the process, a crash forgets which `clientId`s were already sent.
+   */
   crash(): void {
+    this.byClientId.clear();
     this.phase = "restarting";
     this.connection = "disconnected";
     this.connectedAt = undefined;
@@ -302,7 +306,7 @@ export class FakeWhatsAppTransport implements WhatsAppTransport {
     const key = chatKey(chat);
     const pending = this.inFlight.get(key) ?? 0;
     if (pending >= this.maxQueuePerChat) {
-      return Promise.reject(new WhatsAppTransportError("queue_full", "the per-chat send queue is full", true));
+      return Promise.reject(new WhatsAppTransportError("rate_limited", "the per-chat send queue is full", true));
     }
     this.inFlight.set(key, pending + 1);
     const previous = this.chains.get(key) ?? Promise.resolve();

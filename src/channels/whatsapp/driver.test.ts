@@ -16,6 +16,7 @@ import {
   whatsappNativeRuntimeHealth,
   WHATSAPP_NATIVE_DRIVER_ID,
 } from "./driver.js";
+import type { ChatSendLanesOptions, SendLaneTimers } from "./send-lanes.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
 import { rejectEventByPolicy, WhatsAppTransportError, type WhatsAppTransportSnapshot } from "./transport/port.js";
 
@@ -46,8 +47,15 @@ const lease: NativeChannelDriverHostLease = {
   dispose() {},
 };
 
-async function runtimeFor(fake = new FakeWhatsAppTransport({ now: () => 2_000 }), name = "main") {
-  const driver = createWhatsAppNativeChannelDriver({ createTransport: () => fake });
+async function runtimeFor(
+  fake = new FakeWhatsAppTransport({ now: () => 2_000 }),
+  name = "main",
+  sendLanes?: ChatSendLanesOptions,
+) {
+  const driver = createWhatsAppNativeChannelDriver({
+    createTransport: () => fake,
+    ...(sendLanes ? { sendLanes } : {}),
+  });
   const runtime = await driver.createRuntime({
     channel: { name, provider: "whatsapp" },
     host: lease.host,
@@ -56,6 +64,49 @@ async function runtimeFor(fake = new FakeWhatsAppTransport({ now: () => 2_000 })
 }
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** Timers the test moves by hand, so a `rate_limited` hold never waits on the clock. */
+class ManualTimers implements SendLaneTimers {
+  private now = 0;
+  private seq = 0;
+  private readonly tasks = new Map<number, { at: number; run: () => void }>();
+
+  setTimeout(callback: () => void, ms: number): unknown {
+    const id = ++this.seq;
+    this.tasks.set(id, { at: this.now + ms, run: callback });
+    return id;
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.tasks.delete(handle as number);
+  }
+
+  get pending(): number {
+    return this.tasks.size;
+  }
+
+  async advance(ms: number): Promise<void> {
+    const target = this.now + ms;
+    for (;;) {
+      const due = [...this.tasks.entries()]
+        .filter(([, task]) => task.at <= target)
+        .sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      this.tasks.delete(due[0]);
+      this.now = due[1].at;
+      due[1].run();
+      await settle();
+    }
+    this.now = target;
+    await settle();
+  }
+}
+
+const OTHER_CHAT = "5511900000002@s.whatsapp.net";
+
+function sendTexts(fake: FakeWhatsAppTransport): string[] {
+  return fake.calls.filter((call) => call.op === "sendText").map((call) => (call.args as { text: string }).text);
+}
 
 describe("whatsapp native channel driver", () => {
   it("declares text delivery and presence, and no inbound until 1a-ii", () => {
@@ -211,22 +262,112 @@ describe("whatsapp text delivery", () => {
     expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["um", "dois", "três"]);
   });
 
-  it("throws a typed retryable error on queue_full and a retry sends the same clientId without loss", async () => {
-    const { runtime, fake } = await runtimeFor();
+  it("holds the chat on rate_limited and sends the same clientId again, without loss", async () => {
+    const timers = new ManualTimers();
+    const { runtime, fake } = await runtimeFor(undefined, "main", { timers });
     await runtime.start();
-    fake.failNext("sendText", new WhatsAppTransportError("queue_full", "the per-chat send queue is full", true));
+    fake.failNext("sendText", new WhatsAppTransportError("rate_limited", "the per-chat send queue is full", true));
     const request = { sessionName: "s", idempotencyKey: "out-9", target: target(), text: "importante" };
 
-    const error = await runtime.delivery!.deliverText(request).catch((e) => e);
-    expect(error).toBeInstanceOf(WhatsAppTransportError);
-    expect(error).toMatchObject({ code: "queue_full", retryable: true });
+    const delivery = runtime.delivery!.deliverText(request);
+    await settle();
     expect(fake.sent).toHaveLength(0);
+    await timers.advance(250);
+    await delivery;
 
-    await runtime.delivery!.deliverText(request);
     expect(fake.sent).toHaveLength(1);
     expect(
       fake.calls.filter((call) => call.op === "sendText").map((call) => (call.args as { clientId: string }).clientId),
     ).toEqual(["out-9", "out-9"]);
+  });
+
+  it("keeps the order of a chat after a rate_limited: the next message waits, other chats do not", async () => {
+    const timers = new ManualTimers();
+    const { runtime, fake } = await runtimeFor(undefined, "main", { timers });
+    await runtime.start();
+    fake.failNext("sendText", new WhatsAppTransportError("rate_limited", "full", true));
+    const deliver = (chat: string, text: string) =>
+      runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: `k-${text}`, target: target(chat), text });
+
+    const a = deliver(CHAT, "A");
+    const b = deliver(CHAT, "B");
+    const c = deliver(OTHER_CHAT, "C");
+    await settle();
+
+    // A was refused and is held; B (same chat) did not reach the transport; C (another chat) went through.
+    expect(sendTexts(fake)).toEqual(["A", "C"]);
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["C"]);
+
+    await timers.advance(250);
+    await Promise.all([a, b, c]);
+
+    expect(sendTexts(fake)).toEqual(["A", "C", "A", "B"]);
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["C", "A", "B"]);
+  });
+
+  it("gives up after a bounded hold: the refused message and the ones behind it fail retryably, unsent, in order", async () => {
+    const timers = new ManualTimers();
+    const { runtime, fake } = await runtimeFor(undefined, "main", {
+      timers,
+      initialDelayMs: 100,
+      maxDelayMs: 100,
+      maxHoldMs: 250,
+    });
+    await runtime.start();
+    fake.failNext("sendText", new WhatsAppTransportError("rate_limited", "full", true), 3);
+    const deliver = (text: string) =>
+      runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: `k-${text}`, target: target(), text });
+
+    const a = deliver("A").catch((e) => e);
+    const b = deliver("B").catch((e) => e);
+    await settle();
+    await timers.advance(250);
+    const [errorA, errorB] = await Promise.all([a, b]);
+
+    for (const error of [errorA, errorB]) {
+      expect(error).toBeInstanceOf(WhatsAppTransportError);
+      expect(error).toMatchObject({ code: "rate_limited", retryable: true });
+    }
+    expect(sendTexts(fake)).toEqual(["A", "A", "A"]);
+    expect(fake.sent).toHaveLength(0);
+
+    // The consumer redelivers both, in order, and now they go out.
+    await runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: "k-A", target: target(), text: "A" });
+    await runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: "k-B", target: target(), text: "B" });
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["A", "B"]);
+  });
+
+  it("does not hold a chat for any other failure: the next message is still tried", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+    fake.failNext("sendText", new WhatsAppTransportError("not_connected", "offline", true));
+    const deliver = (text: string) =>
+      runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: `k-${text}`, target: target(), text });
+
+    const a = deliver("A").catch((e) => e);
+    const b = deliver("B");
+    await Promise.all([a, b]);
+
+    expect(await a).toMatchObject({ code: "not_connected" });
+    expect(sendTexts(fake)).toEqual(["A", "B"]);
+  });
+
+  it("fails a held send retryably when the runtime stops, and leaves no timer behind", async () => {
+    const timers = new ManualTimers();
+    const { runtime, fake } = await runtimeFor(undefined, "main", { timers });
+    await runtime.start();
+    fake.failNext("sendText", new WhatsAppTransportError("rate_limited", "full", true));
+
+    const held = runtime
+      .delivery!.deliverText({ sessionName: "s", idempotencyKey: "k", target: target(), text: "A" })
+      .catch((e) => e);
+    await settle();
+    expect(timers.pending).toBe(1);
+    await runtime.stop();
+
+    expect(await held).toMatchObject({ code: "transport_stopped", retryable: true });
+    expect(timers.pending).toBe(0);
+    expect(fake.sent).toHaveLength(0);
   });
 
   it("fails retryably while the sidecar is restarting, and sends after it recovers", async () => {
@@ -243,6 +384,22 @@ describe("whatsapp text delivery", () => {
     await runtime.delivery!.deliverText(request);
 
     expect(fake.sent).toHaveLength(1);
+  });
+
+  it("may send again after the sidecar restarted: the clientId memory is per process, so across a restart it is at least once", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+    const request = { sessionName: "s", idempotencyKey: "out-5", target: target(), text: "oi" };
+
+    await runtime.delivery!.deliverText(request);
+    await runtime.delivery!.deliverText(request);
+    expect(fake.sent).toHaveLength(1);
+
+    fake.crash();
+    fake.recover();
+    await runtime.delivery!.deliverText(request);
+
+    expect(fake.sent).toHaveLength(2);
   });
 
   it("refuses a target that is not a WhatsApp chat, without retrying and without echoing the id", async () => {

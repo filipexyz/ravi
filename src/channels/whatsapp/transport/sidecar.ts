@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { logger } from "../../../utils/logger.js";
 import {
+  TRANSPORT_CONNECTION_STATES,
   TRANSPORT_PROTOCOL,
   TRANSPORT_PROTOCOL_VERSION,
   type TransportConnectionState,
@@ -131,6 +132,15 @@ interface Session {
   requestSeq: number;
   /** Set when this process can never work with this host (version mismatch, not the sidecar). */
   permanent?: WhatsAppTransportError;
+}
+
+const KNOWN_CONNECTION_STATES: ReadonlySet<string> = new Set(TRANSPORT_CONNECTION_STATES);
+
+/** Stable reason when the sidecar reports a connection state this host does not know (a newer sidecar). */
+const UNKNOWN_CONNECTION_STATE = "unknown_connection_state";
+
+function isConnectionState(value: unknown): value is TransportConnectionState {
+  return typeof value === "string" && KNOWN_CONNECTION_STATES.has(value);
 }
 
 const NOOP_PROCESS: SidecarProcess = { pid: undefined, write() {}, closeInput() {}, kill() {} };
@@ -309,7 +319,9 @@ export class SidecarTransport implements WhatsAppTransport {
     try {
       await Promise.race([session.handshake.promise, helloTimeout]);
     } catch (error) {
-      this.killSession(session);
+      // The next launch (after the backoff) opens the same `device.db`: the old process must be gone first, or two
+      // whatsmeow instances fight over one SQLite store and knock each other out of the WhatsApp session.
+      await this.terminateSession(session);
       throw error;
     } finally {
       this.timers.clearTimeout(helloTimer);
@@ -327,8 +339,7 @@ export class SidecarTransport implements WhatsAppTransport {
   private async connectAfterHandshake(session: Session): Promise<void> {
     try {
       const result = await this.send(session, "connect", {});
-      const state = result.state;
-      if (typeof state === "string") this.connection = state as TransportConnectionState;
+      this.applyConnectionState(result.state, undefined);
     } catch (error) {
       // If the process died meanwhile, `onExit` owns the restart.
       if (session.exitedFlag) return;
@@ -387,6 +398,16 @@ export class SidecarTransport implements WhatsAppTransport {
   private killSession(session: Session): void {
     session.closing = true;
     if (!session.exitedFlag) session.proc.kill("SIGTERM");
+  }
+
+  /** SIGTERM, then SIGKILL if it does not leave, and wait for the exit (the same escalation as `stop()`). */
+  private async terminateSession(session: Session): Promise<void> {
+    // `closing` means a SIGTERM already went out (a protocol violation, a version mismatch) or `stop()` owns the exit.
+    if (!session.closing) this.killSession(session);
+    if (session.exitedFlag) return;
+    if (await this.waitForExit(session, 2_000)) return;
+    session.proc.kill("SIGKILL");
+    await this.waitForExit(session, 1_000);
   }
 
   private onProcessError(session: Session, error: Error): void {
@@ -485,6 +506,7 @@ export class SidecarTransport implements WhatsAppTransport {
       try {
         frame = parseFrame(line);
       } catch (error) {
+        // no-cause: The parse failure is logged by its code; the rejected handshake carries a fixed protocol_violation because the frame text may hold message content.
         log.warn("WhatsApp sidecar sent a malformed line; dropped", {
           instance: this.label,
           code: toTransportError(error).code,
@@ -495,6 +517,8 @@ export class SidecarTransport implements WhatsAppTransport {
             "the first frames were not valid",
             false,
           );
+          // Do not wait for an exit that a stuck process may never make: `launch` terminates it.
+          session.handshake.reject(session.permanent);
           this.killSession(session);
         }
         continue;
@@ -566,12 +590,7 @@ export class SidecarTransport implements WhatsAppTransport {
     this.lastEventAt = this.now();
     const data = frame.data;
     if (frame.ev === "connection") {
-      const state = data.state;
-      if (typeof state === "string") {
-        this.connection = state as TransportConnectionState;
-        this.connectedAt = state === "connected" ? this.now() : undefined;
-      }
-      this.reason = typeof data.reason === "string" ? data.reason : this.reason;
+      this.applyConnectionState(data.state, data.reason);
     } else if (frame.ev === "undecryptable") {
       const counters = data.counters as { lastHour?: unknown; total?: unknown } | undefined;
       if (counters && typeof counters.lastHour === "number" && typeof counters.total === "number") {
@@ -602,6 +621,26 @@ export class SidecarTransport implements WhatsAppTransport {
     } catch (error) {
       log.warn("WhatsApp ack could not be written", { instance: this.label, code: toTransportError(error).code });
     }
+  }
+
+  /**
+   * Records the connection state the sidecar reported. A state outside the protocol list (a newer sidecar) is never
+   * trusted as one of ours: the link counts as `reconnecting` with the stable reason `unknown_connection_state`, so
+   * health says something useful instead of a generic invalid state.
+   */
+  private applyConnectionState(state: unknown, reason: unknown): void {
+    if (typeof state !== "string") return;
+    if (!isConnectionState(state)) {
+      log.warn("WhatsApp sidecar reported an unknown connection state", { instance: this.label });
+      this.connection = "reconnecting";
+      this.connectedAt = undefined;
+      this.reason = UNKNOWN_CONNECTION_STATE;
+      return;
+    }
+    this.connection = state;
+    this.connectedAt = state === "connected" ? this.now() : undefined;
+    if (typeof reason === "string") this.reason = reason;
+    else if (this.reason === UNKNOWN_CONNECTION_STATE) this.reason = undefined;
   }
 
   // --- requests ----------------------------------------------------------------------------------------------------
