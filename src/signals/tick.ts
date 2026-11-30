@@ -34,6 +34,7 @@ import { deliverSignalOutboxRow, drainSignalOutbox, reserveSignalOob } from "./o
 import { readSignalObservation } from "./observation.js";
 import { closeSignal, oobEnabled, unmuteSignal } from "./service.js";
 import { runDiskWatcher } from "./watch/disk.js";
+import { runDiskOwnerAlert } from "./watch/disk-owner-alert.js";
 
 const TICK_ACTOR = "signals.tick";
 /** A piggyback reservation never confirmed by its turn (a crash between render and send) is released after this. */
@@ -142,6 +143,23 @@ export async function tickSignals(deps: SignalTickDependencies = {}): Promise<Ti
   };
 
   if (!signalsEnabled()) {
+    // Signals off still must not mean a silent full disk: that stalls every
+    // turn and nobody is told (30/11). Warn the owner directly instead.
+    if (deps.runWatchers !== false) {
+      const alert = await runDiskOwnerAlert({
+        now,
+        execute,
+        ...(deps.probe ? { probe: (probeId: string) => deps.probe!(probeId) } : {}),
+        ...(deps.notifyOwner ? { notifyOwner: deps.notifyOwner } : {}),
+      });
+      result.watchers.push({
+        id: alert.id,
+        raised: alert.notified,
+        resolved: false,
+        ...(alert.error ? { error: alert.error } : {}),
+      });
+      if (alert.error) result.errors.push({ id: alert.id, error: alert.error });
+    }
     return result;
   }
   ensureSignalSchema();
