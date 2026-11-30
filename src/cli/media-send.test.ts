@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,10 +25,22 @@ function restoreOmniEnv(): void {
 }
 
 const ORIGINAL_PATH = process.env.PATH ?? "";
+const ORIGINAL_OMNI_CLI_PATH = process.env.OMNI_CLI_PATH;
+const ORIGINAL_BUN_INSTALL = process.env.BUN_INSTALL;
 const tempDirs: string[] = [];
+
+// The resolver reads OMNI_CLI_PATH before the PATH: a value exported in the developer's shell would run that binary,
+// with the real `send` arguments, instead of the fixture of the case.
+beforeEach(() => {
+  delete process.env.OMNI_CLI_PATH;
+});
 
 afterEach(() => {
   process.env.PATH = ORIGINAL_PATH;
+  if (ORIGINAL_OMNI_CLI_PATH === undefined) delete process.env.OMNI_CLI_PATH;
+  else process.env.OMNI_CLI_PATH = ORIGINAL_OMNI_CLI_PATH;
+  if (ORIGINAL_BUN_INSTALL === undefined) delete process.env.BUN_INSTALL;
+  else process.env.BUN_INSTALL = ORIGINAL_BUN_INSTALL;
   restoreOmniEnv();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -60,6 +72,59 @@ describe("resolveMediaSendTarget", () => {
 });
 
 describe("sendMediaWithOmniCli", () => {
+  // The daemon started from a non-interactive shell has no ~/.bun/bin on its PATH, where `bun add -g` puts omni.
+  function fakeOmniThatRecordsItsPath(binDir: string, pathFile: string): string {
+    mkdirSync(binDir, { recursive: true });
+    const omniPath = join(binDir, "omni");
+    writeFileSync(
+      omniPath,
+      `#!/bin/sh
+printf '%s' "$PATH" > "${pathFile}"
+printf '{"success":true,"message":"Media sent","data":{"messageId":"msg-test","status":"sent"}}\n'
+`,
+    );
+    chmodSync(omniPath, 0o755);
+    return omniPath;
+  }
+
+  const groupTarget = { channel: "whatsapp-baileys", accountId: "acct-media", chatId: "group:120363425628305127" };
+
+  it("sends with the omni named by OMNI_CLI_PATH although the PATH does not hold it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-media-send-"));
+    tempDirs.push(dir);
+    const pathFile = join(dir, "child-path.txt");
+    const omniPath = fakeOmniThatRecordsItsPath(join(dir, "elsewhere"), pathFile);
+    const mediaPath = join(dir, "sample.png");
+    writeFileSync(mediaPath, "image");
+
+    process.env.PATH = "/usr/bin:/bin";
+    process.env.OMNI_CLI_PATH = omniPath;
+
+    const result = await sendMediaWithOmniCli({ filePath: mediaPath, target: groupTarget });
+
+    expect(result.delivery.transport).toBe("omni-send");
+    expect(readFileSync(pathFile, "utf-8")).toBe(`${join(dir, "elsewhere")}:/usr/bin:/bin`);
+  });
+
+  it("sends with the omni in the global bun bin when the PATH lacks it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-media-send-"));
+    tempDirs.push(dir);
+    const pathFile = join(dir, "child-path.txt");
+    fakeOmniThatRecordsItsPath(join(dir, "bun-home", "bin"), pathFile);
+    const mediaPath = join(dir, "sample.png");
+    writeFileSync(mediaPath, "image");
+
+    process.env.PATH = "/usr/bin:/bin";
+    delete process.env.OMNI_CLI_PATH;
+    process.env.BUN_INSTALL = join(dir, "bun-home");
+
+    const result = await sendMediaWithOmniCli({ filePath: mediaPath, target: groupTarget });
+
+    expect(result.delivery.transport).toBe("omni-send");
+    // The omni's own directory leads, so a `#!/usr/bin/env bun` shebang finds the bun installed beside it.
+    expect(readFileSync(pathFile, "utf-8")).toBe(`${join(dir, "bun-home", "bin")}:/usr/bin:/bin`);
+  });
+
   it("uses omni send directly and preserves thread-aware arguments", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ravi-media-send-"));
     tempDirs.push(dir);

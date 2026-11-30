@@ -7,6 +7,7 @@ import { configStore } from "../config-store.js";
 import { sendSlackMedia, type SlackMediaSendInput, type SlackNativeMediaDelivery } from "../channels/slack/media.js";
 import { buildOmniCliAuthEnv, materializeOmniCliAuthConfig, resolveOmniConnection } from "../omni-config.js";
 import { isOmniCliAuthFailure, MediaSendAuthError } from "./media-send-auth.js";
+import { omniChildPath, omniNotFoundMessage, resolveOmniExecutable } from "./omni-executable.js";
 
 const MIME_MAP: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -189,6 +190,10 @@ export async function sendMediaWithOmniCli(
     omniArgs.push("--thread-id", target.threadId);
   }
 
+  // Before the auth dir exists: a missing binary leaves nothing to clean up.
+  const omni = resolveOmniExecutable();
+  if (!omni.found) throw new Error(omniNotFoundMessage(omni.searched));
+
   const connection = resolveOmniConnection();
   const authDir = connection ? mkdtempSync(join(tmpdir(), "ravi-omni-cli-auth-")) : undefined;
   try {
@@ -197,9 +202,11 @@ export async function sendMediaWithOmniCli(
     }
 
     const execution = await new Promise<OmniSendExecution>((resolveExecution, rejectExecution) => {
-      const child = spawn("omni", omniArgs, {
+      const childPath = omniChildPath(omni, process.env.PATH);
+      const child = spawn(omni.path, omniArgs, {
         env: {
           ...process.env,
+          ...(childPath !== undefined ? { PATH: childPath } : {}),
           OMNI_FORMAT: "json",
           ...(connection && authDir ? buildOmniCliAuthEnv(connection, authDir) : {}),
         },
@@ -217,7 +224,13 @@ export async function sendMediaWithOmniCli(
       });
       child.on("error", (error) => {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-          rejectExecution(new Error("omni CLI not found in PATH.", { cause: error }));
+          // The binary was there a moment ago, so what is missing is what it runs on: the interpreter in its shebang.
+          rejectExecution(
+            new Error(
+              `omni CLI at ${omni.path} could not be executed (ENOENT). Its interpreter (bun, by the shebang of a global install) may not be on PATH.`,
+              { cause: error },
+            ),
+          );
           return;
         }
         rejectExecution(error);

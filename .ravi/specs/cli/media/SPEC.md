@@ -15,6 +15,7 @@ tags:
 applies_to:
   - src/cli/commands/media.ts
   - src/cli/media-send.ts
+  - src/cli/omni-executable.ts
   - src/cli/media-send-auth.ts
   - src/cli/media-send-access.ts
   - src/cli/remote-gateway.ts
@@ -72,6 +73,17 @@ live channel (WhatsApp/Slack) and cannot be unsent.
    connection (plus `OMNI_API_URL` / `OMNI_API_KEY`).
 7. When invoked from an agent context (`RAVI_*` envs present), a thrown
    `ContractError` MUST preserve its exit code through the registry dispatcher.
+8. `media send --execute` MUST locate the Omni CLI without relying on the PATH
+   alone, because a daemon that PM2 started from a non-interactive shell (an SSH
+   command, a detached update) has no `~/.bun/bin` on its PATH while the same
+   `omni` works from a login shell. The order is `OMNI_CLI_PATH` (an absolute
+   path), then the PATH, then the places a global bun install keeps binaries:
+   `$BUN_INSTALL/bin`, `~/.bun/bin` and the directory of the running runtime.
+   A binary found outside the PATH MUST run with its own directory first on the
+   child's PATH, so a `#!/usr/bin/env bun` shebang finds the interpreter beside
+   it. When no binary is found the error MUST list every place searched; it MUST
+   NOT say only "not found in PATH". An ENOENT after the binary was found MUST
+   name the path and point at the interpreter, not claim the CLI is missing.
 
 ## Write classification (brake decision per op)
 
