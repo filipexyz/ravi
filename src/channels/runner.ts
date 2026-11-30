@@ -65,6 +65,7 @@ import {
 } from "./backend-egress.js";
 import { startChannelBackendPublicationReconciler } from "./backend.js";
 import { createSlackNativeChannelDriver, slackNativeRuntimeHealth } from "./slack/driver.js";
+import { createWhatsAppNativeChannelDriver } from "./whatsapp/driver.js";
 import type { SlackSocketModeStatus } from "./slack/index.js";
 
 const log = logger.child("channels:runner");
@@ -372,8 +373,7 @@ export class ChannelRunner {
   }
 
   private async startNativeChannels(env: NodeJS.ProcessEnv): Promise<void> {
-    const registry = new NativeChannelDriverRegistry();
-    registry.register(createSlackNativeChannelDriver(env));
+    const registry = createBuiltInNativeChannelDriverRegistry(env);
 
     try {
       const moduleConfigs = parseNativeChannelDriverModuleConfigs(env.RAVI_NATIVE_CHANNEL_DRIVERS);
@@ -442,6 +442,17 @@ export class ChannelRunner {
       ...(reason ? { reason } : {}),
     });
   }
+}
+
+/**
+ * The drivers that ship with Ravi. The `whatsapp` driver is inert: it only runs for a channel configured with provider
+ * `whatsapp`, and WhatsApp instances still go through the Omni path until their per-instance cutover.
+ */
+export function createBuiltInNativeChannelDriverRegistry(env: NodeJS.ProcessEnv): NativeChannelDriverRegistry {
+  const registry = new NativeChannelDriverRegistry();
+  registry.register(createSlackNativeChannelDriver(env));
+  registry.register(createWhatsAppNativeChannelDriver({ env }));
+  return registry;
 }
 
 export function slackAdapterHealth(accountId: string, status: SlackSocketModeStatus): ChannelAdapterHealth {
