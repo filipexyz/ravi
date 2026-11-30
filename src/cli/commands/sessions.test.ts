@@ -332,6 +332,20 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
       .filter((value): value is string => Boolean(value))
       .join(" · ") || undefined,
   slackThreadTitle: (record: { initialPrompt?: string }) => record.initialPrompt?.split("\n")[0]?.trim() || undefined,
+  findSlackThreadForParent: (_parentSessionKey: string, ref: string) =>
+    ref === "queued-thread"
+      ? { requestId: "slack-thread:queued", status: "starting", initialPrompt: "Still opening" }
+      : ref === "earlier-thread"
+        ? {
+            requestId: "slack-thread:earlier",
+            childSessionKey: "agent:dev:slack:ravi-slack:C123:thread:1.2",
+            childSessionName: "dev-slack-t-earlier",
+            status: "closed",
+            closedAt: Date.UTC(2026, 10, 30, 13, 47),
+            closeResult: "Estudo entregue",
+            initialPrompt: "ESTUDO: o Console está pronto?\nlonger brief",
+          }
+        : null,
   summarizeSlackThread: () => fakeSlackThreadSummary,
   listSlackThreadsForSession: (session: Record<string, unknown>) => ({
     parentSessionKey: String(session.sessionKey).split(":thread:")[0],
@@ -2528,6 +2542,114 @@ describe("SessionCommands attach hints", () => {
     });
   });
 
+  it("starts a thread --from an earlier one with its title as stable context, never reopening it", async () => {
+    const sessionKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = {
+      sessionKey,
+      name: "dev-slack",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = {
+      sessionKey,
+      sessionName: "dev-slack",
+      source: {
+        channel: "slack",
+        accountId: "ravi-slack",
+        instanceId: "ravi-slack",
+        chatId: "C123",
+        canonicalChatId: "chat_slack",
+      },
+    };
+    sessionSubscriptions = [
+      {
+        id: "sub_slack",
+        sessionKey,
+        chatId: "chat_slack",
+        role: "primary",
+        outputAttachedAt: 1,
+      },
+    ];
+    chatRecords.set("chat_slack", {
+      id: "chat_slack",
+      title: "ravi",
+      channel: "slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C123",
+      chatType: "channel",
+    });
+    routerConfig = {
+      agents: {},
+      channels: {
+        "ravi-slack": {
+          name: "ravi-slack",
+          provider: "slack",
+          enabled: true,
+          credentialConnection: "ravi-slack-secret",
+        },
+      },
+      instances: {},
+      instanceToAccount: {},
+    };
+
+    const result = (await new SessionCommands().createThread(
+      "Ship the console",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+      undefined,
+      "earlier-thread",
+    )) as Record<string, any>;
+
+    expectReturnShape(sessionCreateThreadReturnSchema, result);
+    // The title stays the new request; the earlier thread is appended as context.
+    expect(result.title).toBe("Ship the console");
+    const prompt = String((createdSlackThreadLifecycles[0] as any).initialPrompt);
+    expect(prompt.startsWith("Ship the console\n\n---\nContext: this thread starts from an earlier one")).toBe(true);
+    // Named by its session key: a rename changes the session name, never the key.
+    expect(prompt).toContain('"ESTUDO: o Console está pronto?" (agent:dev:slack:ravi-slack:C123:thread:1.2).');
+    expect(prompt).toContain("ravi sessions read agent:dev:slack:ravi-slack:C123:thread:1.2");
+    expect(prompt).not.toContain("dev-slack-t-earlier");
+    // Mutable state of the earlier thread stays out: it is part of the replay identity.
+    expect(prompt).not.toContain("Estudo entregue");
+    expect(prompt).not.toContain("closed");
+    expect(sentSlackThreadMessages).toHaveLength(0);
+
+    await expect(
+      new SessionCommands().createThread(
+        "Ship the console",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        "missing-thread",
+      ),
+    ).rejects.toMatchObject({ code: "THREAD_NOT_FOUND" });
+
+    // A thread still being created has no session name yet: naming it by request id now and by
+    // session name on a retry would change the request text, so --from waits until it opens.
+    await expect(
+      new SessionCommands().createThread(
+        "Ship the console",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        "queued-thread",
+      ),
+    ).rejects.toMatchObject({ code: "THREAD_NOT_STARTED" });
+    expect(createdSlackThreadLifecycles).toHaveLength(1);
+  });
+
   function seedWhatsAppTurnInSlackAttachedSession(waChatType: "dm" | "group") {
     const sessionKey = "agent:dev:main";
     resolvedSession = {
@@ -3849,6 +3971,19 @@ describe("SessionCommands attach hints", () => {
     await expect(new SessionCommands().threadSend("missing", "Hi", undefined, true)).rejects.toThrow(
       "Slack thread not found for this session: missing",
     );
+
+    // --continue is how a parent says the message continues the thread's own objective.
+    await new SessionCommands().threadSend(
+      "dev-slack-t-1713000000000100",
+      "Same objective",
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(sentSlackThreadMessages.at(-1)).toMatchObject({ message: "Same objective", continueRequested: true });
   });
 
   it("queues thread-send behind the thread's turn by default and steers or interrupts only on request", async () => {

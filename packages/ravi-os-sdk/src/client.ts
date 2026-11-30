@@ -7740,6 +7740,7 @@ export class RaviClient {
     /** Create a native Slack thread and start a child session in it */
     createThread: async (message: string, options?: {
       effort?: string;
+      from?: string;
       idempotencyKey?: string;
       model?: string;
       provider?: string;
@@ -8312,6 +8313,7 @@ export class RaviClient {
     /** Send new instructions to one of this session's Slack threads */
     threadSend: async (thread: string, message: string, options?: {
       barrier?: string;
+      continue?: boolean;
       immediate?: boolean;
       session?: string;
       steer?: boolean;

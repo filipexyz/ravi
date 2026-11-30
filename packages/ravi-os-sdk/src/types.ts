@@ -20587,6 +20587,7 @@ export type SessionsConversationsSendReturn = {
 /** Input shape for `sessions.create-thread`. */
 export type SessionsCreateThreadInput = {
   effort?: string;
+  from?: string;
   idempotencyKey?: string;
   message: string;
   model?: string;
@@ -21848,6 +21849,7 @@ export type SessionsThreadConfigureReturn = {
 /** Input shape for `sessions.thread-send`. */
 export type SessionsThreadSendInput = {
   barrier?: string;
+  continue?: boolean;
   immediate?: boolean;
   message: string;
   session?: string;
@@ -21858,6 +21860,7 @@ export type SessionsThreadSendInput = {
 /** Return shape for `sessions.thread-send`. */
 export type SessionsThreadSendReturn = {
   actionId: "thread.send";
+  continued?: boolean;
   delivery?: {
     barrier: "immediate_interrupt" | "after_tool" | "after_response" | "after_task";
     barrierSource: "explicit" | "default" | "inferred";
