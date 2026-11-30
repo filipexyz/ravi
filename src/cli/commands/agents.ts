@@ -1583,16 +1583,17 @@ SOURCES
     // provider/model pair that no single write can fix.
     if (key === "model" && !modelCleared) {
       // Sessions with their own provider and no model override inherit the agent model: refuse when the
-      // new model is not one of theirs (--force does not touch provider overrides on a model write).
+      // new model is not one of theirs. --force clears exactly those provider pins (they then follow the
+      // agent provider), --clear-session-overrides clears every pin, --dry-run previews either.
       const inheritingSessions = findSessionsStrandedByAgentDefaults({
         provider: agent.provider ?? resolveRequestedRuntimeProvider({ agent: {} }).value,
         model: value,
         sessions: getSessionsByAgent(agent.id).filter((session) => !session.modelOverride?.trim()),
       });
-      if (inheritingSessions.length > 0) {
+      if (inheritingSessions.length > 0 && force !== true && clearSessionOverrides !== true && dryRun !== true) {
         const names = inheritingSessions.map((session) => session.name?.trim() || session.sessionKey).join(", ");
         fail(
-          `Model '${value}' would leave ${inheritingSessions.length} session(s) of ${id} on a provider that cannot run it: ${names}. Change their provider first: ravi sessions set-provider <session> <provider|clear>.`,
+          `Model '${value}' would leave ${inheritingSessions.length} session(s) of ${id} on a provider that cannot run it: ${names}. Re-run with --force to clear only those ${inheritingSessions.length} provider pins (every other session keeps its own provider/model; preview with --dry-run), or change their provider first: ravi sessions set-provider <session> <provider|clear>.`,
         );
       }
       validateAgentModelValue(

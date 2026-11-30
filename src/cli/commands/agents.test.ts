@@ -1199,6 +1199,36 @@ describe("AgentsCommands set session override reporting", () => {
     expect(updateAgentCalls).toHaveLength(0);
   });
 
+  it("--force on a model write clears only the provider pins the new model strands", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "pi", model: "deepseek/deepseek-flash" };
+    const base = { agentId: "dev", agentCwd: "/tmp/dev", createdAt: 1, updatedAt: 1 };
+    sessionsByAgent = [
+      { ...base, sessionKey: "agent:dev:claude-pinned", name: "claude-pinned", runtimeProviderOverride: "claude" },
+      {
+        ...base,
+        sessionKey: "agent:dev:claude-thread",
+        name: "claude-thread",
+        runtimeProviderOverride: "claude",
+        modelOverride: "opus",
+      },
+    ];
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      const payload = await commands.set("dev", "model", "kimi/other-model", true, true);
+      expect(payload.forcedClearedOverrides).toEqual([
+        { sessionName: "claude-pinned", reasons: ["provider_override"], provider: "claude" },
+      ]);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(sessionsByAgent.find((s) => s.name === "claude-thread")).toMatchObject({
+      runtimeProviderOverride: "claude",
+      modelOverride: "opus",
+    });
+  });
+
   it("--force clears the model overrides the new provider cannot run, and only those", async () => {
     currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude" };
     sessionsByAgent = [
