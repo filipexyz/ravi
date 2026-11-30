@@ -22,7 +22,12 @@
  * thread chats and non-WhatsApp channels.
  */
 
-import { type PlatformIdentity, ensureContactFromInbound, getContact } from "../../../contacts.js";
+import {
+  type ContactIntakeMode,
+  type PlatformIdentity,
+  ensureContactFromInbound,
+  getContact,
+} from "../../../contacts.js";
 import {
   dbCanonicalizeDmChatForContact,
   dbContactDmNormalizedChatId,
@@ -78,7 +83,7 @@ export interface ResolveInboundChatInput {
   msgTs: number;
   provenance: InboundProvenance;
   /** Contact intake policy of the instance. */
-  intakeMode: string;
+  intakeMode: ContactIntakeMode;
   defaultContactTags: string[] | null;
 }
 
@@ -200,7 +205,7 @@ export function resolveInboundChat(input: ResolveInboundChatInput): ResolvedInbo
         chatType: canonicalChat.chatType,
         sourceEventId: provenance.eventId,
         providerMessageId: externalId,
-        intakeMode: intakeMode as never,
+        intakeMode,
         defaultTags: defaultContactTags,
         provenance: {
           subject: provenance.subject,
