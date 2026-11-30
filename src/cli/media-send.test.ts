@@ -106,6 +106,33 @@ printf '{"success":true,"message":"Media sent","data":{"messageId":"msg-test","s
     expect(readFileSync(pathFile, "utf-8")).toBe(`${join(dir, "elsewhere")}:/usr/bin:/bin`);
   });
 
+  it("names the omni it found when the binary cannot run because its interpreter is missing", async () => {
+    // The shape of a global bun install on a host whose bun is not where the shebang says: the file is there and
+    // executable, and the kernel still answers ENOENT. "not found in PATH" would send the operator to the wrong place.
+    const dir = mkdtempSync(join(tmpdir(), "ravi-media-send-"));
+    tempDirs.push(dir);
+    const omniPath = join(dir, "omni");
+    writeFileSync(omniPath, "#!/nonexistent/interpreter-for-omni\nexit 0\n");
+    chmodSync(omniPath, 0o755);
+    const mediaPath = join(dir, "sample.png");
+    writeFileSync(mediaPath, "image");
+
+    process.env.PATH = "/usr/bin:/bin";
+    process.env.OMNI_CLI_PATH = omniPath;
+
+    const failure = await sendMediaWithOmniCli({ filePath: mediaPath, target: groupTarget }).then(
+      () => null,
+      (error: unknown) => error as Error & { cause?: { code?: string } },
+    );
+
+    expect(failure).not.toBeNull();
+    expect(failure?.message).toContain(omniPath);
+    expect(failure?.message).toContain("could not be executed");
+    expect(failure?.message).toContain("interpreter");
+    expect(failure?.message).not.toContain("not found in PATH");
+    expect(failure?.cause?.code).toBe("ENOENT");
+  });
+
   it("sends with the omni in the global bun bin when the PATH lacks it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ravi-media-send-"));
     tempDirs.push(dir);
