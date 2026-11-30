@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeRouterDb, dbSetSetting } from "../../router/router-db.js";
 import { tickSignals } from "../tick.js";
-import { DISK_COOLDOWN_MS } from "./disk.js";
 
 let root = "";
 const originalStateDir = process.env.RAVI_STATE_DIR;
@@ -29,23 +28,29 @@ function diskProbe(freePct: number) {
 }
 
 describe("disk owner alert with signals off", () => {
-  it("tells the owner once per cooldown when the disk is almost full", async () => {
+  it("tells the owner once per crossing below the threshold", async () => {
     const sent: string[] = [];
     const notifyOwner = async (text: string) => {
       sent.push(text);
       return true;
     };
     const now = Date.now();
+    const day = 86_400_000;
 
     const first = await tickSignals({ execute: true, now, probe: diskProbe(3) as never, notifyOwner });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("3% livre");
     expect(first.watchers).toEqual([{ id: "signals.watch.disk.owner", raised: true, resolved: false }]);
 
-    await tickSignals({ execute: true, now: now + 60_000, probe: diskProbe(2) as never, notifyOwner });
+    // Still low a day later, and briefly between the thresholds: same episode, no repeat.
+    await tickSignals({ execute: true, now: now + day, probe: diskProbe(2) as never, notifyOwner });
+    await tickSignals({ execute: true, now: now + day + 1, probe: diskProbe(17) as never, notifyOwner });
+    await tickSignals({ execute: true, now: now + day + 2, probe: diskProbe(4) as never, notifyOwner });
     expect(sent).toHaveLength(1);
 
-    await tickSignals({ execute: true, now: now + DISK_COOLDOWN_MS + 1, probe: diskProbe(2) as never, notifyOwner });
+    // Recovered, then crossed below again: a new episode, a new notice.
+    await tickSignals({ execute: true, now: now + 2 * day, probe: diskProbe(25) as never, notifyOwner });
+    await tickSignals({ execute: true, now: now + 2 * day + 1, probe: diskProbe(5) as never, notifyOwner });
     expect(sent).toHaveLength(2);
   });
 
