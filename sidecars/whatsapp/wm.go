@@ -129,12 +129,18 @@ func (t *WMTransport) setState(st ConnState, reason string) {
 	if reason != "" {
 		data["reason"] = reason
 	}
-	if t.cli != nil {
-		if id := t.cli.Store.ID; id != nil {
-			data["jid"] = id.String()
-		}
+	if id := t.pairedJID(); id != "" {
+		data["jid"] = id
 	}
 	t.emit("connection", "", data)
+}
+
+// pairedJID is the paired account's JID, or "" when this instance has no pairing (or no client yet, in tests).
+func (t *WMTransport) pairedJID() string {
+	if t.cli == nil || t.cli.Store == nil || t.cli.Store.ID == nil {
+		return ""
+	}
+	return t.cli.Store.ID.String()
 }
 
 // failPairing returns a failed pairing attempt to `disconnected`, so status does not keep saying `pairing`.
@@ -220,6 +226,8 @@ func (t *WMTransport) pumpQR(ch <-chan whatsmeow.QRChannelItem, forwardCodes boo
 				reason = item.Event + ": " + item.Error.Error()
 			}
 			t.emit("pairing.failed", "", map[string]any{"reason": reason})
+			// The window ran out (whatsmeow also closed the websocket): the instance is not pairing any more.
+			t.failPairing("pairing " + item.Event)
 		}
 	}
 }
@@ -375,7 +383,12 @@ func (t *WMTransport) handle(raw any) bool {
 	case *events.Connected:
 		t.setState(StateConnected, "")
 	case *events.Disconnected:
-		t.setState(StateReconnecting, "disconnected")
+		if t.pairedJID() == "" {
+			// Nothing to reconnect to: an unpaired instance that lost its socket is simply disconnected.
+			t.setState(StateDisconnected, "disconnected")
+		} else {
+			t.setState(StateReconnecting, "disconnected")
+		}
 	case *events.LoggedOut:
 		t.setState(StateLoggedOut, fmt.Sprintf("logged out (on connect: %t)", evt.OnConnect))
 	case *events.StreamReplaced:
