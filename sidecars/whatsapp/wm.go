@@ -171,17 +171,13 @@ func (t *WMTransport) Pair(ctx context.Context, a PairArgs) error {
 		if err := t.cli.Connect(); err != nil {
 			return newErr(CodeNotConnected, true, "connect for pairing failed: %v", err)
 		}
-		go t.pumpQR(qr)
+		go t.pumpQR(qr, true)
 	case "code":
-		if !t.cli.IsConnected() {
-			if err := t.cli.Connect(); err != nil {
-				return newErr(CodeNotConnected, true, "connect for pairing failed: %v", err)
-			}
-		}
-		code, err := t.cli.PairPhone(ctx, a.Phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+		code, rest, err := pairByCode(ctx, t.cli, a.Phone, 30*time.Second)
 		if err != nil {
-			return newErr(CodeInternal, true, "pairing code: %v", err)
+			return err
 		}
+		go t.pumpQR(rest, false) // keep draining; only failures are forwarded
 		t.emit("pairing.code", "", map[string]any{"code": code, "phone": a.Phone})
 	default:
 		return newErr(CodeInvalidArgs, false, "mode must be qr or code")
@@ -190,10 +186,13 @@ func (t *WMTransport) Pair(ctx context.Context, a PairArgs) error {
 }
 
 // pumpQR forwards QR codes to the host. A QR is a credential while it is valid: it goes only to the protocol stream.
-func (t *WMTransport) pumpQR(ch <-chan whatsmeow.QRChannelItem) {
+func (t *WMTransport) pumpQR(ch <-chan whatsmeow.QRChannelItem, forwardCodes bool) {
 	for item := range ch {
 		switch item.Event {
 		case whatsmeow.QRChannelEventCode:
+			if !forwardCodes {
+				continue
+			}
 			t.emit("pairing.qr", "", map[string]any{"code": item.Code, "expiresAt": time.Now().Add(item.Timeout).UnixMilli()})
 		case "success":
 			// events.PairSuccess carries the details.

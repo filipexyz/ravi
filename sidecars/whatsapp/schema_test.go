@@ -124,9 +124,10 @@ func TestOperationListsMatchTheSchema(t *testing.T) {
 	}
 	var doc struct {
 		Meta struct {
-			Ops       []string `json:"ops"`
-			Events    []string `json:"events"`
-			AckEvents []string `json:"ackEvents"`
+			Ops        []string `json:"ops"`
+			Events     []string `json:"events"`
+			AckEvents  []string `json:"ackEvents"`
+			OrderedOps []string `json:"orderedOps"`
 		} `json:"x-ravi"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -154,5 +155,15 @@ func TestOperationListsMatchTheSchema(t *testing.T) {
 	sort.Strings(wantAck)
 	if strings.Join(gotAck, ",") != strings.Join(wantAck, ",") {
 		t.Errorf("ack events drifted\n go:     %v\n schema: %v", gotAck, wantAck)
+	}
+	var gotOrdered []string
+	for op := range chatOrderedOps {
+		gotOrdered = append(gotOrdered, op)
+	}
+	sort.Strings(gotOrdered)
+	wantOrdered := append([]string(nil), doc.Meta.OrderedOps...)
+	sort.Strings(wantOrdered)
+	if strings.Join(gotOrdered, ",") != strings.Join(wantOrdered, ",") {
+		t.Errorf("ordered operations drifted\n go:     %v\n schema: %v", gotOrdered, wantOrdered)
 	}
 }

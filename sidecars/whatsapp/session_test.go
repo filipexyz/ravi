@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -215,8 +215,10 @@ func TestDMConversationEndToEnd(t *testing.T) {
 	}
 }
 
-func TestEventsThatAreNotAckedLeaveTheStanzaUnacknowledged(t *testing.T) {
-	for _, status := range []string{"rejected", "retry"} {
+func TestAckStatusesDecideWhetherTheStanzaIsAcknowledged(t *testing.T) {
+	// accepted and rejected let the sidecar acknowledge the stanza (Emit true); retry leaves it for redelivery (false).
+	for status, want := range map[string]bool{"accepted": true, "rejected": true, "retry": false, "unexpected": false} {
+		status, want := status, want
 		t.Run(status, func(t *testing.T) {
 			fake := NewFakeTransport(true)
 			h := newHarness(t, fake, 2*time.Second)
@@ -228,9 +230,9 @@ func TestEventsThatAreNotAckedLeaveTheStanzaUnacknowledged(t *testing.T) {
 				}})
 			}()
 			evt := h.wait(func(m map[string]any) bool { return m["ev"] == "undecryptable" })
-			h.send(map[string]any{"v": 1, "t": "ack", "eventId": evt["eventId"], "status": status, "reason": "backend unavailable"})
-			if <-result {
-				t.Fatalf("a %q ack must make Emit return false", status)
+			h.send(map[string]any{"v": 1, "t": "ack", "eventId": evt["eventId"], "status": status, "reason": "policy"})
+			if got := <-result; got != want {
+				t.Fatalf("a %q ack made Emit return %v, want %v", status, got, want)
 			}
 			if c := fake.Counters(); c.Total != 1 {
 				t.Errorf("counter = %+v", c)
@@ -326,28 +328,81 @@ func TestPairingSurfacesCredentialsOnlyAsProtocolEvents(t *testing.T) {
 	}
 }
 
-func TestSendsToOneChatKeepTheirOrder(t *testing.T) {
+func TestShutdownReleasesAckWaitersBeforeTheTransportCloses(t *testing.T) {
 	fake := NewFakeTransport(true)
+	pr, pw := io.Pipe()
+	out := &syncBuffer{}
+	sess := NewSession(SessionConfig{Transport: fake, Out: out, Build: BuildInfo{Sidecar: "t", Whatsmeow: "t"}, AckTimeout: 30 * time.Second})
+	result := make(chan bool, 1)
+	waiterReleasedAtClose := make(chan bool, 1)
+	fake.OnClose = func() {
+		select {
+		case <-result:
+			waiterReleasedAtClose <- true
+		case <-time.After(time.Second):
+			waiterReleasedAtClose <- false
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(context.Background(), pr) }()
+	_, _ = pw.Write([]byte(`{"v":1,"t":"hello","from":"host","protocol":"ravi.whatsapp.transport","version":1}` + "\n"))
+	go func() {
+		result <- fake.Inject(Event{Name: "revoke", Key: "revoke:c:9", Data: map[string]any{
+			"chat": "5511900000002@s.whatsapp.net", "messageId": "M1", "timestamp": 1, "from": Participant{JID: "5511900000002@s.whatsapp.net"},
+		}})
+	}()
+	for !strings.Contains(out.String(), `"ev":"revoke"`) {
+		time.Sleep(3 * time.Millisecond)
+	}
+	_ = pw.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !<-waiterReleasedAtClose {
+		t.Fatal("the ack waiter was still blocked when the transport started closing")
+	}
+}
+
+// Requests that change a chat run in the order they were read, even when the first one is slow; typing is not held
+// behind them and another chat is not held up either.
+func TestChatChangingRequestsKeepTheirOrderPerChat(t *testing.T) {
+	fake := NewFakeTransport(true)
+	gate := make(chan struct{})
+	fake.SendGate = func(a SendTextArgs) {
+		if a.Text == "1" {
+			<-gate
+		}
+	}
 	h := newHarness(t, fake, time.Second)
 	h.hello()
 	h.req("c", "connect", map[string]any{})
 	h.res("c")
-	var wg sync.WaitGroup
-	for i := 0; i < 5; i++ {
-		id := string(rune('a' + i))
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			h.req("s-"+id, "sendText", map[string]any{"to": "5511900000002@s.whatsapp.net", "text": id})
-		}()
+	const chatA, chatB = "5511900000002@s.whatsapp.net", "5511900000003@s.whatsapp.net"
+	for i := 1; i <= 4; i++ {
+		h.req("a"+strconv.Itoa(i), "sendText", map[string]any{"to": chatA, "text": strconv.Itoa(i)})
 	}
-	wg.Wait()
-	for i := 0; i < 5; i++ {
-		h.res("s-" + string(rune('a'+i)))
+	h.req("b1", "sendText", map[string]any{"to": chatB, "text": "other"})
+	h.req("t1", "setTyping", map[string]any{"chat": chatA, "state": "composing"})
+	// While "1" is stuck, the other chat and typing still answer.
+	if r := h.res("b1"); r["ok"] != true {
+		t.Fatalf("another chat was held up: %v", r)
+	}
+	if r := h.res("t1"); r["ok"] != true {
+		t.Fatalf("typing was held behind sends: %v", r)
+	}
+	close(gate)
+	for i := 1; i <= 4; i++ {
+		h.res("a" + strconv.Itoa(i))
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.Sent) != 5 {
-		t.Fatalf("sent %d, want 5", len(fake.Sent))
+	var got []string
+	for _, s := range fake.Sent {
+		if s.To == chatA {
+			got = append(got, s.Text)
+		}
+	}
+	if strings.Join(got, ",") != "1,2,3,4" {
+		t.Fatalf("sends to one chat ran as %v, want 1,2,3,4", got)
 	}
 }

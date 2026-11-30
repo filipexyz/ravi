@@ -17,10 +17,16 @@ golden frames live next to it in `golden/`.
 - The sidecar speaks first with `hello` (versions it supports); the host answers `hello` with the version it picked.
   A mismatch gets a `fatal` frame and exit code 78.
 - Host to sidecar: `req` (id, op, args) and `ack`. Sidecar to host: `res`, `evt`, `fatal`.
-- Events with `ack: true` (message, reaction, edit, revoke, undecryptable) wait for the host's `ack`. `accepted` lets
-  the sidecar acknowledge the stanza to WhatsApp; `rejected`, `retry`, a timeout or a shutdown leave it
-  unacknowledged, so WhatsApp redelivers. Redelivery keeps the same `key` and gets a new `eventId`: the host
-  deduplicates on `key`.
+- Events with `ack: true` (message, reaction, edit, revoke, undecryptable) wait for the host's `ack`:
+  - `accepted`: the host durably took the event. The sidecar acknowledges the stanza to WhatsApp.
+  - `rejected`: the host refuses the event for good (policy, blocked sender). The sidecar still acknowledges the stanza,
+    without delivering anything, so WhatsApp stops redelivering it and the decrypted plaintext leaves `device.db`.
+  - `retry`, no ack within `--ack-timeout`, or a shutdown: the stanza stays unacknowledged and WhatsApp redelivers it.
+  Redelivery keeps the same `key` and gets a new `eventId`: the host deduplicates on `key`.
+- Ordering: requests that change a chat (`sendText`, `sendMedia`, `sendReaction`, `editMessage`, `deleteMessage`)
+  run one at a time per chat, in the order the sidecar read them, so a reply split in parts leaves in order. Responses of
+  different chats may interleave, and `setTyping` and `markRead` are not held behind sends. The host does not have to
+  wait for a `res` before sending the next request to the same chat.
 - Implemented now: `connect`, `pair` (qr and code), `logout`, `status`, `sendText`, `setTyping`, `markRead`, and the
   events `connection`, `pairing.*`, `message`, `receipt`, `presence`, `reaction`, `edit`, `revoke`, `undecryptable`.
   The other operations are in the schema and answer `unsupported`.
@@ -63,7 +69,7 @@ Proved by reading the code:
    returned, and a handler registered with `AddEventHandlerWithSuccessStatus` that returns `false` makes whatsmeow return
    without acking, so the server redelivers. With `EnableDecryptedEventBuffer = true` the decrypted plaintext is kept
    until a handler succeeds, so the redelivery is dispatched again instead of failing on a Signal ratchet that already
-   moved. The sidecar holds the handler until the host acks. Caveat: whatsmeow handles stanzas one after another, so a
+   moved. The sidecar holds the handler until the host acks (a `rejected` ack counts as handled, see above). Caveat: whatsmeow handles stanzas one after another, so a
    host that never acks stalls inbound traffic for up to `--ack-timeout` per message.
 3. **Undecryptable.** `events.UndecryptableMessage` is dispatched when decryption fails (`IsUnavailable` when the sender
    device sent no ciphertext at all). The sidecar counts it (last hour and total) and reports the counters in
@@ -71,7 +77,7 @@ Proved by reading the code:
 
 Only a real number proves (checklist for the final test):
 
-1. Pairing by QR and by code works, and a killed process reconnects from `device.db` without pairing again.
+1. Pairing by QR and by code works (by code, the sidecar waits for the first QR item before `PairPhone`, as whatsmeow documents), and a killed process reconnects from `device.db` without pairing again.
 2. A DM in and a reply out, with the reply arriving once.
 3. In a group addressed by LID, WhatsApp really attaches `participant_pn`: the `pn` of the sender arrives, or the LID
    store learns it. If a group hides phone numbers, the host must resolve them from `groupInfo` participants.

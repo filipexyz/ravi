@@ -24,6 +24,10 @@ type FakeTransport struct {
 	ConnectErr  error
 	SendErr     error
 	PairStarted []PairArgs
+	// OnClose runs at the start of Close, before the transport is marked closed (tests use it to check ordering).
+	OnClose func()
+	// SendGate runs inside SendText before it records the message (tests use it to hold a send back).
+	SendGate func(SendTextArgs)
 }
 
 func NewFakeTransport(paired bool) *FakeTransport {
@@ -105,6 +109,12 @@ func (f *FakeTransport) Status() StatusResult {
 
 func (f *FakeTransport) SendText(ctx context.Context, a SendTextArgs) (Sent, error) {
 	f.mu.Lock()
+	gate := f.SendGate
+	f.mu.Unlock()
+	if gate != nil {
+		gate(a)
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.SendErr != nil {
 		return Sent{}, f.SendErr
@@ -140,4 +150,14 @@ func (f *FakeTransport) MarkRead(ctx context.Context, a MarkReadArgs) error {
 	return nil
 }
 
-func (f *FakeTransport) Close() { f.mu.Lock(); f.Closed = true; f.mu.Unlock() }
+func (f *FakeTransport) Close() {
+	f.mu.Lock()
+	hook := f.OnClose
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	f.mu.Lock()
+	f.Closed = true
+	f.mu.Unlock()
+}

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ravi.bot/schemas/whatsapp/transport.v1.schema.json",
   "title": "ravi.whatsapp.transport v1",
-  "description": "JSON Lines protocol between the Ravi channel runner (host) and the WhatsApp sidecar (whatsmeow). One frame per line on stdin/stdout, UTF-8, no embedded newlines, max 8 MiB per line. Validate each line against this document.",
+  "description": "JSON Lines protocol between the Ravi channel runner (host) and the WhatsApp sidecar (whatsmeow). One frame per line on stdin/stdout, UTF-8, no embedded newlines, max 8 MiB per line. Validate each line against this document. Ordering: requests that change a chat (x-ravi.orderedOps) are executed one at a time per chat, in the order the sidecar read them; res frames of different chats may interleave, and setTyping and markRead are not ordered. Acks: accepted = the host durably took the event; rejected = the host refuses it for good, so the sidecar acknowledges the stanza to WhatsApp without delivering anything; retry, a missing ack within the timeout, or a shutdown leave the stanza unacknowledged and WhatsApp redelivers it with the same key.",
   "x-ravi": {
     "protocol": "ravi.whatsapp.transport",
     "version": 1,
@@ -50,7 +50,8 @@
       "internal"
     ],
     "connectionStates": ["disconnected", "connecting", "connected", "reconnecting", "pairing", "logged_out", "failed"],
-    "maxLineBytes": 8388608
+    "maxLineBytes": 8388608,
+    "orderedOps": ["sendText", "sendMedia", "sendReaction", "editMessage", "deleteMessage"]
   },
   "oneOf": [
     {
@@ -522,13 +523,15 @@
         },
         "status": {
           "type": "string",
-          "enum": ["accepted", "rejected", "retry"]
+          "enum": ["accepted", "rejected", "retry"],
+          "description": "accepted and rejected let the sidecar acknowledge the stanza to WhatsApp; retry does not."
         },
         "reason": {
           "type": "string",
           "maxLength": 512
         }
-      }
+      },
+      "description": "Host answer to an event with ack=true. accepted: durably taken. rejected: refused for good (WhatsApp is told the stanza was handled and will not redeliver it). retry: not taken now (the stanza stays unacknowledged and is redelivered with the same key)."
     },
     "fatal": {
       "type": "object",
