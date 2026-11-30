@@ -67,6 +67,7 @@ import {
   getPm2Processes,
   PM2_PROCESS_NAME,
   pm2RegistrationLauncherMissing,
+  type Pm2EnvOptions,
 } from "../../pm2.js";
 import {
   buildManagedRuntimeIdentity,
@@ -187,12 +188,12 @@ function printJsonl(payload: unknown): void {
   console.log(JSON.stringify(payload));
 }
 
-function runPm2Quiet(args: string[], options: { cwd?: string } = {}): { status: number } {
+function runPm2Quiet(args: string[], options: { cwd?: string } & Pm2EnvOptions = {}): { status: number } {
   const result = spawnSync("pm2", args, {
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
     cwd: options.cwd,
-    env: buildPm2Env(),
+    env: buildPm2Env(undefined, { inheritPath: options.inheritPath }),
   });
   return { status: result.status ?? 1 };
 }
@@ -690,8 +691,8 @@ export class DaemonCommands {
     const daemonManaged = getPm2Processes().some((process) => process.name === PM2_PROCESS_NAME);
     if (!daemonManaged) this.cleanupLegacyServices({ silent: Boolean(asJson) });
 
-    const runPm2Status = (args: string[], cwd?: string) =>
-      (asJson ? runPm2Quiet(args, { cwd }) : runPm2(args, undefined, { cwd })).status;
+    const runPm2Status = (args: string[], cwd?: string, inheritPath?: string | null) =>
+      (asJson ? runPm2Quiet(args, { cwd, inheritPath }) : runPm2(args, undefined, { cwd, inheritPath })).status;
     if (readiness === "adopt-on-start") {
       // No overlap here: the new daemon only adopts once every legacy writer is gone.
       const upgrade = await performUpgradeRestart({
@@ -760,7 +761,13 @@ export class DaemonCommands {
             status: process.status,
             startedAt: process.startedAt ?? undefined,
           })),
-      start: ({ force }) => runPm2Status(startDaemonPm2Args(target.bundlePath, { force }), target.cwd),
+      // The standby starts while the predecessor is still registered: it keeps that process's PATH.
+      start: ({ force }) =>
+        runPm2Status(
+          startDaemonPm2Args(target.bundlePath, { force }),
+          target.cwd,
+          getPm2Processes().find((process) => process.name === PM2_PROCESS_NAME)?.pathEnv,
+        ),
       deletePmId: (pmId) => runPm2Status(["delete", String(pmId)]),
       save: () => persistPm2ProcessList(),
       pidAlive,

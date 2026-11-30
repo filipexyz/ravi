@@ -38,6 +38,18 @@ the ownership protocol require a stop-first upgrade. A failed migration
 authorizes no database or package downgrade by hand: the update's own rollback
 (below) restores both together from its snapshot.
 
+## A recreated process cannot find a tool
+
+The daemon or the runner answers `command not found` or ENOENT for a tool that
+works in a login shell (`omni`, `claude`, `pm2`): read the PATH the process
+actually has, `tr '\0' '\n' < /proc/$(pm2 pid ravi)/environ | grep ^PATH=` (or
+`pm2 jlist` and `pm2_env.PATH`), and compare it with `bash -lc 'echo $PATH'`.
+A PATH without `~/.bun/bin` means the process was started from a
+non-interactive shell by a release that did not carry the predecessor's PATH.
+A process that is already running is not fixed retroactively: link the tool
+into a directory it has (`ln -s "$(bash -lc 'command -v omni')" /usr/local/bin/omni`,
+no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m "..."'`).
+
 ## Detached runs
 
 - Run inside the daemon's process tree, `ravi update` answers at once with

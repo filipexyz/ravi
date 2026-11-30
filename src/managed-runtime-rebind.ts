@@ -544,11 +544,18 @@ export async function rebindManagedRuntimeProcesses(
 
   // Prepare launch arguments and runner settings before any PM2 mutation.
   const plan = buildManagedRuntimeRebindPlan(previousProcesses, target, bunPath, initial);
-  const runtimeEnv = buildPm2Env({
-    RAVI_BUNDLE: target.bundlePath,
-    RAVI_DAEMON_CWD: target.cwd,
-    RAVI_PM2_EXECUTABLE: bunPath,
-  });
+  // The successors keep the PATH of the processes they replace: this supervisor runs with the environment of the
+  // shell that ran the update, and a non-interactive one lacks the directories a login shell adds (~/.bun/bin).
+  const predecessorPath = (name: string): string | null =>
+    initial.find((process) => process.name === name)?.pathEnv ?? null;
+  const runtimeEnv = buildPm2Env(
+    {
+      RAVI_BUNDLE: target.bundlePath,
+      RAVI_DAEMON_CWD: target.cwd,
+      RAVI_PM2_EXECUTABLE: bunPath,
+    },
+    { inheritPath: predecessorPath(PM2_PROCESS_NAME) },
+  );
   runtimeEnv[MANAGED_RUNTIME_REBIND_ENV] = "";
   runtimeEnv.RAVI_REPO = existsSync(join(target.cwd, ".git")) ? target.cwd : "";
   const runnerEnv = { ...(dependencies.runnerEnv ?? buildRunnerPm2Env)(), ...buildChannelsPm2Env(bunPath) };
@@ -683,7 +690,11 @@ export async function rebindManagedRuntimeProcesses(
       if (!(await waitForChannelsAfterUpgrade(stateDir, getProcesses, dependencies))) return false;
     } else if (
       channelStart &&
-      (await execute(channelStart.args, buildPm2Env({ ...runtimeEnv, ...runnerEnv }), target.cwd)) !== 0
+      (await execute(
+        channelStart.args,
+        buildPm2Env({ ...runtimeEnv, ...runnerEnv }, { inheritPath: predecessorPath(CHANNELS_PM2_PROCESS_NAME) }),
+        target.cwd,
+      )) !== 0
     )
       return false;
     if (!(await waitForManagedRuntimeTarget(previousProcesses, target, getProcesses))) return false;

@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePm2Jlist } from "./pm2-output.js";
-import { buildPm2Env, parsePm2Processes, pm2RegistrationLauncherMissing, runPm2 } from "./pm2.js";
+import { buildPm2Env, mergePathEntries, parsePm2Processes, pm2RegistrationLauncherMissing, runPm2 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
 
 describe("PM2 jlist output", () => {
@@ -130,6 +130,67 @@ describe("buildPm2Env", () => {
     expect(env.NATS_URL).toBe("nats://127.0.0.1:4322");
     expect(env.RAVI_PM2_EXECUTABLE).toBe(process.execPath);
     expect(buildPm2Env({ RAVI_PM2_EXECUTABLE: "/custom/bun" }).RAVI_PM2_EXECUTABLE).toBe("/custom/bun");
+  });
+});
+
+describe("the PATH a successor keeps", () => {
+  const THIN = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  const LOGIN = `/root/.bun/bin:${THIN}`;
+
+  it("appends the predecessor's entries the caller lacks, after the caller's own", () => {
+    // The shape of the NBA update: an SSH command's PATH, and a daemon that had been started from a login shell.
+    expect(mergePathEntries(THIN, LOGIN)).toBe(`${THIN}:/root/.bun/bin`);
+  });
+
+  it("never reorders what the caller already resolves, and adds nothing twice", () => {
+    expect(mergePathEntries("/a:/b", "/b:/c:/a:/c")).toBe("/a:/b:/c");
+  });
+
+  it("leaves the PATH untouched when there is nothing to add", () => {
+    expect(mergePathEntries(THIN, THIN)).toBe(THIN);
+    expect(mergePathEntries(THIN, null)).toBe(THIN);
+    expect(mergePathEntries(THIN, undefined)).toBe(THIN);
+    expect(mergePathEntries(THIN, "")).toBe(THIN);
+  });
+
+  it("does not inherit relative or empty entries: the cwd of the daemon must not supply an executable", () => {
+    expect(mergePathEntries("/a", "bin::.:~/bin:/b")).toBe("/a:/b");
+  });
+
+  it("takes the whole inherited PATH when the caller has none", () => {
+    expect(mergePathEntries(undefined, "/a:/b")).toBe("/a:/b");
+    expect(mergePathEntries("", "/a")).toBe("/a");
+  });
+
+  it("is applied by buildPm2Env to the PATH the caller's environment ends up with, overrides included", () => {
+    const previous = process.env.PATH;
+    try {
+      process.env.PATH = THIN;
+      expect(buildPm2Env({}, { inheritPath: LOGIN }).PATH).toBe(`${THIN}:/root/.bun/bin`);
+      expect(buildPm2Env({ PATH: "/x/bin" }, { inheritPath: LOGIN }).PATH).toBe(
+        `/x/bin:/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+      );
+      // No predecessor: the environment is what it always was.
+      expect(buildPm2Env({}).PATH).toBe(THIN);
+      // The retained context is still cleared next to it.
+      expect(buildPm2Env({}, { inheritPath: LOGIN }).RAVI_CONTEXT_KEY).toBe("");
+    } finally {
+      if (previous === undefined) delete process.env.PATH;
+      else process.env.PATH = previous;
+    }
+  });
+
+  it("reads the PATH PM2 recorded for each process, and nothing when it recorded none", () => {
+    const [daemon, channels, bare] = parsePm2Processes(
+      JSON.stringify([
+        { name: "ravi", pid: 1, pm_id: 1, pm2_env: { status: "online", PATH: LOGIN } },
+        { name: "ravi-channels", pid: 2, pm_id: 2, pm2_env: { status: "online", PATH: THIN } },
+        { name: "other", pid: 3, pm_id: 3, pm2_env: { status: "online" } },
+      ]),
+    );
+    expect(daemon?.pathEnv).toBe(LOGIN);
+    expect(channels?.pathEnv).toBe(THIN);
+    expect(bare && "pathEnv" in bare).toBe(false);
   });
 });
 
