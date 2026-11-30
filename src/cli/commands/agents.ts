@@ -238,6 +238,34 @@ function agentInheritedModel(agent: AgentConfig): string | null {
   return effective.effectiveModel;
 }
 
+/**
+ * Refuse a clear write (`model clear`, `modelPreset clear`) that would leave a provider-pinned session
+ * inheriting a model its provider cannot run (e.g. the configured global default after the preset goes),
+ * unless --force/--clear-session-overrides will fix those sessions or --dry-run only previews.
+ */
+function refuseClearThatStrandsSessions(input: {
+  id: string;
+  planned: AgentConfig;
+  what: string;
+  force?: boolean;
+  clearSessionOverrides?: boolean;
+  dryRun?: boolean;
+}): void {
+  if (input.force === true || input.clearSessionOverrides === true || input.dryRun === true) return;
+  const inherited = agentInheritedModel(input.planned);
+  if (!inherited) return;
+  const stranded = findSessionsStrandedByAgentDefaults({
+    provider: resolveRequestedRuntimeProvider({ agent: input.planned }).value,
+    model: inherited,
+    sessions: getSessionsByAgent(input.id),
+  });
+  if (stranded.length === 0) return;
+  const names = stranded.map((session) => session.name?.trim() || session.sessionKey).join(", ");
+  fail(
+    `${input.what} would leave ${stranded.length} session(s) of ${input.id} inheriting '${inherited}', which their provider cannot run: ${names}. Re-run with --force to clear only those ${stranded.length} overrides (every other session keeps its own provider/model; preview with --dry-run), or change them first: ravi sessions set-provider <session> <provider|clear>.`,
+  );
+}
+
 function buildAgentSetMutationPayload(input: {
   before: AgentConfig;
   agentId: string;
@@ -1445,6 +1473,14 @@ SOURCES
     if (key === "modelPreset") {
       const cleared = value === "clear" || value === "null" || value === "";
       if (cleared) {
+        refuseClearThatStrandsSessions({
+          id,
+          planned: { ...agent, modelPresetId: undefined },
+          what: "Clearing the preset",
+          force,
+          clearSessionOverrides,
+          dryRun,
+        });
         if (dryRun === true) {
           failAgentSetDryRun({
             before: agent,
@@ -1581,6 +1617,16 @@ SOURCES
     // Provider ids are intentionally open; runtime registration decides whether an id can execute.
     // `model clear` removes the stored model without validating it, which is the way out of a
     // provider/model pair that no single write can fix.
+    if (modelCleared) {
+      refuseClearThatStrandsSessions({
+        id,
+        planned: { ...agent, model: undefined },
+        what: "Clearing the model",
+        force,
+        clearSessionOverrides,
+        dryRun,
+      });
+    }
     if (key === "model" && !modelCleared) {
       // Sessions with their own provider and no model override inherit the agent model: refuse when the
       // new model is not one of theirs. --force clears exactly those provider pins (they then follow the

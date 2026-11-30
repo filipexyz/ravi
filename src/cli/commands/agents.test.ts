@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -1519,6 +1519,61 @@ describe("AgentsCommands model preset mutations", () => {
         runtimeProviderOverride: "codex",
         modelOverride: "gpt-5.5",
       });
+    });
+  });
+
+  describe("clear writes that fall back to a configured global model", () => {
+    let previousModelEnv: string | undefined;
+    beforeEach(() => {
+      previousModelEnv = process.env.RAVI_MODEL;
+      process.env.RAVI_MODEL = "gpt-5.5";
+      sessionsByAgent = [
+        {
+          // Pins claude without a model: after the clear it would inherit gpt-5.5.
+          sessionKey: "agent:dev:claude-pin",
+          name: "claude-pin",
+          agentId: "dev",
+          agentCwd: "/tmp/dev",
+          runtimeProvider: "claude",
+          runtimeProviderOverride: "claude",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+    });
+    afterEach(() => {
+      if (previousModelEnv === undefined) delete process.env.RAVI_MODEL;
+      else process.env.RAVI_MODEL = previousModelEnv;
+    });
+
+    it("refuses 'modelPreset clear' that strands a session; --force clears only its pin", async () => {
+      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", modelPresetId: "fast-sonnet" };
+      presetsById["fast-sonnet"] = {
+        id: "fast-sonnet",
+        provider: "claude",
+        model: "sonnet",
+        enabled: true,
+        version: 3,
+      };
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "modelPreset", "clear", true)).rejects.toThrow("claude-pin");
+      expect(updateAgentCalls).toHaveLength(0);
+
+      const originalLog = console.log;
+      console.log = () => {};
+      try {
+        await commands.set("dev", "modelPreset", "clear", true, true);
+      } finally {
+        console.log = originalLog;
+      }
+      expect(updateAgentCalls).toEqual([{ id: "dev", partial: { modelPresetId: null } }]);
+    });
+
+    it("refuses 'model clear' that strands a session", async () => {
+      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "model", "clear", true)).rejects.toThrow("claude-pin");
+      expect(updateAgentCalls).toHaveLength(0);
     });
   });
 

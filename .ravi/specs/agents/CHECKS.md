@@ -34,7 +34,8 @@
   preset's model, the direct model, or the global default (the built-in runtime
   default is exempt). `agents set <id> modelPreset <p>` MUST refuse, like a
   provider write, when the preset would strand a session, and `--force` MUST
-  clear exactly those overrides.
+  clear exactly those overrides. `model clear` and `modelPreset clear` MUST be
+  judged the same way against the model the agent falls back to.
 - `--clear-session-overrides` MUST clear both the provider and the model
   override on every runtime key (provider, model, modelPreset).
 - `agents set ... --dry-run` MUST write nothing (agent row and sessions
