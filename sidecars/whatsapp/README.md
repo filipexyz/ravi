@@ -29,11 +29,14 @@ golden frames live next to it in `golden/`.
   wait for a `res` before sending the next request to the same chat.
 - Backpressure: each chat queue holds at most 256 requests behind the running one (`x-ravi.maxQueuedPerChat`). The next
   one is answered `rate_limited` (retryable) at once and never runs.
+  After a `rate_limited` the host stops sending to that chat and resends in the original order: requests it sends in the
+  meantime could otherwise run before the refused one and break the per-chat order.
 - Chat ids: the host sends the normalized chat id. The sidecar only drops a device suffix (`:12`) to pick the queue; it
   does not unify the LID and phone-number forms of one user, because they are different JIDs.
 - A pairing code can be typed on the phone until `expiresAt` in the `pairing.code` event, about 160 s: whatsmeow closes
   the pairing websocket after its QR codes run out (60 s plus 5 x 20 s). A failed `pair` returns the instance to
-  `disconnected`.
+  `disconnected`, and so does a QR or code window that runs out (the instance is not paired, so it does not go to
+  `reconnecting`).
 - Implemented now: `connect`, `pair` (qr and code), `logout`, `status`, `sendText`, `setTyping`, `markRead`, and the
   events `connection`, `pairing.*`, `message`, `receipt`, `presence`, `reaction`, `edit`, `revoke`, `undecryptable`.
   The other operations are in the schema and answer `unsupported`.

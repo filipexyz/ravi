@@ -8,6 +8,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 func TestMaskJID(t *testing.T) {
@@ -223,4 +228,59 @@ func (r *recordingSink) Emit(ev Event) bool {
 	defer r.mu.Unlock()
 	r.events = append(r.events, ev)
 	return true
+}
+
+func TestQRWindowExpiringReturnsAnUnpairedInstanceToDisconnected(t *testing.T) {
+	sink := &recordingSink{}
+	tr := &WMTransport{st: StatePairing, sink: sink}
+	ch := make(chan whatsmeow.QRChannelItem, 3)
+	ch <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "QR-1", Timeout: time.Minute}
+	ch <- whatsmeow.QRChannelTimeout
+	close(ch)
+	tr.pumpQR(ch, true)
+	if tr.state() != StateDisconnected {
+		t.Fatalf("state after the QR window expired = %s, want disconnected", tr.state())
+	}
+	var names []string
+	for _, e := range sink.events {
+		names = append(names, e.Name)
+	}
+	if strings.Join(names, ",") != "pairing.qr,pairing.failed,connection" {
+		t.Fatalf("events = %v", names)
+	}
+}
+
+func TestPairingFailureFromTheQRChannelKeepsAPairedInstanceAlone(t *testing.T) {
+	sink := &recordingSink{}
+	tr := &WMTransport{st: StateConnected, sink: sink}
+	ch := make(chan whatsmeow.QRChannelItem, 1)
+	ch <- whatsmeow.QRChannelTimeout
+	close(ch)
+	tr.pumpQR(ch, false)
+	if tr.state() != StateConnected {
+		t.Fatalf("a connected instance must not change state, got %s", tr.state())
+	}
+}
+
+func TestDisconnectedEventDependsOnWhetherTheInstanceIsPaired(t *testing.T) {
+	jid := types.JID{User: "5511900000001", Server: types.DefaultUserServer, Device: 12}
+	cases := []struct {
+		name string
+		cli  *whatsmeow.Client
+		want ConnState
+	}{
+		{"unpaired", &whatsmeow.Client{Store: &store.Device{}}, StateDisconnected},
+		{"paired", &whatsmeow.Client{Store: &store.Device{ID: &jid}}, StateReconnecting},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tr := &WMTransport{cli: c.cli, st: StateConnected, sink: &recordingSink{}}
+			if !tr.handle(&events.Disconnected{}) {
+				t.Fatal("handler must report success")
+			}
+			if tr.state() != c.want {
+				t.Fatalf("state = %s, want %s", tr.state(), c.want)
+			}
+		})
+	}
 }
