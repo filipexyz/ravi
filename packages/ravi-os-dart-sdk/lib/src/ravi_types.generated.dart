@@ -25318,9 +25318,10 @@ class SessionsConversationsSendReturn {
 SessionsConversationsSendReturn sessionsConversationsSendReturnFromJson(Object? json) => SessionsConversationsSendReturn.fromJsonValue(json);
 
 class SessionsCreateThreadOptions {
-  const SessionsCreateThreadOptions({this.effort, this.idempotencyKey, this.model, this.provider, this.session, this.thinking});
+  const SessionsCreateThreadOptions({this.effort, this.from, this.idempotencyKey, this.model, this.provider, this.session, this.thinking});
 
   final String? effort;
+  final String? from;
   final String? idempotencyKey;
   final String? model;
   final String? provider;
@@ -25330,6 +25331,9 @@ class SessionsCreateThreadOptions {
   void encodeBody(Map<String, RaviJson> into) {
     if (effort != null) {
       into["effort"] = RaviJson.from(effort);
+    }
+    if (from != null) {
+      into["from"] = RaviJson.from(from);
     }
     if (idempotencyKey != null) {
       into["idempotencyKey"] = RaviJson.from(idempotencyKey);
@@ -26866,9 +26870,10 @@ class SessionsThreadConfigureReturn {
 SessionsThreadConfigureReturn sessionsThreadConfigureReturnFromJson(Object? json) => SessionsThreadConfigureReturn.fromJsonValue(json);
 
 class SessionsThreadSendOptions {
-  const SessionsThreadSendOptions({this.barrier, this.immediate, this.session, this.steer});
+  const SessionsThreadSendOptions({this.barrier, this.continue_, this.immediate, this.session, this.steer});
 
   final String? barrier;
+  final bool? continue_;
   final bool? immediate;
   final String? session;
   final bool? steer;
@@ -26876,6 +26881,9 @@ class SessionsThreadSendOptions {
   void encodeBody(Map<String, RaviJson> into) {
     if (barrier != null) {
       into["barrier"] = RaviJson.from(barrier);
+    }
+    if (continue_ != null) {
+      into["continue"] = RaviJson.from(continue_);
     }
     if (immediate != null) {
       into["immediate"] = RaviJson.from(immediate);
@@ -26890,9 +26898,10 @@ class SessionsThreadSendOptions {
 }
 
 class SessionsThreadSendReturn {
-  const SessionsThreadSendReturn({required this.actionId, this.delivery, required this.messageId, this.openDecisionWaits, required this.reopened, required this.requestId, required this.status, required this.thread});
+  const SessionsThreadSendReturn({required this.actionId, this.continued, this.delivery, required this.messageId, this.openDecisionWaits, required this.reopened, required this.requestId, required this.status, required this.thread});
 
   final String actionId;
+  final bool? continued;
   final RaviJson? delivery;
   final String messageId;
   final List<RaviJson>? openDecisionWaits;
@@ -26904,6 +26913,7 @@ class SessionsThreadSendReturn {
   factory SessionsThreadSendReturn.fromJson(Map<String, Object?> json) {
     return SessionsThreadSendReturn(
       actionId: raviJsonAsString(json["actionId"]),
+      continued: json["continued"] == null ? null : raviJsonAsBool(json["continued"]),
       delivery: json["delivery"] == null ? null : RaviJson.from(json["delivery"]),
       messageId: raviJsonAsString(json["messageId"]),
       openDecisionWaits: json["openDecisionWaits"] == null ? null : raviJsonAsList(json["openDecisionWaits"], RaviJson.from),

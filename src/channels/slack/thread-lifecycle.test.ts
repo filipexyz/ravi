@@ -44,6 +44,7 @@ import {
   updateSlackThreadCard,
 } from "./thread-lifecycle.js";
 import { reopenThreadsForDeliveredInstructions } from "./thread-instruction-delivery.js";
+import { THREAD_STALE_AFTER_MS } from "../../sessions/thread-reuse.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../../delivery-barriers.js";
 import {
   claimSlackThreadCreation,
@@ -1413,7 +1414,7 @@ describe("Slack thread orchestration", () => {
     });
   });
 
-  it("sends parent instructions into the thread, reopening a closed one, and only from the parent", async () => {
+  it("sends parent instructions into the thread, reopening a closed one only to continue it, and only from the parent", async () => {
     const fixture = seedPendingCreation();
     const { prompts, dependencies } = capture();
     await finalizeSlackThreadCreation(fixture.requestId, dependencies);
@@ -1422,12 +1423,27 @@ describe("Slack thread orchestration", () => {
     await closeSlackThread(child, undefined, dependencies);
     prompts.length = 0;
 
+    // New work goes to a new thread: a closed thread refuses a plain message, publishes nothing
+    // and stays closed, and the refusal hands over the `--from` command.
+    const refused = sendSlackThreadMessage(
+      { parentSession: parent, ref: child.name!, message: "Now ship the console" },
+      dependencies,
+    );
+    await expect(refused).rejects.toMatchObject({ code: "THREAD_CLOSED" });
+    await expect(refused).rejects.toThrow("is closed: it finished its work");
+    await refused.catch((error: { suggestedAction?: string }) =>
+      expect(error.suggestedAction).toContain(`--from ${child.name!}`),
+    );
+    expect(prompts).toHaveLength(0);
+    expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("closed");
+
     const sent = await sendSlackThreadMessage(
-      { parentSession: parent, ref: child.name!, message: "Also check the release branch" },
+      { parentSession: parent, ref: child.name!, message: "Also check the release branch", continueRequested: true },
       dependencies,
     );
 
     expect(sent.reopened).toBe(true);
+    expect(sent.continued).toBe(true);
     expect(sent.record.status).toBe("open");
     expect(prompts).toHaveLength(1);
     expect(prompts[0]!.sessionName).toBe(child.name!);
@@ -1450,12 +1466,37 @@ describe("Slack thread orchestration", () => {
       dependencies,
     );
     expect(byRequest.reopened).toBe(false);
+    expect(byRequest.continued).toBe(false);
     await expect(
       sendSlackThreadMessage({ parentSession: child, ref: fixture.requestId, message: "Hi" }, dependencies),
     ).rejects.toThrow("this session is a thread");
     await expect(
       sendSlackThreadMessage({ parentSession: parent, ref: "unknown-thread", message: "Hi" }, dependencies),
     ).rejects.toThrow("Slack thread not found for this session: unknown-thread");
+  });
+
+  it("refuses a message to an open thread idle for 72 h unless the parent continues it", async () => {
+    const fixture = seedPendingCreation();
+    const { prompts, dependencies } = capture();
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    const parent = getSession("ravi-parent")!;
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    prompts.length = 0;
+    const later = { ...dependencies, now: () => Date.now() + THREAD_STALE_AFTER_MS + 60_000 };
+    const almost = { ...dependencies, now: () => Date.now() + THREAD_STALE_AFTER_MS - 60 * 60_000 };
+
+    await expect(
+      sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message: "New work" }, later),
+    ).rejects.toMatchObject({ code: "THREAD_STALE" });
+    expect(prompts).toHaveLength(0);
+
+    await sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message: "Same work" }, almost);
+    const continued = await sendSlackThreadMessage(
+      { parentSession: parent, ref: child.name!, message: "Same work, days later", continueRequested: true },
+      later,
+    );
+    expect(continued).toMatchObject({ reopened: false, continued: true });
+    expect(prompts).toHaveLength(2);
   });
 
   it("queues a thread-send behind the thread's turn unless the parent asks to steer or interrupt it", async () => {
@@ -1588,7 +1629,10 @@ describe("Slack thread orchestration", () => {
     await reportSlackThreadProgress(child, "Found the failing commit", withCards);
     await closeSlackThread(child, "The branch is fixed", withCards);
     await closeSlackThread(child, "The branch is fixed", withCards);
-    await sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message: "Check again" }, withCards);
+    await sendSlackThreadMessage(
+      { parentSession: parent, ref: child.name!, message: "Check again", continueRequested: true },
+      withCards,
+    );
     await sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message: "Status?" }, withCards);
 
     // A repeated close and a send to an open thread leave the card as it is. The card of a Ravi thread

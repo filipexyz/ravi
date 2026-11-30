@@ -132,6 +132,7 @@ import {
   saveThreadTurnHealth,
   type ThreadTurnHealth,
 } from "./thread-turn-health-store.js";
+import { decideThreadReuse, describeThreadReuseRefusal } from "../../sessions/thread-reuse.js";
 
 const log = logger.child("channels:slack:thread-lifecycle");
 const SLACK_THREAD_CREATED_TOPIC = "ravi.inbound.thread.created";
@@ -162,6 +163,8 @@ export const SLACK_THREAD_ERROR_CODES = [
   "THREAD_TRIGGERS_PENDING",
   "THREAD_MODEL_INVALID",
   "THREAD_IDEMPOTENCY_KEY_REUSED",
+  "THREAD_CLOSED",
+  "THREAD_STALE",
 ] as const;
 export type SlackThreadErrorCode = (typeof SLACK_THREAD_ERROR_CODES)[number];
 
@@ -1311,6 +1314,8 @@ export interface SlackThreadReportResult {
 export interface SlackThreadSendResult {
   record: SlackThreadLifecycleRecord;
   reopened: boolean;
+  /** The parent declared the message continues the thread's objective, past a close or a long idle. */
+  continued: boolean;
   messageId: string;
 }
 
@@ -1576,7 +1581,10 @@ export const THREAD_SEND_DEFAULT_DELIVERY_BARRIER: DeliveryBarrier = "after_resp
 
 /**
  * The channel-root session sends new instructions to one of its threads. The
- * thread answers inside the Slack thread; a closed thread reopens. By default
+ * thread answers inside the Slack thread. New work goes to a new thread
+ * (src/sessions/thread-reuse.ts): a closed thread, or one idle for days, takes a
+ * message only when the parent says it continues the same objective
+ * (`continueRequested`), and then a closed thread reopens. By default
  * the instruction is queued behind the thread's current turn instead of
  * interrupting it; `deliveryBarrier` opts into steering or interrupting.
  */
@@ -1591,6 +1599,8 @@ export async function sendSlackThreadMessage(
     deliveryBarrier?: DeliveryBarrier;
     /** Where `deliveryBarrier` came from; only meaningful with an explicit barrier. */
     deliveryBarrierSource?: DeliveryBarrierSource;
+    /** The message continues the thread's own objective: allowed past a close or a long idle. */
+    continueRequested?: boolean;
   },
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<SlackThreadSendResult> {
@@ -1627,7 +1637,23 @@ export async function sendSlackThreadMessage(
       "The thread's session no longer exists; start a new thread instead of sending to this one",
     );
   }
-  const reopened = found.status === "closed";
+  const reuse = decideThreadReuse({
+    status: found.status,
+    closedAt: found.closedAt,
+    lastActivityAt: Math.max(found.updatedAt, child.updatedAt ?? 0),
+    continueRequested: Boolean(input.continueRequested),
+    now: dependencies.now?.() ?? Date.now(),
+  });
+  if (!reuse.allowed) {
+    const refusal = describeThreadReuseRefusal({
+      code: reuse.code,
+      idleMs: reuse.idleMs,
+      threadRef: found.childSessionName ?? child.name ?? found.requestId,
+      title: slackThreadTitle(found),
+    });
+    throw slackThreadError(reuse.code, refusal.message, refusal.suggestedAction);
+  }
+  const reopened = reuse.reopens;
   const record = reopened ? reopenSlackThreadLifecycle(found.requestId) : found;
   const parentName = parent.name ?? parent.sessionKey;
   const messageId = `slack-thread-send:${record.requestId}:${randomUUID()}`;
@@ -1661,7 +1687,7 @@ export async function sendSlackThreadMessage(
     { messageId },
   );
   if (reopened) await updateSlackThreadCard(record, { status: "reopened" }, dependencies);
-  return { record, reopened, messageId };
+  return { record, reopened, continued: reuse.continued, messageId };
 }
 
 /** The root card of a thread reopened by the delivery of a parent's queued instruction. Best effort. */
