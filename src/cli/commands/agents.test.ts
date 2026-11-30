@@ -1433,6 +1433,7 @@ describe("AgentsCommands model preset mutations", () => {
     currentAgent = { id: "dev", cwd: "/tmp/dev" };
     createAgentCalls = [];
     updateAgentCalls = [];
+    sessionsByAgent = [];
     presetsById = {
       "fast-sonnet": { id: "fast-sonnet", provider: "anthropic", model: "sonnet", enabled: true, version: 3 },
       "off-preset": { id: "off-preset", provider: "anthropic", model: "sonnet", enabled: false, version: 1 },
@@ -1546,14 +1547,15 @@ describe("AgentsCommands model preset mutations", () => {
       else process.env.RAVI_MODEL = previousModelEnv;
     });
 
-    it("refuses 'modelPreset clear' that strands a session; --force clears only its pin", async () => {
-      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", modelPresetId: "fast-sonnet" };
-      presetsById["fast-sonnet"] = {
-        id: "fast-sonnet",
-        provider: "claude",
-        model: "sonnet",
+    it("refuses 'modelPreset clear' that strands a session; --force leaves it on a runnable pair", async () => {
+      // The agent runs codex; once the preset goes it falls back to the configured gpt-5.5.
+      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "codex", modelPresetId: "codex-preset" };
+      presetsById["codex-preset"] = {
+        id: "codex-preset",
+        provider: "codex",
+        model: "gpt-5.6",
         enabled: true,
-        version: 3,
+        version: 1,
       };
       const commands = new AgentsCommands();
       await expect(commands.set("dev", "modelPreset", "clear", true)).rejects.toThrow("claude-pin");
@@ -1567,12 +1569,53 @@ describe("AgentsCommands model preset mutations", () => {
         console.log = originalLog;
       }
       expect(updateAgentCalls).toEqual([{ id: "dev", partial: { modelPresetId: null } }]);
+      // The claude pin is gone: the session now follows codex with gpt-5.5, a pair codex runs.
+      expect(sessionsByAgent[0]?.runtimeProviderOverride).toBeUndefined();
+      expect(sessionsByAgent[0]?.modelOverride).toBeUndefined();
+      expect(sessionsByAgent[0]?.runtimeProvider).toBe("codex");
     });
 
     it("refuses 'model clear' that strands a session", async () => {
-      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "codex", model: "gpt-5.6" };
       const commands = new AgentsCommands();
       await expect(commands.set("dev", "model", "clear", true)).rejects.toThrow("claude-pin");
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+
+    it("refuses a clear that leaves the agent itself unrunnable, even with --force", async () => {
+      // claude cannot run the configured gpt-5.5: clearing session pins could not fix that.
+      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "model", "clear", true, true)).rejects.toThrow("would leave agent dev");
+      expect(updateAgentCalls).toHaveLength(0);
+      expect(sessionsByAgent[0]?.runtimeProviderOverride).toBe("claude");
+    });
+
+    it("refuses a preset clear that moves the provider under a session's own model, even on the built-in fallback", async () => {
+      delete process.env.RAVI_MODEL;
+      currentAgent = { id: "dev", cwd: "/tmp/dev", modelPresetId: "pi-flash" };
+      presetsById["pi-flash"] = {
+        id: "pi-flash",
+        provider: "pi",
+        model: "deepseek/deepseek-flash",
+        enabled: true,
+        version: 1,
+      };
+      sessionsByAgent = [
+        {
+          // Follows the agent provider (pi through the preset) with a pi model of its own.
+          sessionKey: "agent:dev:follower",
+          name: "follower",
+          agentId: "dev",
+          agentCwd: "/tmp/dev",
+          runtimeProvider: "pi",
+          modelOverride: "deepseek/deepseek-flash",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "modelPreset", "clear", true)).rejects.toThrow("follower");
       expect(updateAgentCalls).toHaveLength(0);
     });
   });

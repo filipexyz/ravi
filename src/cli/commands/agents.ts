@@ -251,18 +251,29 @@ function refuseClearThatStrandsSessions(input: {
   clearSessionOverrides?: boolean;
   dryRun?: boolean;
 }): void {
-  if (input.force === true || input.clearSessionOverrides === true || input.dryRun === true) return;
+  const plannedProvider = resolveRequestedRuntimeProvider({ agent: input.planned }).value;
   const inherited = agentInheritedModel(input.planned);
-  if (!inherited) return;
+  // The agent itself must stay runnable: clearing a session pin can only make a session follow the
+  // agent, so no flag can fix an agent whose fallback pair does not run.
+  if (inherited) {
+    validateAgentModelValue(
+      plannedProvider,
+      inherited,
+      `${input.what} would leave agent ${input.id} on ${plannedProvider} with '${inherited}'. Set a model its provider runs first: ravi agents set ${input.id} model <model>`,
+    );
+  }
+  if (input.force === true || input.clearSessionOverrides === true || input.dryRun === true) return;
+  // A session that follows the agent provider can be stranded by a provider change alone (its own model
+  // override), even when the inherited model is the built-in default the launcher remaps.
   const stranded = findSessionsStrandedByAgentDefaults({
-    provider: resolveRequestedRuntimeProvider({ agent: input.planned }).value,
-    model: inherited,
+    provider: plannedProvider,
+    ...(inherited ? { model: inherited } : {}),
     sessions: getSessionsByAgent(input.id),
   });
   if (stranded.length === 0) return;
   const names = stranded.map((session) => session.name?.trim() || session.sessionKey).join(", ");
   fail(
-    `${input.what} would leave ${stranded.length} session(s) of ${input.id} inheriting '${inherited}', which their provider cannot run: ${names}. Re-run with --force to clear only those ${stranded.length} overrides (every other session keeps its own provider/model; preview with --dry-run), or change them first: ravi sessions set-provider <session> <provider|clear>.`,
+    `${input.what} would leave ${stranded.length} session(s) of ${input.id} on a provider/model pair they cannot run: ${names}. Re-run with --force to clear only those ${stranded.length} overrides (every other session keeps its own provider/model; preview with --dry-run), or change them first: ravi sessions set-provider <session> <provider|clear>.`,
   );
 }
 

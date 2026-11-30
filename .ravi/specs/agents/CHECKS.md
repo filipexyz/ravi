@@ -35,7 +35,11 @@
   default is exempt). `agents set <id> modelPreset <p>` MUST refuse, like a
   provider write, when the preset would strand a session, and `--force` MUST
   clear exactly those overrides. `model clear` and `modelPreset clear` MUST be
-  judged the same way against the model the agent falls back to.
+  judged the same way against the model the agent falls back to, including a
+  session whose own model the new fallback provider cannot run. A clear that
+  leaves the agent itself on a pair its provider cannot run MUST be refused
+  even with `--force`, because clearing a session pin only makes the session
+  follow the agent.
 - `--clear-session-overrides` MUST clear both the provider and the model
   override on every runtime key (provider, model, modelPreset).
 - `agents set ... --dry-run` MUST write nothing (agent row and sessions
