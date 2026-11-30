@@ -1,0 +1,81 @@
+# ravi-whatsapp-sidecar
+
+Go process that connects one WhatsApp number through [whatsmeow](https://github.com/tulir/whatsmeow) and talks to the
+Ravi channel runner over stdin/stdout. It is slice 1b of the native WhatsApp channel (design:
+`research/2026-11-30-desenho-canal-whatsapp-nativo.md` in the main workspace). The TypeScript driver that starts it is a
+separate slice; nothing here opens a port.
+
+License note: the built binary links GPL-3.0 code, see `THIRD_PARTY_NOTICES.md` before shipping it.
+
+## Protocol
+
+`ravi.whatsapp.transport` v1, JSON Lines. The contract is
+[`src/channels/whatsapp/protocol/transport.v1.schema.json`](../../src/channels/whatsapp/protocol/transport.v1.schema.json);
+golden frames live next to it in `golden/`.
+
+- One frame per line, UTF-8, at most 8 MiB. Media moves by file path, never inline.
+- The sidecar speaks first with `hello` (versions it supports); the host answers `hello` with the version it picked.
+  A mismatch gets a `fatal` frame and exit code 78.
+- Host to sidecar: `req` (id, op, args) and `ack`. Sidecar to host: `res`, `evt`, `fatal`.
+- Events with `ack: true` (message, reaction, edit, revoke, undecryptable) wait for the host's `ack`. `accepted` lets
+  the sidecar acknowledge the stanza to WhatsApp; `rejected`, `retry`, a timeout or a shutdown leave it
+  unacknowledged, so WhatsApp redelivers. Redelivery keeps the same `key` and gets a new `eventId`: the host
+  deduplicates on `key`.
+- Implemented now: `connect`, `pair` (qr and code), `logout`, `status`, `sendText`, `setTyping`, `markRead`, and the
+  events `connection`, `pairing.*`, `message`, `receipt`, `presence`, `reaction`, `edit`, `revoke`, `undecryptable`.
+  The other operations are in the schema and answer `unsupported`.
+- `sendText` with a `clientId` is idempotent for an hour: a host retry after a timeout does not send twice.
+
+Credentials: the `device.db` (Signal keys) is created with mode 0600 at the path given by `--device-db`, and the QR
+code and pairing code only ever appear in protocol events. Logs go to stderr, never carry message text, and mask JIDs.
+
+## Run
+
+```bash
+ravi-whatsapp-sidecar --device-db <state-dir>/channels/whatsapp/<instance>/device.db   # the runner does this
+ravi-whatsapp-sidecar --selftest   # scripted conversation against a fake transport; no network, no number
+ravi-whatsapp-sidecar --version
+```
+
+## Develop
+
+```bash
+cd sidecars/whatsapp
+go vet ./... && go test -race ./...      # golden frames are validated against the JSON Schema
+scripts/build-whatsapp-sidecar.sh --host # from the repo root: builds dist/sidecars/whatsapp/<os>-<arch>/
+```
+
+Go 1.26 or newer (whatsmeow's floor). The build is `CGO_ENABLED=0` (modernc sqlite), so every release target builds on
+one machine.
+
+## What reading whatsmeow proves, and what only a real number proves
+
+Read at `go.mau.fi/whatsmeow` `v0.0.0-20261130145216-f669d7f55764`.
+
+Proved by reading the code:
+
+1. **LID and phone number.** `MessageSource.SenderAlt` is filled from the stanza attributes `participant_pn` or
+   `participant_lid` (groups) and `sender_pn` or `sender_lid` (DMs), and `AddressingMode` says which side is primary.
+   For a PN sender without an alt, whatsmeow looks the LID up in its store. The LID store is fed by user lookups and by
+   every message that carries an alt. The sidecar fills `pn` and `lid` from `SenderAlt` first and from the store
+   (`GetPNForLID`, `GetLIDForPN`) second, and leaves a field out when neither knows it.
+2. **Ack after the handler.** With `Client.SynchronousAck = true` the stanza ack is sent only after every event handler
+   returned, and a handler registered with `AddEventHandlerWithSuccessStatus` that returns `false` makes whatsmeow return
+   without acking, so the server redelivers. With `EnableDecryptedEventBuffer = true` the decrypted plaintext is kept
+   until a handler succeeds, so the redelivery is dispatched again instead of failing on a Signal ratchet that already
+   moved. The sidecar holds the handler until the host acks. Caveat: whatsmeow handles stanzas one after another, so a
+   host that never acks stalls inbound traffic for up to `--ack-timeout` per message.
+3. **Undecryptable.** `events.UndecryptableMessage` is dispatched when decryption fails (`IsUnavailable` when the sender
+   device sent no ciphertext at all). The sidecar counts it (last hour and total) and reports the counters in
+   `status` and in every `undecryptable` event, which is what the decrypt-failure alert needs.
+
+Only a real number proves (checklist for the final test):
+
+1. Pairing by QR and by code works, and a killed process reconnects from `device.db` without pairing again.
+2. A DM in and a reply out, with the reply arriving once.
+3. In a group addressed by LID, WhatsApp really attaches `participant_pn`: the `pn` of the sender arrives, or the LID
+   store learns it. If a group hides phone numbers, the host must resolve them from `groupInfo` participants.
+4. Killing the host between `evt` and `ack`: WhatsApp redelivers and the host sees the same `key` again.
+5. Memory per connected number, and that a second linked device on the same number (shadow mode) does not disturb the
+   Omni session.
+6. Undecryptable messages show up as `undecryptable` events in a real failure, not only in the fake.
