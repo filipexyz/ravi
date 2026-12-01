@@ -34,6 +34,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
     // Where an inbound WhatsApp message goes: no route, subscription precedence, policy and scope gates, session commit.
     "src/channels/whatsapp/semantics/inbound-route.test.ts",
+    // The text and context an inbound WhatsApp message becomes for the agent: envelope, quoted message, context, edit notice.
+    "src/channels/whatsapp/semantics/inbound-prompt.test.ts",
     // WhatsApp identity and id normalization, transport-neutral: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
     // Owner DM guard: no one else's DM lands in an agent's shared DM session, on the key the commit lands in.
@@ -141,6 +143,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
     // Where an inbound WhatsApp message goes: no route, subscription precedence, policy and scope gates, session commit.
     "src/channels/whatsapp/semantics/inbound-route.test.ts",
+    // The text and context an inbound WhatsApp message becomes for the agent: envelope, quoted message, context, edit notice.
+    "src/channels/whatsapp/semantics/inbound-prompt.test.ts",
     // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
     "src/omni/workspace-inspection.test.ts",
