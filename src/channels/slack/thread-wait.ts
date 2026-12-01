@@ -555,6 +555,11 @@ export function ciWaitSettlement(state: PrCiState | null): { settled: true; head
   if (state.checks === "failure") return { settled: true, headline: `esperava CI, que já terminou vermelho${head}.` };
   if (state.checks === "none")
     return { settled: true, headline: `esperava CI, mas o SHA não tem nenhum check-run${head}.` };
+  if (state.checks === "inconclusive")
+    return {
+      settled: true,
+      headline: `esperava CI, mas nenhum check-run do SHA terminou com sucesso, só cancelados ou pulados${head}.`,
+    };
   return { settled: false };
 }
 

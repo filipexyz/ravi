@@ -10,8 +10,12 @@
  */
 
 export type PrLifecycleState = "open" | "merged" | "closed";
-/** `none`: the head SHA has no check-run at all. `pending`: at least one run has not completed. */
-export type PrChecksState = "success" | "failure" | "pending" | "none";
+/**
+ * `none`: the head SHA has no check-run at all. `pending`: at least one run has not completed.
+ * `inconclusive`: every run completed, none red and none green (only cancelled, skipped, neutral or stale:
+ * a run cancelled by concurrency, a base change with no new run). That is not green.
+ */
+export type PrChecksState = "success" | "failure" | "pending" | "none" | "inconclusive";
 
 export interface PrCiState {
   pr: PrLifecycleState;
@@ -31,6 +35,7 @@ export function summarizeCheckRuns(runs: readonly CheckRunLike[]): PrChecksState
   if (runs.length === 0) return "none";
   if (runs.some((run) => (run.status ?? "").toLowerCase() !== "completed")) return "pending";
   if (runs.some((run) => FAILING_CONCLUSIONS.has((run.conclusion ?? "").toLowerCase()))) return "failure";
+  if (!runs.some((run) => (run.conclusion ?? "").toLowerCase() === "success")) return "inconclusive";
   return "success";
 }
 

@@ -22,6 +22,24 @@ describe("summarizeCheckRuns", () => {
         { status: "completed", conclusion: "neutral" },
       ]),
     ).toBe("success");
+    // Only cancelled/skipped/neutral (a run cancelled by concurrency, no new run): not green.
+    expect(summarizeCheckRuns([{ status: "completed", conclusion: "cancelled" }])).toBe("inconclusive");
+    expect(
+      summarizeCheckRuns([
+        { status: "completed", conclusion: "cancelled" },
+        { status: "completed", conclusion: "skipped" },
+        { status: "completed", conclusion: "neutral" },
+      ]),
+    ).toBe("inconclusive");
+  });
+
+  it("a wait whose head only has cancelled runs settles, but never as green", () => {
+    const settlement = ciWaitSettlement({ pr: "open", headSha: "2a6af117cc3d", checks: "inconclusive" });
+    expect(settlement.settled).toBe(true);
+    if (settlement.settled) {
+      expect(settlement.headline).not.toContain("verde");
+      expect(settlement.headline).toContain("cancelados");
+    }
   });
 });
 
