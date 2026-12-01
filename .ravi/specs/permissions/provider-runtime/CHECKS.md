@@ -99,6 +99,11 @@ Quoting regressions (`bun test src/bash/`):
   `coreutilsx` and copies elsewhere stay untrusted), and regressions for keywords
   (#813), disguised substitutions (#767/#776), quoted assignment values and env
   spoofing inside substitutions.
+- A line that starts with a flag (`ls\n--set a=b`) MUST be refused with no
+  approval card and the flag named in the reason; `ls\n--x; curl ...` MUST be
+  refused before `curl` is considered; flags in arguments (`ls --set a=b`) MUST
+  NOT become executables (`host-services.approval.test.ts`, `parser.test.ts`
+  "parseBashCommand flags"). Mutant: dropping the check sends the card.
 - Quoted/escaped executable names, inline flags and piped interpreter receivers
   MUST retain their refusals for named-executable grants.
 - Quote concatenation, backslashes inside single quotes, comments after escaped
@@ -217,6 +222,8 @@ bun test src/bash/provider-config-writes.test.ts src/bash/parser.test.ts src/bas
 bun test src/runtime/host-hooks.test.ts
 bun test src/runtime/claude-provider.test.ts src/remote-spawn.test.ts src/remote-spawn-nats.test.ts
 bun test src/hooks/pre-compact-spawn-env.test.ts
+bun test src/runtime/host-services.approval.test.ts
+bun test src/bash/parser.test.ts
 bun test src/cli/commands/permissions.test.ts
 bun test src/runtime/runtime-request-context.test.ts
 bun test src/cli/commands/agents.test.ts

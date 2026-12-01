@@ -214,6 +214,17 @@ function emitRuntimePolicyDenied(
   });
 }
 
+/**
+ * Why a command whose name is a flag was refused, with the fix the agent can
+ * apply. Exported for tests.
+ */
+export function flagAsCommandReason(executable: string): string {
+  return (
+    `"${executable}" is not an executable: a line of this command starts with a flag, so the shell would run it ` +
+    `as a separate command. End the previous line with "\\" or put the flags on the same line.`
+  );
+}
+
 function recordRuntimeExecutablePolicyDenied(
   options: RuntimeAuditOptions,
   input: {
@@ -594,6 +605,20 @@ async function authorizeRuntimeCommandExecution(
       return { approved: false, reason: current.reason ?? "Command denied by Ravi policy." };
     }
     for (const executable of parsed.executables) {
+      // A command name starting with "-" is a flag the shell would run as a
+      // command, almost always a continuation line missing its trailing backslash.
+      // Refuse it here instead of asking someone to approve "--set" as an
+      // executable. This only refuses: nothing becomes allowed.
+      if (executable.startsWith("-")) {
+        const reason = flagAsCommandReason(executable);
+        recordRuntimeExecutablePolicyDenied(options, {
+          executable,
+          reason,
+          command,
+          blockType: "runtime_executable_flag_as_command",
+        });
+        return { approved: false, reason };
+      }
       if (UNCONDITIONAL_BLOCKS.has(executable)) {
         const reason = `${executable} is blocked by Ravi command policy.`;
         recordRuntimeExecutablePolicyDenied(options, {

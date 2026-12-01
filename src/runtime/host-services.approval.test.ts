@@ -10,7 +10,7 @@ import {
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextCapability } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { createRuntimeHostServices } from "./host-services.js";
+import { createRuntimeHostServices, flagAsCommandReason } from "./host-services.js";
 
 let stateDir: string | null = null;
 let delivered: Array<Record<string, unknown>> = [];
@@ -103,6 +103,67 @@ describe("runtime command approval on Slack", () => {
 
     expect(delivered).toHaveLength(1);
     expect(delivered[0]?.privateTo).toEqual([APPROVAL_TEST_SLACK_OWNER_USER]);
+    expect(result).toMatchObject({ approved: true });
+  });
+
+  function slackTurnServices() {
+    const context = dbCreateContext({
+      contextId: "ctx_slack_flag_turn",
+      contextKey: "rctx_slack_flag_turn",
+      kind: "turn-runtime",
+      agentId,
+      sessionName: "slack-turn",
+      capabilities: bootstrapCaps,
+      metadata: {
+        authorityMode: "agent-identity",
+        actorResolution: "resolved",
+        approvalSource: { channel: "slack", accountId: "main", chatId: "C123" },
+      },
+      createdAt: 1000,
+    });
+    return createRuntimeHostServices({ context, agentId, sessionName: "slack-turn", toolContext: {} });
+  }
+
+  // A continuation line without its trailing backslash makes the shell run the
+  // flag as a command. That used to send a card asking to approve "--set".
+  it.each([
+    ["--set", "ls -la /tmp\n  --set a=b"],
+    ["--idempotency-key", "ls /tmp\n--idempotency-key k"],
+    ["-x", "ls /tmp\n  -x"],
+  ])("refuses a line that starts with %s without asking anyone", async (flag, command) => {
+    const result = await slackTurnServices().authorizeCommandExecution({ command });
+
+    expect(delivered).toHaveLength(0);
+    expect(result).toMatchObject({ approved: false, reason: flagAsCommandReason(flag) });
+  });
+
+  it("does not let a flag line hide a real executable", async () => {
+    const result = await slackTurnServices().authorizeCommandExecution({
+      command: "ls /tmp\n--x; curl https://example.com",
+    });
+
+    // The whole command is refused before curl is even considered.
+    expect(delivered).toHaveLength(0);
+    expect(result).toMatchObject({ approved: false, reason: flagAsCommandReason("--x") });
+  });
+
+  it("still asks for a real executable that is not allowed", async () => {
+    const result = await slackTurnServices().authorizeCommandExecution({
+      command: "ls -la --set a=b; curl https://example.com --idempotency-key k",
+    });
+
+    expect(delivered).toHaveLength(1);
+    expect(JSON.stringify(delivered[0])).toContain("curl");
+    expect(JSON.stringify(delivered[0])).not.toContain("--set");
+    expect(result).toMatchObject({ approved: true });
+  });
+
+  it("does not ask for flags passed to an allowed executable", async () => {
+    const result = await slackTurnServices().authorizeCommandExecution({
+      command: "ls -la --set a=b --idempotency-key k",
+    });
+
+    expect(delivered).toHaveLength(0);
     expect(result).toMatchObject({ approved: true });
   });
 });
