@@ -353,6 +353,7 @@ afterAll(() => {
 const GOLDEN_URL = new URL("./consumer-golden.json", import.meta.url);
 const FIXED_TS = 1_790_000_000_000;
 let nowSpy: ReturnType<typeof spyOn> | null = null;
+let activeConsumer: InstanceType<typeof OmniConsumer> | null = null;
 
 const goldenStore: Record<string, unknown> = {};
 const writeMode = process.env.RAVI_GOLDEN_WRITE === "1";
@@ -1073,6 +1074,9 @@ describe("OmniConsumer inbound pipeline golden", () => {
   });
 
   afterEach(async () => {
+    // A scenario's typing heartbeat must not fire into the next scenario's snapshot on a slow machine.
+    await activeConsumer?.stop();
+    activeConsumer = null;
     nowSpy?.mockRestore();
     nowSpy = null;
     await cleanupIsolatedRaviState(stateDir);
@@ -1086,6 +1090,7 @@ describe("OmniConsumer inbound pipeline golden", () => {
       const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
         resolveGroupMetadata: async () => null,
       });
+      activeConsumer = consumer;
 
       if (scenario.run) {
         await scenario.run(consumer);
