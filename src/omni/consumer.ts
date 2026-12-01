@@ -10,6 +10,7 @@
 import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetStreamManager } from "nats";
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
+import { answersOpenPersonQuestion } from "../approval/service.js";
 import {
   handleLinkingDirectMessage,
   isLinkingDirectMessage,
@@ -238,6 +239,8 @@ export class OmniConsumer {
       answerLinkingDm?: (message: LinkingDirectMessage) => Promise<boolean>;
       /** Hands a cloud run's person's reply to the run; true when it took the message. */
       interceptCloudChat?: typeof interceptCloudChatMessage;
+      /** Whether a quote-reply answers a question Ravi asked that person and still waits on. */
+      answersPersonQuestion?: typeof answersOpenPersonQuestion;
     } = {},
   ) {
     this.typingPresence = new TypingPresenceHeartbeat(
@@ -971,6 +974,7 @@ export class OmniConsumer {
         },
         abortRuntimeSession: (sessionName, provenance) =>
           this.options.abortRuntimeSession?.(sessionName, provenance) ?? false,
+        answersPersonQuestion: (reply) => (this.options.answersPersonQuestion ?? answersOpenPersonQuestion)(reply),
       },
     );
 

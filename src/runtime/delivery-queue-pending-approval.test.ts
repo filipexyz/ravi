@@ -1,9 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { createApprovalRequest, expireApprovalRequest, getApprovalRequest } from "../approval/store.js";
+import {
+  createApprovalRequest,
+  expireApprovalRequest,
+  getApprovalRequest,
+  settleElicitationApprovalRequest,
+} from "../approval/store.js";
 import { dbCreateContext } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   PENDING_APPROVAL_HOLD_NOTICE,
+  PENDING_QUESTION_HOLD_NOTICE,
+  pendingApprovalHoldNotice,
   pendingApprovalHoldNoticeTarget,
   shouldInterruptRuntimeForIncoming,
 } from "./delivery-queue.js";
@@ -70,6 +77,23 @@ function pendingApproval(id: string, callerContextId: string, expiresAt = Date.n
     callerContextId,
     createdAt: Date.now(),
     expiresAt,
+  });
+}
+
+/** A question an MCP server asked a person; bound to the turn only when asked inside the turn's own tool call. */
+function pendingQuestion(id: string, callerContextId?: string) {
+  createApprovalRequest({
+    id,
+    type: "elicitation",
+    channel: "whatsapp",
+    accountId: "main",
+    chatId: "5511987009601@s.whatsapp.net",
+    sessionName: "main",
+    agentId: "main",
+    ...(callerContextId ? { callerContextId } : {}),
+    elicitation: { server: "console", tool: "write_row", mode: "form", fields: ["confirm"] },
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 4 * 60_000,
   });
 }
 
@@ -163,6 +187,78 @@ describe("a new message while the turn waits on a person's approval", () => {
       interrupt: false,
       reason: "pending_approval",
     });
+  });
+
+  it("holds the message behind a question an MCP server asked inside the turn's tool call, past the long-tool cut", () => {
+    const key = turnContext("ctx_turn_question");
+    pendingQuestion("elicit-open", "ctx_turn_question");
+    // The MCP call is the running tool, and the person takes longer than the cut to answer.
+    const turn = { ...makeTurn(key), toolRunning: true, toolStartTime: Date.now() - 60_000 };
+
+    expect(shouldInterruptRuntimeForIncoming("main", turn, "after_tool")).toEqual({
+      interrupt: false,
+      reason: "pending_approval",
+    });
+    expect(getApprovalRequest("elicit-open")?.status).toBe("pending");
+    expect(shouldInterruptRuntimeForIncoming("main", turn, "immediate_interrupt")).toEqual({
+      interrupt: true,
+      reason: "explicit_interrupt",
+    });
+
+    // Once the question is answered the turn is like any other with a long tool.
+    settleElicitationApprovalRequest({ id: "elicit-open", action: "accept", decidedBy: "c_owner", now: Date.now() });
+    expect(shouldInterruptRuntimeForIncoming("main", turn, "after_tool")).toEqual({
+      interrupt: true,
+      reason: "long_running_tool",
+    });
+  });
+
+  it("does not hold the turn for a question that is not bound to it (`ravi mcp call`)", () => {
+    const key = turnContext("ctx_turn_cli_question");
+    pendingQuestion("elicit-unbound");
+    const turn = { ...makeTurn(key), toolRunning: true, toolStartTime: Date.now() - 60_000 };
+
+    expect(shouldInterruptRuntimeForIncoming("main", turn, "after_tool")).toEqual({
+      interrupt: true,
+      reason: "long_running_tool",
+    });
+    expect(getApprovalRequest("elicit-unbound")?.status).toBe("pending");
+  });
+});
+
+describe("the line a held message gets", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-delivery-pending-notice-");
+  });
+
+  afterEach(async () => {
+    if (stateDir) await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("speaks of an answer, not a click, when the turn's open request is a question", () => {
+    const key = turnContext("ctx_notice_question");
+    pendingQuestion("elicit-notice", "ctx_notice_question");
+
+    expect(pendingApprovalHoldNotice("main", makeTurn(key))).toBe(PENDING_QUESTION_HOLD_NOTICE);
+    expect(PENDING_QUESTION_HOLD_NOTICE).toBe(
+      "Tem uma pergunta aberta esperando a tua resposta; respondo esta mensagem logo depois dela.",
+    );
+    expect(PENDING_QUESTION_HOLD_NOTICE.split("\n")).toHaveLength(1);
+  });
+
+  it("keeps the approval card's own line for a card, also beside a question, and when nothing can be read", () => {
+    const key = turnContext("ctx_notice_card");
+    pendingApproval("apr-notice", "ctx_notice_card");
+    expect(pendingApprovalHoldNotice("main", makeTurn(key))).toBe(PENDING_APPROVAL_HOLD_NOTICE);
+
+    pendingQuestion("elicit-beside-card", "ctx_notice_card");
+    expect(pendingApprovalHoldNotice("main", makeTurn(key))).toBe(PENDING_APPROVAL_HOLD_NOTICE);
+
+    expect(pendingApprovalHoldNotice("main", makeTurn(undefined))).toBe(PENDING_APPROVAL_HOLD_NOTICE);
+    expect(PENDING_APPROVAL_HOLD_NOTICE).toBe(
+      "Tem uma aprovação aberta esperando o teu clique; respondo esta mensagem logo depois dela.",
+    );
   });
 });
 
