@@ -41,11 +41,11 @@ func validateSendMedia(a SendMediaArgs) *ProtoError {
 	if !filepath.IsAbs(a.Path) {
 		return bad("path must be absolute")
 	}
-	if len(a.MimeType) < 3 || len(a.MimeType) > 127 || !strings.Contains(a.MimeType, "/") {
+	if len(a.MimeType) < 3 || overChars(a.MimeType, 127) || !strings.Contains(a.MimeType, "/") {
 		return bad("mimeType must look like type/subtype")
 	}
-	if len(a.Caption) > 65536 || len(a.FileName) > 255 {
-		return bad("caption is at most 65536 bytes and fileName at most 255")
+	if overChars(a.Caption, 65536) || overChars(a.FileName, 255) {
+		return bad("caption is at most 65536 characters and fileName at most 255")
 	}
 	if a.Caption != "" && (a.Kind == "audio" || a.Kind == "voice" || a.Kind == "sticker") {
 		return bad("a %s carries no caption", a.Kind)
@@ -56,7 +56,7 @@ func validateSendMedia(a SendMediaArgs) *ProtoError {
 	if a.QuotedID != "" && !validMessageID(a.QuotedID) {
 		return bad("quotedId must be a message id")
 	}
-	if len(a.ClientID) > 64 {
+	if overChars(a.ClientID, 64) {
 		return bad("clientId is at most 64 characters")
 	}
 	return nil
