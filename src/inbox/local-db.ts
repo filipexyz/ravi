@@ -345,6 +345,116 @@ export function markLocalInboxItem(
 }
 
 /**
+ * Compare-and-set on status: moves the item to `to` only while it is still in one of `from`.
+ * Returns false when another owner already moved it, so two runners never act on the same item.
+ */
+export function claimLocalInboxItem(
+  id: string,
+  from: readonly LocalInboxStatus[],
+  to: LocalInboxStatus,
+  options: {
+    eventType?: string;
+    payload?: Record<string, unknown>;
+    /**
+     * Ownership kept in the append-only event log, not in the mutable status: the claim is refused while the
+     * latest of `claimEvents` + `releaseEvents` is a claim, even if someone reset the status (inbox read, mark).
+     */
+    fence?: { claimEvents: readonly string[]; releaseEvents: readonly string[] };
+  } = {},
+): boolean {
+  ensureLocalInboxSchema();
+  if (from.length === 0) return false;
+  const now = Date.now();
+  return executeWrite(
+    getDb(),
+    (db) => {
+      if (options.fence && latestLocalInboxEventIsClaim(id, options.fence)) return false;
+      const result = db
+        .prepare(
+          `UPDATE inbox_items SET status = ?, updated_at = ?
+           WHERE id = ? AND status IN (${from.map(() => "?").join(",")})`,
+        )
+        .run(to, now, id, ...from);
+      if (Number(result.changes ?? 0) !== 1) return false;
+      appendInboxEvent(id, options.eventType ?? to, {
+        actorType: "system",
+        actorId: null,
+        payload: options.payload ?? { status: to },
+        now,
+      });
+      return true;
+    },
+    { label: "local_inbox_claim" },
+  );
+}
+
+/**
+ * True when the latest event of `claimEvents` + `releaseEvents` on this item is a claim. Ties on the
+ * millisecond are broken by insertion order, so a release written right after a claim wins.
+ */
+export function latestLocalInboxEventIsClaim(
+  itemId: string,
+  fence: { claimEvents: readonly string[]; releaseEvents: readonly string[] },
+): boolean {
+  ensureLocalInboxSchema();
+  const types = [...fence.claimEvents, ...fence.releaseEvents];
+  if (types.length === 0) return false;
+  const row = getDb()
+    .prepare(
+      `SELECT event_type FROM inbox_item_events
+        WHERE item_id = ? AND event_type IN (${types.map(() => "?").join(",")})
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(itemId, ...types) as { event_type: string } | undefined;
+  return row ? fence.claimEvents.includes(row.event_type) : false;
+}
+
+/** Latest event of one of `types` on this item, or null. Read-only: does not mark the item seen. */
+export function latestLocalInboxEventOf(itemId: string, types: readonly string[]): string | null {
+  ensureLocalInboxSchema();
+  if (types.length === 0) return null;
+  const row = getDb()
+    .prepare(
+      `SELECT event_type FROM inbox_item_events
+        WHERE item_id = ? AND event_type IN (${types.map(() => "?").join(",")})
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(itemId, ...types) as { event_type: string } | undefined;
+  return row?.event_type ?? null;
+}
+
+/**
+ * Items of one exact source in the given statuses, oldest first. Filters in SQL so unrelated items of the same
+ * domain never consume the limit.
+ */
+export function listLocalInboxItemsBySourceType(input: {
+  sourceDomain: string;
+  sourceType: string;
+  statuses: readonly LocalInboxStatus[];
+  limit?: number;
+}): LocalInboxItem[] {
+  ensureLocalInboxSchema();
+  if (input.statuses.length === 0) return [];
+  const limit = clampInt(input.limit, 500, 1, 5000);
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM inbox_items
+        WHERE source_domain = ? AND source_type = ? AND status IN (${input.statuses.map(() => "?").join(",")})
+        ORDER BY COALESCE(occurred_at, created_at) ASC, rowid ASC
+        LIMIT ?`,
+    )
+    .all(input.sourceDomain, input.sourceType, ...input.statuses, limit) as LocalInboxItemRow[];
+  return rows.map(rowToItem);
+}
+
+/** One item by id without marking it seen or appending an event; null when it does not exist. */
+export function peekLocalInboxItem(id: string): LocalInboxItem | null {
+  ensureLocalInboxSchema();
+  const row = getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
+  return row ? rowToItem(row) : null;
+}
+
+/**
  * When an event of this type last happened on any item of one source, whatever the item's status
  * (open, done, archived) and however many other items exist. Null if never.
  */
