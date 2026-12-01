@@ -34,6 +34,14 @@ describe("readAlbumEnvelope", () => {
     expect(readAlbumEnvelope(wrapped)).toEqual({ expectedImages: 2, expectedVideos: 0 });
   });
 
+  it("reads the payload whatever text the gateway puts on the envelope", () => {
+    expect(readAlbumEnvelope(envelopePayload, { type: "unknown", text: "some other gateway wording" })).toEqual({
+      expectedImages: 2,
+      expectedVideos: 0,
+    });
+    expect(readAlbumEnvelope(envelopePayload, null)).toEqual({ expectedImages: 2, expectedVideos: 0 });
+  });
+
   it("falls back to the gateway text when the payload is missing", () => {
     expect(readAlbumEnvelope(undefined, { type: "unknown", text: "Unknown message type: albumMessage" })).toEqual({
       expectedImages: 0,
@@ -87,25 +95,27 @@ describe("AlbumTracker", () => {
     expect(tracker.recordItem("chat", "ENV-1", "A")).toEqual({ index: 1, total: 3 });
   });
 
-  it("still numbers the items when the envelope was not seen (restart)", () => {
+  it("numbers the items without claiming a total when the envelope was not seen (restart)", () => {
     const tracker = new AlbumTracker(() => 1_000);
-    expect(tracker.recordItem("chat", "ENV-9", "A")).toEqual({ index: 1, total: 1 });
-    expect(tracker.recordItem("chat", "ENV-9", "B")).toEqual({ index: 2, total: 2 });
+    expect(tracker.recordItem("chat", "ENV-9", "A")).toEqual({ index: 1, total: 0 });
+    expect(tracker.recordItem("chat", "ENV-9", "B")).toEqual({ index: 2, total: 0 });
+    expect(formatAlbumNote(tracker.recordItem("chat", "ENV-9", "B"))).toBe("[Album item 2]");
   });
 
   it("keeps albums of different chats apart and forgets old ones", () => {
     let now = 1_000;
     const tracker = new AlbumTracker(() => now);
     tracker.recordEnvelope("chat-a", "ENV-1", { expectedImages: 2, expectedVideos: 0 });
-    expect(tracker.recordItem("chat-b", "ENV-1", "A")).toEqual({ index: 1, total: 1 });
+    expect(tracker.recordItem("chat-b", "ENV-1", "A")).toEqual({ index: 1, total: 0 });
     now += ALBUM_TRACK_TTL_MS + 1;
-    expect(tracker.recordItem("chat-a", "ENV-1", "A")).toEqual({ index: 1, total: 1 });
+    expect(tracker.recordItem("chat-a", "ENV-1", "A")).toEqual({ index: 1, total: 0 });
   });
 });
 
 describe("formatAlbumNote", () => {
   it("says the position when it is known", () => {
     expect(formatAlbumNote({ index: 2, total: 3 })).toBe("[Album item 2 of 3]");
+    expect(formatAlbumNote({ index: 2, total: 0 })).toBe("[Album item 2]");
     expect(formatAlbumNote(null)).toBe("[Album item]");
   });
 });
