@@ -48,10 +48,11 @@ import { applyProviderModelRule } from "./model-catalog.js";
 import { ensureObserverBindingsForSession } from "./observation-plane.js";
 import { formatUserFacingTurnFailure, publicRuntimeFailureDetail } from "./public-failure.js";
 import {
+  formatRuntimeCredentialWaitNotice,
   isRuntimeCredentialUnavailableError,
-  RUNTIME_CREDENTIAL_WAIT_USER_NOTICE,
   type RuntimeCredentialWaitSelection,
 } from "./credential-unavailable.js";
+import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { reportRuntimePromptIntakeFailure } from "./intake-failure.js";
 import { isSessionRelayTurn } from "./turn-origin.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
@@ -642,7 +643,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     if (resolvedSource && agent.mode !== "sentinel" && credentialHold?.notify !== false) {
       const failureText = formatUserFacingTurnFailure(err);
       await nats.emit(`ravi.session.${sessionName}.response`, {
-        response: credentialHold?.held ? `${failureText} ${RUNTIME_CREDENTIAL_WAIT_USER_NOTICE}` : failureText,
+        response: credentialHold?.held
+          ? `${failureText} ${formatRuntimeCredentialWaitNotice(RETAINED_REQUEST_TTL_MS)}`
+          : failureText,
         target: resolvedSource,
         _emitId: Math.random().toString(36).slice(2, 8),
         _instanceId: instanceId,

@@ -11,10 +11,17 @@
  * The waiter asks the pool locally (database reads and the same pre-selection
  * refresh a start does; no provider call) on a fixed cadence and resumes the
  * held messages once a credential is usable for the same request.
+ *
+ * A held message is worth running for RETAINED_REQUEST_TTL_MS (4 h, the same
+ * deadline as a start refused for lack of capacity). A weekly usage limit can
+ * keep the pool empty for days; a "continua" from Monday must not run by
+ * itself on Thursday. Each recheck drops the messages past the deadline and
+ * tells the person, through the same expiry notice capacity uses.
  */
 
 import { logger } from "../utils/logger.js";
 import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
+import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 
 const log = logger.child("runtime:credential-wait");
 
@@ -31,6 +38,13 @@ export interface RuntimeCredentialWaitDeps {
   isCredentialAvailable(selection: RuntimeCredentialWaitSelection): Promise<boolean>;
   /** Start the session from its held messages. */
   resume(sessionName: string): Promise<void>;
+  /**
+   * Drop the held messages queued before `cutoff` (a message without a queue
+   * time counts from `holdSince`) and tell whoever sent them.
+   */
+  expireHeldMessages(sessionName: string, input: { cutoff: number; holdSince: number }): Promise<void>;
+  /** Default RETAINED_REQUEST_TTL_MS. */
+  ttlMs?: number;
   recheckMs?: number;
   noticeWindowMs?: number;
   now?: () => number;
@@ -118,15 +132,28 @@ export class RuntimeCredentialWaiter {
     if (!state) return "released";
     if (state.checking) return "waiting";
     state.timer = undefined;
-    if (!this.deps.hasHeldMessages(sessionName) || this.deps.isSessionBusy(sessionName)) {
-      // Nothing left to run, or another start owns the held messages; that
-      // start arms a new wait if it also finds the pool empty.
+    if (this.deps.isSessionBusy(sessionName)) {
+      // Another start owns the held messages; it arms a new wait if it also finds the pool empty.
       this.cancel(sessionName);
       return "released";
     }
     state.checking = true;
     let available = false;
     try {
+      await this.deps.expireHeldMessages(sessionName, {
+        cutoff: this.now() - (this.deps.ttlMs ?? RETAINED_REQUEST_TTL_MS),
+        holdSince: state.since,
+      });
+    } catch (error) {
+      log.warn("Expiring held messages failed; checking again on the next recheck", { sessionName, error });
+    }
+    try {
+      if (this.waits.get(sessionName) !== state) return "released";
+      if (!this.deps.hasHeldMessages(sessionName)) {
+        // Nothing left to run (expired, or taken by another start).
+        this.cancel(sessionName);
+        return "released";
+      }
       available = await this.deps.isCredentialAvailable(state.selection);
     } catch (error) {
       log.warn("Runtime credential recheck failed; waiting for the next one", { sessionName, error });

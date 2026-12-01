@@ -96,7 +96,7 @@ describe("a session whose start finds the credential pool empty", () => {
     const notice = String(responses[0]!.response);
     expect(notice).toContain("reached its usage limit");
     expect(notice).toContain("for 2 min");
-    expect(notice).toContain("Your message is kept and will run as soon as a credential is available.");
+    expect(notice).toContain("Your message is kept for up to 4 h and will run as soon as a credential is available.");
     expect(notice).not.toContain("claude-oauth-internal-label");
     expect(runtimeEvents.find((event) => event.type === "turn.failed")).toMatchObject({ credentialHold: true });
 
@@ -120,6 +120,52 @@ describe("a session whose start finds the credential pool empty", () => {
     expect(sessionName).toBe("main");
     expect(resumePrompt._resumeStashedMessages).toBe(true);
     expect(resumePrompt.prompt).toContain("continua");
+    dispatcher.stopPoolReclaimer();
+  });
+
+  it("drops a held message past the 4 h deadline with the expiry notice, and does not run it when a credential returns", async () => {
+    const credentialId = exhaustedClaudeCredential();
+    let now = Date.now();
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      now: () => now,
+    });
+    const expiryEvents: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expiryEvents.push(data);
+      },
+    );
+
+    await dispatcher.handlePromptImmediate("main", { prompt: "mergeia", source: SOURCE });
+    const held = dispatcher.stashedMessages.get("main");
+    expect(held).toHaveLength(1);
+    const receipt = held![0]!.pendingId;
+    expect(receipt).toBeTruthy();
+
+    // The pool comes back only after the deadline (a weekly limit resets days later).
+    resetRuntimeCredentialHealth(credentialId);
+    now = held![0]!.queuedAt! + 4 * 60 * 60_000 + 60_000;
+    const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+    expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+
+    expect(start).not.toHaveBeenCalled();
+    expect(dispatcher.stashedMessages.has("main")).toBe(false);
+    expect(expiryEvents).toEqual([expect.objectContaining({ receipt, cause: "credential" })]);
+    expect(responses.at(-1)).toMatchObject({
+      response: `Seu pedido salvo (recibo ${receipt}) não pôde ser retomado a tempo por falta de credencial do modelo. Se ainda precisar, envie de novo.`,
+      target: SOURCE,
+    });
     dispatcher.stopPoolReclaimer();
   });
 });

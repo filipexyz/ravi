@@ -24,6 +24,7 @@ import {
   type DeliveryBarrier,
   type DeliveryBarrierSource,
 } from "../delivery-barriers.js";
+import { randomUUID } from "node:crypto";
 import { nats } from "../nats.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
 import { withKnowledgePreamble } from "../knowledge/turn/preamble.js";
@@ -49,6 +50,7 @@ import { selectRuntimeCredential } from "./credential-pool.js";
 import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
 import { RuntimeCredentialWaiter } from "./credential-wait.js";
+import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
 import {
   createQueuedRuntimeUserMessage,
@@ -216,6 +218,8 @@ export interface RuntimeSessionDispatcherOptions {
   /** Test seam: ask the credential pool whether a held session can start again. */
   isRuntimeCredentialAvailable?: (selection: RuntimeCredentialWaitSelection) => Promise<boolean>;
   runtimeCredentialRecheckMs?: number;
+  /** Test seam: the clock of the credential hold (deadline of held messages). */
+  now?: () => number;
   pendingStartTimeoutMs?: number;
   idleSessionTtlMs?: number;
   /** How long a session with pending background work may sit without a turn. */
@@ -297,13 +301,18 @@ export class RuntimeSessionDispatcher {
       isCredentialAvailable:
         options.isRuntimeCredentialAvailable ??
         (async (selection) => {
-          // The same pre-selection refresh a start runs (local state only), so a
-          // usage window that ended is seen without a start attempt.
+          // The same pre-selection refresh a start runs, so a usage window that
+          // ended is seen without a start attempt. Today it is local only: no
+          // provider refresh hook is registered in production, so this reads the
+          // database. A provider hook registered later (OAuth refresh) would run
+          // here once per held session per recheck; gate it before adding one.
           await refreshRuntimeCredentialPool({ ...selection, reason: "preselect" });
           return selectRuntimeCredential(selection).credential !== null;
         }),
       resume: (sessionName) => this.restartStashedSession(sessionName, "runtime_credential_available"),
+      expireHeldMessages: (sessionName, input) => this.expireCredentialHeldMessages(sessionName, input),
       ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
+      ...(options.now ? { now: options.now } : {}),
     });
   }
 
@@ -336,6 +345,44 @@ export class RuntimeSessionDispatcher {
       this.reclaimNonServingRuntimeSessions();
     }, this.reclaimIntervalMs());
     this.reclaimTimer.unref?.();
+  }
+
+  /**
+   * Drops messages held for an empty credential pool past the retained-request
+   * deadline, without running them, and tells each chat once with the same
+   * expiry notice a capacity refusal uses.
+   */
+  private async expireCredentialHeldMessages(
+    sessionName: string,
+    input: { cutoff: number; holdSince: number },
+  ): Promise<void> {
+    const held = this.stashedMessages.get(sessionName);
+    if (!held || held.length === 0) return;
+    const expired = held.filter((message) => (message.queuedAt ?? input.holdSince) < input.cutoff);
+    if (expired.length === 0) return;
+    const kept = held.filter((message) => !expired.includes(message));
+    if (kept.length > 0) this.stashedMessages.set(sessionName, kept);
+    else this.stashedMessages.delete(sessionName);
+    log.warn("Dropped messages held for a runtime credential past their deadline", {
+      sessionName,
+      expired: expired.length,
+      kept: kept.length,
+    });
+    const notifiedChats = new Set<string>();
+    for (const message of expired) {
+      const prompt = message.launchPrompt ?? { prompt: message.message.content };
+      const chatKey = prompt.source
+        ? [prompt.source.channel, prompt.source.accountId, prompt.source.chatId, prompt.source.threadId ?? ""].join(":")
+        : undefined;
+      if (chatKey && notifiedChats.has(chatKey)) continue;
+      const { notified } = await notifyRetainedRequestExpired((topic, payload) => nats.emit(topic, payload), {
+        sessionName,
+        prompt,
+        receipt: message.pendingId ?? `credwait-${randomUUID().slice(0, 8)}`,
+        cause: "credential",
+      });
+      if (notified && chatKey) notifiedChats.add(chatKey);
+    }
   }
 
   stopPoolReclaimer(): void {

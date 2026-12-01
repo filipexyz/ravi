@@ -11,12 +11,13 @@ import {
 import { logger } from "../utils/logger.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
+import { notifyRetainedRequestExpired, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 
 const log = logger.child("runtime:start-admission-resume");
 
 /** A request saved for lack of capacity is worth running for this long; after that it expires. */
-export const RETAINED_START_TTL_MS = 4 * 60 * 60_000;
+export const RETAINED_START_TTL_MS = RETAINED_REQUEST_TTL_MS;
 export const RETAINED_START_RESUME_INTERVAL_MS = 60_000;
 export const RETAINED_START_SOURCE_TYPE = "runtime_start_rejected";
 // `assigned` means a resume was claimed and may have reached the provider: list it, never run it again.
@@ -338,24 +339,10 @@ async function notifyExpired(
   item: LocalInboxItem,
   envelope: { sessionName: string; prompt: RuntimeLaunchPrompt },
 ): Promise<void> {
-  await deps
-    .emit(`ravi.session.${envelope.sessionName}.runtime`, {
-      type: "dispatch.resume_expired",
-      receipt: item.id,
-      providerHandoff: false,
-      timestamp: new Date().toISOString(),
-    })
-    .catch((error) => log.warn("Failed to emit retained start event", { error }));
-  // Only a person waits for this; automation turns have no one to tell (same rule as the refusal receipt).
-  const prompt = envelope.prompt;
-  if (!prompt.source || classifyTurnProvenance({ prompt }).background === true) return;
-  await deps
-    .emit(`ravi.session.${envelope.sessionName}.response`, {
-      response: `Seu pedido salvo (recibo ${item.id}) não pôde ser retomado a tempo por falta de capacidade. Se ainda precisar, envie de novo.`,
-      target: prompt.source,
-      _emitId: `capacity-expired:${item.id}`,
-      _pid: process.pid,
-      _v: 2,
-    })
-    .catch((error) => log.warn("Failed to emit retained start event", { error }));
+  await notifyRetainedRequestExpired(deps.emit, {
+    sessionName: envelope.sessionName,
+    prompt: envelope.prompt,
+    receipt: item.id,
+    cause: "capacity",
+  });
 }

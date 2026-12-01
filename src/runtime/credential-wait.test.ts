@@ -10,8 +10,15 @@ function harness(overrides: Partial<RuntimeCredentialWaitDeps> = {}) {
   let held = true;
   let busy = false;
   let now = 1_000_000;
+  // Queue times of the held messages; undefined = the default single message, never expired.
+  let heldAt: number[] | undefined;
+  const expiries: Array<{ cutoff: number; holdSince: number }> = [];
   const deps: RuntimeCredentialWaitDeps = {
-    hasHeldMessages: () => held,
+    hasHeldMessages: () => (heldAt ? heldAt.length > 0 : held),
+    expireHeldMessages: async (_sessionName, input) => {
+      expiries.push(input);
+      if (heldAt) heldAt = heldAt.filter((at) => at >= input.cutoff);
+    },
     isSessionBusy: () => busy,
     isCredentialAvailable: async () => available,
     resume: async (sessionName) => {
@@ -37,6 +44,10 @@ function harness(overrides: Partial<RuntimeCredentialWaitDeps> = {}) {
     setHeld: (value: boolean) => (held = value),
     setBusy: (value: boolean) => (busy = value),
     advance: (ms: number) => (now += ms),
+    holdAt: (times: number[]) => (heldAt = times),
+    heldAt: () => heldAt,
+    expiries,
+    now: () => now,
   };
 }
 
@@ -114,6 +125,44 @@ describe("RuntimeCredentialWaiter", () => {
     expect(h.waiter.has("s1")).toBe(false);
     h.waiter.arm("s3", SELECTION, { userPrompt: true });
     expect(h.waiter.has("s3")).toBe(false);
+  });
+
+  it("keeps a held message up to the 4 h deadline", async () => {
+    const h = harness();
+    h.holdAt([h.now()]);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.advance(4 * 60 * 60_000 - 1);
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.heldAt()).toEqual([1_000_000]);
+  });
+
+  it("drops held messages past the 4 h deadline before asking the pool, instead of running them days later", async () => {
+    const asked: unknown[] = [];
+    const h = harness({
+      isCredentialAvailable: async (selection) => {
+        asked.push(selection);
+        return true;
+      },
+    });
+    const armedAt = h.now();
+    h.holdAt([armedAt]);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.advance(4 * 60 * 60_000 + 1);
+    expect(await h.waiter.check("s1")).toBe("released");
+    expect(h.heldAt()).toEqual([]);
+    expect(h.expiries.at(-1)).toEqual({ cutoff: armedAt + 1, holdSince: armedAt });
+    expect(asked).toEqual([]);
+    expect(h.resumed).toEqual([]);
+  });
+
+  it("keeps the fresh messages and drops only the expired ones", async () => {
+    const h = harness();
+    const start = h.now();
+    h.holdAt([start, start + 3 * 60 * 60_000]);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.advance(4 * 60 * 60_000 + 60_000);
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.heldAt()).toEqual([start + 3 * 60 * 60_000]);
   });
 
   it("runs the recheck from its own timer", async () => {

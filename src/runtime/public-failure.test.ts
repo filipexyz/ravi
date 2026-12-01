@@ -96,7 +96,7 @@ describe("public runtime failures", () => {
       message:
         "No managed runtime credential could be resolved for provider claude model sonnet. Rejected credentials: claude-oauth-luis: status:exhausted.",
       selection: { runtimeProvider: "claude", model: "sonnet" },
-      outage: { kind: "usage_limit", credentialCount: 1, since: now - 36 * 60_000 },
+      outage: { kind: "usage_limit", since: now - 36 * 60_000 },
       now,
     });
     const formatted = formatUserFacingTurnFailure(error);

@@ -1909,7 +1909,6 @@ describe("buildRuntimeCredentialPoolsCheck", () => {
           usable: 0,
           outage: {
             kind: "usage_limit",
-            credentialCount: 2,
             since: NOW - 15 * MIN,
             nextRecheckAt: NOW + 72 * 60 * MIN,
           },

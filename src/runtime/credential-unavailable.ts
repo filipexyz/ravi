@@ -22,8 +22,6 @@ export type RuntimeCredentialOutageKind =
 
 export interface RuntimeCredentialOutage {
   kind: RuntimeCredentialOutageKind;
-  /** Credentials the pool considered for this request (rejected ones). */
-  credentialCount: number;
   /** When the most recent of those credentials failed: the pool has been empty since then. */
   since?: number;
   /** Earliest time a rejected credential's usage window or cooldown ends. */
@@ -112,7 +110,6 @@ export function describeRuntimeCredentialOutage(
 
   return {
     kind,
-    credentialCount: relevant.length,
     ...(since !== undefined ? { since } : {}),
     ...(nextRecheckAt !== undefined ? { nextRecheckAt } : {}),
   };
@@ -141,9 +138,10 @@ export function formatRuntimeCredentialOutageMessage(outage: RuntimeCredentialOu
   return `The agent could not start because ${OUTAGE_PHRASE[outage.kind]}${suffix}. Please contact the operator.`;
 }
 
-/** Appended when the held message will run by itself once a credential is usable again. */
-export const RUNTIME_CREDENTIAL_WAIT_USER_NOTICE =
-  "Your message is kept and will run as soon as a credential is available.";
+/** Appended when the held message will run by itself once a credential is usable again, within `ttlMs`. */
+export function formatRuntimeCredentialWaitNotice(ttlMs: number): string {
+  return `Your message is kept for up to ${formatDuration(ttlMs)} and will run as soon as a credential is available.`;
+}
 
 export function formatDuration(ms: number): string {
   const minutes = Math.floor(Math.max(0, ms) / 60_000);

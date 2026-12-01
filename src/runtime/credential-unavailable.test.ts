@@ -27,7 +27,7 @@ describe("describeRuntimeCredentialOutage", () => {
     );
     expect(outage).toEqual({
       kind: "usage_limit",
-      credentialCount: 2,
+
       since: NOW - 1 * MIN,
       nextRecheckAt: NOW + 2 * 24 * 60 * MIN,
     });
@@ -43,7 +43,6 @@ describe("describeRuntimeCredentialOutage", () => {
       NOW,
     );
     expect(outage.kind).toBe("needs_reauth");
-    expect(outage.credentialCount).toBe(1);
     expect(outage.since).toBe(NOW - 5 * MIN);
     expect(outage.nextRecheckAt).toBeUndefined();
   });
@@ -54,7 +53,7 @@ describe("describeRuntimeCredentialOutage", () => {
       () => null,
       NOW,
     );
-    expect(outage).toEqual({ kind: "not_allowed", credentialCount: 1 });
+    expect(outage).toEqual({ kind: "not_allowed" });
   });
 
   it("falls back to unavailable for mixed reasons and skips reset times already passed", () => {
@@ -82,7 +81,7 @@ describe("describeRuntimeCredentialOutage", () => {
 describe("formatRuntimeCredentialOutageMessage", () => {
   it("tells chat the kind and both durations without any label", () => {
     const text = formatRuntimeCredentialOutageMessage(
-      { kind: "usage_limit", credentialCount: 2, since: NOW - 36 * MIN, nextRecheckAt: NOW + (71 * 60 + 43) * MIN },
+      { kind: "usage_limit", since: NOW - 36 * MIN, nextRecheckAt: NOW + (71 * 60 + 43) * MIN },
       NOW,
     );
     expect(text).toBe(
@@ -91,7 +90,7 @@ describe("formatRuntimeCredentialOutageMessage", () => {
   });
 
   it("omits the timing it does not know", () => {
-    expect(formatRuntimeCredentialOutageMessage({ kind: "unavailable", credentialCount: 0 }, NOW)).toBe(
+    expect(formatRuntimeCredentialOutageMessage({ kind: "unavailable" }, NOW)).toBe(
       "The agent could not start because no model credential is available for it. Please contact the operator.",
     );
   });
@@ -112,7 +111,7 @@ describe("RuntimeCredentialUnavailableError", () => {
     const error = new RuntimeCredentialUnavailableError({
       message: "No managed runtime credential could be resolved for provider claude.",
       selection: { runtimeProvider: "claude" },
-      outage: { kind: "unavailable", credentialCount: 0 },
+      outage: { kind: "unavailable" },
       now: NOW,
     });
     expect(isRuntimeCredentialUnavailableError(error)).toBe(true);
