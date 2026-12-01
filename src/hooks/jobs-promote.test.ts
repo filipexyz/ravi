@@ -128,3 +128,38 @@ describe("long-tool detach hook (rollback to syntax promotion)", () => {
     expect(await runHook({ command: "bun test src/watch/" })).toEqual({});
   });
 });
+
+describe("turn-bound commands (ravi pr publish)", () => {
+  const publish = "ravi pr publish --repo o/r --base dev --expect-sha abc --execute --json > /tmp/p.json 2>&1";
+
+  function updatedInput(result: Record<string, unknown>): Record<string, unknown> | undefined {
+    return (result.hookSpecificOutput as { updatedInput?: Record<string, unknown> } | undefined)?.updatedInput;
+  }
+
+  // Detached, the Bash tool returns at the threshold while publish still runs on the turn's context; the
+  // runtime then releases the queued message and interrupts the turn, and publish dies with
+  // RUNTIME_CONTEXT_INACTIVE (#1124, 30/11). In the foreground the tool stays running until it exits.
+  it("never wraps it into a job, and raises the provider timeout to cover publish's own budget", async () => {
+    const result = await runHook({ command: publish }, { sessionName: "t", agentId: "main" });
+
+    expect(rewrittenCommand(result)).toBe(publish);
+    expect(updatedInput(result)).toMatchObject({ command: publish, run_in_background: false, timeout: 600_000 });
+  });
+
+  it("brings provider background into the foreground", async () => {
+    const result = await runHook({ command: publish, run_in_background: true, timeout: 900_000 });
+
+    expect(updatedInput(result)).toMatchObject({ command: publish, run_in_background: false, timeout: 900_000 });
+  });
+
+  it("leaves a foreground call with a long enough timeout untouched", async () => {
+    expect(await runHook({ command: publish, timeout: 600_000 })).toEqual({});
+  });
+
+  it("holds it in the turn on the syntax rollback path too", async () => {
+    process.env.RAVI_JOBS_WRAP = "0";
+    const result = await runHook({ command: `timeout 900 ${publish}`, timeout: 900_000 });
+
+    expect(result).toEqual({});
+  });
+});
