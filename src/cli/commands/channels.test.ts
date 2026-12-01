@@ -345,6 +345,30 @@ describe("channels config commands", () => {
     });
   });
 
+  it("creates a channel in shadow mode, switches its mode, and shows the mode", () => {
+    const commands = new ChannelsCommands();
+
+    const created = commands.create("ravi-wa", "whatsapp", undefined, true, "shadow");
+    expect(created.channel).toMatchObject({ name: "ravi-wa", provider: "whatsapp", mode: "shadow" });
+    expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
+    expect(commands.show("ravi-wa", true).mode).toBe("shadow");
+
+    // A plain create does not flip a stored shadow row back to active.
+    expect(commands.create("ravi-wa", "whatsapp", undefined, true).channel.mode).toBe("shadow");
+
+    expect(commands.set("ravi-wa", "mode", "active", true).channel.mode).toBe("active");
+    expect(commands.set("ravi-wa", "mode", "Shadow", true).channel.mode).toBe("shadow");
+    expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
+
+    expect(commands.create("ravi-slack-default", "slack", undefined, true).channel.mode).toBe("active");
+
+    expect(() => commands.set("ravi-wa", "mode", "paused", true)).toThrow('Invalid mode "paused"');
+    expect(() => commands.set("ravi-wa", "mode", "-", true)).toThrow("mode cannot be cleared");
+    expect(() => commands.create("ravi-bad", "whatsapp", undefined, true, "paused")).toThrow('Invalid mode "paused"');
+    expect(dbGetChannel("ravi-bad")).toBeNull();
+    expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
+  });
+
   it("stores provider defaults on channel config", () => {
     const commands = new ChannelsCommands();
 

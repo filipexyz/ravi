@@ -48,6 +48,8 @@ import type { OmniConsumer } from "./omni/consumer.js";
 import { getAgentPlatformIdentity, recordOutbound } from "./contacts.js";
 import {
   NO_INSTANCE_FOR_ACCOUNT,
+  isNativeOnlyProvider,
+  nativeOwnsAccount,
   resolveOutboundAccount,
   type OutboundAccountResolution,
 } from "./channels/account-resolution.js";
@@ -91,8 +93,6 @@ const INTERRUPTED_PRESENCE_GRACE_MS = 15_000;
 const QUEUED_PROMPT_GRACE_MS = 30_000;
 const SLACK_THREAD_RECONCILIATION_INTERVAL_MS = 30_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const NATIVE_OUTBOUND_CHANNELS = new Set(["slack"]);
-const NATIVE_PRESENCE_CHANNELS = new Set(["slack"]);
 
 /**
  * A response that does not reach a chat must say so in the log. Only the
@@ -1935,12 +1935,20 @@ export class Gateway {
     });
   }
 
+  /**
+   * Who delivers an account: a native-only provider (Slack) always goes native; for the others the account's mode
+   * decides, an `active` native row owns it and everything else stays on Omni.
+   */
+  private deliversNatively(channel: string, accountId: string | undefined): boolean {
+    return isNativeOnlyProvider(channel) || nativeOwnsAccount(configStore.getConfig(), channel, accountId);
+  }
+
   private shouldQueueNativeOutbound(target: NonNullable<ResponseMessage["target"]>): boolean {
-    return NATIVE_OUTBOUND_CHANNELS.has(target.channel.toLowerCase());
+    return this.deliversNatively(target.channel, target.accountId);
   }
 
   private shouldUseNativePresence(target: PresenceTarget): boolean {
-    return NATIVE_PRESENCE_CHANNELS.has(target.channel.toLowerCase());
+    return this.deliversNatively(target.channel, target.accountId);
   }
 
   private async emitTtsForResponse(

@@ -103,6 +103,56 @@ type DeleteArgs struct {
 	ForEveryone *bool  `json:"forEveryone"`
 }
 
+// SendMediaArgs is the request of `sendMedia`. Media moves by file path, never inline.
+type SendMediaArgs struct {
+	To       string `json:"to"`
+	Kind     string `json:"kind"`
+	Path     string `json:"path"`
+	MimeType string `json:"mimeType"`
+	Caption  string `json:"caption,omitempty"`
+	FileName string `json:"fileName,omitempty"`
+	QuotedID string `json:"quotedId,omitempty"`
+	ClientID string `json:"clientId,omitempty"`
+}
+
+// DownloadMediaArgs is the request of `downloadMedia`: MediaRef is the opaque reference a `message` event carried.
+type DownloadMediaArgs struct {
+	MediaRef string `json:"mediaRef"`
+	DestPath string `json:"destPath"`
+}
+
+// DownloadResult is the schema's downloadMedia result.
+type DownloadResult struct {
+	Path     string `json:"path"`
+	Bytes    int64  `json:"bytes"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+// GroupAdminSettings is the `settings` object of groupAdmin; absent fields stay as they are.
+type GroupAdminSettings struct {
+	Announce      *bool  `json:"announce,omitempty"`
+	Locked        *bool  `json:"locked,omitempty"`
+	MemberAddMode string `json:"memberAddMode,omitempty"`
+}
+
+// GroupAdminArgs is the request of `groupAdmin`. Which fields an action takes is checked by validateGroupAdmin.
+// Description is a pointer because an empty description is a real request: it removes the description.
+type GroupAdminArgs struct {
+	Action       string              `json:"action"`
+	Group        string              `json:"group,omitempty"`
+	Participants []string            `json:"participants,omitempty"`
+	Name         string              `json:"name,omitempty"`
+	Description  *string             `json:"description,omitempty"`
+	Code         string              `json:"code,omitempty"`
+	Settings     *GroupAdminSettings `json:"settings,omitempty"`
+}
+
+// GroupAdminResult is the schema's groupAdmin result: both fields are optional.
+type GroupAdminResult struct {
+	Group      string `json:"group,omitempty"`
+	InviteLink string `json:"inviteLink,omitempty"`
+}
+
 // GroupInfoArgs is the request of the `groupInfo` operation.
 type GroupInfoArgs struct {
 	Group string `json:"group"`
@@ -143,9 +193,12 @@ type Transport interface {
 	SetTyping(ctx context.Context, a TypingArgs) error
 	MarkRead(ctx context.Context, a MarkReadArgs) error
 	GroupInfo(ctx context.Context, a GroupInfoArgs) (GroupInfoResult, error)
+	GroupAdmin(ctx context.Context, a GroupAdminArgs) (GroupAdminResult, error)
 	SendReaction(ctx context.Context, a ReactionArgs) (Sent, error)
 	EditMessage(ctx context.Context, a EditArgs) (Sent, error)
 	DeleteMessage(ctx context.Context, a DeleteArgs) error
+	SendMedia(ctx context.Context, a SendMediaArgs) (Sent, error)
+	DownloadMedia(ctx context.Context, a DownloadMediaArgs) (DownloadResult, error)
 	// Close disconnects without logging out: the paired session survives.
 	Close()
 }
