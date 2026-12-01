@@ -20,12 +20,12 @@ var implementedOps = map[string]bool{
 	"connect": true, "pair": true, "logout": true, "status": true,
 	"sendText": true, "setTyping": true, "markRead": true, "groupInfo": true,
 	"sendReaction": true, "editMessage": true, "deleteMessage": true,
-	"sendMedia": true, "downloadMedia": true,
+	"sendMedia": true, "downloadMedia": true, "groupAdmin": true,
 }
 
-var unsupportedOps = map[string]bool{
-	"groupAdmin": true,
-}
+// unsupportedOps are the schema's operations this sidecar does not implement. It is empty now: every operation of
+// protocol v1 is implemented. The schema test keeps it honest if the protocol grows.
+var unsupportedOps = map[string]bool{}
 
 // ErrHandshake means the host and the sidecar do not speak a common protocol version. main exits with EX_CONFIG.
 var ErrHandshake = errors.New("protocol handshake failed")
@@ -475,6 +475,19 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 			return nil, newErr(CodeInvalidArgs, false, "downloadMedia needs a mediaRef of 1 to 8192 characters and an absolute destPath")
 		}
 		out, err := s.tr.DownloadMedia(ctx, a)
+		if err != nil {
+			return nil, asProtoError(err)
+		}
+		return out, nil
+	case "groupAdmin":
+		var a GroupAdminArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if e := validateGroupAdmin(&a); e != nil {
+			return nil, e
+		}
+		out, err := s.tr.GroupAdmin(ctx, a)
 		if err != nil {
 			return nil, asProtoError(err)
 		}

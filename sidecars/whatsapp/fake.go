@@ -31,6 +31,7 @@ type FakeTransport struct {
 	Edits     []EditArgs
 	Deletes   []DeleteArgs
 	Media     []SendMediaArgs
+	Admin     []GroupAdminArgs
 	Downloads []DownloadMediaArgs
 	// ActionErr, when set, is returned by reaction, edit and delete.
 	ActionErr   error
@@ -236,6 +237,26 @@ func (f *FakeTransport) DownloadMedia(ctx context.Context, a DownloadMediaArgs) 
 		return DownloadResult{}, newErr(CodeInvalidArgs, false, "destPath cannot be written")
 	}
 	return DownloadResult{Path: a.DestPath, Bytes: int64(len(body)), MimeType: "image/jpeg"}, nil
+}
+
+func (f *FakeTransport) GroupAdmin(ctx context.Context, a GroupAdminArgs) (GroupAdminResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ActionErr != nil {
+		return GroupAdminResult{}, f.ActionErr
+	}
+	if f.state != StateConnected {
+		return GroupAdminResult{}, newErr(CodeNotConnected, true, "client is not connected")
+	}
+	f.Admin = append(f.Admin, a)
+	out := GroupAdminResult{Group: a.Group}
+	if a.Action == "create" {
+		out.Group = "120363000000000777@g.us"
+	}
+	if a.Action == "invite" {
+		out.InviteLink = "https://chat.whatsapp.com/FAKEINVITECODE1"
+	}
+	return out, nil
 }
 
 func (f *FakeTransport) Close() {

@@ -195,6 +195,11 @@ func prepareDest(mediaDir, dest string) (string, *ProtoError) {
 		if err != nil {
 			return "", newErr(CodeInternal, false, "the media directory is not usable")
 		}
+		// Check containment BEFORE creating anything: the deepest directory that already exists decides where new
+		// ones would be created, and creating them outside the media directory (even empty) is already a write there.
+		if !within(root, deepestExisting(filepath.Dir(dest))) {
+			return "", newErr(CodeInvalidArgs, false, "destPath is outside the media directory")
+		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 			return "", newErr(CodeInvalidArgs, false, "destPath cannot be created")
 		}
@@ -202,8 +207,7 @@ func prepareDest(mediaDir, dest string) (string, *ProtoError) {
 		if err != nil {
 			return "", newErr(CodeInvalidArgs, false, "destPath cannot be created")
 		}
-		rel, err := filepath.Rel(root, parent)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if !within(root, parent) {
 			return "", newErr(CodeInvalidArgs, false, "destPath is outside the media directory")
 		}
 	} else if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
@@ -213,4 +217,29 @@ func prepareDest(mediaDir, dest string) (string, *ProtoError) {
 		return "", newErr(CodeInvalidArgs, false, "destPath already exists")
 	}
 	return dest + ".part", nil
+}
+
+// within reports whether path, already symlink-resolved, is root or inside it.
+func within(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// deepestExisting returns the symlink-resolved path of the deepest ancestor of dir (dir included) that exists. When
+// even that cannot be resolved (a dangling link) it returns "", which is never within a media directory.
+func deepestExisting(dir string) string {
+	for {
+		if _, err := os.Lstat(dir); err == nil {
+			resolved, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				return ""
+			}
+			return resolved
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
