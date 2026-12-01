@@ -179,15 +179,28 @@ describe("OmniConsumer instance gating", () => {
   });
 
   describe("accounts owned by a native channel", () => {
-    const DISCARD_LOG = "Ignoring omni event: account owned by its native channel";
+    // The gate runs before the instance's `enabled` flag is read, so a read of it proves the event got past the gate.
+    // (The debug log is not a safe witness: the consumer binds its logger when the module is first imported.)
+    let enabledReads = 0;
 
     function registeredWhatsAppAccount(channels: Record<string, Record<string, unknown>>) {
+      enabledReads = 0;
+      const instance = new Proxy(
+        { name: "luis", channel: "whatsapp", dmPolicy: "open", groupPolicy: "open", enabled: true } as Record<
+          string,
+          unknown
+        >,
+        {
+          get(target, key) {
+            if (key === "enabled") enabledReads += 1;
+            return target[key as string];
+          },
+        },
+      );
       configValue = {
         ...configValue,
         instanceToAccount: { "luis-instance": "luis" },
-        instances: {
-          luis: { name: "luis", channel: "whatsapp", dmPolicy: "open", groupPolicy: "open", enabled: true },
-        },
+        instances: { luis: instance },
         channels,
       } as typeof configValue;
     }
@@ -201,14 +214,12 @@ describe("OmniConsumer instance gating", () => {
       ).catch(() => {});
     }
 
-    const discarded = () => debugCalls.some(([message]) => message === DISCARD_LOG);
-
     it("discards the event of a registered account whose native channel row is active", async () => {
       registeredWhatsAppAccount({ luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active" } });
 
       await receive();
 
-      expect(discarded()).toBe(true);
+      expect(enabledReads).toBe(0);
       expect(publishCalls).toHaveLength(0);
     });
 
@@ -220,12 +231,11 @@ describe("OmniConsumer instance gating", () => {
         {},
       ];
       for (const channels of scenarios) {
-        debugCalls.length = 0;
         registeredWhatsAppAccount(channels);
 
         await receive();
 
-        expect(discarded()).toBe(false);
+        expect(enabledReads).toBeGreaterThan(0);
       }
     });
   });
