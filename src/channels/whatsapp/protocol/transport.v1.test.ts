@@ -70,6 +70,7 @@ describe("ravi.whatsapp.transport v1 schema and TypeScript mirror", () => {
       "one at a time in their original order",
       "repeated after a wait",
       "counts as drained",
+      "a partial barrier only",
       "rejected = the host refuses it for good",
     ]) {
       expect(schema.description, phrase).toContain(phrase);
