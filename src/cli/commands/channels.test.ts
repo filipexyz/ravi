@@ -17,7 +17,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { createChannelRunnerHealthSnapshot, type ChannelRunnerRuntimeStatus } from "../../channels/health.js";
 import { runnerReleaseGuardAdapter } from "../../channels/runner-release-status.js";
 import { writeRuntimeBootReceipt } from "../../runtime-process-identity.js";
-import { dbDeleteChannel, dbGetChannel } from "../../router/router-db.js";
+import { dbDeleteChannel, dbGetChannel, dbSaveShadowVerdict } from "../../router/router-db.js";
 import { buildChannelsPm2StartArgs } from "../../daemon-stdin.js";
 import {
   cleanupIsolatedRaviState,
@@ -356,6 +356,12 @@ describe("channels config commands", () => {
     // A plain create does not flip a stored shadow row back to active.
     expect(commands.create("ravi-wa", "whatsapp", undefined, true).channel.mode).toBe("shadow");
 
+    // shadow -> active is gated by the last shadow verdict: none, or one that did not pass, refuses it.
+    expect(() => commands.set("ravi-wa", "mode", "active", true)).toThrow("no shadow verdict yet");
+    dbSaveShadowVerdict({ account: "ravi-wa", passed: false, reportJson: "{}", generatedAt: 1 });
+    expect(() => commands.set("ravi-wa", "mode", "active", true)).toThrow("did not pass");
+    expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
+    dbSaveShadowVerdict({ account: "ravi-wa", passed: true, reportJson: "{}", generatedAt: 2 });
     expect(commands.set("ravi-wa", "mode", "active", true).channel.mode).toBe("active");
     expect(commands.set("ravi-wa", "mode", "Shadow", true).channel.mode).toBe("shadow");
     expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
@@ -377,7 +383,11 @@ describe("channels config commands", () => {
     expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true).channel.mode).toBe("shadow");
     expect(commands.create("ravi-slack-bare", "slack", undefined, true).channel.mode).toBe("active");
 
-    // Operator opt-in still works, and a deleted row recreated without --mode does not inherit the old mode.
+    // Operator opt-in still works once the shadow verdict passed, and a deleted row recreated without --mode does not inherit the old mode.
+    expect(() => commands.create("ravi-wa-bare", "whatsapp", undefined, true, "active")).toThrow(
+      "no shadow verdict yet",
+    );
+    dbSaveShadowVerdict({ account: "ravi-wa-bare", passed: true, reportJson: "{}", generatedAt: 1 });
     expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true, "active").channel.mode).toBe("active");
     dbDeleteChannel("ravi-wa-bare");
     expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true).channel.mode).toBe("shadow");
