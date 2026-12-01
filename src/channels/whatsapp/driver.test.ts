@@ -121,7 +121,7 @@ describe("whatsapp native channel driver", () => {
       schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
       driverId: WHATSAPP_NATIVE_DRIVER_ID,
       provider: "whatsapp",
-      capabilities: ["text_delivery", "presence"],
+      capabilities: ["inbound", "text_delivery", "presence"],
     });
   });
 
@@ -516,17 +516,99 @@ describe("whatsapp presence", () => {
   });
 });
 
-describe("whatsapp inbound before slice 1a-ii", () => {
-  it("answers retry to every event that needs an ack, so nothing is accepted or lost", async () => {
+describe("whatsapp inbound wiring", () => {
+  it("holds what the neutral layer cannot take yet, so nothing is accepted or lost", async () => {
     const { runtime, fake } = await runtimeFor();
     await runtime.start();
 
-    expect(await fake.emit("message", { chat: CHAT })).toEqual({ status: "retry", reason: "inbound_not_enabled" });
+    expect(await fake.emit("message", { chat: CHAT })).toEqual({ status: "retry", reason: "invalid_payload" });
     expect(await fake.emit("undecryptable", { chat: CHAT })).toEqual({
       status: "retry",
-      reason: "inbound_not_enabled",
+      reason: "event_not_supported",
     });
     expect(await fake.emit("presence", { chat: CHAT })).toEqual({ status: "accepted" });
+  });
+
+  it("takes a direct message through the injected dispatcher and acks it only after the dispatcher answers", async () => {
+    const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
+    const dispatched: string[] = [];
+    const driver = createWhatsAppNativeChannelDriver({
+      createTransport: () => fake,
+      inbound: {
+        dispatcher: {
+          dispatch: async (input) => {
+            dispatched.push(input.externalId);
+            return { status: "accepted" };
+          },
+        },
+        deps: {
+          resolveInboundChat: (() => ({
+            canonicalChat: { id: "chat_1" },
+            senderPlatformIdentity: null,
+            senderContact: null,
+          })) as never,
+          recordInboundLedger: (() => {}) as never,
+        },
+        guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+      },
+    });
+    const runtime = (await driver.createRuntime({
+      channel: { name: "main", provider: "whatsapp" },
+      host: lease.host,
+    })) as NativeChannelDriverRuntime;
+    await runtime.start();
+    const data = {
+      chat: CHAT,
+      messageId: "M1",
+      timestamp: 1,
+      sender: { jid: CHAT },
+      isGroup: false,
+      isFromMe: false,
+      addressingMode: "pn",
+      ingestMode: "realtime",
+      body: { type: "text", text: "oi" },
+    };
+    expect(await fake.emit("message", data)).toEqual({ status: "accepted" });
+    expect(dispatched).toEqual(["M1"]);
+    await runtime.stop();
+  });
+
+  it("reads the mode from the channel row: a shadow channel records and never dispatches", async () => {
+    const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
+    const dispatched: string[] = [];
+    const recorded: string[] = [];
+    const driver = createWhatsAppNativeChannelDriver({
+      createTransport: () => fake,
+      inbound: {
+        dispatcher: {
+          dispatch: async (input) => {
+            dispatched.push(input.externalId);
+            return { status: "accepted" };
+          },
+        },
+        shadowSink: { record: (observation) => void recorded.push(observation.messageId) },
+      },
+    });
+    const runtime = (await driver.createRuntime({
+      channel: { name: "main", provider: "whatsapp", mode: "shadow" } as never,
+      host: lease.host,
+    })) as NativeChannelDriverRuntime;
+    await runtime.start();
+    const outcome = await fake.emit("message", {
+      chat: CHAT,
+      messageId: "M2",
+      timestamp: 1,
+      sender: { jid: CHAT },
+      isGroup: false,
+      isFromMe: false,
+      addressingMode: "pn",
+      ingestMode: "realtime",
+      body: { type: "text", text: "oi" },
+    });
+    expect(outcome).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["M2"]);
+    expect(dispatched).toEqual([]);
+    await runtime.stop();
   });
 
   it("stops guarding when the runtime stops", async () => {

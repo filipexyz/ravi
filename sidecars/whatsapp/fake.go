@@ -22,9 +22,15 @@ type FakeTransport struct {
 	Reads  []MarkReadArgs
 	Closed bool
 	// Groups answers groupInfo; GroupErr, when set, is returned instead.
-	Groups      map[string]GroupInfoResult
-	GroupErr    error
-	GroupAsked  []string
+	Groups     map[string]GroupInfoResult
+	GroupErr   error
+	GroupAsked []string
+
+	Reactions []ReactionArgs
+	Edits     []EditArgs
+	Deletes   []DeleteArgs
+	// ActionErr, when set, is returned by reaction, edit and delete.
+	ActionErr   error
 	ConnectErr  error
 	SendErr     error
 	PairStarted []PairArgs
@@ -169,6 +175,33 @@ func (f *FakeTransport) GroupInfo(ctx context.Context, a GroupInfoArgs) (GroupIn
 		return GroupInfoResult{}, newErr(CodeInvalidArgs, false, "group not found or this account is not a member")
 	}
 	return g, nil
+}
+
+func (f *FakeTransport) action(record func()) (Sent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ActionErr != nil {
+		return Sent{}, f.ActionErr
+	}
+	if f.state != StateConnected {
+		return Sent{}, newErr(CodeNotConnected, true, "client is not connected")
+	}
+	record()
+	f.seq++
+	return Sent{MessageID: "FAKE" + string(rune('A'+f.seq)), Timestamp: 1796070101000 + int64(f.seq)}, nil
+}
+
+func (f *FakeTransport) SendReaction(ctx context.Context, a ReactionArgs) (Sent, error) {
+	return f.action(func() { f.Reactions = append(f.Reactions, a) })
+}
+
+func (f *FakeTransport) EditMessage(ctx context.Context, a EditArgs) (Sent, error) {
+	return f.action(func() { f.Edits = append(f.Edits, a) })
+}
+
+func (f *FakeTransport) DeleteMessage(ctx context.Context, a DeleteArgs) error {
+	_, err := f.action(func() { f.Deletes = append(f.Deletes, a) })
+	return err
 }
 
 func (f *FakeTransport) Close() {

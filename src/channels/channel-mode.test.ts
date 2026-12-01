@@ -1,0 +1,32 @@
+import { describe, expect, it } from "bun:test";
+import type { ChannelConfig } from "../router/router-db.js";
+import { assertModeTransitionAllowed, isChannelMode, parseChannelMode } from "./channel-mode.js";
+
+function channel(mode: ChannelConfig["mode"]): ChannelConfig {
+  return { name: "luis", provider: "whatsapp", enabled: true, mode, createdAt: 1, updatedAt: 1 };
+}
+
+describe("channel mode", () => {
+  it("accepts exactly active and shadow", () => {
+    expect(isChannelMode("active")).toBe(true);
+    expect(isChannelMode("shadow")).toBe(true);
+    expect(isChannelMode("paused")).toBe(false);
+    expect(isChannelMode("")).toBe(false);
+  });
+
+  it("parses an operator value case-insensitively and names the valid values on error", () => {
+    expect(parseChannelMode(" Shadow ")).toBe("shadow");
+    expect(parseChannelMode("ACTIVE")).toBe("active");
+    expect(() => parseChannelMode("paused")).toThrow('Invalid mode "paused". Valid: active, shadow');
+  });
+
+  it("allows every transition today: the verdict rule lands here later", () => {
+    for (const from of ["active", "shadow", undefined] as const) {
+      for (const to of ["active", "shadow"] as const) {
+        expect(() => assertModeTransitionAllowed({ name: "luis", current: channel(from), to })).not.toThrow();
+      }
+    }
+    expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "shadow" })).not.toThrow();
+    expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "paused" as never })).toThrow();
+  });
+});
