@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "baf79f44863efce5"
+    "version": "90a79e6e39edc68c"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -173596,6 +173596,7 @@
       "name": "watch"
     },
     {
+      "description": "Native WhatsApp channel",
       "name": "whatsapp"
     },
     {

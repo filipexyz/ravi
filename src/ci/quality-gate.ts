@@ -142,6 +142,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/native-readiness.test.ts",
     // Operator control requests to the channel runner: routing, refusals, timeouts and the local-only CLI helper.
     "src/channels/control.test.ts",
+    // Native WhatsApp pairing: the 0600 secret file, the pairing window state, the control actions, `ravi whatsapp pair`.
+    "src/channels/whatsapp/pairing-secret.test.ts",
+    "src/channels/whatsapp/control.test.ts",
+    "src/cli/commands/whatsapp-pair.test.ts",
     // Subscription x route's forced session, decided once for the Slack service and the Omni consumer.
     "src/channels/subscription-precedence.test.ts",
   ],
