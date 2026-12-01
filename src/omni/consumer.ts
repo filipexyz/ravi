@@ -53,7 +53,6 @@ import {
   resolveInboundChat,
 } from "../channels/whatsapp/semantics/inbound-ledger.js";
 import {
-  formatInboundContent,
   inboundMediaMetadata,
   processInboundMedia,
   recoverQuotedMedia,
@@ -76,6 +75,12 @@ import {
   linkingDirectMessage,
 } from "../channels/whatsapp/semantics/inbound-guards.js";
 import { resolveInboundRoute, saveInboundMessageMeta } from "../channels/whatsapp/semantics/inbound-route.js";
+import {
+  buildInboundContext,
+  extractReplyContext,
+  formatEditedMessageRestartNotice,
+  formatInboundEnvelope,
+} from "../channels/whatsapp/semantics/inbound-prompt.js";
 import { rawPayloadString } from "../channels/whatsapp/semantics/raw-payload.js";
 import type {
   MessageActorMetadata,
@@ -1005,7 +1010,7 @@ export class OmniConsumer {
     }
 
     // Extract reply/quoted message context (works across all channels)
-    const replyContext = this.extractReplyContext(payload.replyToId, rawPayload);
+    const replyContext = extractReplyContext(payload.replyToId, rawPayload);
 
     // If reply references media, recover durable metadata from the quoted message.
     const replyMediaPath = replyContext
@@ -1025,9 +1030,9 @@ export class OmniConsumer {
       : payload;
     const promptText = leadingPrefix?.body ?? rawText;
     const humanUrgent = !leadingPrefix && isUrgentInboundText(rawText);
-    const context = this.buildContext(
+    const context = buildInboundContext({
       channelType,
-      effectiveAccountId,
+      accountId: effectiveAccountId,
       instanceId,
       payload,
       isGroup,
@@ -1038,26 +1043,26 @@ export class OmniConsumer {
       groupMembers,
       mentionedContactsContext,
       chatJid,
-      event,
-      effectiveActorMetadata,
+      timestamp: event.timestamp,
+      actorMetadata: effectiveActorMetadata,
       editInfo,
-    );
+    });
 
     if (agentMode === "sentinel") {
-      const sentinelEnvelope = this.formatEnvelope(
+      const sentinelEnvelope = formatInboundEnvelope({
         channelType,
-        promptPayload,
+        payload: promptPayload,
         isGroup,
         senderPhone,
         senderName,
         groupName,
         chatJid,
-        event.timestamp,
+        timestamp: event.timestamp,
         threadId,
         mediaResult,
         replyContext,
         replyMediaPath,
-      );
+      });
       // Sentinel: observe silently, no typing indicator, no source
       let sentinelPublished = false;
       try {
@@ -1123,21 +1128,21 @@ export class OmniConsumer {
       return;
     }
 
-    const envelope = this.formatEnvelope(
+    const envelope = formatInboundEnvelope({
       channelType,
-      promptPayload,
+      payload: promptPayload,
       isGroup,
       senderPhone,
       senderName,
       groupName,
       chatJid,
-      event.timestamp,
+      timestamp: event.timestamp,
       threadId,
       mediaResult,
       replyContext,
       replyMediaPath,
-      commandExpansion.content,
-    );
+      contentOverride: commandExpansion.content,
+    });
     const editRebasePlan = editInfo
       ? buildRuntimeMessageEditRebasePlan({
           sessionName,
@@ -1165,7 +1170,7 @@ export class OmniConsumer {
     const finalEnvelope =
       editRestart && editInfo && editRebasePlan
         ? renderRuntimeMessageEditRebasePrompt({
-            restartNotice: this.formatEditedMessageRestartNotice(editInfo, editRestart),
+            restartNotice: formatEditedMessageRestartNotice(editInfo, editRestart),
             plan: editRebasePlan,
           })
         : envelope;
@@ -1417,49 +1422,6 @@ export class OmniConsumer {
     }
   }
 
-  private formatEditedMessageRestartNotice(
-    editInfo: MessageEditInfo,
-    restart: {
-      aborted: boolean;
-      reset: boolean;
-      workspace: WorkspaceChangeInspection;
-    },
-  ): string {
-    const lines = [
-      "## Mensagem editada detectada pelo Omni",
-      "",
-      `Mensagem original: ${editInfo.editedMessageId}`,
-      `Evento de edicao: ${editInfo.editEventId}`,
-      `Sessao abortada: ${restart.aborted ? "sim" : "nao havia runtime ativo"}`,
-      `Provider state resetado: ${restart.reset ? "sim" : "nao"}`,
-    ];
-
-    if (restart.workspace.state === "dirty") {
-      lines.push(
-        "",
-        `Workspace do agente tem ${restart.workspace.changedFiles} arquivo(s) com alteracoes.`,
-        "Antes de modificar arquivos novamente, peca autorizacao ao usuario para manter ou reverter essas alteracoes.",
-        "Nao reverta nada sem autorizacao explicita.",
-      );
-      if (restart.workspace.preview.length > 0) {
-        lines.push("", "Alteracoes detectadas:");
-        for (const entry of restart.workspace.preview) {
-          lines.push(`- ${entry}`);
-        }
-      }
-    } else if (restart.workspace.state === "clean") {
-      lines.push("", "Workspace do agente esta limpo. Processe a mensagem editada como substituta da anterior.");
-    } else {
-      lines.push(
-        "",
-        "O daemon nao inspeciona o workspace do agente. Antes de modificar arquivos, confira o estado local (git status).",
-      );
-    }
-
-    lines.push("", "---", "");
-    return lines.join("\n");
-  }
-
   /**
    * Handle instance.* events from omni (QR code, connected, etc.)
    */
@@ -1707,119 +1669,6 @@ export class OmniConsumer {
   // ============================================================================
 
   /**
-   * Extract quoted/reply message context. Uses omni's normalized `replyToId`
-   * (works for all channels), then enriches with WhatsApp's contextInfo when
-   * available (quoted text, sender, media type).
-   */
-  private extractReplyContext(
-    replyToId: string | undefined,
-    rawPayload: Record<string, unknown> | undefined,
-  ): { quotedText?: string; quotedSender?: string; quotedId?: string; quotedMediaType?: string } | null {
-    // Try WhatsApp-specific rich context first
-    const whatsappContext = this.extractWhatsAppReplyContext(rawPayload);
-    if (whatsappContext) return whatsappContext;
-
-    // Fallback: use omni's normalized replyToId (Telegram, Discord, Slack, etc.)
-    if (!replyToId) return null;
-    return { quotedId: replyToId };
-  }
-
-  /**
-   * Extract rich reply context from WhatsApp/Baileys rawPayload.
-   * contextInfo lives inside message.{messageType}.contextInfo and includes
-   * the full quoted message content, sender, and media type.
-   */
-  private extractWhatsAppReplyContext(
-    rawPayload: Record<string, unknown> | undefined,
-  ): { quotedText?: string; quotedSender?: string; quotedId?: string; quotedMediaType?: string } | null {
-    if (!rawPayload) return null;
-
-    // viewOnceMessageV2 wraps the real message one level deeper
-    let message = rawPayload.message as Record<string, unknown> | undefined;
-    if (!message) return null;
-    const viewOnce = message.viewOnceMessageV2 as Record<string, unknown> | undefined;
-    if (viewOnce?.message) {
-      message = viewOnce.message as Record<string, unknown>;
-    }
-
-    // All Baileys message types that can carry contextInfo
-    const messageTypes = [
-      "extendedTextMessage",
-      "imageMessage",
-      "videoMessage",
-      "documentMessage",
-      "audioMessage",
-      "stickerMessage",
-      "buttonsResponseMessage",
-      "listResponseMessage",
-      "contactMessage",
-      "locationMessage",
-    ];
-    let contextInfo: Record<string, unknown> | undefined;
-
-    for (const type of messageTypes) {
-      const msgData = message[type] as Record<string, unknown> | undefined;
-      if (msgData?.contextInfo) {
-        contextInfo = msgData.contextInfo as Record<string, unknown>;
-        break;
-      }
-    }
-
-    if (!contextInfo) return null;
-
-    const quotedId = contextInfo.stanzaId as string | undefined;
-    if (!quotedId) return null;
-
-    // Extract sender of the quoted message
-    const rawParticipant = (contextInfo.participant as string) ?? (contextInfo.remoteJid as string);
-    const quotedSender = rawParticipant ? stripJid(rawParticipant) : undefined;
-
-    // Extract text and media type from quotedMessage
-    const quotedMessage = contextInfo.quotedMessage as Record<string, unknown> | undefined;
-    let quotedText: string | undefined;
-    let quotedMediaType: string | undefined;
-
-    if (quotedMessage) {
-      // viewOnceMessageV2 inside quoted message
-      let effectiveQuoted = quotedMessage;
-      const qViewOnce = quotedMessage.viewOnceMessageV2 as Record<string, unknown> | undefined;
-      if (qViewOnce?.message) {
-        effectiveQuoted = qViewOnce.message as Record<string, unknown>;
-      }
-
-      if (typeof effectiveQuoted.conversation === "string") {
-        quotedText = effectiveQuoted.conversation;
-      } else if ((effectiveQuoted.extendedTextMessage as Record<string, unknown> | undefined)?.text) {
-        quotedText = (effectiveQuoted.extendedTextMessage as Record<string, unknown>).text as string;
-      } else if (effectiveQuoted.imageMessage) {
-        const img = effectiveQuoted.imageMessage as Record<string, unknown>;
-        quotedMediaType = "image";
-        const caption = typeof img.caption === "string" ? img.caption : undefined;
-        quotedText = caption ? `[image] ${caption}` : "[image]";
-      } else if (effectiveQuoted.videoMessage) {
-        const vid = effectiveQuoted.videoMessage as Record<string, unknown>;
-        quotedMediaType = "video";
-        const caption = typeof vid.caption === "string" ? vid.caption : undefined;
-        quotedText = caption ? `[video] ${caption}` : "[video]";
-      } else if (effectiveQuoted.documentMessage) {
-        const doc = effectiveQuoted.documentMessage as Record<string, unknown>;
-        quotedMediaType = "document";
-        const caption = typeof doc.caption === "string" ? doc.caption : undefined;
-        const filename = typeof doc.fileName === "string" ? doc.fileName : undefined;
-        quotedText = caption ? `[document: ${filename ?? "file"}] ${caption}` : `[document: ${filename ?? "file"}]`;
-      } else if (effectiveQuoted.audioMessage) {
-        quotedMediaType = "audio";
-        quotedText = "[audio]";
-      } else if (effectiveQuoted.stickerMessage) {
-        quotedMediaType = "sticker";
-        quotedText = "[sticker]";
-      }
-    }
-
-    return { quotedText, quotedSender, quotedId, quotedMediaType };
-  }
-
-  /**
    * Process media: the transport side only fetches the bytes from omni; saving the
    * attachment and transcribing audio are the same for any transport.
    */
@@ -1848,120 +1697,5 @@ export class OmniConsumer {
             )
           : fetchOmniMedia(content.mediaUrl as string, this.omniApiUrl, this.omniApiKey, maxBytes, mimeType),
     });
-  }
-
-  private formatEnvelope(
-    channelType: string,
-    payload: MessageReceivedPayload,
-    isGroup: boolean,
-    senderPhone: string,
-    senderName: string,
-    groupName: string | undefined,
-    chatJid: string,
-    timestamp: number,
-    threadId?: string,
-    mediaResult?: { localPath?: string; transcript?: string } | null,
-    replyContext?: { quotedText?: string; quotedSender?: string; quotedId?: string; quotedMediaType?: string } | null,
-    replyMediaPath?: string,
-    contentOverride?: string,
-  ): string {
-    const channelName = this.channelDisplayName(channelType);
-    const dt = new Date(timestamp);
-    const ts = dt.toLocaleString("pt-BR", {
-      timeZone: "America/Sao_Paulo",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    const dow = dt
-      .toLocaleDateString("en-US", {
-        timeZone: "America/Sao_Paulo",
-        weekday: "short",
-      })
-      .toLowerCase();
-
-    const content = contentOverride ?? formatInboundContent(payload.content, mediaResult);
-    const midTag = payload.externalId ? ` mid:${payload.externalId}` : "";
-    const threadTag = threadId ? ` thread:${threadId}` : "";
-
-    // Build reply context block if present
-    let replyBlock = "";
-    if (replyContext?.quotedId) {
-      const sender = replyContext.quotedSender
-        ? getContactName(replyContext.quotedSender) || replyContext.quotedSender
-        : "unknown";
-      const quotedContent = replyContext.quotedText ?? "[message]";
-      const mediaLine = replyMediaPath ? `\nfile: ${replyMediaPath}` : "";
-      replyBlock = `\n[Replying to ${sender} mid:${replyContext.quotedId}]\n${quotedContent}${mediaLine}\n[/Replying]\n`;
-    }
-
-    if (isGroup) {
-      const groupLabel = groupName || stripJid(chatJid);
-      const header = `[${channelName} ${groupLabel} id:${chatJid}${threadTag}${midTag} ${ts} ${dow}] ${senderName}:`;
-      return replyBlock ? `${header}${replyBlock}${content}` : `${header} ${content}`;
-    } else {
-      const nameTag = senderName !== senderPhone ? ` ${senderName}` : "";
-      const header = `[${channelName} +${senderPhone}${nameTag}${midTag} ${ts} ${dow}]`;
-      return replyBlock ? `${header}${replyBlock}${content}` : `${header} ${content}`;
-    }
-  }
-
-  private buildContext(
-    channelType: string,
-    accountId: string,
-    instanceId: string,
-    payload: MessageReceivedPayload,
-    isGroup: boolean,
-    senderPhone: string,
-    resolvedSenderPhone: string,
-    senderName: string,
-    groupName: string | undefined,
-    groupMembers: string[] | undefined,
-    mentionedContactsContext: MessageContext["mentionedContactsContext"] | undefined,
-    chatJid: string,
-    event: OmniEvent,
-    actorMetadata?: MessageActorMetadata,
-    editInfo?: MessageEditInfo | null,
-  ): MessageContext & { instanceId: string } {
-    const groupId = isGroup ? stripJid(chatJid) : undefined;
-
-    return {
-      channelId: channelType,
-      channelName: this.channelDisplayName(channelType),
-      accountId,
-      instanceId,
-      chatId: chatJid,
-      messageId: payload.externalId,
-      senderId: senderPhone,
-      senderName,
-      senderPhone: resolvedSenderPhone,
-      isGroup,
-      ...(actorMetadata ?? {}),
-      ...(groupName ? { groupName } : {}),
-      ...(groupId ? { groupId } : {}),
-      ...(groupMembers && groupMembers.length > 0 ? { groupMembers } : {}),
-      ...(mentionedContactsContext && mentionedContactsContext.length > 0 ? { mentionedContactsContext } : {}),
-      ...(editInfo
-        ? {
-            isEditedMessage: true,
-            editedMessageId: editInfo.editedMessageId,
-            editEventId: editInfo.editEventId,
-            ...(editInfo.editedAt ? { editedAt: editInfo.editedAt } : {}),
-          }
-        : {}),
-      timestamp: event.timestamp,
-    };
-  }
-
-  private channelDisplayName(channelType: string): string {
-    const map: Record<string, string> = {
-      "whatsapp-baileys": "WhatsApp",
-      discord: "Discord",
-      telegram: "Telegram",
-      slack: "Slack",
-    };
-    return map[channelType] ?? channelType;
   }
 }
