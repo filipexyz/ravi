@@ -42,6 +42,11 @@ export class WhatsAppTransportError extends Error {
     super(message);
     this.name = "WhatsAppTransportError";
   }
+
+  /** The stable code the native host may show in status and logs when this error stops a runtime from starting. */
+  get startupDetail(): string {
+    return this.code;
+  }
 }
 
 /** Codes a retry can fix no matter what the sidecar said about them. */

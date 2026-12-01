@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import type { MessageTarget } from "../../runtime/message-types.js";
 import { dbGetChannel, type ChannelConfig } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
@@ -37,6 +36,7 @@ import {
   type NeutralDispatcherDeps,
   NeutralInboundDispatcher,
 } from "./neutral-dispatcher.js";
+import { packageRootFrom } from "./protocol/package-root.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { ensureWhatsappMediaDir, createInboundMediaLoader, whatsappMediaDir } from "./inbound-media-loader.js";
 import { RecentOutcomes } from "./recent-outcomes.js";
@@ -542,8 +542,9 @@ export function whatsappNativeRuntimeHealth(snapshot: WhatsAppTransportSnapshot)
 // ---------------------------------------------------------------------------------------------------------------------
 
 function defaultPackageRoot(): string {
-  // src/channels/whatsapp/driver.ts -> the package root, three levels up. The packaging slice decides the installed value.
-  return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  // Found by walking up to the `ravi.bot` package: a fixed count of `..` is right in the source tree and one level too
+  // high inside `dist/bundle/index.js`, which left the sidecar binary "not found" in every installed runner.
+  return packageRootFrom(import.meta.url);
 }
 
 /** The arguments the sidecar of an instance is started with: its device database and its media directory. */

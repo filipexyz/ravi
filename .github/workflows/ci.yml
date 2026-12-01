@@ -230,6 +230,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The package check resolves the sidecar path with the same module the runner uses (a plain TypeScript file with no
+      # dependencies), so it needs bun but not an install.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+
       - uses: actions/setup-go@v6
         with:
           go-version-file: sidecars/whatsapp/go.mod
