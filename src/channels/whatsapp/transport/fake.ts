@@ -1,6 +1,7 @@
 import {
   transportEventRequiresAck,
   TRANSPORT_CHAT_ORDERED_OPS,
+  transportSendMediaProblem,
   type TransportConnectionState,
   type TransportEventName,
 } from "../protocol/transport.v1.js";
@@ -234,6 +235,9 @@ export class FakeWhatsAppTransport implements WhatsAppTransport {
 
   sendMedia(args: SendMediaArgs): Promise<SentResult> {
     return this.run("sendMedia", args, args.to, () => {
+      // The refusals of the real sidecar's validator, so a test cannot send what the sidecar would not take.
+      const problem = transportSendMediaProblem(args);
+      if (problem) throw new WhatsAppTransportError("invalid_args", problem, false);
       const repeated = args.clientId ? this.byClientId.get(args.clientId) : undefined;
       if (repeated) return repeated;
       const result = this.nextSent();

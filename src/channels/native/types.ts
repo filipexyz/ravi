@@ -49,6 +49,45 @@ export interface NativeChatActionDelivery {
   executeChatAction(request: NativeChatActionDeliveryRequest): Promise<NativeChatActionDeliveryResult>;
 }
 
+/** The kinds of file a native adapter is asked to deliver; they match `ResponseMediaAttachment.type`. */
+export type NativeMediaKind = "image" | "video" | "audio" | "document";
+
+export interface NativeMediaDeliveryRequest {
+  readonly sessionName: string;
+  readonly emitId?: string;
+  readonly idempotencyKey: string;
+  readonly target: MessageTarget;
+  readonly type: NativeMediaKind;
+  /** Absolute path of the local file to send. The adapter checks it before sending. */
+  readonly filePath: string;
+  readonly filename?: string;
+  readonly mimeType?: string;
+  /**
+   * The text under the file. An adapter may drop it for a kind its platform gives no caption (WhatsApp drops the
+   * caption of audio and voice notes); the media still goes out, so whoever produces it tells the agent.
+   */
+  readonly caption?: string;
+  /**
+   * An audio file that is a voice note, not a music or audio file. An adapter may send it as plain audio when the
+   * format cannot be a voice note on its platform (WhatsApp: only Ogg).
+   */
+  readonly voiceNote?: boolean;
+}
+
+export interface NativeMediaDeliveryResult {
+  readonly provider: string;
+  readonly messageId?: string;
+  readonly platformMessageId?: string;
+  readonly providerTimestamp?: number;
+  readonly raw?: Record<string, unknown>;
+}
+
+export interface NativeMediaDelivery {
+  readonly channelId: string;
+  supports(target: MessageTarget): boolean;
+  deliverMedia(request: NativeMediaDeliveryRequest): Promise<NativeMediaDeliveryResult>;
+}
+
 export interface NativePresenceDeliveryRequest {
   readonly sessionName: string;
   readonly target: MessageTarget;

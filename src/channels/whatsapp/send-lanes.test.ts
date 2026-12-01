@@ -83,6 +83,22 @@ describe("ChatSendLanes block after a spent hold", () => {
     expect(await lanes.run(CHAT, "B", async () => "sent")).toBe("sent");
   });
 
+  it("holds the driver's own send_limited like a rate_limited", async () => {
+    const timers = new ManualTimers();
+    const lanes = lanesFor(timers);
+    let open = false;
+    const gated = () => (open ? Promise.resolve("sent") : Promise.reject(refused("send_limited")));
+
+    const first = lanes.run(CHAT, "A", gated).catch((error) => error);
+    await settle();
+    await timers.advance(250);
+    expect(await first).toMatchObject({ code: "send_limited" });
+    await expect(lanes.run(CHAT, "B", async () => "sent")).rejects.toMatchObject({ code: "chat_blocked" });
+
+    open = true;
+    expect(await lanes.run(CHAT, "A", gated)).toBe("sent");
+  });
+
   it("lets a chat go after the block expires", async () => {
     const timers = new ManualTimers();
     const lanes = lanesFor(timers);

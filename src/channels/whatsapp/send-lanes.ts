@@ -3,6 +3,9 @@ import { WhatsAppTransportError } from "./transport/port.js";
 /**
  * One send lane per chat, inside the driver.
  *
+ * A send limit of the driver itself (`send_limited`, see `send-gate.ts`) is held and blocked exactly like the sidecar's
+ * `rate_limited`: a message that waits for a token must not be overtaken by the next one of its chat.
+ *
  * The sidecar runs chat-ordered requests one at a time per chat, in the order it read them, and answers `rate_limited`
  * (retryable) when a chat already has its queue full. It keeps refusing that chat until its queue has drained
  * (`sidecars/whatsapp/README.md`, "Backpressure"). The contract only keeps the per-chat order if the host, after a
@@ -86,8 +89,9 @@ interface Lane {
   timer?: unknown;
 }
 
-function isRateLimited(error: unknown): error is WhatsAppTransportError {
-  return error instanceof WhatsAppTransportError && error.code === "rate_limited";
+/** A refusal the lane holds the chat for: the sidecar's `rate_limited` and the driver's own `send_limited`. */
+function isHoldable(error: unknown): error is WhatsAppTransportError {
+  return error instanceof WhatsAppTransportError && (error.code === "rate_limited" || error.code === "send_limited");
 }
 
 export class ChatSendLanes {
@@ -196,7 +200,7 @@ export class ChatSendLanes {
         this.release(chat, entry.key);
         return undefined;
       } catch (error) {
-        if (!isRateLimited(error)) {
+        if (!isHoldable(error)) {
           // Any other outcome ends this request: the chat does not wait for it any more.
           this.release(chat, entry.key);
           entry.reject(error);

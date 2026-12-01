@@ -19,7 +19,12 @@ import type {
   ChannelRuntimeReadbackRequest,
   ChannelRuntimeReadbackResult,
 } from "../runtime-events.js";
-import type { NativeChatActionDelivery, NativePresenceDelivery, NativeTextDelivery } from "./types.js";
+import type {
+  NativeChatActionDelivery,
+  NativeMediaDelivery,
+  NativePresenceDelivery,
+  NativeTextDelivery,
+} from "./types.js";
 import { createNativeChannelDriverHostLease, type NativeChannelDriverHostLease } from "./host.js";
 
 const log = logger.child("channels:native-driver");
@@ -49,6 +54,7 @@ export const NativeChannelDriverCapabilitySchema = z.enum([
   "inbound_actions",
   "text_delivery",
   "chat_actions",
+  "media_delivery",
   "presence",
 ]);
 
@@ -321,6 +327,7 @@ export interface NativeChannelDriverRuntime {
   readonly controls?: NativeChannelControlHandler;
   readonly delivery?: NativeTextDelivery;
   readonly actions?: NativeChatActionDelivery;
+  readonly media?: NativeMediaDelivery;
   readonly presence?: NativePresenceDelivery;
   start(): void | Promise<void>;
   stop(): void | Promise<void>;
@@ -581,6 +588,10 @@ export class NativeChannelDriverManager {
     return this.active.flatMap(({ runtime }) => (runtime.actions ? [runtime.actions] : []));
   }
 
+  mediaDeliveries(): NativeMediaDelivery[] {
+    return this.active.flatMap(({ runtime }) => (runtime.media ? [runtime.media] : []));
+  }
+
   inboundActionHandlers(): NativeInboundChannelActionHandler[] {
     return this.active.flatMap(({ runtime }) => (runtime.inboundActions ? [runtime.inboundActions] : []));
   }
@@ -779,6 +790,7 @@ function validateRuntime(
   }
   validateOptionalSurface(descriptor, "text_delivery", runtime.delivery, "deliverText");
   validateOptionalSurface(descriptor, "chat_actions", runtime.actions, "executeChatAction");
+  validateOptionalSurface(descriptor, "media_delivery", runtime.media, "deliverMedia");
   validateOptionalSurface(descriptor, "presence", runtime.presence, "sendPresence");
   const declaresInboundActions = descriptor.capabilities.includes("inbound_actions");
   const hasInboundActions =
