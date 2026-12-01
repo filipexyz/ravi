@@ -18,10 +18,11 @@ import (
 var implementedOps = map[string]bool{
 	"connect": true, "pair": true, "logout": true, "status": true,
 	"sendText": true, "setTyping": true, "markRead": true, "groupInfo": true,
+	"sendReaction": true, "editMessage": true, "deleteMessage": true,
 }
 
 var unsupportedOps = map[string]bool{
-	"sendMedia": true, "sendReaction": true, "editMessage": true, "deleteMessage": true,
+	"sendMedia":     true,
 	"downloadMedia": true, "groupAdmin": true,
 }
 
@@ -413,6 +414,44 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 			return nil, asProtoError(err)
 		}
 		return out, nil
+	case "sendReaction":
+		var a ReactionArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if !validJID(a.Chat) || !validMessageID(a.MessageID) || a.Emoji == nil || len(*a.Emoji) > 32 || (a.Sender != "" && !validJID(a.Sender)) {
+			return nil, newErr(CodeInvalidArgs, false, "sendReaction needs a valid chat, a message id, an emoji of at most 32 bytes (empty removes it) and an optional valid sender")
+		}
+		out, err := s.tr.SendReaction(ctx, a)
+		if err != nil {
+			return nil, asProtoError(err)
+		}
+		return out, nil
+	case "editMessage":
+		var a EditArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if !validJID(a.Chat) || !validMessageID(a.MessageID) || a.Text == "" || len(a.Text) > 65536 {
+			return nil, newErr(CodeInvalidArgs, false, "editMessage needs a valid chat, a message id and a text of 1 to 65536 bytes")
+		}
+		out, err := s.tr.EditMessage(ctx, a)
+		if err != nil {
+			return nil, asProtoError(err)
+		}
+		return out, nil
+	case "deleteMessage":
+		var a DeleteArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if !validJID(a.Chat) || !validMessageID(a.MessageID) || a.ForEveryone == nil || (a.Sender != "" && !validJID(a.Sender)) {
+			return nil, newErr(CodeInvalidArgs, false, "deleteMessage needs a valid chat, a message id, forEveryone and an optional valid sender")
+		}
+		if err := s.tr.DeleteMessage(ctx, a); err != nil {
+			return nil, asProtoError(err)
+		}
+		return map[string]any{}, nil
 	case "markRead":
 		var a MarkReadArgs
 		if e := strictDecode(raw, &a); e != nil {
