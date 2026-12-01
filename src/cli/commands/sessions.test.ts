@@ -802,6 +802,7 @@ const {
   buildSessionDeleteMessageCommand,
   buildSessionEditMessageCommand,
   buildSessionDetachCommand,
+  resolveSlackActionProviderMessageId,
   serializeSessionActionMessage,
   extractNormalizedTranscriptMessages,
   sessionSetEffortReturnSchema,
@@ -4366,6 +4367,54 @@ describe("SessionCommands attach hints", () => {
           status: "unavailable",
         }),
       ]),
+    );
+  });
+
+  it("shows the text of a channel-runtime assistant message and resolves its Slack ts from provenance", () => {
+    chatRecords.set("chat_slackturn", {
+      id: "chat_slackturn",
+      title: "canal",
+      channel: "slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C0CMY3ACT99",
+    });
+    const base = {
+      id: "cm_turn",
+      providerMessageId: "channel_runtime_assistant_037a74edd0ea9eabdb96cc87",
+      chatId: "chat_slackturn",
+      channel: "slack",
+      instanceId: "ravi-slack",
+      content: { blocks: [{ type: "text", text: "resposta final do turno" }] },
+      messageType: "text",
+      providerTimestamp: 1,
+      ingestedAt: 2,
+      deletedAt: null,
+      editedAt: null,
+    };
+    const item = serializeSessionActionMessage(
+      { sessionKey: "agent:main:main", name: "main", agentId: "main" } as any,
+      {
+        ...base,
+      } as any,
+    );
+    expect(item.text).toBe("resposta final do turno");
+
+    // No ts recorded and no retained receipt: unresolved, never the semantic id.
+    expect(resolveSlackActionProviderMessageId({ ...base, rawProvenance: {} } as any)).toBeUndefined();
+    expect(
+      resolveSlackActionProviderMessageId({
+        ...base,
+        rawProvenance: { deliveredPlatformMessageId: "channel_runtime_assistant_x" },
+      } as any),
+    ).toBeUndefined();
+    expect(
+      resolveSlackActionProviderMessageId({
+        ...base,
+        rawProvenance: { deliveredPlatformMessageId: "1796137630.316709" },
+      } as any),
+    ).toBe("1796137630.316709");
+    expect(resolveSlackActionProviderMessageId({ ...base, providerMessageId: "1796137630.316709" } as any)).toBe(
+      "1796137630.316709",
     );
   });
 

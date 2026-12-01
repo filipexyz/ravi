@@ -8887,6 +8887,30 @@ export function dbMarkChatMessageDeleted(id: string, deletedAt = Date.now()): Ch
   return dbGetChatMessage(messageId);
 }
 
+/**
+ * Records the platform id a delivered turn message got, without changing the
+ * ledger identity. Channel-runtime assistant rows keep a semantic
+ * `providerMessageId` (idempotent re-projection depends on it), so the real
+ * provider id lives in provenance and chat actions read it from there.
+ */
+export function dbRecordChatMessageDeliveredPlatformId(
+  id: string,
+  platformMessageId: string,
+  recordedAt = Date.now(),
+): ChatMessageRecord | null {
+  const messageId = id.trim();
+  const platformId = platformMessageId.trim();
+  if (!messageId || !platformId) return null;
+  const current = dbGetChatMessage(messageId);
+  if (!current) return null;
+  if (current.rawProvenance?.deliveredPlatformMessageId === platformId) return current;
+  const nextProvenance = { ...(current.rawProvenance ?? {}), deliveredPlatformMessageId: platformId };
+  getDb()
+    .prepare("UPDATE chat_messages SET raw_provenance_json = ?, updated_at = ? WHERE id = ?")
+    .run(cleanJsonRecord(nextProvenance), recordedAt, messageId);
+  return dbGetChatMessage(messageId);
+}
+
 export function dbMarkChatMessageEdited(id: string, text: string, editedAt = Date.now()): ChatMessageRecord | null {
   const messageId = id.trim();
   const nextText = text.trim();
