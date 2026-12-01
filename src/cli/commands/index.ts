@@ -116,6 +116,7 @@ export * from "./video.js";
 export * from "./voice.js";
 export * from "./watch.js";
 export * from "./whatsapp-dm.js";
+export * from "./whatsapp-pair.js";
 export * from "./widgets.js";
 export * from "./work-objects.js";
 export * from "./workflows.js";
