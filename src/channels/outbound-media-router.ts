@@ -15,7 +15,7 @@
 
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve, sep } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import type { MessageTarget } from "../runtime/message-types.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import {
@@ -97,6 +97,47 @@ export function routeOutboundMedia(
     provider: resolved.provider,
     channelName: resolved.channelName,
   };
+}
+
+const MIME_BY_EXTENSION: Readonly<Record<string, string>> = Object.freeze({
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".avi": "video/x-msvideo",
+  ".mkv": "video/x-matroska",
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg",
+  ".oga": "audio/ogg",
+  ".opus": "audio/ogg",
+  ".wav": "audio/wav",
+  ".m4a": "audio/mp4",
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
+  ".txt": "text/plain",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+});
+
+const MIME_TOKEN = "[a-z0-9][a-z0-9!#$&^_.+-]*";
+const VALID_MIME = new RegExp(`^${MIME_TOKEN}/${MIME_TOKEN}$`, "i");
+
+/**
+ * The mime type the job carries: always `type/subtype`. A producer's value is used when it is valid (parameters such as
+ * `; codecs=opus` are dropped); a missing or malformed one (`jpeg`, `image`) is replaced by the one the file name's
+ * extension says, so an adapter that validates the field never sees a value it would refuse.
+ */
+export function normalizeOutboundMimeType(mimeType: string | undefined, filename: string): string {
+  const essence = (mimeType?.split(";")[0] ?? "").trim().toLowerCase();
+  if (essence && VALID_MIME.test(essence)) return essence;
+  return MIME_BY_EXTENSION[extname(filename).toLowerCase()] ?? "application/octet-stream";
 }
 
 export type OutboundMediaRouteErrorCode = "invalid_media" | "queue_error";
@@ -228,7 +269,7 @@ export async function enqueueNativeMedia(
     sha256: staged.sha256,
     size: staged.size,
     filename: staged.filename,
-    ...(input.mimeType ? { mimeType: input.mimeType } : {}),
+    mimeType: normalizeOutboundMimeType(input.mimeType, staged.filename),
     ...(caption ? { caption } : {}),
     ...(input.voiceNote === true && input.kind === "audio" ? { voiceNote: true } : {}),
   };

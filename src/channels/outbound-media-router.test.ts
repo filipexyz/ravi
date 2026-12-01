@@ -20,6 +20,7 @@ import {
   OutboundMediaRouteError,
   enqueueNativeMedia,
   guardOutboundMediaSource,
+  normalizeOutboundMimeType,
   routeOutboundMedia,
 } from "./outbound-media-router.js";
 import { stageOutboundMedia } from "./outbound-media-staging.js";
@@ -276,6 +277,26 @@ describe("enqueueNativeMedia", () => {
     expect(result.media.voiceNote).toBeUndefined();
     const audio = await enqueueNativeMedia({ target, filePath: source, kind: "audio", voiceNote: true }, deps());
     expect(audio.media.voiceNote).toBe(true);
+  });
+
+  it("always sends a type/subtype mime: a malformed or missing one comes from the extension", async () => {
+    const source = file("foto.jpg", "JPG");
+    const cases: Array<[string | undefined, string]> = [
+      ["jpeg", "image/jpeg"],
+      ["image", "image/jpeg"],
+      [undefined, "image/jpeg"],
+      ["image/png", "image/png"],
+      ["audio/ogg; codecs=opus", "audio/ogg"],
+      ["IMAGE/WEBP", "image/webp"],
+    ];
+    for (const [given, expected] of cases) {
+      const result = await enqueueNativeMedia(
+        { target, filePath: source, kind: "image", filename: "foto.jpg", ...(given ? { mimeType: given } : {}) },
+        deps(),
+      );
+      expect(result.media.mimeType).toBe(expected);
+    }
+    expect(normalizeOutboundMimeType("x", "arquivo.desconhecido")).toBe("application/octet-stream");
   });
 
   it("refuses a file bigger than the producer limit BEFORE copying it", async () => {
