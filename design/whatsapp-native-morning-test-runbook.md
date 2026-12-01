@@ -32,6 +32,10 @@ ainda precisa provar está na seção 11.
    `update --next` ainda pode deixar o runner de canais na versão velha; o `restart` e a conferência de versão do
    `status` fecham isso. Versão do daemon e a do runner têm de ser a mesma. Depois, confira **`ravi --version` contra a
    versão que o `main` informar** na mensagem da manhã; se não bater, pare e avise.
+   **Quantos `ravi channels restart` o teste tem:** três, na ordem: (1) na instalação, (2) **depois de `channels create`**
+   (seção 1: o runner só lê as linhas ao subir), (3) depois de ligar o despachante (seção 5). **Cada `restart` derruba por
+   alguns segundos todos os canais do runner, incluindo o Slack** (é por onde o `main` fala com o Luís): não rode no meio
+   de uma conversa importante.
    **Se o `update --next` quebrar o daemon ou o runner:** a saída é `ravi update --rollback` (**só de um terminal no host**;
    sem `--execute` mostra a prévia da volta à release anterior, com o estado dela; `ravi update --rollback --execute`
    aplica) e **avise o `main`**.
@@ -81,6 +85,12 @@ ainda precisa provar está na seção 11.
    (`ravi instances set luis dmPolicy open`; valores `open|pairing|closed`) **é decisão do dono da conta**: não faça isso
    por conta própria. **Se faltar rota ou política:** "enviei e não veio resposta" é **configuração**, não defeito do
    nativo: olhe `ravi contacts pending` (e `-a luis`) e o log por `pending` (`ravi channels logs --lines 200`).
+   **O id da rota tem de ser o que o WhatsApp manda, não o que você digita** (nono dígito brasileiro e `lid:`): conta
+   antiga pode ter o JID com 12 dígitos e a rota com 13 não casa. **Se a primeira DM não responder:** rode
+   `ravi contacts pending -a luis`, crie a rota com o id **EXATO** que aparece ali (12 ou 13 dígitos, ou `lid:...`) e mande
+   uma mensagem **NOVA**: a que ficou pendente **não volta** (foi aceita como pendente e não é reprocessada).
+   A rota sugerida usa o agente `generic` (Opus), com sessão por remetente: **cada mensagem custa uma resposta de Opus**.
+   Para outro agente, troque o último argumento do `routes add`.
 7. **A sombra só compara com um Omni ATIVO na mesma conta e no mesmo número.** Estado em 01/12 ~06:45Z: o Omni `luis`
    (instância do número pessoal do Luís, whatsapp-baileys) estava **ACTIVE: no**; o único Omni de WhatsApp ativo era o
    `main` (o número do bot em produção, com clientes em grupos); `hana-zap` também inativo. Confira de novo pelo
@@ -96,7 +106,12 @@ ainda precisa provar está na seção 11.
 ```bash
 ravi channels create luis --provider whatsapp --mode shadow
 ravi channels show luis --json
+ravi channels restart && ravi channels status   # a linha nova só sobe no runner depois do restart; espere whatsapp:luis: unpaired
 ```
+
+**Sem esse restart o `pair` da seção 2 falha com `CHANNEL_NOT_RUNNING`:** o runner lê as linhas de canal uma vez, ao
+subir, e só registra o controle (o pedido de pareamento) das que subiram ali. O `pair` só confere a linha no banco e passa;
+quem recusa é o runner. **Espere `whatsapp:luis: unpaired` no `status` antes do `pair`.**
 
 - `--mode shadow` tem de vir **explícito**, mesmo que o padrão já seja `shadow`. Com a #1156 (A1c, em `dev`; confira
   que a release instalada a traz) um `create` sem `--mode` já nasce `shadow` para o WhatsApp; numa release sem ela nasce
@@ -141,11 +156,14 @@ ravi channels status
 Motivos que importam em `whatsapp:luis: <status> (<motivo>)`: `unpaired`, `pairing`, `device_locked`,
 `credential_file_insecure`, `undecryptable_burst`, `send_limited` (ver a tabela da seção 8).
 
-## 3. Reiniciar o runner depois de parear? Não
+## 3. Quando reiniciar o runner
 
-Parear, virar e voltar **não pedem restart do runner**: o driver relê a linha a cada mensagem (#1158). **Ligar ou
-desligar o despachante de entrada pede** `ravi channels restart` (seção 5), porque o driver lê esse flag quando o
-runtime sobe. Fora isso, o restart só é resposta a defeito (tabela, seção 8).
+- **Precisa de `ravi channels restart`:** (a) **depois de `channels create`** (linha nova só sobe no runner depois do
+  restart, seção 1); (b) **depois de ligar ou desligar o despachante de entrada** (o driver lê esse flag quando o runtime
+  sobe, seção 5).
+- **NÃO precisa:** depois de **parear**, **virar** ou **voltar**: o driver relê a linha a cada mensagem (#1158).
+- Fora isso, o restart só é resposta a defeito (tabela, seção 8). Cada restart derruba o Slack por alguns segundos
+  (seção 0).
 
 ## 4. Sombra: provar que o nativo vê o que o Omni vê
 
@@ -394,7 +412,8 @@ ravi channels show luis --json    # mode: shadow, modeSince novo
 | `shadow-report` dá NÃO PASSA só por "seen only by the reference path" | **Não force por leitura de chave.** Siga a regra por número da seção 4.2: só se a contagem for menor ou igual aos eventos especiais (apagar para todos, enquete, sistema) que você mandou de propósito e cada chave da lista `--json` bater com um deles. Se a contagem for maior, ou passar da lista, é mensagem de texto perdida: leve ao `main` com o `--json` inteiro. |
 | `shadow-report` NÃO PASSA por poucas mensagens ou "pendentes" | Mande mais mensagens, **espere mais de 2 min** (tolerância) e rode de novo. Não baixe o mínimo de hoje (10 mensagens). |
 | Rodei o relatório faz tempo e vou virar de novo | O veredito gravado **não expira**: rode `shadow-report` de novo antes de um novo `mode active`. |
-
+| `CHANNEL_NOT_RUNNING` no `pair` | A linha foi criada depois da partida do runner. `ravi channels restart`, confira `whatsapp:luis` no `ravi channels status` (espere `unpaired`) e rode o `pair` de novo. |
+| A primeira DM não respondeu e o remetente aparece em `pending` | O id da rota não bate com o que o WhatsApp manda (12 x 13 dígitos, ou `lid:`). `ravi contacts pending -a luis`, crie a rota com o id **EXATO** dali e mande uma mensagem **NOVA** (a pendente não volta). |
 
 ## 9. Cuidado: alvo de saída sem `accountId` (N2 da A1)
 
@@ -403,8 +422,9 @@ conta `active`). Nessa combinação, uma resposta **sem `accountId`** no alvo de
 conta do Omni: em `nativeOwnsAccount`, o ramo sem conta devolve verdadeiro se **qualquer** linha WhatsApp `enabled` e
 `active` existe, sem olhar de quem é a mensagem. Com uma conta só (a do teste), não aparece.
 
-**Cuidado: enquanto uma conta nativa estiver `active`, não use outra conta WhatsApp do Omni na mesma máquina.** Se mandar
-de uma conta e a resposta sair de outra, é isto: volte a conta nativa para `shadow` e leve ao `main`.
+**A conta `main` do bot segue no Omni durante o teste** e não dá para evitá-la; o risco só existe para respostas **sem
+`accountId`**. **Mantenha `luis` em `active` só o tempo do teste e volte para `shadow` ao terminar.** Se um cliente da
+`main` ficar sem resposta nesse intervalo, **volte já** (`ravi channels set luis mode shadow`) e leve ao `main`.
 
 ## 10. Limites conhecidos desta noite
 
@@ -443,3 +463,6 @@ Anote por mensagem de teste: horário de envio, `modeSince` do `show`, quem resp
   fica fora do veredito; `fromMe` divergente só avisa.
 - **Revogação, edição e enquete no relatório:** como cada uma aparece (casada, "só referência" ou ausente) e se a
   revogação dá o NÃO PASSA falso da seção 4.2.
+- **O caminho inteiro da primeira resposta nativa:** os testes usam backend dublê (provam forma, idempotência e retenção);
+  só o número real prova backend, sessão, resposta, `CHANNEL_OUTBOUND`, `deliverText` e sidecar. Na primeira resposta
+  nativa, confira em `ravi channels logs --lines 200` que a entrega saiu pelo **`whatsapp` (nativo)** e não pelo Omni.
