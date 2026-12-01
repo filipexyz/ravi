@@ -178,6 +178,58 @@ describe("OmniConsumer instance gating", () => {
     expect(publishCalls).toHaveLength(0);
   });
 
+  describe("accounts owned by a native channel", () => {
+    const DISCARD_LOG = "Ignoring omni event: account owned by its native channel";
+
+    function registeredWhatsAppAccount(channels: Record<string, Record<string, unknown>>) {
+      configValue = {
+        ...configValue,
+        instanceToAccount: { "luis-instance": "luis" },
+        instances: {
+          luis: { name: "luis", channel: "whatsapp", dmPolicy: "open", groupPolicy: "open", enabled: true },
+        },
+        channels,
+      } as typeof configValue;
+    }
+
+    async function receive() {
+      const consumer = new OmniConsumer({} as never, "http://omni.local", "test-key");
+      // Past the gate the consumer needs the whole pipeline, which this harness does not mock: only the gate matters.
+      await consumer["handleMessageEvent"](
+        "message.received.whatsapp-baileys.luis-instance",
+        makeEvent("luis-instance"),
+      ).catch(() => {});
+    }
+
+    const discarded = () => debugCalls.some(([message]) => message === DISCARD_LOG);
+
+    it("discards the event of a registered account whose native channel row is active", async () => {
+      registeredWhatsAppAccount({ luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active" } });
+
+      await receive();
+
+      expect(discarded()).toBe(true);
+      expect(publishCalls).toHaveLength(0);
+    });
+
+    it("keeps delivering a shadow account, a disabled row, a row of another provider and an account without a row", async () => {
+      const scenarios: Array<Record<string, Record<string, unknown>>> = [
+        { luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "shadow" } },
+        { luis: { name: "luis", provider: "whatsapp", enabled: false, mode: "active" } },
+        { luis: { name: "luis", provider: "slack", enabled: true, mode: "active" } },
+        {},
+      ];
+      for (const channels of scenarios) {
+        debugCalls.length = 0;
+        registeredWhatsAppAccount(channels);
+
+        await receive();
+
+        expect(discarded()).toBe(false);
+      }
+    });
+  });
+
   it("still warns and emits for unknown unregistered instances", async () => {
     const consumer = new OmniConsumer({} as never, "http://omni.local", "test-key");
 
