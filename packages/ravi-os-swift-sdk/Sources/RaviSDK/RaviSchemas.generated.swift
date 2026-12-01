@@ -35760,6 +35760,14 @@ public enum RaviSchemas {
         "description": "Credential Manager connection id",
         "type": "string"
       },
+      "execute": {
+        "description": "Apply a --force switch (without it --force only previews)",
+        "type": "boolean"
+      },
+      "force": {
+        "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+        "type": "boolean"
+      },
       "mode": {
         "description": "active (the native channel owns the account) or shadow (it observes, the reference path delivers). Default: shadow, except for a provider with no other path (slack), which is active",
         "type": "string"
@@ -37120,6 +37128,14 @@ public enum RaviSchemas {
   {
     "additionalProperties": false,
     "properties": {
+      "execute": {
+        "description": "Apply a --force switch (without it --force only previews)",
+        "type": "boolean"
+      },
+      "force": {
+        "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+        "type": "boolean"
+      },
       "key": {
         "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
         "type": "string"
@@ -37246,6 +37262,189 @@ public enum RaviSchemas {
       "status",
       "channel",
       "changedCount"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let ChannelsShadowReportInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "minGroups": {
+        "description": "Groups with a LID participant required to pass (default 1; lower it only if groups are not supported yet)",
+        "type": "string"
+      },
+      "minMessages": {
+        "description": "Matched messages required to pass (default 50)",
+        "type": "string"
+      },
+      "name": {
+        "description": "Channel config name (the account being compared)",
+        "type": "string"
+      },
+      "since": {
+        "description": "Only compare observations from this far back, e.g. 2h or 7d (default: everything kept, 7d)",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let ChannelsShadowReportReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "report": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "counts": {
+            "additionalProperties": false,
+            "properties": {
+              "divergent": {
+                "type": "number"
+              },
+              "groupsWithLid": {
+                "type": "number"
+              },
+              "history": {
+                "type": "number"
+              },
+              "identical": {
+                "type": "number"
+              },
+              "matched": {
+                "type": "number"
+              },
+              "onlyNative": {
+                "type": "number"
+              },
+              "onlyReference": {
+                "type": "number"
+              },
+              "pending": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "matched",
+              "identical",
+              "divergent",
+              "onlyNative",
+              "onlyReference",
+              "pending",
+              "groupsWithLid",
+              "history"
+            ],
+            "type": "object"
+          },
+          "divergences": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "blocking": {
+                  "type": "boolean"
+                },
+                "fields": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "messageKey": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "messageKey",
+                "fields",
+                "blocking"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "generatedAt": {
+            "type": "number"
+          },
+          "onlyNative": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "onlyReference": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "thresholds": {
+            "additionalProperties": false,
+            "properties": {
+              "minGroups": {
+                "type": "number"
+              },
+              "minMessages": {
+                "type": "number"
+              },
+              "toleranceMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "minMessages",
+              "minGroups",
+              "toleranceMs"
+            ],
+            "type": "object"
+          },
+          "verdict": {
+            "enum": [
+              "PASSA",
+              "NAO_PASSA"
+            ],
+            "type": "string"
+          },
+          "windowStart": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "account",
+          "generatedAt",
+          "windowStart",
+          "verdict",
+          "reasons",
+          "thresholds",
+          "counts",
+          "divergences",
+          "onlyNative",
+          "onlyReference"
+        ],
+        "type": "object"
+      },
+      "status": {
+        "const": "ok",
+        "type": "string"
+      }
+    },
+    "required": [
+      "status",
+      "report"
     ],
     "type": "object"
   }

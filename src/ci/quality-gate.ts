@@ -69,6 +69,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Who delivers an account: the native channel mode (`active` or `shadow`) against the Omni reference path.
     "src/channels/account-resolution.test.ts",
     "src/channels/channel-mode.test.ts",
+    // Shadow comparison of a native channel against its reference path: observations, report, verdict and the mode gate.
+    "src/channels/shadow.test.ts",
+    "src/channels/whatsapp/shadow-sink.test.ts",
     "src/channels/grant-request-cross-channel.test.ts",
     // The Slack conversation authority of the Omie read executor (turn proof, membership, capabilities).
     "src/channels/slack/omie-conversation-authority.test.ts",
@@ -174,6 +177,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
     "src/omni/workspace-inspection.test.ts",
+    // The Omni consumer as the reference observer of the native shadow comparison: the observation and the single hook.
+    "src/omni/shadow-reference.test.ts",
+    "src/omni/consumer-shadow-reference.test.ts",
     "src/omni/consumer-context.test.ts",
     "src/omni/consumer-policy.test.ts",
     "src/omni/session-stream.test.ts",

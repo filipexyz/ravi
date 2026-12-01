@@ -1888,16 +1888,29 @@ class ChannelsNamespace {
     );
   }
 
-  Future<ChannelsSetReturn> set_(String name, String key, String value) async {
+  Future<ChannelsSetReturn> set_(String name, String key, String value, [ChannelsSetOptions options = const ChannelsSetOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["name"] = RaviJson.from(name);
     requestBody["key"] = RaviJson.from(key);
     requestBody["value"] = RaviJson.from(value);
+    options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["channels"],
       command: "set",
       body: requestBody,
       decode: channelsSetReturnFromJson,
+    );
+  }
+
+  Future<ChannelsShadowReportReturn> shadowReport(String name, [ChannelsShadowReportOptions options = const ChannelsShadowReportOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["channels"],
+      command: "shadow-report",
+      body: requestBody,
+      decode: channelsShadowReportReturnFromJson,
     );
   }
 

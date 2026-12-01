@@ -33,6 +33,7 @@ import {
 } from "./neutral-dispatcher.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { ChatSendLanes, type ChatSendLanesOptions } from "./send-lanes.js";
+import { StoreShadowSink } from "./shadow-sink.js";
 import { WhatsAppTransportError, type WhatsAppTransport, type WhatsAppTransportSnapshot } from "./transport/port.js";
 import { SidecarTransport } from "./transport/sidecar.js";
 import {
@@ -155,7 +156,8 @@ export function createWhatsAppNativeChannelDriver(
             }),
           dispatcher:
             options.inbound?.dispatcher ?? selectDispatcher(context.channel, { bridge: legacyBridge, neutral }),
-          ...(options.inbound?.shadowSink ? { shadowSink: options.inbound.shadowSink } : {}),
+          // The durable sink of the shadow comparison (`ravi channels shadow-report`), unless a test injects its own.
+          shadowSink: options.inbound?.shadowSink ?? new StoreShadowSink(),
           ...(options.inbound?.deps ? { deps: options.inbound.deps } : {}),
           ...(options.inbound?.guardEffects ? { guardEffects: options.inbound.guardEffects } : {}),
           markRead: ({ chat, messageId }) => transport.markRead({ chat, messageIds: [messageId] }),

@@ -38,7 +38,18 @@ import {
   runPm2,
   type Pm2EnvOptions,
 } from "../../pm2.js";
-import { assertModeTransitionAllowed, parseChannelMode } from "../../channels/channel-mode.js";
+import {
+  assertModeTransitionAllowed,
+  parseChannelMode,
+  registerShadowVerdictLookup,
+} from "../../channels/channel-mode.js";
+import {
+  buildShadowReport,
+  saveShadowVerdict,
+  shadowVerdictForModeGate,
+  type ShadowReport,
+} from "../../channels/shadow.js";
+import { parseDurationMs } from "../../cron/schedule.js";
 import {
   dbGetChannel,
   dbListChannels,
@@ -46,7 +57,8 @@ import {
   dbUpsertChannel,
   type ChannelMode,
 } from "../../router/router-db.js";
-import { contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
+import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
+import { logger } from "../../utils/logger.js";
 import { Arg, CliOnly, Command, CommandAccess, Group, Option, Returns, Scope } from "../decorators.js";
 import { fail } from "../context.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
@@ -217,6 +229,65 @@ const channelMutationReturnSchema = z
   })
   .strict();
 
+const shadowReportBodySchema = z
+  .object({
+    account: z.string(),
+    generatedAt: z.number(),
+    windowStart: z.number(),
+    verdict: z.enum(["PASSA", "NAO_PASSA"]),
+    reasons: z.array(z.string()),
+    thresholds: z.object({ minMessages: z.number(), minGroups: z.number(), toleranceMs: z.number() }).strict(),
+    counts: z
+      .object({
+        matched: z.number(),
+        identical: z.number(),
+        divergent: z.number(),
+        onlyNative: z.number(),
+        onlyReference: z.number(),
+        pending: z.number(),
+        groupsWithLid: z.number(),
+        history: z.number(),
+      })
+      .strict(),
+    divergences: z.array(
+      z.object({ messageKey: z.string(), fields: z.array(z.string()), blocking: z.boolean() }).strict(),
+    ),
+    onlyNative: z.array(z.string()),
+    onlyReference: z.array(z.string()),
+  })
+  .strict();
+
+const channelShadowReportReturnSchema = z.object({ status: z.literal("ok"), report: shadowReportBodySchema }).strict();
+
+function parseNonNegativeInt(value: string, label: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 0) throw new Error(`${label} must be a whole number, 0 or more`);
+  return parsed;
+}
+
+function printShadowReport(report: ShadowReport): void {
+  const { counts } = report;
+  console.log(`Shadow report: ${report.account}`);
+  console.log(`  verdict: ${report.verdict === "PASSA" ? "PASSA" : "NÃO PASSA"}`);
+  console.log(
+    `  matched ${counts.matched} (identical ${counts.identical}, divergent ${counts.divergent}), ` +
+      `only native ${counts.onlyNative}, only reference ${counts.onlyReference}, pending ${counts.pending}, ` +
+      `history ${counts.history}`,
+  );
+  console.log(
+    `  groups with a LID participant: ${counts.groupsWithLid} (need ${report.thresholds.minGroups}); ` +
+      `messages need ${report.thresholds.minMessages}`,
+  );
+  for (const reason of report.reasons) console.log(`  - ${reason}`);
+  for (const divergence of report.divergences.slice(0, 10)) {
+    console.log(
+      `  divergent${divergence.blocking ? " (blocking)" : ""}: ${divergence.messageKey} [${divergence.fields.join(", ")}]`,
+    );
+  }
+  for (const key of report.onlyReference.slice(0, 10)) console.log(`  only reference: ${key}`);
+  for (const key of report.onlyNative.slice(0, 10)) console.log(`  only native: ${key}`);
+}
+
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
 }
@@ -231,6 +302,27 @@ function emitConfigChanged() {
  * router DB — not to a Slack workspace channel (the `slack` domain reuses the
  * same code for that distinct resource). Config names feed `suggestions`.
  */
+const log = logger.child("cli:channels");
+
+// The shadow report is how an account earns `active`: `assertModeTransitionAllowed` reads its last verdict from here.
+registerShadowVerdictLookup(shadowVerdictForModeGate);
+
+const FORCE_MODE_DESCRIPTION =
+  "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)";
+
+/** `--force` only previews until `--execute`: skipping the shadow verdict is never an accident. */
+function forceModePreview(
+  op: string,
+  name: string,
+  to: ChannelMode,
+  force: boolean | undefined,
+  execute: boolean | undefined,
+  asJson: boolean | undefined,
+): void {
+  if (force !== true || to !== "active" || execute === true) return;
+  contractDryRun(op, { action: "force-mode-active", channel: name, to, skipsShadowVerdict: true }, { asJson });
+}
+
 function failChannelNotFound(op: string, name: string, asJson?: boolean): never {
   const candidates = dbListChannels().map((channel) => channel.name);
   contractFail(op, "CHANNEL_NOT_FOUND", `Channel not found: ${name}`, {
@@ -643,11 +735,55 @@ export class ChannelsCommands {
     return channel;
   }
 
-  // Manual v2: `create` and `set` are intentionally UNBRAKED — they only write
-  // reversible local channel CONFIG rows (create ⇄ set enabled=false, set has
-  // an inverse `set` for every key); nothing starts or stops the runner.
+  // Writes only the stored verdict (the last report per channel); it starts and stops nothing.
+  @Command({
+    name: "shadow-report",
+    description: "Compare what the native path and the reference path each saw for a channel in shadow mode",
+  })
+  @CommandAccess({ kind: "mutate", resource: "channels", action: "shadow-report", risk: "low" })
+  @Returns(channelShadowReportReturnSchema)
+  shadowReport(
+    @Arg("name", { description: "Channel config name (the account being compared)" }) name: string,
+    @Option({
+      flags: "--since <duration>",
+      description: "Only compare observations from this far back, e.g. 2h or 7d (default: everything kept, 7d)",
+    })
+    since?: string,
+    @Option({ flags: "--min-messages <n>", description: "Matched messages required to pass (default 50)" })
+    minMessages?: string,
+    @Option({
+      flags: "--min-groups <n>",
+      description:
+        "Groups with a LID participant required to pass (default 1; lower it only if groups are not supported yet)",
+    })
+    minGroups?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const existing = dbGetChannel(name);
+    if (!existing) failChannelNotFound("channels shadow-report", name, asJson);
+    const options: { windowMs?: number; minMessages?: number; minGroups?: number } = {};
+    try {
+      if (since !== undefined) options.windowMs = parseDurationMs(since);
+      if (minMessages !== undefined) options.minMessages = parseNonNegativeInt(minMessages, "--min-messages");
+      if (minGroups !== undefined) options.minGroups = parseNonNegativeInt(minGroups, "--min-groups");
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+    const report = buildShadowReport(name, options);
+    // The stored verdict is what lets `mode active` through; it is the last report run, with the thresholds it used.
+    saveShadowVerdict(report);
+    const payload = { status: "ok" as const, report };
+    if (asJson) printJson(payload);
+    else printShadowReport(report);
+    return payload;
+  }
+
+  // Manual v2: `create` and `set` write reversible local channel CONFIG rows (create ⇄ set enabled=false, set has
+  // an inverse `set` for every key) and nothing starts or stops the runner, so a plain call runs immediately. The one
+  // exception is `--force` (move to `active` without a passing shadow verdict): it only previews until `--execute`.
+  // `requiresConfirmation` is the declaration of that brake (the body reads `execute`).
   @Command({ name: "create", description: "Create or update a native channel config" })
-  @CommandAccess({ kind: "mutate", resource: "channels", action: "create", risk: "medium" })
+  @CommandAccess({ kind: "mutate", resource: "channels", action: "create", risk: "medium", requiresConfirmation: true })
   @Returns(channelMutationReturnSchema)
   create(
     @Arg("name", { description: "Channel config name" }) name: string,
@@ -661,6 +797,13 @@ export class ChannelsCommands {
         "active (the native channel owns the account) or shadow (it observes, the reference path delivers). Default: shadow, except for a provider with no other path (slack), which is active",
     })
     mode?: string,
+    @Option({
+      flags: "--force",
+      description: FORCE_MODE_DESCRIPTION,
+    })
+    force?: boolean,
+    @Option({ flags: "--execute", description: "Apply a --force switch (without it --force only previews)" })
+    execute?: boolean,
   ) {
     const resolvedProvider = provider?.trim();
     if (!resolvedProvider) fail("Missing --provider <provider>");
@@ -668,8 +811,12 @@ export class ChannelsCommands {
     if (mode !== undefined) {
       try {
         resolvedMode = parseChannelMode(mode);
-        assertModeTransitionAllowed({ name, current: dbGetChannel(name), to: resolvedMode });
+        forceModePreview("channels create", name, resolvedMode, force, execute, asJson);
+        assertModeTransitionAllowed({ name, current: dbGetChannel(name), to: resolvedMode }, { force: force === true });
+        if (force === true)
+          log.warn("Channel mode forced without a passing shadow verdict", { channel: name, to: resolvedMode });
       } catch (error) {
+        if (error instanceof ContractError) throw error;
         fail(error instanceof Error ? error.message : String(error));
       }
     }
@@ -682,20 +829,27 @@ export class ChannelsCommands {
       credentialConnection: connection || undefined,
     });
     emitConfigChanged();
-    const payload = { status: "created", channel, changedCount: 1 };
+    const payload = { status: "created", channel, changedCount: 1, ...(force === true ? { forced: true } : {}) };
     if (asJson) printJson(payload);
     else console.log(`Channel configured: ${channel.name} (${channel.provider})`);
     return payload;
   }
 
   @Command({ name: "set", description: "Set a native channel config property" })
-  @CommandAccess({ kind: "mutate", resource: "channels", action: "set", risk: "medium" })
+  @CommandAccess({ kind: "mutate", resource: "channels", action: "set", risk: "medium", requiresConfirmation: true })
   @Returns(channelMutationReturnSchema)
   set(
     @Arg("name", { description: "Channel config name" }) name: string,
     @Arg("key", { description: "Property key: provider|enabled|mode|credentialConnection|defaults" }) key: string,
     @Arg("value", { description: "Property value, or '-' to clear nullable fields" }) value: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({
+      flags: "--force",
+      description: FORCE_MODE_DESCRIPTION,
+    })
+    force?: boolean,
+    @Option({ flags: "--execute", description: "Apply a --force switch (without it --force only previews)" })
+    execute?: boolean,
   ) {
     const existing = dbGetChannel(name);
     if (!existing) failChannelNotFound("channels set", name, asJson);
@@ -711,8 +865,12 @@ export class ChannelsCommands {
       let nextMode: ChannelMode;
       try {
         nextMode = parseChannelMode(value);
-        assertModeTransitionAllowed({ name, current: existing, to: nextMode });
+        forceModePreview("channels set", name, nextMode, force, execute, asJson);
+        assertModeTransitionAllowed({ name, current: existing, to: nextMode }, { force: force === true });
+        if (force === true)
+          log.warn("Channel mode forced without a passing shadow verdict", { channel: name, to: nextMode });
       } catch (error) {
+        if (error instanceof ContractError) throw error;
         fail(error instanceof Error ? error.message : String(error));
       }
       dbUpdateChannel(name, { mode: nextMode });
@@ -744,7 +902,12 @@ export class ChannelsCommands {
     }
     emitConfigChanged();
     const channel = dbGetChannel(name)!;
-    const payload = { status: "updated", channel, changedCount: 1 };
+    const payload = {
+      status: "updated",
+      channel,
+      changedCount: 1,
+      ...(force === true && key === "mode" ? { forced: true } : {}),
+    };
     if (asJson) printJson(payload);
     else console.log(`Channel updated: ${channel.name}`);
     return payload;

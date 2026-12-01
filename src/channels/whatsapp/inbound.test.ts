@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   createWhatsAppInboundHandler,
   InMemoryShadowSink,
@@ -481,8 +482,15 @@ describe("whatsapp inbound: shadow mode", () => {
       kind: "text",
       quotedId: "q9",
       fromMe: false,
+      isGroup: false,
+      history: false,
     });
-    expect(observation.textHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(observation.normalizedSenderId).toBe("5511900000002");
+    // A keyed hash (32 hex characters), not the plain SHA-256 of the text: a short text would be a dictionary lookup.
+    expect(observation.textHash).toMatch(/^[0-9a-f]{32}$/);
+    expect(observation.textHash).not.toBe(
+      createHash("sha256").update("segredo da conversa").digest("hex").slice(0, 32),
+    );
     expect(JSON.stringify(observation)).not.toContain("segredo");
   });
 
@@ -530,12 +538,25 @@ describe("whatsapp inbound: shadow mode", () => {
     expect(h.dispatched.map((d) => d.externalId)).toEqual(["S2"]);
   });
 
-  it("holds groups in shadow too, and records media with its kind and size but no text", async () => {
+  it("records a group in shadow and holds it in active; media is recorded with its kind and size but no text", async () => {
     const h = await harness({ mode: "shadow" });
-    expect(await h.fake.emit("message", message({ chat: "120363000000000001@g.us", isGroup: true }))).toEqual({
-      status: "retry",
-      reason: "group_not_supported",
+    const group = message({
+      chat: "120363000000000001@g.us",
+      isGroup: true,
+      sender: { jid: LID_CHAT, lid: LID_CHAT, pn: "5511900000002@s.whatsapp.net" },
     });
+    expect(await h.fake.emit("message", group)).toEqual({ status: "accepted" });
+    expect(h.shadow.observations[0]).toMatchObject({
+      isGroup: true,
+      routePhone: "120363000000000001@g.us",
+      normalizedSenderId: "5511900000002",
+    });
+    expect(h.dispatched).toHaveLength(0);
+    expect(h.ledger).toHaveLength(0);
+    h.mode = "active";
+    expect(await h.fake.emit("message", group)).toEqual({ status: "retry", reason: "group_not_supported" });
+    h.mode = "shadow";
+    h.shadow.observations.length = 0;
     await h.fake.emit(
       "message",
       message({ body: { type: "media", kind: "image", mimeType: "image/png", fileLength: 99, mediaRef: "r" } }),

@@ -7,6 +7,7 @@ import {
   nativeAccountAliases,
   nativeChannelCredentialConfigured,
   nativeOwnsAccount,
+  nativeShadowChannel,
   nativeOwnsMessage,
   resolveOutboundAccount,
   type OutboundAccountConfig,
@@ -311,6 +312,48 @@ describe("resolveOutboundAccount with a WhatsApp native row", () => {
       accountId: "luis",
       reason: "not_found",
     });
+  });
+});
+
+describe("nativeShadowChannel: the row the reference path records for", () => {
+  it("is the enabled row of the provider in shadow mode, found by name, alias or Omni UUID", () => {
+    const cfg = whatsappOmniConfig(whatsappChannel({ mode: "shadow" }));
+    expect(nativeShadowChannel(cfg, "whatsapp", "luis")?.name).toBe("luis");
+    expect(nativeShadowChannel(cfg, "whatsapp-baileys", "luis")?.name).toBe("luis");
+    expect(nativeShadowChannel(cfg, "whatsapp", OMNI_UUID)?.name).toBe("luis");
+  });
+
+  it("is undefined for an active row, a disabled row, a row of another provider, no row, and no account", () => {
+    expect(nativeShadowChannel(whatsappOmniConfig(whatsappChannel()), "whatsapp", "luis")).toBeUndefined();
+    expect(
+      nativeShadowChannel(whatsappOmniConfig(whatsappChannel({ mode: "shadow", enabled: false })), "whatsapp", "luis"),
+    ).toBeUndefined();
+    expect(
+      nativeShadowChannel(whatsappOmniConfig(slackChannel({ name: "luis", mode: "shadow" })), "whatsapp", "luis"),
+    ).toBeUndefined();
+    expect(nativeShadowChannel(whatsappOmniConfig(), "whatsapp", "luis")).toBeUndefined();
+    expect(
+      nativeShadowChannel(whatsappOmniConfig(whatsappChannel({ mode: "shadow" })), "whatsapp", undefined),
+    ).toBeUndefined();
+    expect(
+      nativeShadowChannel(whatsappOmniConfig(whatsappChannel({ mode: "shadow" })), "whatsapp", "  "),
+    ).toBeUndefined();
+  });
+
+  it("never reports a Slack row: a native-only provider has no shadow", () => {
+    expect(
+      nativeShadowChannel(
+        config({ channels: { "hana-slack": slackChannel({ mode: "shadow" }) } }),
+        "slack",
+        "hana-slack",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("reads a row that predates the mode column as active, so not shadow", () => {
+    const legacy = whatsappChannel();
+    delete legacy.mode;
+    expect(nativeShadowChannel(whatsappOmniConfig(legacy), "whatsapp", "luis")).toBeUndefined();
   });
 });
 

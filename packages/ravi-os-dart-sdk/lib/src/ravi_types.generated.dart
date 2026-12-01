@@ -6838,15 +6838,23 @@ class ChannelsBackendRuntimeReadbackReturn {
 ChannelsBackendRuntimeReadbackReturn channelsBackendRuntimeReadbackReturnFromJson(Object? json) => ChannelsBackendRuntimeReadbackReturn.fromJsonValue(json);
 
 class ChannelsCreateOptions {
-  const ChannelsCreateOptions({this.credentialConnection, this.mode, this.provider});
+  const ChannelsCreateOptions({this.credentialConnection, this.execute, this.force, this.mode, this.provider});
 
   final String? credentialConnection;
+  final bool? execute;
+  final bool? force;
   final String? mode;
   final String? provider;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (credentialConnection != null) {
       into["credentialConnection"] = RaviJson.from(credentialConnection);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (force != null) {
+      into["force"] = RaviJson.from(force);
     }
     if (mode != null) {
       into["mode"] = RaviJson.from(mode);
@@ -6997,6 +7005,22 @@ class ChannelsRestartReturn {
 
 ChannelsRestartReturn channelsRestartReturnFromJson(Object? json) => ChannelsRestartReturn.fromJsonValue(json);
 
+class ChannelsSetOptions {
+  const ChannelsSetOptions({this.execute, this.force});
+
+  final bool? execute;
+  final bool? force;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (force != null) {
+      into["force"] = RaviJson.from(force);
+    }
+  }
+}
+
 class ChannelsSetReturn {
   const ChannelsSetReturn({required this.changedCount, required this.channel, required this.status});
 
@@ -7018,6 +7042,46 @@ class ChannelsSetReturn {
 }
 
 ChannelsSetReturn channelsSetReturnFromJson(Object? json) => ChannelsSetReturn.fromJsonValue(json);
+
+class ChannelsShadowReportOptions {
+  const ChannelsShadowReportOptions({this.minGroups, this.minMessages, this.since});
+
+  final String? minGroups;
+  final String? minMessages;
+  final String? since;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (minGroups != null) {
+      into["minGroups"] = RaviJson.from(minGroups);
+    }
+    if (minMessages != null) {
+      into["minMessages"] = RaviJson.from(minMessages);
+    }
+    if (since != null) {
+      into["since"] = RaviJson.from(since);
+    }
+  }
+}
+
+class ChannelsShadowReportReturn {
+  const ChannelsShadowReportReturn({required this.report, required this.status});
+
+  final RaviJson report;
+  final String status;
+
+  factory ChannelsShadowReportReturn.fromJson(Map<String, Object?> json) {
+    return ChannelsShadowReportReturn(
+      report: RaviJson.from(json["report"]),
+      status: raviJsonAsString(json["status"]),
+    );
+  }
+
+  static ChannelsShadowReportReturn fromJsonValue(Object? json) {
+    return ChannelsShadowReportReturn.fromJson(raviJsonObject(json, "ChannelsShadowReportReturn"));
+  }
+}
+
+ChannelsShadowReportReturn channelsShadowReportReturnFromJson(Object? json) => ChannelsShadowReportReturn.fromJsonValue(json);
 
 class ChannelsShowReturn {
   const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, this.mode, this.modeSince, required this.name, required this.provider, required this.updatedAt});
