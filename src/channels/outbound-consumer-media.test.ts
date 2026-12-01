@@ -15,7 +15,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MessageTarget } from "../runtime/message-types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import type { NativeMediaDelivery, NativeMediaDeliveryRequest } from "./native/types.js";
+import type {
+  NativeChatActionDelivery,
+  NativeMediaDelivery,
+  NativeMediaDeliveryRequest,
+  NativeTextDelivery,
+} from "./native/types.js";
 import {
   type ChannelOutboundConsumerOptions,
   type PersistDeliveredMessageDependencies,
@@ -358,5 +363,126 @@ describe("outbound media area permissions", () => {
     expect(statSync(root).mode & 0o777).toBe(0o700);
     expect(statSync(join(root, staged.stagedRef)).mode & 0o777).toBe(0o600);
     expect(readdirSync(root)).toEqual([staged.stagedRef]);
+  });
+});
+
+describe("the adapter's verdict on retrying, for every content type", () => {
+  const typed = (retryable: boolean | undefined, message = "adapter failure") =>
+    Object.assign(new Error(message), retryable === undefined ? {} : { code: "typed", retryable });
+  const textJob = (): ChannelOutboundJob => ({
+    jobId: "text-1",
+    status: "queued",
+    attemptCount: 0,
+    createdAt: 1,
+    updatedAt: 1,
+    request: {
+      requestId: "text-1",
+      channelId: "whatsapp",
+      accountId: "main",
+      targetChatId: TARGET.chatId,
+      origin: { sessionName: "s1", emitId: "e1" },
+      content: { type: "text", text: "oi" },
+      idempotencyKey: "text-1:whatsapp:main:chat",
+      target: TARGET,
+    },
+  });
+  const actionJob = (): ChannelOutboundJob => ({
+    ...textJob(),
+    jobId: "action-1",
+    request: {
+      ...textJob().request,
+      requestId: "action-1",
+      idempotencyKey: "action-1:key",
+      content: { type: "chat_action", actionId: "message.react", providerMessageId: "WAMID", emoji: "👍" },
+    },
+  });
+  const common = { persistDelivery: false, emitEvent: async () => {} };
+
+  it("text: a failure the adapter declares final is acknowledged as failed, not redelivered", async () => {
+    const deliverText = mock(async () => {
+      throw typed(false);
+    });
+    const delivery: NativeTextDelivery = { channelId: "whatsapp", supports: () => true, deliverText };
+    const result = await run(textJob(), { ...common, deliveries: [delivery] });
+    expect(result).toMatchObject({ disposition: "ack", status: "failed", retryable: false, phase: "send" });
+    expect(deliverText).toHaveBeenCalledTimes(1);
+  });
+
+  it("text: a retryable typed error and an error with no type are retried, as before", async () => {
+    for (const error of [typed(true), typed(undefined), new Error("plain")]) {
+      const delivery: NativeTextDelivery = {
+        channelId: "whatsapp",
+        supports: () => true,
+        deliverText: mock(async () => {
+          throw error;
+        }),
+      };
+      const result = await run(textJob(), { ...common, deliveries: [delivery] });
+      expect(result).toMatchObject({ disposition: "nak", status: "failed", retryable: true });
+    }
+  });
+
+  it("chat action: the same verdict applies", async () => {
+    const final: NativeChatActionDelivery = {
+      channelId: "whatsapp",
+      supports: () => true,
+      executeChatAction: mock(async () => {
+        throw typed(false);
+      }),
+    };
+    const transient: NativeChatActionDelivery = {
+      channelId: "whatsapp",
+      supports: () => true,
+      executeChatAction: mock(async () => {
+        throw typed(true);
+      }),
+    };
+    expect(await run(actionJob(), { ...common, deliveries: [], actionDeliveries: [final] })).toMatchObject({
+      disposition: "ack",
+      retryable: false,
+    });
+    expect(await run(actionJob(), { ...common, deliveries: [], actionDeliveries: [transient] })).toMatchObject({
+      disposition: "nak",
+      retryable: true,
+    });
+  });
+
+  it("media: invalid_media is final, send_limited and a transport error are retried, an untyped error is retried", async () => {
+    const outcomes: Array<[unknown, string]> = [
+      [typed(false, "invalid_media: not a file"), "ack"],
+      [typed(true, "send_limited: wait"), "nak"],
+      [typed(true, "transport_unavailable"), "nak"],
+      [new Error("boom"), "nak"],
+    ];
+    for (const [error, disposition] of outcomes) {
+      const delivery: NativeMediaDelivery = {
+        channelId: "whatsapp",
+        supports: () => true,
+        deliverMedia: mock(async () => {
+          throw error;
+        }),
+      };
+      const result = await run(mediaJob(stage()), { ...common, mediaDeliveries: [delivery] });
+      expect(result.disposition).toBe(disposition);
+    }
+  });
+
+  it("the failure of a final job is reported as failed and not retryable in the delivery telemetry", async () => {
+    const emitted: Array<{ topic: string; payload: Record<string, unknown> }> = [];
+    const delivery: NativeTextDelivery = {
+      channelId: "whatsapp",
+      supports: () => true,
+      deliverText: mock(async () => {
+        throw typed(false);
+      }),
+    };
+    await run(textJob(), {
+      deliveries: [delivery],
+      persistDelivery: false,
+      emitEvent: (async (topic: string, payload: Record<string, unknown>) => {
+        emitted.push({ topic, payload });
+      }) as never,
+    });
+    expect(emitted.some((entry) => entry.payload.status === "failed" && entry.payload.retryable === false)).toBe(true);
   });
 });

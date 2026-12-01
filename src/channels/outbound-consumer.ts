@@ -1071,6 +1071,19 @@ async function executeNativeOutbound(
   automatic?: Extract<PreparedSlackAutomaticText, { kind: "terminal" }>,
   mediaRoot?: string,
 ): Promise<NativeOutboundDeliveryResult> {
+  try {
+    return await dispatchNativeOutbound(job, adapter, automatic, mediaRoot);
+  } catch (error) {
+    throw markNonRetryableFailure(error);
+  }
+}
+
+async function dispatchNativeOutbound(
+  job: ChannelOutboundJob,
+  adapter: NativeOutboundDelivery,
+  automatic?: Extract<PreparedSlackAutomaticText, { kind: "terminal" }>,
+  mediaRoot?: string,
+): Promise<NativeOutboundDeliveryResult> {
   const baseRequest = {
     sessionName: job.request.origin.sessionName,
     emitId: job.request.origin.emitId,
@@ -1095,25 +1108,21 @@ async function executeNativeOutbound(
     const media = job.request.content.media;
     // Resolved and verified here, immediately before the adapter is called: a name outside the area, a link, a file
     // that changed or vanished, a wrong size or checksum all throw `invalid_media` and the adapter is never reached.
-    try {
-      const filePath = resolveStagedOutboundMedia({
-        stagedRef: media.stagedRef,
-        sha256: media.sha256,
-        size: media.size,
-        ...(mediaRoot ? { root: mediaRoot } : {}),
-      });
-      return await adapter.deliverMedia({
-        ...baseRequest,
-        type: media.kind,
-        filePath,
-        filename: media.filename,
-        ...(media.mimeType ? { mimeType: media.mimeType } : {}),
-        ...(media.caption ? { caption: media.caption } : {}),
-        ...(media.voiceNote ? { voiceNote: true } : {}),
-      });
-    } catch (error) {
-      throw markPermanentMediaFailure(error);
-    }
+    const filePath = resolveStagedOutboundMedia({
+      stagedRef: media.stagedRef,
+      sha256: media.sha256,
+      size: media.size,
+      ...(mediaRoot ? { root: mediaRoot } : {}),
+    });
+    return adapter.deliverMedia({
+      ...baseRequest,
+      type: media.kind,
+      filePath,
+      filename: media.filename,
+      ...(media.mimeType ? { mimeType: media.mimeType } : {}),
+      ...(media.caption ? { caption: media.caption } : {}),
+      ...(media.voiceNote ? { voiceNote: true } : {}),
+    });
   }
   if (!("executeChatAction" in adapter)) {
     throw new Error(`Native chat action adapter is unavailable for channel: ${job.request.channelId}`);
@@ -1124,17 +1133,19 @@ async function executeNativeOutbound(
   });
 }
 
-/** The message prefix that tells `classifyNativeOutboundFailure` a media failure is final. */
-const PERMANENT_MEDIA_FAILURE_PREFIX = "invalid_media: ";
+/** The message prefix that tells `classifyNativeOutboundFailure` a failure is final. */
+const NON_RETRYABLE_FAILURE_PREFIX = "non_retryable: ";
 
 /**
- * A media failure that says `retryable: false` (the staged file is wrong, or the adapter refuses the file for good) is
- * rethrown with a marker the classifier reads, keeping the original as the cause. Any other error is returned as it is
- * and keeps the default rule: retried with the same idempotency key.
+ * A native adapter says whether a failure can be retried: its typed error carries `retryable: false` for a failure
+ * that will not fix itself (a file the adapter refuses, an invalid target). That failure is rethrown with a marker the
+ * classifier reads, keeping the original as the cause, so the job ends with a failure receipt instead of being
+ * redelivered until the stream gives up. An error that does not say so (no `retryable` field, or `true`) is returned as
+ * it is and keeps the default: retried with the same idempotency key. This holds for text, chat actions and media.
  */
-function markPermanentMediaFailure(error: unknown): unknown {
+function markNonRetryableFailure(error: unknown): unknown {
   if ((error as { retryable?: unknown } | undefined)?.retryable !== false) return error;
-  return new Error(`${PERMANENT_MEDIA_FAILURE_PREFIX}${errorMessage(error)}`, { cause: error });
+  return new Error(`${NON_RETRYABLE_FAILURE_PREFIX}${errorMessage(error)}`, { cause: error });
 }
 
 function classifyNativeOutboundFailure(
@@ -1144,13 +1155,9 @@ function classifyNativeOutboundFailure(
   retryable: boolean;
   reasonCode?: "missing_connection" | "missing_scope" | "permission_denied" | "invalid_target";
 } {
-  // A media job fails for good when the file is wrong (`invalid_media`: a missing, changed or out-of-area file, a size or
-  // type the adapter refuses). `executeNativeOutbound` marks such a failure (see `markPermanentMediaFailure`); a transport
-  // error or `send_limited` is not marked and is retried later with the same idempotency key. Text and chat actions keep
-  // their rule below.
-  if (job.request.content.type === "media" && message.startsWith(PERMANENT_MEDIA_FAILURE_PREFIX)) {
-    return { retryable: false };
-  }
+  // The adapter's own verdict first (see `markNonRetryableFailure`): a failure it declares final is final for every
+  // channel and content type (`invalid_media` is the case that matters most). Anything else follows the rules below.
+  if (message.startsWith(NON_RETRYABLE_FAILURE_PREFIX)) return { retryable: false };
   if (job.request.channelId.toLowerCase() !== "slack") {
     return { retryable: true };
   }
