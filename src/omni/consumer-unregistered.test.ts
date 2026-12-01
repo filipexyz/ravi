@@ -111,7 +111,7 @@ afterAll(() => {
   mock.module("../contacts.js", () => actualContactsModule);
 });
 
-function makeEvent(instanceId: string) {
+function makeEvent(instanceId: string, extraMetadata: Record<string, unknown> = {}) {
   return {
     id: `evt-${instanceId}`,
     type: "message.received",
@@ -127,6 +127,7 @@ function makeEvent(instanceId: string) {
     metadata: {
       instanceId,
       channelType: "whatsapp-baileys",
+      ...extraMetadata,
     },
     timestamp: Date.now(),
   };
@@ -205,12 +206,12 @@ describe("OmniConsumer instance gating", () => {
       } as typeof configValue;
     }
 
-    async function receive() {
+    async function receive(extraMetadata: Record<string, unknown> = {}) {
       const consumer = new OmniConsumer({} as never, "http://omni.local", "test-key");
       // Past the gate the consumer needs the whole pipeline, which this harness does not mock: only the gate matters.
       await consumer["handleMessageEvent"](
         "message.received.whatsapp-baileys.luis-instance",
-        makeEvent("luis-instance"),
+        makeEvent("luis-instance", extraMetadata),
       ).catch(() => {});
     }
 
@@ -221,6 +222,25 @@ describe("OmniConsumer instance gating", () => {
 
       expect(enabledReads).toBe(0);
       expect(publishCalls).toHaveLength(0);
+    });
+
+    it("lets the event of the legacy native bridge through an active account, and only that event", async () => {
+      registeredWhatsAppAccount({ luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active" } });
+
+      await receive({ nativeBridge: true });
+      expect(enabledReads).toBeGreaterThan(0);
+
+      // Anything that is not the literal `true` is an ordinary event of an owned account: still discarded.
+      for (const nativeBridge of [false, "true", 1, "yes", null, {}]) {
+        enabledReads = 0;
+
+        await receive({ nativeBridge });
+
+        expect(enabledReads).toBe(0);
+      }
+      enabledReads = 0;
+      await receive();
+      expect(enabledReads).toBe(0);
     });
 
     it("keeps delivering a shadow account, a disabled row, a row of another provider and an account without a row", async () => {

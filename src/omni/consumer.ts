@@ -173,6 +173,8 @@ interface OmniEvent {
     ingestMode?: "realtime" | "history-sync";
     pluginReceivedAt?: number | string;
     receivedAt?: number | string;
+    /** Set (literally `true`) only by the legacy native bridge: the event is the native channel's own message. */
+    nativeBridge?: boolean;
   };
   timestamp: number;
 }
@@ -742,7 +744,13 @@ export class OmniConsumer {
     }
     // A registered account whose native channel row is `active` is delivered by the native driver: this path only
     // discards it. (`omni.ignoreInstanceIds` cannot do this: it is read only for an unmapped instance, above.)
-    if (!isNativeOnlyProvider(channelType) && nativeOwnsAccount(routerConfig, channelType, effectiveAccountId)) {
+    // The one exception is the event the legacy native bridge itself publishes (`metadata.nativeBridge === true`):
+    // it is the native channel's own message, so discarding it would drop what the native driver just accepted.
+    if (
+      !isNativeOnlyProvider(channelType) &&
+      event.metadata?.nativeBridge !== true &&
+      nativeOwnsAccount(routerConfig, channelType, effectiveAccountId)
+    ) {
       log.debug("Ignoring omni event: account owned by its native channel", {
         instanceId,
         accountId: effectiveAccountId,
