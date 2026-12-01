@@ -35761,7 +35761,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "mode": {
-        "description": "active (the native channel owns the account, default) or shadow (it observes, the reference path delivers)",
+        "description": "active (the native channel owns the account) or shadow (it observes, the reference path delivers). Default: shadow, except for a provider with no other path (slack), which is active",
         "type": "string"
       },
       "name": {
