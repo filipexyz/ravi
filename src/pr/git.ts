@@ -8,6 +8,8 @@ export interface GitObject {
   type: "blob" | "tree" | "commit";
   bytes: number;
   payload: Record<string, unknown>;
+  /** Where the object first appears in the published tree, so a refusal names the file. */
+  path?: string;
 }
 export interface GitSnapshot {
   head: string;
@@ -221,7 +223,7 @@ export async function planObjects(
       throw prError("PUBLICATION_LIMIT", "Too many missing commits in this publication.");
   };
   await walkCommit(head);
-  const walkObject = async (type: "tree" | "blob", sha: string): Promise<void> => {
+  const walkObject = async (type: "tree" | "blob", sha: string, path = ""): Promise<void> => {
     if (known.has(sha)) return;
     const remote = await optionalRequest(request, `repos/${repo}/git/${type === "tree" ? "trees" : "blobs"}/${sha}`);
     if (remote !== null) {
@@ -239,16 +241,22 @@ export async function planObjects(
         throw prError("PUBLICATION_LIMIT", "A blob exceeds the publication size limit.");
       if (bytes.subarray(0, 100).toString("utf8").startsWith("version https://git-lfs.github.com/spec/v1"))
         throw prError("GIT_FORMAT_UNSUPPORTED", "Uploading missing Git LFS objects is unsupported.");
-      add({ type, sha, bytes: bytes.length, payload: { content: bytes.toString("base64"), encoding: "base64" } });
+      add({
+        type,
+        sha,
+        bytes: bytes.length,
+        payload: { content: bytes.toString("base64"), encoding: "base64" },
+        ...(path ? { path } : {}),
+      });
     } else {
       const entries = await git.tree(sha);
       for (const entry of entries) {
         if (entry.type === "commit") {
           if (!known.has(entry.sha))
             throw prError("GIT_FORMAT_UNSUPPORTED", "Publishing new submodules is unsupported.");
-        } else await walkObject(entry.type, entry.sha);
+        } else await walkObject(entry.type, entry.sha, path ? `${path}/${entry.path}` : entry.path);
       }
-      add({ type, sha, bytes: bytes.length, payload: { tree: entries } });
+      add({ type, sha, bytes: bytes.length, payload: { tree: entries }, ...(path ? { path } : {}) });
     }
   };
   for (const commit of commits) {

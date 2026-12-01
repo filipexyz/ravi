@@ -181,7 +181,7 @@ export async function executePublication(
     uncertain: false,
   };
   const uploaded = { objects: 0, bytes: 0 };
-  let currentObject: { objectType: string; sha: string } | undefined;
+  let currentObject: { objectType: string; sha: string; path?: string } | undefined;
   const auditedRequest: GithubRequest = async (endpoint, method, body) => {
     if (method === "GET") return await request(endpoint, method, body);
     options.authorize();
@@ -207,7 +207,7 @@ export async function executePublication(
     resolvePublicationFollowContext(input.context);
     partial.phase = "objects";
     for (const object of objects) {
-      currentObject = { objectType: object.type, sha: object.sha };
+      currentObject = { objectType: object.type, sha: object.sha, ...(object.path ? { path: object.path } : {}) };
       const plural = object.type === "tree" ? "trees" : `${object.type}s`;
       const created = parseGithub(
         oidSchema,
@@ -343,12 +343,10 @@ export async function executePublication(
             })
           : error
         : error instanceof GithubError
-          ? prError(
-              "GITHUB_REQUEST_FAILED",
-              `GitHub refused publication (HTTP ${error.status}). Check repository rules and credentials.`,
-              { retryable: error.status >= 500 || error.status === 429 },
-            )
+          ? githubRefusal(error, partial.phase, currentObject)
           : unexpectedPublicationFailure(error, partial.phase, plan);
+    // GitHub answered this request with a refusal: nothing was written, so the outcome is known.
+    if (error instanceof GithubError && error.definitive) partial.uncertain = false;
     try {
       journal.record(partial.phase, partial.uncertain ? "uncertain" : "failed", {
         errorCode: failure.code,
@@ -367,6 +365,43 @@ export async function executePublication(
 }
 
 const publicationLog = logger.child("pr-publish");
+
+/**
+ * A request GitHub refused, with what GitHub said. Before 01/12 only "HTTP 422" survived, and a
+ * push-protection refusal (a test fixture shaped like a Slack token) read as a repository-rule or
+ * credential fault and was retried four times. A secret refusal names the file and the token type;
+ * no bypass placeholder ever leaves the GitHub client. The error contract keeps only allowlisted
+ * detail fields, so what GitHub said travels in the message and in `cause` (also journaled).
+ */
+export function githubRefusal(
+  error: GithubError,
+  phase: PublicationPhase,
+  object?: { objectType: string; sha: string; path?: string },
+): ContractError {
+  const retryable = !error.definitive;
+  const githubMessage = error.body.message;
+  const where = object ? `${object.objectType} ${object.path ?? object.sha}` : null;
+  if (error.secretDetected) {
+    const types = error.body.secretTokenTypes;
+    const typeText = types.length ? ` (${types.join(", ")})` : "";
+    const message = `GitHub push protection refused the ${where ?? "upload"} in the ${phase} phase: a secret was detected${typeText}.`;
+    return prError("GITHUB_SECRET_DETECTED", message, {
+      retryable: false,
+      cause: message,
+      status: error.status,
+      suggestedAction:
+        "Remove the secret from the commit. For a test fixture, build the token-shaped string at runtime (for example by concatenation) so it no longer matches a real token pattern, commit, and rerun ravi pr publish.",
+    });
+  }
+  const said = githubMessage ? `: ${githubMessage}` : "";
+  const message = `GitHub refused the publication in the ${phase} phase${where ? ` (${where})` : ""} with HTTP ${error.status}${said}.`;
+  return prError("GITHUB_REQUEST_FAILED", message, {
+    retryable,
+    cause: message,
+    status: error.status,
+    ...(retryable ? {} : { suggestedAction: "Fix what GitHub reports, commit, and rerun ravi pr publish." }),
+  });
+}
 const CAUSE_LIMIT = 240;
 
 function oneLine(text: string): string {

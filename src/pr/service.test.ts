@@ -2,12 +2,12 @@ import { CliExpectedError } from "../cli/expected-error.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { preparePublication, executePublication } from "./service.js";
 import { publicationFixture } from "./test-fixture.js";
 import { prError, projectPublicationDetails } from "./contracts.js";
-import { GithubError, type GithubRequest } from "./github.js";
+import { GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
 import { parseCommit, LocalGit } from "./git.js";
 import { ContractError } from "../cli/agent-contract.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -240,6 +240,95 @@ describe("verified Git Data API publication", () => {
       details: { partial: { phase: "objects", refPublished: false } },
     });
     expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
+  });
+
+  // 01/12: a test fixture shaped like a Slack token was refused by GitHub push protection on blob
+  // upload, and the publisher said only "HTTP 422 ... check repository rules and credentials".
+  const PLACEHOLDER = "3MsfokBw3zj6lci0epBVa5CFhwx";
+  const secretBody = parseGithubErrorBody(
+    JSON.stringify({
+      message: "Repository rule violations found\n\nSecret detected in content\n\n",
+      metadata: { secret_scanning: { bypass_placeholders: [{ placeholder_id: PLACEHOLDER, token_type: "SLACK" }] } },
+      documentation_url: "https://docs.github.com/rest/git/blobs#create-a-blob",
+      status: "422",
+    }),
+  );
+
+  it("reads GitHub's refusal body without keeping the bypass placeholder", () => {
+    expect(secretBody).toEqual({
+      message: "Repository rule violations found Secret detected in content",
+      secretTokenTypes: ["SLACK"],
+    });
+    expect(JSON.stringify(secretBody)).not.toContain(PLACEHOLDER);
+    expect(parseGithubErrorBody("not json")).toEqual({ message: null, secretTokenTypes: [] });
+    expect(new GithubError(422, secretBody).secretDetected).toBe(true);
+    expect(new GithubError(422, { message: "Reference already exists", secretTokenTypes: [] }).secretDetected).toBe(
+      false,
+    );
+  });
+
+  it("names the file and token type when push protection refuses a blob, and journals a known failure", async () => {
+    f = publicationFixture();
+    mkdirSync(join(f.cwd, "src", "fixtures"), { recursive: true });
+    writeFileSync(join(f.cwd, "src", "fixtures", "token.test.txt"), "token-shaped fixture\n");
+    f.git(["add", "-A"]);
+    f.git(["commit", "-m", "fixture"]);
+    const scanning: GithubRequest = async (endpoint, method, body) => {
+      if (
+        method === "POST" &&
+        endpoint.endsWith("/git/blobs") &&
+        (body as { content?: string }).content === Buffer.from("token-shaped fixture\n").toString("base64")
+      )
+        throw new GithubError(422, secretBody);
+      return await f.request(endpoint, method, body);
+    };
+    const error = await publish(scanning).catch((caught) => caught);
+    expect(error).toMatchObject({
+      code: "GITHUB_SECRET_DETECTED",
+      details: { retryable: false, status: 422, partial: { phase: "objects", refPublished: false, uncertain: false } },
+    });
+    expect(error.details.cause).toBe(error.message);
+    expect(error.message).toContain("src/fixtures/token.test.txt");
+    expect(error.message).toContain("SLACK");
+    expect(error.message).toContain("objects phase");
+    expect(JSON.stringify(error.details)).not.toContain(PLACEHOLDER);
+    expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
+    const rows = f.db
+      .query("SELECT phase,state,detail_json FROM pr_publication_events WHERE state IN ('failed','uncertain')")
+      .all() as { phase: string; state: string; detail_json: string }[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ phase: "objects", state: "failed" });
+    expect(JSON.parse(rows[0].detail_json)).toMatchObject({ errorCode: "GITHUB_SECRET_DETECTED" });
+    expect(rows[0].detail_json).toContain("src/fixtures/token.test.txt");
+    expect(rows[0].detail_json).not.toContain(PLACEHOLDER);
+  });
+
+  it("carries GitHub's message for any other refusal, and keeps 5xx retryable and uncertain", async () => {
+    f = publicationFixture();
+    const refused: GithubRequest = async (endpoint, method, body) => {
+      if (method === "POST" && endpoint.endsWith("/git/trees"))
+        throw new GithubError(422, { message: "tree.sha is not a valid tree", secretTokenTypes: [] });
+      return await f.request(endpoint, method, body);
+    };
+    const error = await publish(refused).catch((caught) => caught);
+    expect(error).toMatchObject({
+      code: "GITHUB_REQUEST_FAILED",
+      details: { retryable: false, status: 422, partial: { phase: "objects", uncertain: false } },
+    });
+    expect(error.message).toContain("objects phase");
+    expect(error.message).toContain("tree.sha is not a valid tree");
+
+    f.close();
+    f = publicationFixture();
+    const flaky: GithubRequest = async (endpoint, method, body) => {
+      if (method === "POST" && endpoint.endsWith("/git/trees")) throw new GithubError(503);
+      return await f.request(endpoint, method, body);
+    };
+    const transient = await publish(flaky).catch((caught) => caught);
+    expect(transient).toMatchObject({
+      code: "GITHUB_REQUEST_FAILED",
+      details: { retryable: true, partial: { uncertain: true } },
+    });
   });
 
   it("recovers an interrupted upload without duplicating the PR", async () => {
