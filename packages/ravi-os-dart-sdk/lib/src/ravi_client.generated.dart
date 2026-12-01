@@ -12034,6 +12034,18 @@ class WhatsappNamespace {
   WhatsappDmNamespace get dm => WhatsappDmNamespace(_transport);
 
   WhatsappGroupNamespace get group => WhatsappGroupNamespace(_transport);
+
+  Future<WhatsappLinkReturn> link(String account, [WhatsappLinkOptions options = const WhatsappLinkOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["account"] = RaviJson.from(account);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["whatsapp"],
+      command: "link",
+      body: requestBody,
+      decode: whatsappLinkReturnFromJson,
+    );
+  }
 }
 
 class WhatsappDmNamespace {

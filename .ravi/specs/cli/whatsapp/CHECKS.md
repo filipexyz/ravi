@@ -25,3 +25,5 @@
 - `whatsapp group send <group> "@<phone> ..." --mention <phone>` MUST send one mention and one `@<phone>` in the text.
 - One member written as `@lid` and as a phone (text and `--mention`, or two `--mention` targets) MUST be one mention when the group metadata links the two forms, including a bare-digit LID with a phone alias and a phone stored with formatting. An explicit `<lid>@lid` target for a member carried as a bare number with no phone alias MUST stay `@lid`.
 - `bun test src/cli/whatsapp-account.test.ts src/cli/commands/group.test.ts src/cli/commands/channels-json.test.ts src/omni/mentions.test.ts src/omni/client.test.ts` SHOULD pass after any change to the whatsapp contract surface.
+- `whatsapp pair <missing-channel>` in a terminal MUST print `code: CHANNEL_NOT_FOUND` (and the envelope with `--json`), not exit 1 silently.
+- `bun test src/channels/whatsapp/link-from-turn.test.ts src/cli/registry.test.ts` MUST pass after any change to `whatsapp link` or the registry's failure rendering; the link tests prove the code never reaches the result, the Inform, the logs or the control arguments.

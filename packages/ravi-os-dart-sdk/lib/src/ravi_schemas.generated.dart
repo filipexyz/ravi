@@ -149299,6 +149299,63 @@ class RaviSchemas {
 }
 ''';
 
+  static const whatsappLinkInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "account": {
+      "description": "Channel name of the native WhatsApp account",
+      "type": "string"
+    },
+    "phone": {
+      "description": "Digits of the account's number, with country code (the code is typed on that phone)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "account"
+  ],
+  "type": "object"
+}
+''';
+
+  static const whatsappLinkReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "account": {
+      "type": "string"
+    },
+    "deliveredBy": {
+      "type": "string"
+    },
+    "expiresInSeconds": {
+      "type": "number"
+    },
+    "mode": {
+      "const": "code",
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "state": {
+      "const": "waiting",
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "account",
+    "mode",
+    "deliveredBy",
+    "session",
+    "expiresInSeconds"
+  ],
+  "type": "object"
+}
+''';
+
   static const widgetsCatalogInputSchema = r'''
 {
   "additionalProperties": false,

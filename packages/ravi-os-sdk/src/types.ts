@@ -29071,6 +29071,22 @@ export type WhatsappGroupSettingsInput = {
 /** Return shape for `whatsapp.group.settings`. */
 export type WhatsappGroupSettingsReturn = Record<string, unknown>;
 
+/** Input shape for `whatsapp.link`. */
+export type WhatsappLinkInput = {
+  account: string;
+  phone?: string;
+};
+
+/** Return shape for `whatsapp.link`. */
+export type WhatsappLinkReturn = {
+  account: string;
+  deliveredBy: string;
+  expiresInSeconds: number;
+  mode: "code";
+  session: string;
+  state: "waiting";
+};
+
 /** Input shape for `widgets.catalog`. */
 export type WidgetsCatalogInput = {
   project?: string;

@@ -147462,6 +147462,61 @@ export const WhatsappGroupSettingsReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `whatsapp.link`. */
+export const WhatsappLinkInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "account": {
+      "description": "Channel name of the native WhatsApp account",
+      "type": "string"
+    },
+    "phone": {
+      "description": "Digits of the account's number, with country code (the code is typed on that phone)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "account"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `whatsapp.link`. */
+export const WhatsappLinkReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "account": {
+      "type": "string"
+    },
+    "deliveredBy": {
+      "type": "string"
+    },
+    "expiresInSeconds": {
+      "type": "number"
+    },
+    "mode": {
+      "const": "code",
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "state": {
+      "const": "waiting",
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "account",
+    "mode",
+    "deliveredBy",
+    "session",
+    "expiresInSeconds"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `widgets.catalog`. */
 export const WidgetsCatalogInputSchema = {
   "additionalProperties": false,

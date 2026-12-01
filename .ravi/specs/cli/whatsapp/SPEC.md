@@ -20,6 +20,10 @@ applies_to:
   - src/omni/client.ts
   - src/cli/agent-contract.ts
   - src/cli/registry.ts
+  - src/cli/commands/whatsapp-pair.ts
+  - src/channels/whatsapp/link-from-turn.ts
+  - src/channels/whatsapp/link-from-turn-authority.ts
+  - src/channels/slack/private-notice.ts
   - src/plugins/internal/ravi-system/skills/whatsapp/SKILL.md
 owners:
   - ravi-dev
@@ -120,6 +124,17 @@ immediate authority reduction.
     proves its suffix (no distinct phone alias), the JID the caller supplied (`<lid>@lid` from the live
     roster) MUST be kept instead of a guessed `@s.whatsapp.net`. Without metadata that links the forms nothing can
     tell they are one person and two mentions go out; the skill tells the agent to use one form.
+16. A command that fails by throwing a `ContractError` it never rendered (the `whatsapp pair` flow, a channel
+    control refusal) MUST still print it: the registry renders every `ContractError` that
+    `wasContractErrorRendered` does not know, so no failure exits 1 with empty output.
+17. `whatsapp link <account> --phone <digits>` is the turn entry of pairing and MUST: refuse every caller but the
+    operator as the verified sender of the turn (`LINK_NOT_OPERATOR`, before anything reaches the runner); refuse
+    without `--phone` or with anything but digits; refuse a chat whose channel has no private notice
+    (`PRIVATE_NOTICE_UNAVAILABLE`, nothing opened); deliver the pairing code only in a private notice to that person,
+    sent from the daemon process (never through `ravi.outbound.deliver`, which the replay stream keeps); keep the code
+    out of the command result, the session Inform, logs and control arguments; cancel the window when the notice cannot
+    be delivered; scrub copies the platform keeps when the window closes; and report the outcome to the session that
+    asked with a stable lower-snake reason. The QR stays terminal-only (`whatsapp pair`).
 
 ## Write classification (brake decision per op)
 

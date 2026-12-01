@@ -129,7 +129,8 @@ quem recusa é o runner. **Espere `whatsapp:luis: unpaired` no `status` antes do
 ravi whatsapp pair luis
 ```
 
-1. Rode no terminal local, no mesmo usuário e máquina do runner (recusa dentro de turno de agente).
+1. Rode no terminal local, no mesmo usuário e máquina do runner (recusa dentro de turno de agente: ali o caminho é
+   `ravi whatsapp link`, abaixo).
 2. O QR aparece no terminal. No celular: WhatsApp, Configurações, Aparelhos conectados, Conectar um aparelho, ler o QR.
    Alternativa: `ravi whatsapp pair luis --phone 5511999999999` (só dígitos, com código do país) mostra um código para
    digitar no celular em vez do QR. `Ctrl+C` fecha a janela e apaga o segredo.
@@ -146,6 +147,27 @@ ravi whatsapp pair luis
    vivo até o fim da janela, e esse QR ainda pode parear.
 10. `pair` com uma janela já aberta devolve a janela como está (não abre outra). `expired` por timeout é só demora:
     rode de novo.
+
+**Pedir ao agente, sem terminal (`ravi whatsapp link`):** o operador pede no próprio chat com o agente ("pareia a
+`luis`, número tal") e o agente roda:
+
+```bash
+ravi whatsapp link luis --phone 5511999999999
+```
+
+- Só o operador: o remetente verificado do turno tem de ser o dono; contato, rotina, outro agente ou repasse
+  (`sessions send`) é recusado com `LINK_NOT_OPERATOR` antes de qualquer coisa chegar ao runner.
+- Só por código de telefone (`--phone` obrigatório, só dígitos): o QR continua só no terminal.
+- O código de 8 caracteres chega num **aviso privado** para o operador no chat do turno (no Slack, mensagem efêmera
+  que só ele vê). Nunca vai para a conversa, a resposta do agente, a sessão, log, audit ou NATS. Canal sem aviso privado
+  recusa com `PRIVATE_NOTICE_UNAVAILABLE` e não abre nada.
+- No celular da conta: WhatsApp > Aparelhos conectados > Conectar um aparelho > Conectar com número de telefone, e
+  digitar o código. A janela é a mesma (~160 s, o código pode trocar: vale o último aviso).
+- O desfecho volta à sessão que pediu como `[System] Inform`: `paired`, `expired`, `cancelled` ou `failed (reason: ...)`.
+  Se o aviso privado não puder ser entregue, a janela é cancelada (`failed (reason: private_notice_failed)`).
+- Recusas têm código e motivo: `PHONE_REQUIRED`, `INVALID_PHONE`, `CHANNEL_NOT_FOUND`, `ALREADY_PAIRED`,
+  `CHANNEL_NOT_RUNNING` etc. Desde a mesma correção, o `pair` do terminal também imprime o motivo de toda falha (antes saía
+  com exit 1 e nenhuma saída).
 
 Conferir a saúde:
 

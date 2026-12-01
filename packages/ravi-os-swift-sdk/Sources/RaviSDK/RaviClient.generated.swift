@@ -8294,6 +8294,13 @@ public struct WhatsappNamespace: Sendable {
   public var group: WhatsappGroupNamespace {
     WhatsappGroupNamespace(transport: transport)
   }
+
+  public func link(_ account: String, _ options: WhatsappLinkOptions = .init()) async throws -> WhatsappLinkReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["account"] = try RaviJSON.fromEncodable(account)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["whatsapp"], command: "link", body: requestBody, as: WhatsappLinkReturn.self)
+  }
 }
 
 public struct WhatsappDmNamespace: Sendable {

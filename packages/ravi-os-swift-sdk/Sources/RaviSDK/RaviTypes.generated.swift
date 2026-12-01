@@ -43431,6 +43431,51 @@ public struct WhatsappGroupSettingsOptions: Codable, Sendable {
 
 public typealias WhatsappGroupSettingsReturn = [String: RaviJSON]
 
+public struct WhatsappLinkOptions: Codable, Sendable {
+  public var phone: String?
+
+  public init(phone: String? = nil) {
+    self.phone = phone
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case phone = "phone"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.phone {
+      body["phone"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WhatsappLinkReturn: Codable, Sendable {
+  public var account: String
+  public var deliveredBy: String
+  public var expiresInSeconds: Double
+  public var mode: String
+  public var session: String
+  public var state: String
+
+  public init(account: String, deliveredBy: String, expiresInSeconds: Double, mode: String, session: String, state: String) {
+    self.account = account
+    self.deliveredBy = deliveredBy
+    self.expiresInSeconds = expiresInSeconds
+    self.mode = mode
+    self.session = session
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case account = "account"
+    case deliveredBy = "deliveredBy"
+    case expiresInSeconds = "expiresInSeconds"
+    case mode = "mode"
+    case session = "session"
+    case state = "state"
+  }
+}
+
 public struct WidgetsCatalogOptions: Codable, Sendable {
   public var project: String?
 
