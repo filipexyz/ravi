@@ -8,7 +8,7 @@
  * through the native outbound lane like any other reply of a native-owned account.
  *
  * It exists so the native WhatsApp channel can be tried end to end before the neutral dispatcher is ready. It is OFF by
- * default and switched on per channel with `channels.defaults.legacyOmniBridge = true`. Limits, by design:
+ * default and switched on per channel with `channels.defaults.legacyOmniBridge = true` (read when the channel runtime starts). Limits, by design:
  * - Text only. The consumer downloads media from the Omni endpoint, and a native message has no such URL, so a media
  *   message answers `retry("bridge_media_unsupported")` (held, never lost, never acknowledged).
  * - It needs the account to be mapped to an Omni instance (`instanceToAccount`): the consumer resolves the account from
