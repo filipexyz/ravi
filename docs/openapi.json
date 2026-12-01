@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "556b50d062298e91"
+    "version": "68a2433791f82df6"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -37648,6 +37648,10 @@
                     "description": "Credential Manager connection id",
                     "type": "string"
                   },
+                  "mode": {
+                    "description": "active (the native channel owns the account, default) or shadow (it observes, the reference path delivers)",
+                    "type": "string"
+                  },
                   "name": {
                     "description": "Channel config name",
                     "type": "string"
@@ -37699,6 +37703,13 @@
                         },
                         "enabled": {
                           "type": "boolean"
+                        },
+                        "mode": {
+                          "enum": [
+                            "active",
+                            "shadow"
+                          ],
+                          "type": "string"
                         },
                         "name": {
                           "type": "string"
@@ -37821,6 +37832,13 @@
                           "enabled": {
                             "type": "boolean"
                           },
+                          "mode": {
+                            "enum": [
+                              "active",
+                              "shadow"
+                            ],
+                            "type": "string"
+                          },
                           "name": {
                             "type": "string"
                           },
@@ -37865,6 +37883,13 @@
                           },
                           "enabled": {
                             "type": "boolean"
+                          },
+                          "mode": {
+                            "enum": [
+                              "active",
+                              "shadow"
+                            ],
+                            "type": "string"
                           },
                           "name": {
                             "type": "string"
@@ -38996,7 +39021,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "key": {
-                    "description": "Property key: provider|enabled|credentialConnection|defaults",
+                    "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
                     "type": "string"
                   },
                   "name": {
@@ -39052,6 +39077,13 @@
                         },
                         "enabled": {
                           "type": "boolean"
+                        },
+                        "mode": {
+                          "enum": [
+                            "active",
+                            "shadow"
+                          ],
+                          "type": "string"
                         },
                         "name": {
                           "type": "string"
@@ -39160,6 +39192,13 @@
                     },
                     "enabled": {
                       "type": "boolean"
+                    },
+                    "mode": {
+                      "enum": [
+                        "active",
+                        "shadow"
+                      ],
+                      "type": "string"
                     },
                     "name": {
                       "type": "string"

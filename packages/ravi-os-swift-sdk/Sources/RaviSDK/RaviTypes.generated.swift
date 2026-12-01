@@ -8289,21 +8289,27 @@ public struct ChannelsBackendRuntimeReadbackReturn: Codable, Sendable {
 
 public struct ChannelsCreateOptions: Codable, Sendable {
   public var credentialConnection: String?
+  public var mode: String?
   public var provider: String?
 
-  public init(credentialConnection: String? = nil, provider: String? = nil) {
+  public init(credentialConnection: String? = nil, mode: String? = nil, provider: String? = nil) {
     self.credentialConnection = credentialConnection
+    self.mode = mode
     self.provider = provider
   }
 
   enum CodingKeys: String, CodingKey {
     case credentialConnection = "credentialConnection"
+    case mode = "mode"
     case provider = "provider"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.credentialConnection {
       body["credentialConnection"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.mode {
+      body["mode"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.provider {
       body["provider"] = try RaviJSON.fromEncodable(value)
@@ -8485,16 +8491,18 @@ public struct ChannelsShowReturn: Codable, Sendable {
   public var defaults: [String: RaviJSON]?
   public var deletedAt: Double?
   public var enabled: Bool?
+  public var mode: String?
   public var name: String
   public var provider: String
   public var updatedAt: Double
 
-  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, name: String, provider: String, updatedAt: Double) {
+  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, mode: String? = nil, name: String, provider: String, updatedAt: Double) {
     self.createdAt = createdAt
     self.credentialConnection = credentialConnection
     self.defaults = defaults
     self.deletedAt = deletedAt
     self.enabled = enabled
+    self.mode = mode
     self.name = name
     self.provider = provider
     self.updatedAt = updatedAt
@@ -8506,6 +8514,7 @@ public struct ChannelsShowReturn: Codable, Sendable {
     case defaults = "defaults"
     case deletedAt = "deletedAt"
     case enabled = "enabled"
+    case mode = "mode"
     case name = "name"
     case provider = "provider"
     case updatedAt = "updatedAt"

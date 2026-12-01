@@ -1902,6 +1902,7 @@ export class RaviClient {
     /** Create or update a native channel config */
     create: async (name: string, options?: {
       credentialConnection?: string;
+      mode?: string;
       provider?: string;
     }): Promise<ChannelsCreateReturn> => {
       return this.transport.call({

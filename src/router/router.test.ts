@@ -557,6 +557,56 @@ describe("router context queries", () => {
     expect(dbGetChannel("ravi-rbbt-slack")?.provider).toBe("slack");
   });
 
+  it("stores a channel mode, defaults it to active and keeps it when an upsert omits it", () => {
+    const created = dbUpsertChannel({ name: "wa-mode", provider: "whatsapp" });
+    expect(created.mode).toBe("active");
+
+    expect(dbUpdateChannel("wa-mode", { mode: "shadow" }).mode).toBe("shadow");
+    // A plain `channels create` names no mode and must not flip a shadow row back to active.
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", credentialConnection: "file:x" }).mode).toBe(
+      "shadow",
+    );
+    expect(dbUpdateChannel("wa-mode", { enabled: false }).mode).toBe("shadow");
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", mode: "active" }).mode).toBe("active");
+
+    expect(dbUpsertChannel({ name: "new-shadow", provider: "whatsapp", mode: "shadow" }).mode).toBe("shadow");
+    expect(dbListChannels().find((channel) => channel.name === "new-shadow")?.mode).toBe("shadow");
+    expect(() => dbUpsertChannel({ name: "bad-mode", provider: "whatsapp", mode: "paused" as never })).toThrow();
+    expect(() => dbUpdateChannel("wa-mode", { mode: "paused" as never })).toThrow();
+    expect(dbGetChannel("bad-mode")).toBeNull();
+  });
+
+  it("adds the mode column to a channels table that predates it, and old rows read as active", () => {
+    const db = getDb();
+    db.exec(`
+      DROP TABLE channels;
+      CREATE TABLE channels (
+        name         TEXT PRIMARY KEY,
+        provider     TEXT NOT NULL,
+        enabled      INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+        credential_connection TEXT,
+        defaults     TEXT,
+        created_at   INTEGER NOT NULL,
+        updated_at   INTEGER NOT NULL,
+        deleted_at   INTEGER
+      );
+      INSERT INTO channels (name, provider, enabled, credential_connection, created_at, updated_at)
+      VALUES ('old-slack', 'slack', 1, 'old-slack-secret', 1, 1);
+    `);
+
+    closeRouterDb();
+    const reopened = getDb();
+
+    const columns = reopened.prepare("PRAGMA table_info(channels)").all() as Array<{
+      name: string;
+      dflt_value: string;
+    }>;
+    expect(columns.find((column) => column.name === "mode")?.dflt_value).toBe("'active'");
+    expect(dbGetChannel("old-slack")).toMatchObject({ provider: "slack", mode: "active" });
+    expect(dbUpdateChannel("old-slack", { mode: "shadow" }).mode).toBe("shadow");
+    expect(() => reopened.exec("UPDATE channels SET mode = 'paused' WHERE name = 'old-slack'")).toThrow();
+  });
+
   it("backfills legacy Slack instances into channel configs without overwriting explicit channels", () => {
     dbUpsertInstance({ name: "legacy-slack", channel: "slack" });
     dbUpsertInstance({
