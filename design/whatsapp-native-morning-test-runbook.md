@@ -17,8 +17,8 @@ mensagem da manhã, qual `ravi --version` precisa estar instalado.
 Regra de ouro: o dono de cada mensagem é decidido pelo instante dela (`channels.mode_since`, #1158). Virar ou voltar
 **não exige restart do runner**, e cada mensagem tem um dono só, **com duas ressalvas**: a **janela de ~30 s** depois do
 `set` (seção 6) e o **segundo da virada**, que fica com o Omni (seção 10). Além disso, **a virada só funciona com um
-despachante de entrada ligado** (seção 5): sem ele, o Omni descarta a conta e o nativo segura a mensagem, e **ninguém
-responde**. Ligar ou desligar o despachante, ao contrário de virar, **pede `ravi channels restart`**. O que o número real
+despachante de entrada ligado** (seção 5): desde a fatia 2 ele é o padrão de uma linha `active`; numa release anterior,
+sem ele o Omni descarta a conta, o nativo segura a mensagem e **ninguém responde**. Desligar o despachante (`neutralDispatch:false`), ao contrário de virar, **pede `ravi channels restart`**. O que o número real
 ainda precisa provar está na seção 11.
 
 ## 0. Antes de começar
@@ -309,65 +309,47 @@ volta para o Omni não existe** (não há Omni ativo): voltar é só `ravi chann
 fica sem resposta até religar o Omni**. Em (B) o despachante da seção 5 e a rota da seção 0.6 são ainda mais necessários,
 porque nada mais responde por essa conta.
 
-## 5. Antes de virar: ligar o despachante de entrada
+## 5. O despachante de entrada (ligado por padrão)
 
-**Esta etapa vem ANTES de `mode active`.** Com a conta em `active` e **nenhum** despachante ligado (nem
-`legacyOmniBridge` nem `neutralDispatch`), o consumer do Omni descarta a conta e o driver nativo segura a mensagem
-(`retry`, "dispatch_unavailable"): **ninguém responde**. Em `shadow` o despachante não atrapalha: pode ficar ligado.
+**Desde a fatia 2 do "WhatsApp sem Omni" o despachante próprio do driver (`neutralDispatch`) vale POR PADRÃO em linha
+`active`, sem nenhum flag.** Uma linha `active` serve DM de texto e de mídia (imagem, vídeo, áudio, documento e figurinha)
+e entrega ao agente da conta; quem decide é a rota e a política (`dmPolicy`), e remetente sem rota vira `pending`. Grupo,
+reação, edição e apagar ainda **não** são servidos: ficam retidos (`retry`), não somem. Em `shadow` o despachante
+não atrapalha: a linha só observa.
 
-### 5.1 Ponte legada: texto nativo, resposta pelo caminho de hoje
+**Release anterior à fatia 2:** o despachante nasce desligado. Aí vale a regra antiga: ligue `neutralDispatch` à mão
+(`ravi channels set <linha> defaults '{"neutralDispatch":true}'`, `ravi channels restart`) ANTES de `mode active`, senão o
+Omni descarta a conta, o driver segura a mensagem (`retry`, `dispatch_unavailable`) e ninguém responde. Confira a versão
+com `ravi --version` e o código com `ravi channels show <linha> --json`.
 
-Para o nativo receber de verdade e o cérebro (rota, política, sessão, agente) continuar o do Omni. Liga **por linha**:
+### 5.1 Desligar o despachante, e a ponte legada (só para conta com instância do Omni)
 
-```bash
-ravi channels set luis defaults '{"legacyOmniBridge":true}'
-ravi channels restart
-ravi channels show luis --json    # defaults.legacyOmniBridge: true
-ravi channels status              # whatsapp:luis: connected
-```
+O único jeito de desligar é o booleano `false`: `ravi channels set <linha> defaults '{"neutralDispatch":false}'`, depois
+`ravi channels restart` (o driver lê a linha quando o runtime sobe). Só aí a **ponte legada** (`legacyOmniBridge:true`)
+passa a valer, e ela serve apenas conta que tem instância do Omni (`instanceToAccount`): **só texto e só DM**, mídia fica
+retida (`bridge_media_unsupported`). **Nunca use a ponte em conta nova.** Se a linha tem `neutralDispatch` ligado ou sem
+valor, a ponte é ignorada.
 
-Limites de projeto (de `legacy-omni-bridge.ts`):
+### 5.2 `defaults` é um objeto só, mas o `account` fica
 
-- **Só texto e só DM.** Mídia responde `retry("bridge_media_unsupported")`: fica retida, não se perde nem é confirmada.
-- A conta precisa estar mapeada a uma instância Omni (`instanceToAccount`, seção 0.4). Conta sem mapa responde
-  `retry("bridge_account_unmapped")`: nada some, mas nada responde. Corrija o mapa e a retida sai sozinha.
-- O evento da ponte leva `metadata.nativeBridge=true` e é o único que o consumer do Omni deixa passar de uma conta
-  nativa `active` (#1153).
-- Cada mensagem grava duas vezes no ledger (nativo e consumer); é esperado.
-- O driver lê esse flag da linha **como estava quando o runtime subiu**: por isso o `ravi channels restart` depois de
-  ligar ou desligar.
+`ravi channels set <linha> defaults '<json>'` substitui o objeto de flags inteiro (reescreva o JSON completo com o que
+deve ficar). **O agente padrão e as políticas da conta (`defaults.account`, definidos por `ravi channels set <linha>
+agent|dmPolicy|groupPolicy|...`) NÃO se perdem**: um JSON sem a chave `account` mantém a que já estava; um `account`
+dentro do JSON é a palavra explícita e vale. `ravi channels set <linha> defaults -` **apaga tudo**, inclusive o
+`account`: só use se quer a linha sem nenhum default.
 
-### 5.2 Despachante próprio do driver (#1157, em `dev`): caminho principal
+### 5.3 Ciclo completo na linha de teste (texto, imagem, áudio), em 10 linhas
 
-> **Release sem `neutralDispatch`: use SÓ a 5.1.** `defaults` substitui o objeto inteiro: **nunca rode a 5.2 depois da 5.1
-> sem repetir `legacyOmniBridge` no JSON** (`{"neutralDispatch":true,"legacyOmniBridge":true}`, com o despachante próprio
-> ganhando onde existe).
-
-A #1157 dá ao driver o despachante próprio. É o **caminho principal** da entrada quando a release o traz (o flag
-existe em `neutral-dispatcher.ts`; se a release for anterior, ele é ignorado e vale a ponte da 5.1). O flag é
-`channels.defaults.neutralDispatch` (o valor tem de ser o booleano `true`; `"true"` ou `1` não ligam):
-
-```bash
-ravi channels set luis defaults '{"neutralDispatch":true,"legacyOmniBridge":true}'
-ravi channels restart
-ravi channels show luis --json    # defaults.neutralDispatch: true e defaults.legacyOmniBridge: true
-ravi channels status
-```
-
-**Ligue os dois no mesmo JSON, e nunca rode esta 5.2 depois da 5.1 sem repetir `legacyOmniBridge` no JSON.** `defaults` é um objeto só e o `set` o substitui inteiro: numa release **sem** a #1157 o
-driver ignora `neutralDispatch`, e se o JSON não trouxer `legacyOmniBridge` a ponte da 5.1 some e **nenhum despachante
-fica ligado** (ninguém responde). Com os dois, a ponte vale onde o `neutralDispatch` não existe. Se a release for
-anterior à #1157, **use só a 5.1**. Se a ponte e o despachante próprio estiverem ligados, o despachante próprio ganha
-(`selectDispatcher` no `driver.ts`); a ponte fica como plano B. Limite: só mensagem **direta de texto**; grupo, mídia, edição e reação não são servidos ali (ficam `retry`,
-não somem).
-
-### 5.3 Desligar e `defaults` é um objeto só
-
-`ravi channels set luis defaults '<json>'` **substitui o objeto inteiro**. Para desligar só um flag, **reescreva o JSON
-completo com o que deve ficar** (por exemplo, para desligar a ponte e manter o despachante próprio:
-`ravi channels set luis defaults '{"neutralDispatch":true}'`), rode `ravi channels restart` e **confira com
-`ravi channels show luis --json`**. `ravi channels set luis defaults -` **apaga tudo** (inclusive `neutralDispatch` e
-qualquer outra chave): só use se quer a linha sem nenhum default.
+1. Linha pareada e `connected` (`ravi channels status`); versão com a fatia 2 instalada e canais reiniciados.
+2. `ravi channels set <linha> agent <agente>` e, se quiser, `dmPolicy`/`groupPolicy` (padrão `open`).
+3. Rota só para o seu número, se a conta não for `open`: `ravi instances routes add <linha> <número só dígitos> <agente>`.
+4. `ravi channels set <linha> mode active --force --execute` (sem Omni ativo a comparar, o `shadow-report` não passa).
+5. Espere ~30 s (janela do carimbo `mode_since`) e mande, de OUTRO número, um texto: o agente responde pelo nativo.
+6. Mande uma imagem e um áudio: o agente os recebe (mídia de entrada) e responde com texto e, se pedir, com mídia.
+7. Confira `ravi channels logs --lines 200`: a entrega saiu por `whatsapp` (nativo), não pelo Omni.
+8. Mande de um número sem rota: ele vira `pending` e não abre sessão.
+9. Grupo, reação e edição NÃO são desta fatia: continuam retidos.
+10. Volta: `ravi channels set <linha> mode shadow`.
 
 ## 6. A virada
 
@@ -425,8 +407,8 @@ ravi channels show luis --json    # mode: shadow, modeSince novo
 | `credential_file_insecure` | Permissão do `device.db` ou do diretório da conta aberta demais; corrija com `chmod 600`/`700` e `ravi channels restart`. |
 | `undecryptable_burst` | Rajada de mensagens não decifráveis: anote o horário e leve ao `main`; não reparear. |
 | `send_limited` | O envio está contido; espere e não reenvie na mão. |
-| Mandei e não veio resposta com o nativo `active` | Em ordem: (a) `ravi channels status` mostra a conta `connected` e `ravi channels show luis --json` mostra `mode: active`; (b) o despachante está ligado: `defaults.neutralDispatch` (ou `legacyOmniBridge`) no `show` e o `ravi channels restart` feito depois de ligar (seção 5); (c) existe rota e política para esse remetente: `ravi instances show luis`, `ravi routes list luis`, `ravi routes explain luis <número> --channel whatsapp` (seção 0.6); (d) `ravi contacts pending -a luis`: o remetente aparece como pendente? então é rota/política, não o canal; (e) `ravi channels logs --lines 200` com o motivo do `retry` (`dispatch_unavailable`, `bridge_account_unmapped`, `bridge_media_unsupported`). |
-| Sem resposta (virada ou ponte) | Primeiro: **a conta está `active` sem despachante ligado?** (`defaults` sem `legacyOmniBridge` nem `neutralDispatch`): é a causa mais provável; ligue (seção 5) e dê `ravi channels restart`. Depois: `ravi channels show luis --json`: `mode` e `defaults`; `ravi instances list`: a conta está mapeada?; `ravi channels logs --lines 200` procurando `bridge_account_unmapped` ou `bridge_media_unsupported`. Se for mídia, é limite conhecido. |
+| Mandei e não veio resposta com o nativo `active` | Em ordem: (a) `ravi channels status` mostra a conta `connected` e `ravi channels show luis --json` mostra `mode: active`; (b) o despachante está ligado: por padrão ele está, e só `defaults.neutralDispatch:false` o desliga (numa release anterior à fatia 2, ligue `neutralDispatch` e dê `ravi channels restart`, seção 5); (c) existe rota e política para esse remetente: `ravi instances show luis`, `ravi routes list luis`, `ravi routes explain luis <número> --channel whatsapp` (seção 0.6); (d) `ravi contacts pending -a luis`: o remetente aparece como pendente? então é rota/política, não o canal; (e) `ravi channels logs --lines 200` com o motivo do `retry` (`dispatch_unavailable`, `bridge_account_unmapped`, `bridge_media_unsupported`). |
+| Sem resposta (virada ou ponte) | Primeiro: **o despachante está desligado?** (`defaults.neutralDispatch:false` sem ponte, ou uma release anterior à fatia 2 sem o flag): é a causa mais provável; religue (seção 5) e dê `ravi channels restart`. Depois: `ravi channels show luis --json`: `mode` e `defaults`; `ravi instances list`: a conta está mapeada?; `ravi channels logs --lines 200` procurando `bridge_account_unmapped` ou `bridge_media_unsupported`. Se for mídia, é limite conhecido. |
 | Resposta dupla | Primeiro veja a hora: se a mensagem foi enviada nos ~30 s depois do `set`, é a janela de visão do consumer do Omni (seção 6) e é esperada. Fora dela: volte com `ravi channels set luis mode shadow`, anote o horário de envio, o `modeSince` do `show` e leve ao `main`; não mexa na conta de novo. |
 | Conta saiu do Omni sem você virar | A linha nasceu `active` (sem `--mode shadow`). `ravi channels set luis mode shadow`. |
 | Número pareado e nada responde | Veja o `mode` no `show`: em `shadow` só o Omni responde (e, com a #1156, é o padrão do `create`). Sombra provada: `ravi channels set luis mode active`. Em `active` com a ponte desligada, o nativo não tem despachante: ligue o despachante (seção 5), rode `ravi channels restart` e confira `show` e `status`. |

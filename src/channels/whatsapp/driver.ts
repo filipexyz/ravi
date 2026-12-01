@@ -260,10 +260,11 @@ export function inboundModeForMessage(input: {
 }
 
 /**
- * With no dispatcher injected the channel row picks one: the native dispatcher (`channels.defaults.neutralDispatch`), else
- * the LEGACY Omni bridge (`channels.defaults.legacyOmniBridge`), else none, and an instance answers `retry` to every
- * message before it writes anything. Both flags come from the channel row the runner passed when the runtime started,
- * so a change applies when the channel runtime restarts. The native dispatcher wins when both are set.
+ * With no dispatcher injected the channel row picks one: the native dispatcher, which is the DEFAULT (only
+ * `channels.defaults.neutralDispatch: false` turns it off), else the LEGACY Omni bridge (`channels.defaults.legacyOmniBridge`,
+ * for an account that has an Omni instance), else none, and an instance answers `retry` to every message before it
+ * writes anything. Both flags come from the channel row the runner passed when the runtime started, so a change applies
+ * when the channel runtime restarts. The native dispatcher wins whenever it is on, so the bridge never reaches a new account.
  */
 function selectDispatcher(
   channel: object,

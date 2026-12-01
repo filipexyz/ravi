@@ -243,7 +243,8 @@ async function driverRuntime(defaults: Record<string, unknown> | undefined) {
       guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
     },
   });
-  const channel = { name: "main", provider: "whatsapp", ...(defaults ? { defaults } : {}) };
+  // The bridge is the fallback of a line that switched the native dispatcher off: every test here does that first.
+  const channel = { name: "main", provider: "whatsapp", defaults: { neutralDispatch: false, ...(defaults ?? {}) } };
   const runtime = (await driver.createRuntime({ channel, host: lease.host } as never)) as NativeChannelDriverRuntime;
   await runtime.start();
   return { fake, runtime, published, channel };
@@ -274,7 +275,7 @@ describe("legacy Omni bridge: through the driver and the FakeTransport", () => {
     await runtime.stop();
   });
 
-  it("is off by default: the message is held, nothing is written and nothing reaches the consumer", async () => {
+  it("is off when the native dispatcher is off and the bridge is not on: the message is held, nothing is written and nothing reaches the consumer", async () => {
     ledgerWrites = 0;
     const { fake, runtime, published } = await driverRuntime(undefined);
     expect(await fake.emit("message", wireMessage())).toEqual({ status: "retry", reason: "dispatch_unavailable" });
@@ -297,11 +298,11 @@ describe("legacy Omni bridge: through the driver and the FakeTransport", () => {
       reason: "dispatch_unavailable",
     });
 
-    (channel as { defaults?: Record<string, unknown> }).defaults = { legacyOmniBridge: true };
+    (channel as { defaults?: Record<string, unknown> }).defaults = { neutralDispatch: false, legacyOmniBridge: true };
     expect(await fake.emit("message", wireMessage({ messageId: "A2" }))).toEqual({ status: "accepted" });
     expect(published).toHaveLength(1);
 
-    (channel as { defaults?: Record<string, unknown> }).defaults = { legacyOmniBridge: false };
+    (channel as { defaults?: Record<string, unknown> }).defaults = { neutralDispatch: false, legacyOmniBridge: false };
     expect(await fake.emit("message", wireMessage({ messageId: "A3" }))).toEqual({
       status: "retry",
       reason: "dispatch_unavailable",

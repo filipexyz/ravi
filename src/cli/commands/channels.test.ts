@@ -450,6 +450,28 @@ describe("channels config commands", () => {
     expect(cleared.channel.defaults).toEqual({ neutralDispatch: true, account: { agent: "main" } });
   });
 
+  it("keeps the account config when a flag is switched through the whole-object defaults setter", () => {
+    const commands = new ChannelsCommands();
+    commands.create("acct", "whatsapp", undefined, true);
+    commands.set("acct", "agent", "main", true);
+    commands.set("acct", "dmPolicy", "closed", true);
+
+    // A JSON without `account` replaces the flags and keeps the agent and the closed policy.
+    const flagged = commands.set("acct", "defaults", '{"neutralDispatch":false}', true);
+    expect(flagged.channel.defaults).toEqual({
+      neutralDispatch: false,
+      account: { agent: "main", dmPolicy: "closed" },
+    });
+
+    // An `account` the JSON carries is the operator's explicit word and wins.
+    const explicit = commands.set("acct", "defaults", '{"account":{"agent":"main"}}', true);
+    expect(explicit.channel.defaults).toEqual({ account: { agent: "main" } });
+
+    // `-` is the one way to wipe everything, the account config included.
+    const cleared = commands.set("acct", "defaults", "-", true);
+    expect(cleared.channel.defaults ?? null).toBeNull();
+  });
+
   it("refuses an unknown agent and a policy outside its set, and writes nothing", () => {
     const commands = new ChannelsCommands();
     commands.create("acct", "whatsapp", undefined, true);

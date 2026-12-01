@@ -38,7 +38,11 @@ import {
   runPm2,
   type Pm2EnvOptions,
 } from "../../pm2.js";
-import { isAccountConfigKey, patchChannelAccountDefaults } from "../../channels/account-config.js";
+import {
+  ACCOUNT_CONFIG_DEFAULTS_KEY,
+  isAccountConfigKey,
+  patchChannelAccountDefaults,
+} from "../../channels/account-config.js";
 import {
   assertModeTransitionAllowed,
   parseChannelMode,
@@ -898,7 +902,17 @@ export class ChannelsCommands {
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
             fail(`defaults must be a JSON object, e.g. '{"subscriptionScope":"chat_and_thread"}'`);
           }
-          dbUpdateChannel(name, { defaults: parsed as Record<string, unknown> });
+          // `defaults` is one object, so a new JSON replaces it whole. The account's agent and policies live under
+          // `defaults.account`: a JSON that does not carry that key keeps the stored one, so switching a dispatcher flag
+          // never drops the agent or turns a closed policy back into `open`. An explicit `account` in the JSON wins.
+          const next = parsed as Record<string, unknown>;
+          const kept = existing.defaults?.[ACCOUNT_CONFIG_DEFAULTS_KEY];
+          dbUpdateChannel(name, {
+            defaults:
+              kept !== undefined && !(ACCOUNT_CONFIG_DEFAULTS_KEY in next)
+                ? { ...next, [ACCOUNT_CONFIG_DEFAULTS_KEY]: kept }
+                : next,
+          });
         } catch {
           fail(`defaults must be valid JSON object, e.g. '{"subscriptionScope":"chat_and_thread"}'`);
         }

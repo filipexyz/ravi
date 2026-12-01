@@ -35,11 +35,17 @@ const log = logger.child("channels:whatsapp:neutral-dispatcher");
 const CHANNEL_BACKEND_PROTOCOL = "ravi.channel.backend" as const;
 const CHANNEL_BACKEND_SCHEMA_VERSION = 1 as const;
 
-/** `channels.defaults` key that turns the native dispatcher on for one channel row. */
+/** `channels.defaults` key that switches the native dispatcher of one channel row; only `false` turns it off. */
 export const NEUTRAL_DISPATCH_DEFAULT_KEY = "neutralDispatch" as const;
 
+/**
+ * The native dispatcher is the DEFAULT of a WhatsApp line: an `active` line answers its direct messages without any
+ * flag. `defaults.neutralDispatch: false` (the boolean) is the explicit off switch, for a line that keeps the legacy
+ * Omni bridge. Any other value, or no value, leaves it on. A `shadow` line stays an observer whatever this says: the
+ * message's owner is decided per message, before the dispatcher is asked.
+ */
 export function isNeutralDispatchEnabled(channel: { defaults?: Record<string, unknown> | undefined }): boolean {
-  return channel.defaults?.[NEUTRAL_DISPATCH_DEFAULT_KEY] === true;
+  return channel.defaults?.[NEUTRAL_DISPATCH_DEFAULT_KEY] !== false;
 }
 
 export interface NeutralDispatcherDeps {
