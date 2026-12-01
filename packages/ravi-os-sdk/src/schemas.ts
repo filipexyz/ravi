@@ -133300,6 +133300,11 @@ export const StickersSendInputSchema = {
 export const StickersSendReturnSchema = {
   "additionalProperties": false,
   "properties": {
+    "delivery": {
+      "additionalProperties": {},
+      "properties": {},
+      "type": "object"
+    },
     "event": {
       "additionalProperties": {},
       "properties": {},
@@ -133346,7 +133351,6 @@ export const StickersSendReturnSchema = {
       "type": "object"
     },
     "topic": {
-      "const": "ravi.stickers.send",
       "type": "string"
     }
   },

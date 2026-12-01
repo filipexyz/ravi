@@ -16,8 +16,11 @@ import { runWithContext } from "./context.js";
 import { mapMediaSendFailure, MediaSendAuthError } from "./media-send-auth.js";
 import { stageOutboundMedia } from "../channels/outbound-media-staging.js";
 import type { ChannelOutboundJob } from "../channels/outbound-stream.js";
+import { tinyWebp } from "../test/webp.js";
 
-const { sendMediaWithOmniCli, resolveMediaSendTarget } = await import("./media-send.js");
+const { sendMediaWithOmniCli, resolveMediaSendTarget, sendStickerThroughNativeChannel } = await import(
+  "./media-send.js"
+);
 
 const ORIGINAL_OMNI_API_URL = process.env.OMNI_API_URL;
 const ORIGINAL_OMNI_API_KEY = process.env.OMNI_API_KEY;
@@ -623,6 +626,148 @@ printf '{"success":true,"message":"Media sent","data":{"messageId":"msg-omni","s
     );
 
     expect(routed).toBe(false);
+    expect(published).toHaveLength(0);
+  });
+});
+
+describe("sendStickerThroughNativeChannel: a sticker for an account a native channel owns", () => {
+  const OMNI_UUID = "11111111-1111-1111-1111-111111111111";
+  const CHAT = "5511900000001@s.whatsapp.net";
+  const target = { channel: "whatsapp", accountId: "main", chatId: CHAT };
+
+  function ownedBy(mode: "active" | "shadow" | undefined): void {
+    routerConfig = {
+      channels: mode
+        ? { main: { name: "main", provider: "whatsapp", enabled: true, mode, createdAt: 1, updatedAt: 1 } }
+        : {},
+      instances: {
+        main: {
+          name: "main",
+          instanceId: OMNI_UUID,
+          channel: "whatsapp",
+          dmPolicy: "open",
+          groupPolicy: "open",
+          contactIntakeMode: "off",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+      instanceToAccount: { [OMNI_UUID]: "main" },
+    };
+  }
+
+  function fixture(bytes: Buffer = tinyWebp(200)) {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-sticker-send-native-"));
+    tempDirs.push(dir);
+    const root = join(dir, "staging");
+    const stickerPath = join(dir, "wave.webp");
+    writeFileSync(stickerPath, bytes);
+    const published: ChannelOutboundJob[] = [];
+    const enqueueDependencies = {
+      stage: (input: Parameters<typeof stageOutboundMedia>[0]) => stageOutboundMedia({ ...input, root }),
+      publish: async (job: ChannelOutboundJob) => {
+        published.push(job);
+        return { ok: true, disposition: "published" } as never;
+      },
+    };
+    return { dir, stickerPath, published, enqueueDependencies };
+  }
+
+  it("an active native account publishes a sticker job and says delivered with the runner's message id", async () => {
+    ownedBy("active");
+    const { stickerPath, published, enqueueDependencies } = fixture();
+
+    const result = await sendStickerThroughNativeChannel(
+      { filePath: stickerPath, filename: "wave.webp", target },
+      { enqueueDependencies, watchOutcome: fixedOutcome({ status: "delivered", messageId: "m-1" }) },
+    );
+
+    expect(published).toHaveLength(1);
+    const content = published[0]!.request.content;
+    if (content.type !== "media") throw new Error("not media");
+    expect(content.media).toMatchObject({ kind: "sticker", mimeType: "image/webp", filename: "wave.webp", size: 200 });
+    expect(published[0]!.request).toMatchObject({ accountId: "main", targetChatId: CHAT, channelId: "whatsapp" });
+    expect(result?.type).toBe("sticker");
+    expect(result?.delivery).toMatchObject({ transport: "channel-outbound", status: "delivered", messageId: "m-1" });
+  });
+
+  it("answers queued with the job id when the runner reports nothing in time", async () => {
+    ownedBy("active");
+    const { stickerPath, published, enqueueDependencies } = fixture();
+
+    const result = await sendStickerThroughNativeChannel(
+      { filePath: stickerPath, target },
+      { enqueueDependencies, watchOutcome: fixedOutcome({ status: "pending" }) },
+    );
+
+    expect(result?.delivery).toMatchObject({ status: "queued", jobId: published[0]!.jobId });
+  });
+
+  it("answers failed (an error the command prints) when the runner reports a final failure", async () => {
+    ownedBy("active");
+    const { stickerPath, enqueueDependencies } = fixture();
+
+    const failure = await sendStickerThroughNativeChannel(
+      { filePath: stickerPath, target },
+      { enqueueDependencies, watchOutcome: fixedOutcome({ status: "failed", reason: "invalid_media", error: "no" }) },
+    ).then(
+      () => null,
+      (error: unknown) => error as Error & { code?: string; retryable?: boolean },
+    );
+
+    expect(failure).toMatchObject({ name: "NativeMediaSendError", code: "delivery_failed", retryable: false });
+  });
+
+  it("refuses a file that is not WebP before anything is queued", async () => {
+    ownedBy("active");
+    const { stickerPath, published, enqueueDependencies } = fixture(Buffer.from("\x89PNG\r\n\x1a\n\0\0\0\rIHDR"));
+
+    const failure = await sendStickerThroughNativeChannel(
+      { filePath: stickerPath, target },
+      { enqueueDependencies },
+    ).then(
+      () => null,
+      (error: unknown) => error as Error & { code?: string },
+    );
+
+    expect(failure).toMatchObject({ name: "NativeMediaSendError", code: "invalid_media" });
+    expect(failure?.message).toContain("WebP");
+    expect(published).toHaveLength(0);
+  });
+
+  it("returns null for a shadow account, an Omni account and an unknown account: they keep the event path", async () => {
+    const { stickerPath, published, enqueueDependencies } = fixture();
+    for (const mode of ["shadow", undefined] as const) {
+      ownedBy(mode);
+      expect(
+        await sendStickerThroughNativeChannel({ filePath: stickerPath, target }, { enqueueDependencies }),
+      ).toBeNull();
+    }
+    routerConfig = { channels: {}, instances: {}, instanceToAccount: {} };
+    expect(
+      await sendStickerThroughNativeChannel(
+        { filePath: stickerPath, target: { ...target, accountId: "ghost" } },
+        { enqueueDependencies },
+      ),
+    ).toBeNull();
+    expect(published).toHaveLength(0);
+  });
+
+  it("returns null for a Slack account without consulting anything else", async () => {
+    const { stickerPath, published, enqueueDependencies } = fixture();
+    const result = await sendStickerThroughNativeChannel(
+      { filePath: stickerPath, target: { channel: "slack", accountId: "hana-slack", chatId: "C123" } },
+      {
+        enqueueDependencies,
+        routeMedia: () => ({
+          kind: "slack",
+          accountId: "hana-slack",
+          instanceId: "hana-slack",
+          credentialConfigured: true,
+        }),
+      },
+    );
+    expect(result).toBeNull();
     expect(published).toHaveLength(0);
   });
 });

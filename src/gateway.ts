@@ -55,7 +55,11 @@ import {
 } from "./channels/account-resolution.js";
 import { assertChannelSupportsStickers } from "./channels/capabilities.js";
 import type { ChannelChatActionContent } from "./channels/chat-actions.js";
-import { describeNativeMediaPublish, enqueueNativeMedia } from "./channels/outbound-media-router.js";
+import {
+  OutboundMediaRouteError,
+  describeNativeMediaPublish,
+  enqueueNativeMedia,
+} from "./channels/outbound-media-router.js";
 import { getChannelOutboundPublishJob, publishChannelOutboundJobDurably } from "./channels/outbound-publish-outbox.js";
 import { warnIfNativeOutboundUndeliverable } from "./channels/native-readiness.js";
 import { buildChannelChatActionJob, buildChannelOutboundJobFromResponse } from "./channels/outbound-stream.js";
@@ -3090,13 +3094,49 @@ export class Gateway {
   private async handleStickerSendEvent(data: StickerSendEvent): Promise<void> {
     const resolved = resolveOutboundAccount(data.accountId, { channel: data.channel });
     if (resolved.kind === "native") {
-      if (data.replyTopic) {
-        await this.emitEvent(data.replyTopic, {
-          success: false,
-          error:
-            resolved.provider === "slack"
-              ? "Slack does not support Ravi stickers"
-              : `${resolved.provider} native stickers are not supported`,
+      if (resolved.provider === "slack") {
+        if (data.replyTopic) {
+          await this.emitEvent(data.replyTopic, { success: false, error: "Slack does not support Ravi stickers" });
+        }
+        return;
+      }
+      // A native channel that owns the account sends the sticker through the channel runner, like any media file. It used
+      // to be refused here (or dropped, with no reply topic) while the account looked connected.
+      assertChannelSupportsStickers({ channelId: data.channel, channelName: data.channel });
+      try {
+        const queued = await enqueueNativeMedia({
+          target: {
+            channel: resolved.provider,
+            accountId: data.accountId,
+            instanceId: resolved.instanceId,
+            chatId: data.chatId,
+            ...(data.threadId ? { threadId: data.threadId } : {}),
+          },
+          filePath: data.filePath,
+          kind: "sticker",
+          filename: data.filename,
+          mimeType: data.mimeType,
+        });
+        const outcome = describeNativeMediaPublish(queued.publish);
+        const detail = { chatId: data.chatId, stickerId: data.stickerId, jobId: queued.job.jobId };
+        if (outcome === "queued") log.info("Native sticker queued", detail);
+        else if (outcome === "suppressed") log.warn("Native sticker suppressed by outbound policy; not sent", detail);
+        else log.warn("Native sticker saved, publication pending (the queue was unavailable)", detail);
+        if (data.replyTopic) {
+          await this.emitEvent(
+            data.replyTopic,
+            outcome === "suppressed"
+              ? { success: false, error: "The sticker was not sent: outbound policy." }
+              : { success: true, queued: true, jobId: queued.job.jobId },
+          );
+        }
+      } catch (error) {
+        if (!(error instanceof OutboundMediaRouteError)) throw error;
+        // A refused file (not a WebP image, too big, inside the state directory) is final for this sticker: the requester
+        // is told why, with the cause kept in the diagnostic.
+        await this.replyDeliveryFailure(data.replyTopic, error, {
+          operation: "native_sticker_send",
+          message: "Native sticker refused",
         });
       }
       return;

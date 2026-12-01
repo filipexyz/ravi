@@ -31438,8 +31438,9 @@ class StickersSendOptions {
 }
 
 class StickersSendReturn {
-  const StickersSendReturn({required this.event, required this.sticker, required this.success, required this.target, required this.topic});
+  const StickersSendReturn({this.delivery, required this.event, required this.sticker, required this.success, required this.target, required this.topic});
 
+  final Map<String, RaviJson>? delivery;
   final Map<String, RaviJson> event;
   final RaviJson sticker;
   final bool success;
@@ -31448,6 +31449,7 @@ class StickersSendReturn {
 
   factory StickersSendReturn.fromJson(Map<String, Object?> json) {
     return StickersSendReturn(
+      delivery: json["delivery"] == null ? null : raviJsonAsRaviJsonMap(json["delivery"]),
       event: raviJsonAsRaviJsonMap(json["event"]),
       sticker: RaviJson.from(json["sticker"]),
       success: raviJsonAsBool(json["success"]),

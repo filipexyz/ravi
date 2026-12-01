@@ -26,6 +26,7 @@ import {
 } from "./outbound-media-router.js";
 import { stageOutboundMedia } from "./outbound-media-staging.js";
 import type { ChannelOutboundJob } from "./outbound-stream.js";
+import { tinyWebp } from "../test/webp.js";
 
 const OMNI_UUID = "11111111-1111-1111-1111-111111111111";
 
@@ -364,6 +365,116 @@ describe("enqueueNativeMedia", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe("a sticker", () => {
+    function stickerFile(name = "wave.webp", bytes: Buffer = tinyWebp(120)): string {
+      const path = join(work, name);
+      writeFileSync(path, bytes);
+      return path;
+    }
+
+    it("is queued as the WebP image it is: the mime type comes from the bytes, not from what the catalog stored", async () => {
+      const source = stickerFile();
+      await enqueueNativeMedia(
+        { target, filePath: source, kind: "sticker", mimeType: "application/octet-stream" },
+        deps(),
+      );
+
+      const content = published[0]!.request.content;
+      if (content.type !== "media") throw new Error("not media");
+      expect(content.media).toMatchObject({
+        kind: "sticker",
+        mimeType: "image/webp",
+        filename: "wave.webp",
+        size: 120,
+      });
+      // The staged copy is the sticker, byte for byte.
+      expect(readFileSync(join(root, content.media.stagedRef)).equals(tinyWebp(120))).toBe(true);
+    });
+
+    it("drops the caption (and says so) and the voice-note flag: a sticker carries no text", async () => {
+      const source = stickerFile();
+      const result = await enqueueNativeMedia(
+        { target, filePath: source, kind: "sticker", caption: "oi", voiceNote: true },
+        deps(),
+      );
+
+      const content = published[0]!.request.content;
+      if (content.type !== "media") throw new Error("not media");
+      expect(content.media.caption).toBeUndefined();
+      expect(content.media.voiceNote).toBeUndefined();
+      expect(result.warnings.join(" ")).toContain("caption is ignored for sticker");
+    });
+
+    it("says nothing about a caption when there is none", async () => {
+      const result = await enqueueNativeMedia({ target, filePath: stickerFile(), kind: "sticker" }, deps());
+      expect(result.warnings).toEqual([]);
+    });
+
+    it("refuses a file that is not WebP BEFORE copying it, with the words the driver uses, even if it is named .webp", async () => {
+      const png = stickerFile("wave.webp", Buffer.from("\x89PNG\r\n\x1a\n\0\0\0\rIHDR"));
+      let staged = false;
+      await expect(
+        enqueueNativeMedia(
+          { target, filePath: png, kind: "sticker" },
+          {
+            stage: (input) => {
+              staged = true;
+              return stageOutboundMedia({ ...input, root });
+            },
+            publish: async (job) => {
+              published.push(job);
+              return { status: "published" } as never;
+            },
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "invalid_media",
+        retryable: false,
+        message: "the sticker must be a WebP image (convert it to WebP first)",
+      });
+      expect(staged).toBe(false);
+      expect(published).toHaveLength(0);
+      expect(existsSync(root)).toBe(false);
+    });
+
+    it("refuses a sticker over 1 MiB BEFORE copying it, with the words the driver uses", async () => {
+      const big = stickerFile("big.webp", tinyWebp(OUTBOUND_MEDIA_PRODUCER_LIMIT_BYTES.sticker + 1));
+      await expect(enqueueNativeMedia({ target, filePath: big, kind: "sticker" }, deps())).rejects.toMatchObject({
+        code: "invalid_media",
+        retryable: false,
+        message: "the sticker is larger than 1048576 bytes",
+      });
+      expect(published).toHaveLength(0);
+      expect(existsSync(root)).toBe(false);
+    });
+
+    it("accepts a sticker of exactly the limit", async () => {
+      const edge = stickerFile("edge.webp", tinyWebp(OUTBOUND_MEDIA_PRODUCER_LIMIT_BYTES.sticker));
+      await enqueueNativeMedia({ target, filePath: edge, kind: "sticker" }, deps());
+      expect(published).toHaveLength(1);
+    });
+
+    it("never stages or publishes a sticker from the state directory, nor one reached through a link", async () => {
+      const dir = join(getRaviStateDir(), "media-router-sticker-guard");
+      mkdirSync(dir, { recursive: true });
+      try {
+        const inside = join(dir, "wave.webp");
+        writeFileSync(inside, tinyWebp());
+        const link = join(work, "innocent.webp");
+        symlinkSync(inside, link);
+        for (const path of [inside, link]) {
+          await expect(enqueueNativeMedia({ target, filePath: path, kind: "sticker" }, deps())).rejects.toMatchObject({
+            code: "invalid_media",
+          });
+        }
+        expect(published).toHaveLength(0);
+        expect(existsSync(root)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   it("a missing file fails fast and publishes nothing", async () => {

@@ -12,6 +12,14 @@ import { open, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { logger } from "../../utils/logger.js";
 import type { NativeMediaKind } from "../native/types.js";
+import {
+  STICKER_MIME_TYPE,
+  STICKER_NOT_WEBP_MESSAGE,
+  STICKER_MAX_BYTES,
+  isWebpHeader,
+  mediaTooLargeMessage,
+  readFileHead,
+} from "../outbound-sticker.js";
 import { TRANSPORT_MEDIA_KINDS_WITHOUT_CAPTION, type TransportMediaKind } from "./protocol/transport.v1.js";
 import { WhatsAppTransportError } from "./transport/port.js";
 
@@ -22,18 +30,24 @@ const MIB = 1024 * 1024;
 /**
  * The largest file the driver hands to the sidecar, per kind. These are the limits of the WhatsApp Business API
  * documentation (16 MiB for image, video and audio, 100 MiB for a document), kept as conservative defaults: the app
- * itself accepts more for some kinds. They are options, not protocol: the sidecar does not enforce a size. The
- * real-number checklist confirms them.
+ * itself accepts more for some kinds (a sticker is the limit of the sidecar, 1 MiB). They are options, not protocol:
+ * the sidecar enforces its own caps and refuses a bigger file. The real-number checklist confirms them.
  */
 export const DEFAULT_WHATSAPP_MEDIA_LIMITS: Readonly<Record<NativeMediaKind, number>> = {
   image: 16 * MIB,
   video: 16 * MIB,
   audio: 16 * MIB,
   document: 100 * MIB,
+  sticker: STICKER_MAX_BYTES,
 };
 
 export interface WhatsAppMediaDeliveryOptions {
   readonly maxBytes?: Partial<Record<NativeMediaKind, number>>;
+  /**
+   * Reads the first bytes of a sticker file for the format check. Tests that replace `statFile` have no file on disk
+   * and leave it out (the check then relies on the mime type alone); the driver reads the real file.
+   */
+  readonly readHead?: (path: string) => Uint8Array | undefined;
   /** Replaces the file check. Tests use it so no file has to exist; with it a file is not placed in `mediaDir`. */
   readonly statFile?: (path: string) => Promise<{ readonly size: number; readonly isFile: boolean }>;
   /**
@@ -102,7 +116,8 @@ export interface WhatsAppSendMediaFields {
  * The kind, mime type, caption and file name that go to the sidecar for a checked file. The sidecar refuses a
  * `fileName` on anything but a document and a caption on audio, voice and sticker (`invalid_args`, final), so the
  * driver sends the name only with a document and DROPS the caption of audio: the file goes out, the caption does not.
- * Whoever produces the media tells the agent that the caption was ignored. The driver sends the path it is given: it
+ * Whoever produces the media tells the agent that the caption was ignored. A sticker must be a WebP image
+ * (`invalid_media`, final); the mime type is checked here and the bytes in `checkMediaFile`. The driver sends the path it is given: it
  * does not confine it to a directory or resolve links, the producer owns the outbound area. The video ceiling here is
  * 16 MiB, stricter than the 64 MiB of the sidecar.
  */
@@ -116,6 +131,9 @@ export function sendMediaFieldsFor(
   fileName: string,
 ): WhatsAppSendMediaFields {
   const mimeType = mimeTypeFor(request.mimeType, fileName);
+  if (request.type === "sticker" && mimeEssence(mimeType) !== STICKER_MIME_TYPE) {
+    throw new WhatsAppTransportError("invalid_media", STICKER_NOT_WEBP_MESSAGE, false);
+  }
   const kind = transportKindFor(request.type, request.voiceNote, mimeType);
   const keepsCaption = !TRANSPORT_MEDIA_KINDS_WITHOUT_CAPTION.includes(kind);
   return {
@@ -163,7 +181,18 @@ export async function checkMediaFile(
   }
   const limit = options.maxBytes?.[type] ?? DEFAULT_WHATSAPP_MEDIA_LIMITS[type];
   if (info.size > limit) {
-    throw new WhatsAppTransportError("media_too_large", `the ${type} is larger than ${limit} bytes`, false);
+    throw new WhatsAppTransportError("media_too_large", mediaTooLargeMessage(type, limit), false);
+  }
+  if (type === "sticker") {
+    // The bytes, not the name: a PNG renamed to `.webp` is refused here and never reaches the sidecar. A test that stands
+    // in for the disk (`statFile`) supplies `readHead` or skips this check.
+    const read = options.readHead ?? (options.statFile ? undefined : readFileHead);
+    if (read) {
+      const head = read(filePath);
+      if (!head || !isWebpHeader(head)) {
+        throw new WhatsAppTransportError("invalid_media", STICKER_NOT_WEBP_MESSAGE, false);
+      }
+    }
   }
   return { path: filePath, fileName: (filename?.trim() || basename(filePath)).slice(0, 255), size: info.size };
 }

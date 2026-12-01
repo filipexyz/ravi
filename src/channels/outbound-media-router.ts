@@ -13,7 +13,7 @@
  * `media_delivery` sends it. The producer never hands the runner a path of the agent's.
  */
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, resolve, sep } from "node:path";
 import type { MessageTarget } from "../runtime/message-types.js";
@@ -31,6 +31,14 @@ import {
 } from "./outbound-media-staging.js";
 import { publishChannelOutboundJobDurably } from "./outbound-publish-outbox.js";
 import { type ChannelOutboundJob, buildChannelMediaOutboundJob } from "./outbound-stream.js";
+import {
+  STICKER_MAX_BYTES,
+  STICKER_MIME_TYPE,
+  STICKER_NOT_WEBP_MESSAGE,
+  isWebpHeader,
+  mediaTooLargeMessage,
+  readFileHead,
+} from "./outbound-sticker.js";
 
 /** Session name of a media job that no session produced (the `ravi.media.send` event carries none). */
 export const MEDIA_SEND_SESSION_NAME = "media-send";
@@ -44,10 +52,11 @@ export const OUTBOUND_MEDIA_PRODUCER_LIMIT_BYTES: Readonly<Record<ChannelMediaKi
   video: 16 * 1024 * 1024,
   audio: 16 * 1024 * 1024,
   document: 100 * 1024 * 1024,
+  sticker: STICKER_MAX_BYTES,
 });
 
 /** Kinds whose caption most channels do not show; the producer says so instead of dropping it silently. */
-const KINDS_WITHOUT_CAPTION: ReadonlySet<ChannelMediaKind> = new Set<ChannelMediaKind>(["audio"]);
+const KINDS_WITHOUT_CAPTION: ReadonlySet<ChannelMediaKind> = new Set<ChannelMediaKind>(["audio", "sticker"]);
 
 export type OutboundMediaRoute =
   | { readonly kind: "omni"; readonly accountId: string; readonly instanceId: string }
@@ -201,6 +210,26 @@ export function guardOutboundMediaSource(filePath: string): string {
   return real;
 }
 
+/**
+ * A sticker is refused BEFORE it is copied when it is over the limit or is not a WebP image, with the words the driver
+ * uses at delivery (`outbound-sticker.ts`), so the agent hears the same thing from the command and from the runner.
+ */
+function assertStickerSource(realPath: string): void {
+  let size: number;
+  try {
+    size = statSync(realPath).size;
+  } catch (error) {
+    throw new OutboundMediaRouteError("invalid_media", "The media file cannot be read.", false, { cause: error });
+  }
+  if (size > STICKER_MAX_BYTES) {
+    throw new OutboundMediaRouteError("invalid_media", mediaTooLargeMessage("sticker", STICKER_MAX_BYTES), false);
+  }
+  const head = readFileHead(realPath);
+  if (!head || !isWebpHeader(head)) {
+    throw new OutboundMediaRouteError("invalid_media", STICKER_NOT_WEBP_MESSAGE, false);
+  }
+}
+
 /** What happened to a published media job, for a log line or a message that must not say `queued` when it was not. */
 export type NativeMediaPublishOutcome = "queued" | "pending" | "suppressed";
 
@@ -253,6 +282,7 @@ export async function enqueueNativeMedia(
   const stage = dependencies.stage ?? stageOutboundMedia;
   const publish = dependencies.publish ?? publishChannelOutboundJobDurably;
   const source = guardOutboundMediaSource(input.filePath);
+  if (input.kind === "sticker") assertStickerSource(source);
 
   let staged: ReturnType<typeof stageOutboundMedia>;
   try {
@@ -271,12 +301,17 @@ export async function enqueueNativeMedia(
   }
 
   const warnings: string[] = [];
-  const caption = input.caption?.trim() ? input.caption : undefined;
-  if (caption && KINDS_WITHOUT_CAPTION.has(input.kind)) {
+  const requestedCaption = input.caption?.trim() ? input.caption : undefined;
+  if (requestedCaption && KINDS_WITHOUT_CAPTION.has(input.kind)) {
     warnings.push(`The caption is ignored for ${input.kind}: it is not shown with this kind of media.`);
   }
+  // A sticker carries no text at all: the caption is not put in the job, so the ledger never records words that were
+  // never shown. (An audio caption stays in the job and the adapter drops it, as before.)
+  const caption = input.kind === "sticker" ? undefined : requestedCaption;
 
-  const mimeType = normalizeOutboundMimeType(input.mimeType, staged.filename);
+  // A sticker is always a WebP image: the bytes were checked above, so the name's extension does not decide.
+  const mimeType =
+    input.kind === "sticker" ? STICKER_MIME_TYPE : normalizeOutboundMimeType(input.mimeType, staged.filename);
   if (input.voiceNote === true && input.kind === "audio" && mimeType !== "audio/ogg") {
     warnings.push(
       `This audio is ${mimeType}, not audio/ogg: it is sent as an ordinary audio file, not as a voice note.`,
