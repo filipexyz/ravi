@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"sync"
@@ -19,11 +20,11 @@ var implementedOps = map[string]bool{
 	"connect": true, "pair": true, "logout": true, "status": true,
 	"sendText": true, "setTyping": true, "markRead": true, "groupInfo": true,
 	"sendReaction": true, "editMessage": true, "deleteMessage": true,
+	"sendMedia": true, "downloadMedia": true,
 }
 
 var unsupportedOps = map[string]bool{
-	"sendMedia":     true,
-	"downloadMedia": true, "groupAdmin": true,
+	"groupAdmin": true,
 }
 
 // ErrHandshake means the host and the sidecar do not speak a common protocol version. main exits with EX_CONFIG.
@@ -452,6 +453,32 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 			return nil, asProtoError(err)
 		}
 		return map[string]any{}, nil
+	case "sendMedia":
+		var a SendMediaArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if e := validateSendMedia(a); e != nil {
+			return nil, e
+		}
+		out, err := s.tr.SendMedia(ctx, a)
+		if err != nil {
+			return nil, asProtoError(err)
+		}
+		return out, nil
+	case "downloadMedia":
+		var a DownloadMediaArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if a.MediaRef == "" || len(a.MediaRef) > 8192 || !filepath.IsAbs(a.DestPath) {
+			return nil, newErr(CodeInvalidArgs, false, "downloadMedia needs a mediaRef of 1 to 8192 characters and an absolute destPath")
+		}
+		out, err := s.tr.DownloadMedia(ctx, a)
+		if err != nil {
+			return nil, asProtoError(err)
+		}
+		return out, nil
 	case "markRead":
 		var a MarkReadArgs
 		if e := strictDecode(raw, &a); e != nil {

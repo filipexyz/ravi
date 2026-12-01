@@ -102,6 +102,31 @@ type DeleteArgs struct {
 	ForEveryone *bool  `json:"forEveryone"`
 }
 
+// SendMediaArgs is the request of `sendMedia`. Media moves by file path, never inline.
+type SendMediaArgs struct {
+	To       string `json:"to"`
+	Kind     string `json:"kind"`
+	Path     string `json:"path"`
+	MimeType string `json:"mimeType"`
+	Caption  string `json:"caption,omitempty"`
+	FileName string `json:"fileName,omitempty"`
+	QuotedID string `json:"quotedId,omitempty"`
+	ClientID string `json:"clientId,omitempty"`
+}
+
+// DownloadMediaArgs is the request of `downloadMedia`: MediaRef is the opaque reference a `message` event carried.
+type DownloadMediaArgs struct {
+	MediaRef string `json:"mediaRef"`
+	DestPath string `json:"destPath"`
+}
+
+// DownloadResult is the schema's downloadMedia result.
+type DownloadResult struct {
+	Path     string `json:"path"`
+	Bytes    int64  `json:"bytes"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
 // GroupInfoArgs is the request of the `groupInfo` operation.
 type GroupInfoArgs struct {
 	Group string `json:"group"`
@@ -145,6 +170,8 @@ type Transport interface {
 	SendReaction(ctx context.Context, a ReactionArgs) (Sent, error)
 	EditMessage(ctx context.Context, a EditArgs) (Sent, error)
 	DeleteMessage(ctx context.Context, a DeleteArgs) error
+	SendMedia(ctx context.Context, a SendMediaArgs) (Sent, error)
+	DownloadMedia(ctx context.Context, a DownloadMediaArgs) (DownloadResult, error)
 	// Close disconnects without logging out: the paired session survives.
 	Close()
 }

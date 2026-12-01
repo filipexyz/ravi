@@ -32,6 +32,9 @@ const pairingCodeWindow = 160 * time.Second
 // WMConfig configures the whatsmeow-backed transport.
 type WMConfig struct {
 	DeviceDB string // credential: the Signal keys live here
+	// MediaDir, when set, is the only place sendMedia reads from and downloadMedia writes to (the host passes the
+	// instance's media directory, mode 0700). Empty means no restriction, which only tests and the selftest use.
+	MediaDir string
 	Version  string
 	Log      *Logger
 }
@@ -301,13 +304,8 @@ func (t *WMTransport) SendText(ctx context.Context, a SendTextArgs) (Sent, error
 	if err := t.ready(); err != nil {
 		return Sent{}, err
 	}
-	if a.ClientID != "" {
-		t.mu.Lock()
-		prev, ok := t.clientSent[a.ClientID]
-		t.mu.Unlock()
-		if ok && time.Since(prev.at) < time.Hour {
-			return prev.Sent, nil
-		}
+	if prev, ok := t.lookupClient(a.ClientID); ok {
+		return prev, nil
 	}
 	to, err := types.ParseJID(a.To)
 	if err != nil {
@@ -333,16 +331,7 @@ func (t *WMTransport) SendText(ctx context.Context, a SendTextArgs) (Sent, error
 	}
 	out := Sent{MessageID: resp.ID, Timestamp: resp.Timestamp.UnixMilli()}
 	t.noteSent(resp.ID, resp.Timestamp)
-	if a.ClientID != "" {
-		t.mu.Lock()
-		t.clientSent[a.ClientID] = sentEntry{Sent: out, at: time.Now()}
-		for k, v := range t.clientSent { // bounded: drop entries older than the dedupe window
-			if time.Since(v.at) > time.Hour {
-				delete(t.clientSent, k)
-			}
-		}
-		t.mu.Unlock()
-	}
+	t.rememberClient(a.ClientID, out)
 	return out, nil
 }
 
