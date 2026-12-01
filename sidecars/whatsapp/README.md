@@ -49,8 +49,8 @@ golden frames live next to it in `golden/`.
   `disconnected`, and so does a QR or code window that runs out (the instance is not paired, so it does not go to
   `reconnecting`).
 - Implemented now: `connect`, `pair` (qr and code), `logout`, `status`, `sendText`, `setTyping`, `markRead`,
-  `groupInfo`, `sendReaction`, `editMessage`, `deleteMessage`, and the events `connection`, `pairing.*`, `message`, `receipt`, `presence`, `reaction`, `edit`,
-  `revoke`, `group_update`, `undecryptable`. The other operations are in the schema and answer `unsupported`.
+  `groupInfo`, `sendReaction`, `editMessage`, `deleteMessage`, `sendMedia`, `downloadMedia`, `groupAdmin`, and the events `connection`, `pairing.*`, `message`, `receipt`, `presence`, `reaction`, `edit`,
+  `revoke`, `group_update`, `undecryptable`. That is every operation of protocol v1; a request for one the schema does not define is `invalid_args`.
 - `groupInfo` answers the subject, the description, the addressing mode (`lid` or `pn`) and every participant with
   its JID, LID and phone number when WhatsApp or the device's LID store knows them (device suffixes dropped), and
   `admin` / `superAdmin`. A group that does not exist or that this account is not in is `invalid_args`, not retryable.
@@ -63,6 +63,29 @@ golden frames live next to it in `golden/`.
   `invalid_args` (not retryable); a message it did not send is left to WhatsApp to judge. `deleteMessage` revokes for
   everyone (an admin deleting someone else's message in a group names the author in `sender`); `forEveryone: false`
   ("delete for me") answers `unsupported`, because whatsmeow has no builder for it at the pinned version.
+- Media moves by file path. `sendMedia` streams the file at `path` into the upload (the file is never held whole in
+  memory; the upload scratch file lives in `--media-dir` when it is set, mode 0600, and is removed afterwards) and sends
+  it as an image, video, audio, voice note (`voice`: audio with PTT and an Opus mime), document (`fileName` is also the
+  title) or sticker. The sidecar caps the size per kind (image 16 MiB, video 64 MiB, audio and voice 16 MiB, document
+  100 MiB, sticker 1 MiB), refuses anything that is not a regular, non-empty file, refuses a caption on audio, voice and
+  sticker, and fails (does not truncate) a file that grows past its cap during the upload. `quotedId` travels as a
+  reference only. A `clientId` makes it idempotent for an hour, like `sendText`.
+- `downloadMedia` takes the `mediaRef` of a `message` event (the opaque, base64url serialized media part) and writes
+  the file to `destPath` in a stream, through `destPath.part`, renamed only after WhatsApp's hashes passed and the
+  length matches what WhatsApp declared. It never overwrites an existing file, creates the parent directory 0700, and
+  refuses media over 100 MiB. Media WhatsApp no longer has (403, 404, 410) or that fails its hash is `internal` and not
+  retryable; a network failure is `internal` and retryable.
+- `groupAdmin` does what the schema lists and nothing else: `create`, `add`, `remove`, `promote`, `demote`, `invite`
+  (returns the current link and never resets it), `join` (a bare code or the whole `chat.whatsapp.com` link),
+  `leave`, `rename`, `setDescription` (an empty description removes it) and `setSettings` (`announce`, `locked`,
+  `memberAddMode`, applied in that order, stopping at the first one WhatsApp refuses). A field that does not belong to
+  the action is `invalid_args`. Not being an admin, not being in the group and a dead invite link are `invalid_args`,
+  not retryable. For `add`, `remove`, `promote` and `demote` WhatsApp answers per participant: if any is refused (a
+  privacy setting, already a member) the request fails with `invalid_args` naming how many, with masked JIDs, and the
+  others may have been applied; `group_update` events say which. `groupAdmin` is not chat-ordered.
+- `--media-dir <dir>` (optional, the runner should pass the instance's media directory, mode 0700) is the only place
+  `sendMedia` reads from and `downloadMedia` writes to; paths are checked after resolving symlinks, so a link cannot
+  point out of it. Without the flag there is no restriction, which only tests use.
 - `group_update` (no ack: the host may miss one and re-read `groupInfo`) carries one `change` per event, in this order
   when several happen at once: `participants_added`, `participants_removed`, `participants_promoted`,
   `participants_demoted`, `subject` (`value` is the new subject), `description` (`value` is the new text, empty when it

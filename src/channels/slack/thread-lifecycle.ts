@@ -1,7 +1,7 @@
 import { decisionHeadline } from "../../decisions/question.js";
 import { getDecisionWaitSummary, listDecisions } from "../../decisions/store.js";
 import { dbGetContext, getDb } from "../../router/router-db.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { CliExpectedError } from "../../cli/expected-error.js";
 import { nats } from "../../nats.js";
 import { publishSessionPrompt, type PublishSessionPromptOptions } from "../../omni/session-stream.js";
@@ -1317,6 +1317,13 @@ export interface SlackThreadSendResult {
   /** The parent declared the message continues the thread's objective, past a close or a long idle. */
   continued: boolean;
   messageId: string;
+  /**
+   * The stream already held this exact message (same idempotency key or same content inside its duplicate
+   * window): nothing new was queued, so a retried send never doubles an instruction.
+   */
+  duplicate: boolean;
+  /** What made the send repeatable: the caller's own key, or the message content when none was given. */
+  deduplicatedBy: "key" | "content";
 }
 
 /** First non-empty line of the initial message, used to name a programmatic thread to its parent. */
@@ -1601,6 +1608,11 @@ export async function sendSlackThreadMessage(
     deliveryBarrierSource?: DeliveryBarrierSource;
     /** The message continues the thread's own objective: allowed past a close or a long idle. */
     continueRequested?: boolean;
+    /**
+     * Makes a repeated send safe: the same key for the same thread queues the instruction once. Without it the
+     * message content is the key, so retrying the identical command after a timeout cannot double it.
+     */
+    idempotencyKey?: string;
   },
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<SlackThreadSendResult> {
@@ -1656,11 +1668,19 @@ export async function sendSlackThreadMessage(
   const reopened = reuse.reopens;
   const record = reopened ? reopenSlackThreadLifecycle(found.requestId) : found;
   const parentName = parent.name ?? parent.sessionKey;
-  const messageId = `slack-thread-send:${record.requestId}:${randomUUID()}`;
   const deliveryBarrier = input.deliveryBarrier ?? THREAD_SEND_DEFAULT_DELIVERY_BARRIER;
   const deliveryBarrierSource: DeliveryBarrierSource = input.deliveryBarrier
     ? (input.deliveryBarrierSource ?? "explicit")
     : "default";
+  const explicitKey = input.idempotencyKey?.trim();
+  const deduplicatedBy: "key" | "content" = explicitKey ? "key" : "content";
+  // The id is what the stream collapses on, so it is derived from what makes the send "the same": the caller's
+  // key, or the sender, the barrier and the text. The sender is part of it: two parents never collapse.
+  const messageId = `slack-thread-send:${record.requestId}:${createHash("sha256")
+    .update(explicitKey ? `key\0${explicitKey}` : `content\0${parent.sessionKey}\0${deliveryBarrier}\0${text}`)
+    .digest("hex")
+    .slice(0, 32)}`;
+  let duplicate = false;
   await dependencies.publishPrompt(
     child.name ?? child.sessionKey,
     {
@@ -1684,10 +1704,15 @@ export async function sendSlackThreadMessage(
         input.origin ?? { agentId: parent.agentId, sessionKey: parent.sessionKey, sessionName: parent.name },
       ),
     },
-    { messageId },
+    {
+      messageId,
+      onAck: (ack) => {
+        duplicate = ack.duplicate;
+      },
+    },
   );
   if (reopened) await updateSlackThreadCard(record, { status: "reopened" }, dependencies);
-  return { record, reopened, continued: reuse.continued, messageId };
+  return { record, reopened, continued: reuse.continued, messageId, duplicate, deduplicatedBy };
 }
 
 /** The root card of a thread reopened by the delivery of a parent's queued instruction. Best effort. */

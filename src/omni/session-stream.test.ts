@@ -4,6 +4,7 @@ import {
   ensureSessionPromptInfrastructure,
   ensureSessionPromptsStream,
   resetSessionPromptInfrastructureCacheForTests,
+  reportSessionPromptPublishAck,
   resolveSessionPromptPublishOptions,
 } from "./session-stream.js";
 import { publishSessionPromptPublication } from "./session-prompt-publication.js";
@@ -89,6 +90,25 @@ describe("session prompt JetStream infrastructure", () => {
       msgID: "channel_ingress_a",
     });
     expect(resolveSessionPromptPublishOptions({})).toBeUndefined();
+  });
+
+  it("tells the caller whether the stream already held the prompt, without leaking the callback to NATS", () => {
+    const seen: Array<{ duplicate: boolean }> = [];
+    const onAck = (ack: { duplicate: boolean }) => void seen.push(ack);
+
+    // The callback is ours: JetStream gets only the message id.
+    expect(resolveSessionPromptPublishOptions({ messageId: "slack-thread-send:a:b", onAck })).toEqual({
+      msgID: "slack-thread-send:a:b",
+    });
+
+    reportSessionPromptPublishAck({ onAck }, { duplicate: true });
+    reportSessionPromptPublishAck({ onAck }, { duplicate: false });
+    reportSessionPromptPublishAck({ onAck }, {});
+    reportSessionPromptPublishAck({ onAck }, undefined);
+    expect(seen).toEqual([{ duplicate: true }, { duplicate: false }, { duplicate: false }, { duplicate: false }]);
+
+    // No callback asked for: nothing to tell, and nothing breaks.
+    expect(() => reportSessionPromptPublishAck({}, { duplicate: true })).not.toThrow();
   });
 
   it("force revalidates cached infrastructure for health checks and recovery", async () => {
