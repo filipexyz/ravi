@@ -12,31 +12,27 @@
  * message, and the backend's refusals are not policy refusals of the sender).
  */
 import { createHash } from "node:crypto";
-import {
-  acceptResolvedChannelIngress,
-  CHANNEL_BACKEND_PROTOCOL,
-  CHANNEL_BACKEND_SCHEMA_VERSION,
-  type ChannelIngressRequest,
-  type ChannelIngressResult,
-  type ResolvedChannelIngressRequest,
-} from "../backend.js";
+import type { ChannelIngressRequest, ChannelIngressResult, ResolvedChannelIngressRequest } from "../backend.js";
 import { configStore } from "../../config-store.js";
 import { nats } from "../../nats.js";
-import { publishSessionPrompt } from "../../omni/session-stream.js";
-import { getSession } from "../../router/sessions.js";
 import type { RouterConfig } from "../../router/types.js";
 import { logger } from "../../utils/logger.js";
 import type { WhatsAppInboundDispatchInput, WhatsAppInboundDispatcher } from "./inbound.js";
-import {
+import type {
   dispatchInbound,
-  toResolvedChannelIngress,
-  type InboundDispatchInput,
-  type InboundDispatchPorts,
-  type InboundDispatchResult,
+  InboundDispatchInput,
+  InboundDispatchPorts,
+  InboundDispatchResult,
 } from "./semantics/inbound-dispatch.js";
 import { acceptEvent, retryEvent, type WhatsAppAckOutcome } from "./transport/port.js";
 
 const log = logger.child("channels:whatsapp:neutral-dispatcher");
+
+// The channel backend's wire constants. They are copied, not imported: the driver is loaded by the CLI registry, and
+// `../backend.js` pulls the whole session stream into every process that reads the registry. The backend schema parses
+// every request in the tests, so a drift fails there.
+const CHANNEL_BACKEND_PROTOCOL = "ravi.channel.backend" as const;
+const CHANNEL_BACKEND_SCHEMA_VERSION = 1 as const;
 
 /** `channels.defaults` key that turns the native dispatcher on for one channel row. */
 export const NEUTRAL_DISPATCH_DEFAULT_KEY = "neutralDispatch" as const;
@@ -48,20 +44,43 @@ export function isNeutralDispatchEnabled(channel: { defaults?: Record<string, un
 export interface NeutralDispatcherDeps {
   readonly readConfig: () => RouterConfig;
   readonly dispatch: typeof dispatchInbound;
+  /** The resolved form the channel backend takes, built from the dispatch result. */
+  readonly toResolved: (
+    request: ChannelIngressRequest,
+    publish: Extract<InboundDispatchResult, { kind: "publish" }>,
+  ) => ResolvedChannelIngressRequest | Promise<ResolvedChannelIngressRequest>;
   readonly accept: (request: ResolvedChannelIngressRequest) => Promise<ChannelIngressResult>;
   /** Publishes the prompt of a sentinel delivery (observed silently, no turn). */
   readonly publishSentinel: (sessionName: string, payload: Record<string, unknown>) => Promise<unknown>;
-  readonly sessionAgentId: (sessionKey: string) => string | undefined;
+  readonly sessionAgentId: (sessionKey: string) => string | undefined | Promise<string | undefined>;
   readonly emitQuoteReply: (announcement: Record<string, unknown>) => Promise<unknown> | unknown;
   readonly now: () => number;
 }
 
 const defaultDeps: NeutralDispatcherDeps = {
   readConfig: () => configStore.getConfig(),
-  dispatch: dispatchInbound,
-  accept: (request) => acceptResolvedChannelIngress(request),
-  publishSentinel: (sessionName, payload) => publishSessionPrompt(sessionName, payload as never),
-  sessionAgentId: (sessionKey) => getSession(sessionKey)?.agentId,
+  // Loaded when the first message is dispatched, not when the driver is: the dispatch module pulls in the whole route,
+  // prompt and command graph, and the CLI registry loads the driver in processes that never dispatch.
+  dispatch: async (input, ports) => {
+    const { dispatchInbound } = await import("./semantics/inbound-dispatch.js");
+    return dispatchInbound(input, ports);
+  },
+  toResolved: async (request, publish) => {
+    const { toResolvedChannelIngress } = await import("./semantics/inbound-dispatch.js");
+    return toResolvedChannelIngress(request, publish);
+  },
+  accept: async (request) => {
+    const { acceptResolvedChannelIngress } = await import("../backend.js");
+    return acceptResolvedChannelIngress(request);
+  },
+  publishSentinel: async (sessionName, payload) => {
+    const { publishSessionPrompt } = await import("../../omni/session-stream.js");
+    return publishSessionPrompt(sessionName, payload as never);
+  },
+  sessionAgentId: async (sessionKey) => {
+    const { getSession } = await import("../../router/sessions.js");
+    return getSession(sessionKey)?.agentId;
+  },
   emitQuoteReply: (announcement) => nats.emit("ravi.inbound.reply", announcement),
   now: Date.now,
 };
@@ -236,12 +255,12 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
     // source into `{}`, and the backend must never receive an empty one.
     if (!result.source) return retryEvent("source_unavailable");
 
-    const agentId = this.deps.sessionAgentId(result.session.key);
+    const agentId = await this.deps.sessionAgentId(result.session.key);
     if (!agentId) return retryEvent("session_unavailable");
     let ingress: ChannelIngressResult;
     try {
       const request = buildNativeIngressRequest({ message: input, agentId, receivedAtMs: this.deps.now() });
-      ingress = await this.deps.accept(toResolvedChannelIngress(request, result));
+      ingress = await this.deps.accept(await this.deps.toResolved(request, result));
     } catch (error) {
       log.warn("The channel backend did not take the message; it will be retried", {
         instance: input.instance,
