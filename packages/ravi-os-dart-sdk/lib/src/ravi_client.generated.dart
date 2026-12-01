@@ -5633,6 +5633,17 @@ class JobsNamespace {
 
   final RaviTransport _transport;
 
+  Future<JobsFinishReturn> finish([JobsFinishOptions options = const JobsFinishOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["jobs"],
+      command: "finish",
+      body: requestBody,
+      decode: jobsFinishReturnFromJson,
+    );
+  }
+
   Future<JobsKillReturn> kill(String id) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);
@@ -5652,6 +5663,17 @@ class JobsNamespace {
       command: "list",
       body: requestBody,
       decode: jobsListReturnFromJson,
+    );
+  }
+
+  Future<JobsRegisterReturn> register([JobsRegisterOptions options = const JobsRegisterOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["jobs"],
+      command: "register",
+      body: requestBody,
+      decode: jobsRegisterReturnFromJson,
     );
   }
 

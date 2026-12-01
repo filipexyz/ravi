@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { Arg, CliOnly, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
+import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { z } from "zod";
 import { fail } from "../context.js";
 import { buildCliOffsetPagination } from "../pagination.js";
@@ -15,6 +15,8 @@ import {
   dbGetJob,
   dbListJobs,
   dbRegisterJob,
+  isDetachRunLogPath,
+  isDetachRunnerFor,
   isJobTerminal,
   JOB_FINISHED_TOPIC,
   JOB_KILL_TOPIC,
@@ -166,6 +168,36 @@ function assertJobTargetAuthorized(agentId: string | null, sessionName: string |
   }
   if (sessionName && !canModifySession(scopeCtx, sessionName)) {
     fail(`Session not found: ${sessionName}`);
+  }
+}
+
+/**
+ * `register` e `finish` chegam pelo gateway quando o wrapper de detach roda
+ * dentro de um turno (o contexto da sessão manda o CLI para o gateway). Até
+ * 30/11 os dois eram `@CliOnly()`, o gateway recusava e quase todo job destacado
+ * num turno ficava sem registro: o comando seguia rodando e o desfecho nunca
+ * voltava para a sessão.
+ */
+function isGatewayCall(): boolean {
+  return getContext({ localOnly: true })?.transport === "gateway";
+}
+
+/**
+ * Integridade de um registro remoto. O daemon lê o log registrado e mata o pid
+ * registrado, então o registro só aceita o log do wrapper, no state dir do
+ * daemon, e o runner vivo desse log (ou `--exit`, quando o comando já terminou).
+ */
+function assertRemoteRegistration(input: { id: string; logPath: string; pid: number | null; finished: boolean }): void {
+  if (!/^job_[A-Za-z0-9_]{1,64}$/.test(input.id)) fail(`jobs register: id inválido: ${input.id}`);
+  if (!isDetachRunLogPath(input.logPath, getRaviStateDir())) {
+    fail(`jobs register: log fora do diretório de jobs do Ravi: ${input.logPath}`);
+  }
+  if (!input.finished && (input.pid === null || !isDetachRunnerFor(input.pid, input.logPath))) {
+    fail(`jobs register: o pid ${input.pid ?? "-"} não é o runner deste log`);
+  }
+  const existing = dbGetJob(input.id);
+  if (existing && (existing.logPath !== input.logPath || !canUseJob(existing, "mutate"))) {
+    fail(`jobs register: o id ${input.id} já pertence a outro job`);
   }
 }
 
@@ -444,7 +476,6 @@ O desfecho volta para a sessão automaticamente quando o job termina.`,
 Se o comando já terminou antes do registro, --exit fecha o job na mesma chamada:
 a linha nasce terminal e nenhum desfecho é entregue (a saída já voltou no turno).`,
   })
-  @CliOnly()
   @CommandAccess({ kind: "mutate", resource: "jobs", action: "register", risk: "low" })
   @Returns(jobsRegisterReturnSchema)
   register(
@@ -467,10 +498,22 @@ a linha nasce terminal e nenhum desfecho é entregue (a saída já voltou no tur
     const parsedExit = exitCode === undefined ? null : Number.parseInt(exitCode, 10);
     if (parsedExit !== null && !Number.isFinite(parsedExit)) fail(`--exit inválido: ${exitCode}`);
 
+    const jobSessionName = resolveSessionName(sessionName);
+    const jobAgentId = resolveAgentId(agentId);
+    assertJobTargetAuthorized(jobAgentId, jobSessionName);
+    if (isGatewayCall()) {
+      assertRemoteRegistration({
+        id: id!,
+        logPath: logPath!,
+        pid: Number.isFinite(parsedPid) ? parsedPid : null,
+        finished: parsedExit !== null,
+      });
+    }
+
     const job = dbRegisterJob({
       id: id!,
-      sessionName: resolveSessionName(sessionName),
-      agentId: resolveAgentId(agentId),
+      sessionName: jobSessionName,
+      agentId: jobAgentId,
       command: command ?? "",
       cwd: cwd ?? null,
       logPath: logPath!,
@@ -509,7 +552,6 @@ a linha nasce terminal e nenhum desfecho é entregue (a saída já voltou no tur
   ravi jobs finish --id job_abc
   ravi jobs finish --id job_abc --exit 0 --silent   # a saída já voltou no turno`,
   })
-  @CliOnly()
   @CommandAccess({ kind: "mutate", resource: "jobs", action: "finish", risk: "low" })
   @Returns(jobsFinishReturnSchema)
   async finish(
@@ -520,7 +562,7 @@ a linha nasce terminal e nenhum desfecho é entregue (a saída já voltou no tur
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     if (!id) fail("jobs finish precisa de --id");
-    const job = dbGetJob(id!);
+    const job = getUsableJob(id!, "mutate");
     // Terminou antes de a linha existir: nada a fechar e nada a entregar. O
     // wrapper trata esse caso lendo o estado por conta própria.
     if (!job) {

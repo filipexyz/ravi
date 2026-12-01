@@ -19681,6 +19681,60 @@ public struct InvitesRevokeReturn: Codable, Sendable {
   }
 }
 
+public struct JobsFinishOptions: Codable, Sendable {
+  public var exit: String?
+  public var id: String?
+  public var silent: Bool?
+
+  public init(exit: String? = nil, id: String? = nil, silent: Bool? = nil) {
+    self.exit = exit
+    self.id = id
+    self.silent = silent
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case exit = "exit"
+    case id = "id"
+    case silent = "silent"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.exit {
+      body["exit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.id {
+      body["id"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.silent {
+      body["silent"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct JobsFinishReturn: Codable, Sendable {
+  public var exitCode: RaviJSON
+  public var id: String
+  public var notified: Bool
+  public var signal: RaviJSON
+  public var status: String
+
+  public init(exitCode: RaviJSON, id: String, notified: Bool, signal: RaviJSON, status: String) {
+    self.exitCode = exitCode
+    self.id = id
+    self.notified = notified
+    self.signal = signal
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case exitCode = "exitCode"
+    case id = "id"
+    case notified = "notified"
+    case signal = "signal"
+    case status = "status"
+  }
+}
+
 public struct JobsKillReturn: Codable, Sendable {
   public var id: String
   public var killed: Bool
@@ -19750,6 +19804,90 @@ public struct JobsListReturn: Codable, Sendable {
     case items = "items"
     case pagination = "pagination"
     case total = "total"
+  }
+}
+
+public struct JobsRegisterOptions: Codable, Sendable {
+  public var agent: String?
+  public var command: String?
+  public var cwd: String?
+  public var exit: String?
+  public var id: String?
+  public var log: String?
+  public var pid: String?
+  public var session: String?
+
+  public init(agent: String? = nil, command: String? = nil, cwd: String? = nil, exit: String? = nil, id: String? = nil, log: String? = nil, pid: String? = nil, session: String? = nil) {
+    self.agent = agent
+    self.command = command
+    self.cwd = cwd
+    self.exit = exit
+    self.id = id
+    self.log = log
+    self.pid = pid
+    self.session = session
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case command = "command"
+    case cwd = "cwd"
+    case exit = "exit"
+    case id = "id"
+    case log = "log"
+    case pid = "pid"
+    case session = "session"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.command {
+      body["command"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cwd {
+      body["cwd"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.exit {
+      body["exit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.id {
+      body["id"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.log {
+      body["log"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.pid {
+      body["pid"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct JobsRegisterReturn: Codable, Sendable {
+  public var id: String
+  public var logPath: String
+  public var origin: String
+  public var pid: RaviJSON
+  public var status: String
+
+  public init(id: String, logPath: String, origin: String, pid: RaviJSON, status: String) {
+    self.id = id
+    self.logPath = logPath
+    self.origin = origin
+    self.pid = pid
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id = "id"
+    case logPath = "logPath"
+    case origin = "origin"
+    case pid = "pid"
+    case status = "status"
   }
 }
 

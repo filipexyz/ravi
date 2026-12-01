@@ -16789,6 +16789,52 @@ class InvitesRevokeReturn {
 
 InvitesRevokeReturn invitesRevokeReturnFromJson(Object? json) => InvitesRevokeReturn.fromJsonValue(json);
 
+class JobsFinishOptions {
+  const JobsFinishOptions({this.exit, this.id, this.silent});
+
+  final String? exit;
+  final String? id;
+  final bool? silent;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (exit != null) {
+      into["exit"] = RaviJson.from(exit);
+    }
+    if (id != null) {
+      into["id"] = RaviJson.from(id);
+    }
+    if (silent != null) {
+      into["silent"] = RaviJson.from(silent);
+    }
+  }
+}
+
+class JobsFinishReturn {
+  const JobsFinishReturn({required this.exitCode, required this.id, required this.notified, required this.signal, required this.status});
+
+  final RaviJson exitCode;
+  final String id;
+  final bool notified;
+  final RaviJson signal;
+  final String status;
+
+  factory JobsFinishReturn.fromJson(Map<String, Object?> json) {
+    return JobsFinishReturn(
+      exitCode: RaviJson.from(json["exitCode"]),
+      id: raviJsonAsString(json["id"]),
+      notified: raviJsonAsBool(json["notified"]),
+      signal: RaviJson.from(json["signal"]),
+      status: raviJsonAsString(json["status"]),
+    );
+  }
+
+  static JobsFinishReturn fromJsonValue(Object? json) {
+    return JobsFinishReturn.fromJson(raviJsonObject(json, "JobsFinishReturn"));
+  }
+}
+
+JobsFinishReturn jobsFinishReturnFromJson(Object? json) => JobsFinishReturn.fromJsonValue(json);
+
 class JobsKillReturn {
   const JobsKillReturn({required this.id, required this.killed, required this.status});
 
@@ -16856,6 +16902,72 @@ class JobsListReturn {
 }
 
 JobsListReturn jobsListReturnFromJson(Object? json) => JobsListReturn.fromJsonValue(json);
+
+class JobsRegisterOptions {
+  const JobsRegisterOptions({this.agent, this.command, this.cwd, this.exit, this.id, this.log, this.pid, this.session});
+
+  final String? agent;
+  final String? command;
+  final String? cwd;
+  final String? exit;
+  final String? id;
+  final String? log;
+  final String? pid;
+  final String? session;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (command != null) {
+      into["command"] = RaviJson.from(command);
+    }
+    if (cwd != null) {
+      into["cwd"] = RaviJson.from(cwd);
+    }
+    if (exit != null) {
+      into["exit"] = RaviJson.from(exit);
+    }
+    if (id != null) {
+      into["id"] = RaviJson.from(id);
+    }
+    if (log != null) {
+      into["log"] = RaviJson.from(log);
+    }
+    if (pid != null) {
+      into["pid"] = RaviJson.from(pid);
+    }
+    if (session != null) {
+      into["session"] = RaviJson.from(session);
+    }
+  }
+}
+
+class JobsRegisterReturn {
+  const JobsRegisterReturn({required this.id, required this.logPath, required this.origin, required this.pid, required this.status});
+
+  final String id;
+  final String logPath;
+  final String origin;
+  final RaviJson pid;
+  final String status;
+
+  factory JobsRegisterReturn.fromJson(Map<String, Object?> json) {
+    return JobsRegisterReturn(
+      id: raviJsonAsString(json["id"]),
+      logPath: raviJsonAsString(json["logPath"]),
+      origin: raviJsonAsString(json["origin"]),
+      pid: RaviJson.from(json["pid"]),
+      status: raviJsonAsString(json["status"]),
+    );
+  }
+
+  static JobsRegisterReturn fromJsonValue(Object? json) {
+    return JobsRegisterReturn.fromJson(raviJsonObject(json, "JobsRegisterReturn"));
+  }
+}
+
+JobsRegisterReturn jobsRegisterReturnFromJson(Object? json) => JobsRegisterReturn.fromJsonValue(json);
 
 class JobsRunOptions {
   const JobsRunOptions({this.agent, this.cwd, this.session, this.wait});

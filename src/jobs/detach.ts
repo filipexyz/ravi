@@ -24,7 +24,9 @@
  * do arquivo de saída. O shell mora em `detach-script.ts`.
  */
 
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 /** Limiar padrão. 25s é folgado para comando rápido e curto para o turno parecer vivo. */
 export const DEFAULT_DETACH_AFTER_MS = 25_000;
@@ -140,3 +142,55 @@ export function jobStatusFromExitCode(exitCode: number): "succeeded" | "failed" 
  * o shell é quem decide e quem responde, e duplicar a frase em dois lugares
  * garante que um dia os dois vão divergir.
  */
+
+/**
+ * O único log que o wrapper de detach cria: `<state>/jobs/runs/run_<pid>_<epoch>/log`.
+ *
+ * `jobs register` chega pelo gateway quando o wrapper roda dentro de um turno. O
+ * daemon lê esse log (`jobs tail`, entrega do desfecho) e mata o pid registrado
+ * (`jobs kill`), então um registro remoto só vale para um log desse formato, dentro
+ * do state dir do daemon, e para um pid que é o runner desse mesmo log. Sem isso,
+ * registrar seria um jeito de o daemon ler um arquivo qualquer ou matar um
+ * processo qualquer em nome de quem chamou.
+ */
+export function isDetachRunLogPath(logPath: string, stateDir: string): boolean {
+  let realLog: string;
+  let realRuns: string;
+  try {
+    realLog = realpathSync(logPath);
+    realRuns = realpathSync(join(stateDir, "jobs", "runs"));
+  } catch {
+    // no-cause: A path that does not resolve is not the wrapper's log; the caller refuses the registration and says why.
+    return false;
+  }
+  if (!statSync(realLog, { throwIfNoEntry: false })?.isFile()) return false;
+  if (basename(realLog) !== "log") return false;
+  const runDir = dirname(realLog);
+  if (dirname(runDir) !== realRuns) return false;
+  return /^run_\d+_\d+$/.test(basename(runDir));
+}
+
+/** Linha de comando completa de um processo vivo, ou null. */
+export function readProcessCommandLine(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  const result = spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+  if (result.status !== 0) return null;
+  const line = result.stdout.trim();
+  return line ? line : null;
+}
+
+/**
+ * O pid é o runner do wrapper (`ravi-jobs-exec --__runner <comando> <log> ...`)
+ * para este log. O runner publica o próprio pid antes de rodar o comando, então
+ * no registro ele está vivo, a não ser que o comando já tenha terminado, caso em
+ * que quem registra passa `--exit` e o pid deixa de importar.
+ */
+export function isDetachRunnerFor(
+  pid: number,
+  logPath: string,
+  readCommandLine: (pid: number) => string | null = readProcessCommandLine,
+): boolean {
+  const commandLine = readCommandLine(pid);
+  if (!commandLine) return false;
+  return commandLine.includes(" --__runner ") && commandLine.includes(` ${logPath} `);
+}

@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "9e13d3bb53aaea6b"
+    "version": "b036aa6ce88c9029"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -88144,6 +88144,108 @@
         ]
       }
     },
+    "/api/v1/jobs/finish": {
+      "post": {
+        "operationId": "jobs.finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "exit": {
+                    "description": "Exit code (default: read from the log state file)",
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "Job id",
+                    "type": "string"
+                  },
+                  "silent": {
+                    "description": "Do not deliver the outcome to the session",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "exitCode": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "notified": {
+                      "type": "boolean"
+                    },
+                    "signal": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "exitCode",
+                    "signal",
+                    "notified"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Finish a detached job and deliver its outcome (internal: detach wrapper)",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
     "/api/v1/jobs/kill": {
       "post": {
         "operationId": "jobs.kill",
@@ -88461,6 +88563,121 @@
           }
         ],
         "summary": "List jobs",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/jobs/register": {
+      "post": {
+        "operationId": "jobs.register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent": {
+                    "description": "Agent that owns the job",
+                    "type": "string"
+                  },
+                  "command": {
+                    "description": "Original command line",
+                    "type": "string"
+                  },
+                  "cwd": {
+                    "description": "Working directory",
+                    "type": "string"
+                  },
+                  "exit": {
+                    "description": "The command already finished with this exit code",
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "Job id chosen by the wrapper",
+                    "type": "string"
+                  },
+                  "log": {
+                    "description": "Log file the command writes to",
+                    "type": "string"
+                  },
+                  "pid": {
+                    "description": "PID of the process that owns the command",
+                    "type": "string"
+                  },
+                  "session": {
+                    "description": "Session to notify when the job finishes",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "logPath": {
+                      "type": "string"
+                    },
+                    "origin": {
+                      "type": "string"
+                    },
+                    "pid": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "pid",
+                    "logPath",
+                    "origin"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Register a job that is already running (internal: detach wrapper)",
         "tags": [
           "jobs"
         ]

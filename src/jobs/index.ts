@@ -28,6 +28,8 @@ export {
   DETACH_DISABLED_ENV,
   buildWrappedBashCommand,
   isDetachEnabled,
+  isDetachRunLogPath,
+  isDetachRunnerFor,
   jobExitStatePath,
   jobStatusFromExitCode,
   readJobExitState,

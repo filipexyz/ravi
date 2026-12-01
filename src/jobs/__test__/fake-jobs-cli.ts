@@ -10,7 +10,14 @@
  */
 
 import { appendFileSync } from "node:fs";
-import { jobStatusFromExitCode, readJobExitState, signalFromExitCode } from "../detach.js";
+import { getRaviStateDir } from "../../utils/paths.js";
+import {
+  isDetachRunLogPath,
+  isDetachRunnerFor,
+  jobStatusFromExitCode,
+  readJobExitState,
+  signalFromExitCode,
+} from "../detach.js";
 import { dbFinishJob, dbGetJob, dbRegisterJob } from "../store.js";
 
 const argv = process.argv.slice(2);
@@ -51,6 +58,20 @@ record();
 if (process.env.RAVI_TEST_FAKE_CLI_REGISTER_FAILS === "1" && subcommand === "register") {
   process.stderr.write("fake-cli: register refused on purpose\n");
   process.exit(3);
+}
+
+// Mesmas conferências que o gateway faz num registro remoto (jobs.ts): prova que
+// o log e o pid que o wrapper de verdade manda passam por elas.
+if (process.env.RAVI_TEST_FAKE_CLI_REMOTE_CHECKS === "1" && subcommand === "register" && flags.exit === undefined) {
+  const log = String(flags.log ?? "");
+  if (!isDetachRunLogPath(log, getRaviStateDir())) {
+    process.stderr.write(`fake-cli: log outside runs dir: ${log}\n`);
+    process.exit(5);
+  }
+  if (!isDetachRunnerFor(Number(flags.pid), log)) {
+    process.stderr.write(`fake-cli: pid ${String(flags.pid)} is not the runner of ${log}\n`);
+    process.exit(6);
+  }
 }
 
 if (subcommand === "register") {

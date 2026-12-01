@@ -78827,6 +78827,72 @@ class RaviSchemas {
 }
 ''';
 
+  static const jobsFinishInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "exit": {
+      "description": "Exit code (default: read from the log state file)",
+      "type": "string"
+    },
+    "id": {
+      "description": "Job id",
+      "type": "string"
+    },
+    "silent": {
+      "description": "Do not deliver the outcome to the session",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const jobsFinishReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "exitCode": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "notified": {
+      "type": "boolean"
+    },
+    "signal": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "status",
+    "exitCode",
+    "signal",
+    "notified"
+  ],
+  "type": "object"
+}
+''';
+
   static const jobsKillInputSchema = r'''
 {
   "additionalProperties": false,
@@ -79072,6 +79138,85 @@ class RaviSchemas {
     "total",
     "pagination",
     "items"
+  ],
+  "type": "object"
+}
+''';
+
+  static const jobsRegisterInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Agent that owns the job",
+      "type": "string"
+    },
+    "command": {
+      "description": "Original command line",
+      "type": "string"
+    },
+    "cwd": {
+      "description": "Working directory",
+      "type": "string"
+    },
+    "exit": {
+      "description": "The command already finished with this exit code",
+      "type": "string"
+    },
+    "id": {
+      "description": "Job id chosen by the wrapper",
+      "type": "string"
+    },
+    "log": {
+      "description": "Log file the command writes to",
+      "type": "string"
+    },
+    "pid": {
+      "description": "PID of the process that owns the command",
+      "type": "string"
+    },
+    "session": {
+      "description": "Session to notify when the job finishes",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const jobsRegisterReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "logPath": {
+      "type": "string"
+    },
+    "origin": {
+      "type": "string"
+    },
+    "pid": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "status",
+    "pid",
+    "logPath",
+    "origin"
   ],
   "type": "object"
 }
