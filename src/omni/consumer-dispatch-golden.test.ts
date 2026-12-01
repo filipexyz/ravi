@@ -70,6 +70,7 @@ let configuredGroupPolicy: "open" | "closed" | "allowlist" = "open";
 let configuredDmPolicy: "open" | "closed" | "pairing" = "open";
 let contactAllowedForAgent = true;
 let ownerContactIds: string[] = [];
+let groupContactName: string | null = null;
 let pendingIsNew = false;
 const pendingSaveCalls: unknown[][] = [];
 const contactScopeCalls: Array<[string, string]> = [];
@@ -263,6 +264,7 @@ mock.module("../contacts.js", () => ({
   getContact: (identity: string) =>
     contactByRef.has(identity) ? (contactByRef.get(identity) ?? null) : { status: "allowed" },
   getContactName: (identity: string) => {
+    if (identity === "120363000000000001@g.us" && groupContactName) return groupContactName;
     if (identity === "group:120363424772797713") return "Ravi - Dev";
     if (identity === "5511947879044") return "Luis";
     return null;
@@ -671,6 +673,16 @@ const scenarios: Scenario[] = [
     payload: groupPayload("d-g3", "oi"),
   },
   {
+    name: "group policy allowlist saves a held group under the name the contacts know it by",
+    setup: () => {
+      configuredGroupPolicy = "allowlist";
+      contactByRef.set(GROUP, { id: "group_1", status: "pending" });
+      groupContactName = "Grupo Conhecido";
+      pendingIsNew = true;
+    },
+    payload: groupPayload("d-g7", "oi"),
+  },
+  {
     name: "group policy allowlist lets an allowed group through",
     setup: () => {
       configuredGroupPolicy = "allowlist";
@@ -741,6 +753,17 @@ const scenarios: Scenario[] = [
       routeResult = dmRoute(PHONE_A);
     },
     payload: dmPayload("d-o1", "oi"),
+  },
+  {
+    name: "owner guard judges the session a forced route session lands in, not the one the route matched",
+    setup: () => {
+      ownerContactIds = ["contact_owner"];
+      pendingIsNew = true;
+      actualGetOrCreateSession("agent:main:main", "main", agentCwd, { name: "boss" });
+      configuredRoutes = [{ pattern: PHONE_A, accountId: "main", agent: "main", session: "boss", dmScope: "per-peer" }];
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: dmPayload("d-o5", "oi"),
   },
   {
     name: "owner guard lets the owner through",
@@ -1113,6 +1136,7 @@ describe("OmniConsumer inbound dispatch golden", () => {
     configuredDmPolicy = "open";
     contactAllowedForAgent = true;
     ownerContactIds = [];
+    groupContactName = null;
     pendingIsNew = false;
     pendingSaveCalls.length = 0;
     contactScopeCalls.length = 0;
