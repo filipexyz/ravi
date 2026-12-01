@@ -134,7 +134,8 @@ export class AlbumTracker {
 
   /**
    * Records an item and returns its position among the items seen so far (1-based)
-   * and the expected total (0 when the envelope was not seen). A redelivered item
+   * and the expected total, 0 when the envelope was not seen: the items seen so far
+   * are not the album size, so the note must not claim one. A redelivered item
    * keeps its position.
    */
   recordItem(chatId: string, parentId: string, itemId: string): { index: number; total: number } {
@@ -142,13 +143,14 @@ export class AlbumTracker {
     const album = this.entry(chatId, parentId);
     album.seen.add(itemId);
     const index = [...album.seen].indexOf(itemId) + 1;
-    return { index, total: Math.max(album.expected, album.seen.size) };
+    return { index, total: album.expected > 0 ? Math.max(album.expected, album.seen.size) : 0 };
   }
 }
 
 /** The line the prompt adds to an album item. */
 export function formatAlbumNote(position: { index: number; total: number } | null): string {
-  if (!position || position.total <= 0) return "[Album item]";
+  if (!position || position.index <= 0) return "[Album item]";
+  if (position.total <= 0) return `[Album item ${position.index}]`;
   return `[Album item ${position.index} of ${position.total}]`;
 }
 
