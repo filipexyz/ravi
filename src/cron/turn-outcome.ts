@@ -101,6 +101,9 @@ export function parseCronTurnOutcome(event: { topic: string; data: unknown }): C
         ? TERMINAL_KINDS[data.type]
         : undefined;
   if (!kind) return null;
+  // The runtime re-runs this input as a new turn (a provider stream that died before doing anything):
+  // the run's outcome is that turn's terminal, not this one.
+  if (data.turnReplayed === true) return null;
 
   const sessionName = parseRuntimeSessionName(event.topic);
   if (!sessionName) return null;

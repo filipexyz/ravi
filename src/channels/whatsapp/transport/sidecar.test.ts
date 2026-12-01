@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SidecarTransport, type SidecarTimers } from "./sidecar.js";
 import { acceptEvent, WhatsAppTransportError, rejectEventByPolicy, retryEvent } from "./port.js";
 import type {
@@ -691,5 +694,48 @@ describe("SidecarTransport supervision", () => {
 
     expect(h.transport.snapshot().phase).toBe("stopped");
     expect(h.children).toHaveLength(0);
+  });
+});
+
+describe("SidecarTransport with the production spawner", () => {
+  function realTransport(binaryPath: string): SidecarTransport {
+    return new SidecarTransport({
+      binaryPath,
+      args: [],
+      // The binary check is skipped on purpose: the failure under test comes from the real `spawn` error event.
+      fileExists: () => true,
+      helloTimeoutMs: 5_000,
+      requestTimeoutMs: 5_000,
+      stopGraceMs: 500,
+      label: "real",
+    });
+  }
+
+  it.each([
+    ["a binary that does not exist", (dir: string) => join(dir, "missing-sidecar")],
+    [
+      "a file without the execute bit",
+      (dir: string) => {
+        const file = join(dir, "not-executable");
+        writeFileSync(file, "#!/bin/sh\n");
+        chmodSync(file, 0o644);
+        return file;
+      },
+    ],
+  ])("names %s sidecar_not_found, for good, with no path in it", async (_label, makePath) => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-sidecar-real-"));
+    try {
+      const path = makePath(dir);
+      const transport = realTransport(path);
+      const failure = await transport.start().then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toMatchObject({ code: "sidecar_not_found", retryable: false });
+      expect(JSON.stringify(transport.snapshot())).not.toContain(dir);
+      expect(transport.snapshot()).toMatchObject({ phase: "failed", reason: "sidecar_not_found" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

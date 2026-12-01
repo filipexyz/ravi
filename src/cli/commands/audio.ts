@@ -237,7 +237,7 @@ export class AudioCommands {
         voiceNote: boolean;
       };
       sent?: {
-        transport: "omni-send" | "slack-native";
+        transport: "omni-send" | "slack-native" | "channel-outbound";
         channel?: string;
         accountId: string;
         instanceId: string;

@@ -55,7 +55,8 @@ import {
 } from "./channels/account-resolution.js";
 import { assertChannelSupportsStickers } from "./channels/capabilities.js";
 import type { ChannelChatActionContent } from "./channels/chat-actions.js";
-import { publishChannelOutboundJobDurably } from "./channels/outbound-publish-outbox.js";
+import { describeNativeMediaPublish, enqueueNativeMedia } from "./channels/outbound-media-router.js";
+import { getChannelOutboundPublishJob, publishChannelOutboundJobDurably } from "./channels/outbound-publish-outbox.js";
 import { warnIfNativeOutboundUndeliverable } from "./channels/native-readiness.js";
 import { buildChannelChatActionJob, buildChannelOutboundJobFromResponse } from "./channels/outbound-stream.js";
 import { subjectForChannelPresence } from "./channels/presence-consumer.js";
@@ -84,7 +85,12 @@ import { SessionResponseQueue } from "./gateway-response-order.js";
 
 const log = logger.child("gateway");
 const PRESENCE_RENEW_THROTTLE_MS = 4_000;
-const POST_DELIVERY_RENEW_DELAY_MS = 1_000;
+/**
+ * Waits before each post-delivery renewal attempt. The platform clears the indicator when a message is posted:
+ * the first attempt re-asserts it right away, the second (1 s after the delivery) covers a clear that landed
+ * after the first.
+ */
+const POST_DELIVERY_RENEW_DELAYS_MS = [100, 900] as const;
 const INTERRUPTED_PRESENCE_GRACE_MS = 15_000;
 /**
  * How long a queued prompt keeps its indicator after the earlier turn ended without the runtime
@@ -430,6 +436,7 @@ export class Gateway {
   private nativePresenceTurns = new Map<string, NativePresenceTurnState>();
   private terminalPresenceStopped = new Set<string>();
   private postDeliveryRenewals = new Map<string, ReturnType<typeof setTimeout>>();
+  private presenceTransitions = new Map<string, { active: boolean; at: number }>();
   private interruptedPresenceStops = new Map<string, ReturnType<typeof setTimeout>>();
   private slackThreadReconciliationTimer?: ReturnType<typeof setInterval>;
   /** The reconciliation run in flight; a timer tick that finds one joins it instead of overlapping. */
@@ -586,6 +593,7 @@ export class Gateway {
     try {
       await this.emitEvent(subjectForChannelPresence(target.channel), payload);
       if (sessionName) {
+        this.logPresenceTransition(sessionName, active, metadata.reason);
         this.rememberNativePresenceTarget(sessionName, target, active);
         await this.emitPresenceDiagnostic(sessionName, {
           active,
@@ -606,6 +614,21 @@ export class Gateway {
       }
       throw error;
     }
+  }
+
+  /**
+   * One line per indicator transition (cleared, or set again after a clear, with the gap between them), not per
+   * renewal: it measures how long the person saw no indicator without flooding the log.
+   */
+  private logPresenceTransition(sessionName: string, active: boolean, reason: string): void {
+    const now = Date.now();
+    const previous = this.presenceTransitions.get(sessionName);
+    if (!active && previous?.active !== false) {
+      log.info("Presence indicator cleared", { sessionName, reason });
+    } else if (active && previous?.active === false) {
+      log.info("Presence indicator set after a clear", { sessionName, reason, gapMs: now - previous.at });
+    }
+    if (active !== previous?.active) this.presenceTransitions.set(sessionName, { active, at: now });
   }
 
   private async emitPresenceDiagnostic(
@@ -1149,21 +1172,35 @@ export class Gateway {
     if (!this.activeRuntimeSessions.has(sessionName)) return;
     if (this.terminalRuntimeSessions.has(sessionName)) return;
     this.clearPostDeliveryRenewal(sessionName);
-    const scheduledAfterActivity = this.runtimeActivitySequences.get(sessionName) ?? 0;
+    this.armPostDeliveryPresenceRenewal(sessionName, target, reason, resolveTargetAtFire, 0);
+  }
+
+  private armPostDeliveryPresenceRenewal(
+    sessionName: string,
+    target: PresenceTarget,
+    reason: string,
+    resolveTargetAtFire: (() => PresenceTarget | undefined) | undefined,
+    attempt: number,
+  ): void {
+    const delay = POST_DELIVERY_RENEW_DELAYS_MS[attempt];
+    if (delay === undefined) return;
     const timer = setTimeout(() => {
       this.postDeliveryRenewals.delete(sessionName);
       if (!this.running || !this.activeRuntimeSessions.has(sessionName)) return;
       if (this.terminalRuntimeSessions.has(sessionName)) return;
-      if ((this.runtimeActivitySequences.get(sessionName) ?? 0) <= scheduledAfterActivity) return;
+      // No runtime event is needed to renew: the platform clears the indicator when the message is posted, and a
+      // quiet stretch of work (a long tool, the model thinking) sends no event for seconds (2026-12-01: ~6 s gap
+      // on the main session). The checks above and the terminal check keep a finished turn from lighting it again.
       const renewTarget = resolveTargetAtFire ? resolveTargetAtFire() : target;
       if (!renewTarget) return;
+      this.armPostDeliveryPresenceRenewal(sessionName, target, reason, resolveTargetAtFire, attempt + 1);
       this.workDrain
         .runContinuation("presence-post-delivery-renew", () => this.forceRenewTyping(sessionName, renewTarget, reason))
         .catch((error) => {
           this.workDrain.recordFailure("presence-post-delivery-renew");
           log.debug("Post-delivery presence renewal failed", { sessionName, error });
         });
-    }, POST_DELIVERY_RENEW_DELAY_MS);
+    }, delay);
     timer.unref?.();
     this.postDeliveryRenewals.set(sessionName, timer);
   }
@@ -1855,6 +1892,61 @@ export class Gateway {
           fileId: delivered.fileId,
           ...(delivered.messageId ? { messageId: delivered.messageId } : {}),
         });
+        await this.cleanupResponseMediaFile(media);
+        return;
+      }
+
+      if (this.deliversNatively(channel, target.accountId)) {
+        // The same rule that decides the text of the account: a native channel that owns it sends its media too. The
+        // file is copied into the outbound media area before this resolves, so the generated original can go.
+        if (media.idempotencyKey && getChannelOutboundPublishJob(media.idempotencyKey)) {
+          // A response redelivered after the file was queued (and its generated original deleted): the job exists.
+          await emitDelivery({ status: "dropped", reason: "duplicate_media", target, durationMs: Date.now() - t0 });
+          await this.cleanupResponseMediaFile(media);
+          return;
+        }
+        // A file the producer refuses (outside the media rules, missing, too big) throws: the catch below reports it
+        // as a failed delivery with the producer's message.
+        const queued = await enqueueNativeMedia({
+          sessionName,
+          target,
+          filePath: media.filePath,
+          kind: media.type,
+          filename: media.filename,
+          ...(media.mimeType ? { mimeType: media.mimeType } : {}),
+          ...(media.caption ? { caption: media.caption } : {}),
+          ...(media.voiceNote ? { voiceNote: true } : {}),
+          ...(media.idempotencyKey ? { idempotencyKey: media.idempotencyKey } : {}),
+          ...(response._emitId ? { emitId: response._emitId } : {}),
+        });
+        const warning = queued.warnings[0];
+        if (queued.publish.ok && queued.publish.disposition === "suppressed") {
+          await emitDelivery({
+            status: "dropped",
+            reason: queued.publish.record.suppressionReason ?? "outbound_policy",
+            policyDisposition: "suppressed",
+            jobId: queued.job.jobId,
+            target,
+          });
+        } else if (queued.publish.ok) {
+          await emitDelivery({
+            status: "queued",
+            reason: "native_channel_outbound",
+            jobId: queued.job.jobId,
+            target,
+            ...(warning ? { warning } : {}),
+          });
+        } else {
+          await emitDelivery({
+            status: "failed",
+            reason: "queue_error",
+            jobId: queued.job.jobId,
+            target,
+            error: queued.publish.error instanceof Error ? queued.publish.error.message : String(queued.publish.error),
+            retryable: true,
+            nextAttemptAt: queued.publish.nextAttemptAt,
+          });
+        }
         await this.cleanupResponseMediaFile(media);
         return;
       }
@@ -2919,7 +3011,32 @@ export class Gateway {
       if (data.caption) data = { ...data, caption: guardTextForChat(data.channel, data.chatId, data.caption).text };
       const resolved = resolveOutboundAccount(data.accountId, { channel: data.channel });
       if (resolved.kind === "native") {
-        if (resolved.provider !== "slack" || !resolved.credentialConfigured) return;
+        if (resolved.provider !== "slack") {
+          // A native channel that owns the account sends the file through the channel runner; this used to be dropped
+          // without a word.
+          const queued = await enqueueNativeMedia({
+            target: {
+              channel: resolved.provider,
+              accountId: data.accountId,
+              instanceId: resolved.instanceId,
+              chatId: data.chatId,
+            },
+            filePath: data.filePath,
+            kind: data.type,
+            filename: data.filename,
+            ...(data.mimetype ? { mimeType: data.mimetype } : {}),
+            ...(data.caption ? { caption: data.caption } : {}),
+            ...(data.voiceNote ? { voiceNote: true } : {}),
+          });
+          const outcome = describeNativeMediaPublish(queued.publish);
+          const detail = { chatId: data.chatId, type: data.type, filename: data.filename, jobId: queued.job.jobId };
+          if (outcome === "queued") log.info("Native media queued", detail);
+          else if (outcome === "suppressed") log.warn("Native media suppressed by outbound policy; not sent", detail);
+          else log.warn("Native media saved, publication pending (the queue was unavailable)", detail);
+          for (const warning of queued.warnings) log.warn("Native media warning", { ...detail, warning });
+          return;
+        }
+        if (!resolved.credentialConfigured) return;
         await sendSlackMedia(
           {
             accountId: data.accountId,

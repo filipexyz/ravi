@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import type { MessageTarget } from "../../runtime/message-types.js";
 import { dbGetChannel, type ChannelConfig } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
@@ -37,10 +36,18 @@ import {
   type NeutralDispatcherDeps,
   NeutralInboundDispatcher,
 } from "./neutral-dispatcher.js";
+import { packageRootFrom } from "./protocol/package-root.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { ensureWhatsappMediaDir, createInboundMediaLoader, whatsappMediaDir } from "./inbound-media-loader.js";
 import { RecentOutcomes } from "./recent-outcomes.js";
-import { checkMediaFile, sendMediaFieldsFor, type WhatsAppMediaDeliveryOptions } from "./media-delivery.js";
+import {
+  checkMediaFile,
+  placeMediaForSidecar,
+  sendMediaFieldsFor,
+  sweepPlacedMedia,
+  type PlacedMediaFile,
+  type WhatsAppMediaDeliveryOptions,
+} from "./media-delivery.js";
 import type { WhatsAppSendGate } from "./send-gate.js";
 import { ChatSendLanes, type ChatSendLanesOptions } from "./send-lanes.js";
 import { StoreShadowSink } from "./shadow-sink.js";
@@ -156,6 +163,8 @@ export function createWhatsAppNativeChannelDriver(
       let clientCounter = 0;
       const loaderMediaDir = whatsappMediaDir(options.stateDir ?? getRaviStateDir(env), instance);
       ensureWhatsappMediaDir(loaderMediaDir);
+      // What a runner that died mid-send left behind: its links keep the bytes of a sent file on disk.
+      sweepPlacedMedia(loaderMediaDir);
       const neutral = new NeutralInboundDispatcher(
         directMessagePorts(
           async (chat, text) => {
@@ -204,7 +213,13 @@ export function createWhatsAppNativeChannelDriver(
         controls: createWhatsAppControlHandler({ transport, pairing }),
         delivery: createWhatsAppTextDelivery(instance, transport, lanes, options.sendGate),
         actions: createWhatsAppChatActionDelivery(instance, transport, lanes),
-        media: createWhatsAppMediaDelivery(instance, transport, lanes, options.media, options.sendGate),
+        media: createWhatsAppMediaDelivery(
+          instance,
+          transport,
+          lanes,
+          { mediaDir: loaderMediaDir, ...options.media },
+          options.sendGate,
+        ),
         presence: createWhatsAppPresenceDelivery(instance, transport),
         start: () => transport.start(),
         async stop() {
@@ -441,12 +456,21 @@ export function createWhatsAppMediaDelivery(
         // The file is checked inside the lane, so the wait on the disk never lets a later message of the chat overtake.
         const file = await checkMediaFile(request.type, request.filePath, request.filename, options);
         if (gate) await gate({ chat: to, kind: "media", key: clientId });
-        return transport.sendMedia({
-          to,
-          ...sendMediaFieldsFor(request, file.fileName),
-          path: file.path,
-          clientId,
-        });
+        // The sidecar reads only inside its media directory: the verified file is linked there for the send.
+        const placed: PlacedMediaFile | undefined =
+          options.mediaDir && !options.statFile
+            ? await placeMediaForSidecar(options.mediaDir, file.path, { sha256: request.sha256, size: request.size })
+            : undefined;
+        try {
+          return await transport.sendMedia({
+            to,
+            ...sendMediaFieldsFor(request, file.fileName),
+            path: placed?.path ?? file.path,
+            clientId,
+          });
+        } finally {
+          placed?.release();
+        }
       });
       return {
         provider: WHATSAPP_NATIVE_PROVIDER,
@@ -542,8 +566,9 @@ export function whatsappNativeRuntimeHealth(snapshot: WhatsAppTransportSnapshot)
 // ---------------------------------------------------------------------------------------------------------------------
 
 function defaultPackageRoot(): string {
-  // src/channels/whatsapp/driver.ts -> the package root, three levels up. The packaging slice decides the installed value.
-  return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  // Found by walking up to the `ravi.bot` package: a fixed count of `..` is right in the source tree and one level too
+  // high inside `dist/bundle/index.js`, which left the sidecar binary "not found" in every installed runner.
+  return packageRootFrom(import.meta.url);
 }
 
 /** The arguments the sidecar of an instance is started with: its device database and its media directory. */

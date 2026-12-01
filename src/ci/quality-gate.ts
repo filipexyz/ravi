@@ -23,6 +23,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   "src/channels/": [
+    // Where an installed runner finds the packaged sidecar, and the stable detail of a failed native start.
+    "src/channels/whatsapp/protocol/package-root.test.ts",
     // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
     "src/channels/whatsapp/semantics/inbound-guards.test.ts",
     // The inbound ledger of the WhatsApp semantics layer: who the sender is and which actor the message records.
@@ -91,6 +93,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/outbound-consumer.test.ts",
     // Durable outbound publish outbox: retry/backoff, retention and burst coalescing.
     "src/channels/outbound-publish-outbox.test.ts",
+    // The router of the three outbound media producers: who sends the file, what is refused, what the sender is told.
+    "src/channels/outbound-media-router.test.ts",
+    "src/channels/outbound-outcome-wait.test.ts",
+    "src/channels/whatsapp/outbound-media-router.e2e.test.ts",
     "src/channels/runtime-events.test.ts",
     "src/channels/runner.test.ts",
     "src/channels/session-prompt.test.ts",
@@ -357,6 +363,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/compaction-announcement.test.ts",
     "src/runtime/codex-transport.test.ts",
     "src/runtime/prompt-subscription.test.ts",
+    // Capacity refusals saved in the inbox resume once, in their session lane, or expire / are superseded.
+    "src/runtime/start-admission-resume.test.ts",
     // Per-agent skill visibility: core resolution, gate, and local-skill preservation.
     "src/runtime/allowed-skills.test.ts",
     "src/runtime/skill-gate.test.ts",
@@ -377,6 +385,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/provider-login-stub.test.ts",
     // Inactivity windows for long-running tools and their declared timeouts.
     "src/runtime/tool-liveness.test.ts",
+    // First-output window and the one-time re-run of a turn whose provider stream never answered.
+    "src/runtime/turn-liveness.test.ts",
     // Aviso de tool demorada: o runtime conta que está ocupado em vez de ficar mudo.
     "src/runtime/slow-tool-notice.test.ts",
     // Dispatcher abort semantics: an explicit abort cancels the running tool

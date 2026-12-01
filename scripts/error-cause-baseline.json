@@ -374,13 +374,6 @@
       "count": 1
     },
     {
-      "id": "src/channels/outbound-consumer.ts:d058fca965fd50db8493d159",
-      "file": "src/channels/outbound-consumer.ts",
-      "boundary": "channels",
-      "rule": "surface-bypasses-constructor",
-      "count": 1
-    },
-    {
       "id": "src/channels/outbound-stream.ts:3ea26c872925cc655444c796",
       "file": "src/channels/outbound-stream.ts",
       "boundary": "channels",
@@ -2265,13 +2258,6 @@
     },
     {
       "id": "src/hooks/gh-follow-sweep.ts:8c3f1ef822281326b679b66b",
-      "file": "src/hooks/gh-follow-sweep.ts",
-      "boundary": "hooks",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/hooks/gh-follow-sweep.ts:f3bf41d6556d70accdf2d57c",
       "file": "src/hooks/gh-follow-sweep.ts",
       "boundary": "hooks",
       "rule": "catch-without-binding",
@@ -5695,7 +5681,7 @@
     }
   ],
   "totals": {
-    "violations": 852,
+    "violations": 850,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5709,7 +5695,7 @@
       "src/bridge": 4,
       "src/bug-report": 2,
       "src/calendar": 2,
-      "src/channels": 24,
+      "src/channels": 23,
       "src/channels/native": 5,
       "src/channels/slack": 14,
       "src/ci": 1,
@@ -5729,7 +5715,7 @@
       "src/eval": 3,
       "src/events": 1,
       "src/hooks-runtime": 1,
-      "src/hooks": 12,
+      "src/hooks": 11,
       "src/identity-link": 9,
       "src/identity": 2,
       "src/image": 1,

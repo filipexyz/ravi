@@ -734,7 +734,7 @@ export class ImageCommands {
         outputDir?: string;
       };
       sent: Array<{
-        transport: "omni-send" | "slack-native";
+        transport: "omni-send" | "slack-native" | "channel-outbound";
         channel?: string;
         accountId: string;
         instanceId: string;

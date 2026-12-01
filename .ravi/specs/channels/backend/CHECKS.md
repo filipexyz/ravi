@@ -32,7 +32,12 @@
   before the job is acknowledged. Retrying that bookkeeping MUST NOT call the
   provider again.
 - Interrupted, sentinel, suppressed, and unknown-phase assistant content MUST
-  NOT enter commentary delivery.
+  NOT enter commentary delivery, except phase-less content the host classified
+  as commentary because a tool call followed it.
+- `runtime-events.test.ts` MUST prove that phase-less assistant content followed
+  by a tool call reaches the sink as commentary before the tool activity event
+  and leaves the terminal output, and that content the sink refused stays in
+  the terminal output.
 - Public types MUST contain no hosted product entities or private policy.
 
 - `terminal-projection-recovery.test.ts` MUST distinguish unchanged preterminal,

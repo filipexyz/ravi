@@ -1095,13 +1095,20 @@ async function emitQueuedDelivery(
     target: job.request.target,
     ...(job.request.content.type === "text"
       ? { contentType: "text", textLen: job.request.content.text.length }
-      : {
-          contentType: "chat_action",
-          actionId: job.request.content.actionId,
-          ...("providerMessageId" in job.request.content
-            ? { providerMessageId: job.request.content.providerMessageId }
-            : {}),
-        }),
+      : job.request.content.type === "media"
+        ? {
+            contentType: "media",
+            mediaKind: job.request.content.media.kind,
+            filename: job.request.content.media.filename,
+            size: job.request.content.media.size,
+          }
+        : {
+            contentType: "chat_action",
+            actionId: job.request.content.actionId,
+            ...("providerMessageId" in job.request.content
+              ? { providerMessageId: job.request.content.providerMessageId }
+              : {}),
+          }),
   });
 }
 

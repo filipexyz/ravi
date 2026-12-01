@@ -1,5 +1,6 @@
 import { describe, expect, it, mock } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { WhatsAppTransportError } from "../whatsapp/transport/port.js";
 import { CredentialBrokerError } from "../../credentials/errors.js";
 import type { ChannelConfig } from "../../router/router-db.js";
 import {
@@ -902,6 +903,110 @@ describe("native channel driver contract", () => {
       "stop:example-b",
       "stop:example-a",
     ]);
+  });
+
+  it.each([
+    [
+      "an error that offers a stable startup code",
+      Object.assign(new Error("sensitive-path /tmp/x"), { startupDetail: "sidecar_not_found" }),
+      "sidecar_not_found",
+    ],
+    [
+      "an error whose code is not snake_case",
+      Object.assign(new Error("boom"), { startupDetail: "Contains a Message: /tmp/secret" }),
+      undefined,
+    ],
+    ["a plain error", new Error("sensitive-startup-detail"), undefined],
+  ])("shows %s as the startup failure detail", async (_label, thrown, expected) => {
+    const registry = new NativeChannelDriverRegistry();
+    registry.register({
+      descriptor: {
+        protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+        schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+        driverId: "example.native",
+        provider: "example",
+        capabilities: ["inbound"],
+      },
+      createRuntime(context) {
+        return {
+          descriptor: {
+            protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+            schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+            driverId: "example.native",
+            provider: "example",
+            runtimeId: context.channel.name,
+            channelInstanceId: context.channel.name,
+            capabilities: ["inbound"],
+          },
+          start() {
+            throw thrown;
+          },
+          stop() {},
+          health: () => ({ status: "connected" }),
+        };
+      },
+    });
+    const manager = new NativeChannelDriverManager({
+      channels: { "example-a": channel("example-a") },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+    await manager.start();
+    const health = manager.health();
+    expect(health).toContainEqual({
+      id: "example:example-a",
+      channelId: "example",
+      status: "failed",
+      reason: "startup_failed",
+      ...(expected ? { detail: expected } : {}),
+    });
+    expect(JSON.stringify(health)).not.toContain("/tmp/");
+    expect(JSON.stringify(health)).not.toContain("sensitive-startup-detail");
+  });
+
+  it("shows the code of a real WhatsAppTransportError (a getter on the prototype) in the host health", async () => {
+    const registry = new NativeChannelDriverRegistry();
+    registry.register({
+      descriptor: {
+        protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+        schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+        driverId: "example.native",
+        provider: "example",
+        capabilities: ["inbound"],
+      },
+      createRuntime(context) {
+        return {
+          descriptor: {
+            protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+            schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+            driverId: "example.native",
+            provider: "example",
+            runtimeId: context.channel.name,
+            channelInstanceId: context.channel.name,
+            capabilities: ["inbound"],
+          },
+          start() {
+            throw new WhatsAppTransportError("sidecar_not_found", "sensitive /secret/path", false);
+          },
+          stop() {},
+          health: () => ({ status: "connected" }),
+        };
+      },
+    });
+    const manager = new NativeChannelDriverManager({
+      channels: { "example-a": channel("example-a") },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+    await manager.start();
+    expect(manager.health()).toContainEqual({
+      id: "example:example-a",
+      channelId: "example",
+      status: "failed",
+      reason: "startup_failed",
+      detail: "sidecar_not_found",
+    });
+    expect(JSON.stringify(manager.health())).not.toContain("/secret/path");
   });
 
   it("reports a missing connection as missing_credentials and a backend failure as startup_failed, codes only", async () => {
