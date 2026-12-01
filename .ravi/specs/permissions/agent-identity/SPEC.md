@@ -113,6 +113,12 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   always allowed; code outside a turn is unaffected; an overlay turn may still
   write a cron job bound to its chat (`creatorChat`). Command guards remain
   for a good error. Binding the job to the creator's ceiling is deferred.
+  A background MCP call is the same kind of work: its outcome is delivered as
+  a turn of `automation:mcp-call:<id>` with the agent's own capabilities. A
+  held turn (`automationHoldCause` not null, overlay turns included) leaves
+  none: the MCP gateway does not detach its calls (`canDetach`,
+  `src/mcp/gateway.ts`; spec `mcp`, Background Calls And Tasks), so the call
+  ends in its turn.
 - A contact whose own power holds full access, in a governed chat (the
   operator with an admin tag), is not an overlay turn: the overlay is lifted
   (`permissions/user-overlay`, "Lifted Overlay"), so its automation is not

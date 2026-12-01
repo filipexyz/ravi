@@ -224,6 +224,9 @@ export const ADMIN_ONLY_GROUPS: readonly string[] = [
   "mail_providers_ravi-mail",
   "mail_providers_ravi-mail_mailboxes",
   "mail_providers_ravi-mail_messages",
+  "mcp",
+  "mcp_calls",
+  "mcp_skills",
   "metrics",
   "pages_assertion_audiences",
   "permissions",
@@ -240,6 +243,7 @@ export const ADMIN_ONLY_GROUPS: readonly string[] = [
   "service",
   "settings",
   "sync",
+  "whatsapp",
 ];
 
 const SOURCE = "console-authority";

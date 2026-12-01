@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { logger } from "../utils/logger.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -45,15 +45,18 @@ const tagRuleCalls: Array<Record<string, unknown>> = [];
 const natsEmitCalls: Array<[string, unknown]> = [];
 const grantDeliveryMessageIds = new Set<string>();
 let grantDeliveryMatchesAnyRef = false;
+let failReactionLedgerWrite = false;
+let failConfigRead = false;
 const channelMessageTraceCalls: Array<Record<string, unknown>> = [];
-const fetchCachedOmniMediaMock = mock(async () => null as Buffer | null);
-const fetchOmniMediaMock = mock(async () => null as Buffer | null);
-const saveToAgentAttachmentsMock = mock(async () => null as string | null);
-const transcribeAudioMock = mock(async () => ({ text: "" }));
+const fetchCachedOmniMediaMock = mock(async (..._args: unknown[]) => null as Buffer | null);
+const fetchOmniMediaMock = mock(async (..._args: unknown[]) => null as Buffer | null);
+const saveToAgentAttachmentsMock = mock(async (..._args: unknown[]) => null as string | null);
+const transcribeAudioMock = mock(async (..._args: unknown[]) => ({ text: "" }));
 const handleSlashCommandMock = mock(async (_input: Record<string, unknown>) => false);
 let stateDir: string | null = null;
 let agentCwd = "/tmp/ravi-agent";
 let contactIntakeMode: "off" | "discovered" | "pending" = "off";
+let defaultContactTags: string[] | null = null;
 let routeResult: Record<string, unknown> | null = null;
 let configuredAgentMode: "active" | "sentinel" = "active";
 let configuredRoutes: RouteConfig[] = [];
@@ -132,44 +135,48 @@ mock.module("../router/index.js", () => ({
 
 mock.module("../config-store.js", () => ({
   configStore: {
-    getConfig: () => ({
-      instanceToAccount: { "instance-1": "main" },
-      instances: {
-        main: {
-          name: "main",
-          agent: "main",
-          enabled: true,
-          groupPolicy: "open",
-          dmPolicy: "open",
-          contactIntakeMode,
+    getConfig: () => {
+      if (failConfigRead) throw new Error("config load failed");
+      return {
+        instanceToAccount: { "instance-1": "main" },
+        instances: {
+          main: {
+            name: "main",
+            agent: "main",
+            enabled: true,
+            groupPolicy: "open",
+            dmPolicy: "open",
+            contactIntakeMode,
+            ...(defaultContactTags ? { defaultContactTags } : {}),
+          },
         },
-      },
-      routes: configuredRoutes,
-      agents: {
-        main: {
-          id: "main",
-          cwd: agentCwd,
-          dmScope: "main",
-          mode: configuredAgentMode,
+        routes: configuredRoutes,
+        agents: {
+          main: {
+            id: "main",
+            cwd: agentCwd,
+            dmScope: "main",
+            mode: configuredAgentMode,
+          },
+          john: {
+            id: "john",
+            cwd: agentCwd,
+            dmScope: "per-peer",
+            mode: configuredAgentMode,
+          },
         },
-        john: {
-          id: "john",
-          cwd: agentCwd,
-          dmScope: "per-peer",
-          mode: configuredAgentMode,
-        },
-      },
-      defaultAgent: "main",
-      defaultDmScope: "main",
-      // When routeResult is null, the test wants to exercise the "no route"
-      // fallback in the consumer. We mirror that by leaving accountAgents
-      // empty so the real matchRoute hits its "no route for account, skip"
-      // branch. When routeResult is set, accountAgents maps main→main so
-      // matchRoute returns a valid match; commitMatchedRoute is then mocked
-      // to inject the test's routeResult for downstream assertions.
-      accountAgents: useAccountAgentFallback && routeResult ? { main: "main" } : {},
-      ignoredOmniInstanceIds: [],
-    }),
+        defaultAgent: "main",
+        defaultDmScope: "main",
+        // When routeResult is null, the test wants to exercise the "no route"
+        // fallback in the consumer. We mirror that by leaving accountAgents
+        // empty so the real matchRoute hits its "no route for account, skip"
+        // branch. When routeResult is set, accountAgents maps main→main so
+        // matchRoute returns a valid match; commitMatchedRoute is then mocked
+        // to inject the test's routeResult for downstream assertions.
+        accountAgents: useAccountAgentFallback && routeResult ? { main: "main" } : {},
+        ignoredOmniInstanceIds: [],
+      };
+    },
   },
 }));
 
@@ -258,6 +265,7 @@ mock.module("../router/router-db.js", () => ({
   }),
   dbContactDmNormalizedChatId: actualDbContactDmNormalizedChatId,
   dbUpsertChatMessage: mock((input: Parameters<typeof actualDbUpsertChatMessage>[0]) => {
+    if (failReactionLedgerWrite && input.messageType === "reaction") throw new Error("ledger write failed");
     chatMessageCalls.push(input);
     return actualDbUpsertChatMessage(input);
   }),
@@ -374,8 +382,29 @@ function scrub(value: unknown): unknown {
   return JSON.parse(scrubbed);
 }
 
+/**
+ * The 20 s typing heartbeat of any consumer that is still alive emits through the shared nats mock: one of another test
+ * file in the same process fires into whichever scenario is running. The golden pins the first ("start") typing emit of
+ * its own consumers, which it stops after each snapshot, so heartbeat emits are never part of it.
+ */
+const goldenNatsEmits = () =>
+  natsEmitCalls.filter(
+    ([topic, data]) =>
+      !(topic === "ravi.presence.typing" && (data as { reason?: string } | null | undefined)?.reason === "heartbeat"),
+  );
+
+/** Buffers become their size, so the golden pins what was fetched without storing the bytes. */
+const describeMediaArgs = (args: unknown[]) =>
+  args.map((arg) => (Buffer.isBuffer(arg) ? `<buffer ${arg.length}>` : arg));
+
 function snapshot() {
   return scrub({
+    media: {
+      fetchCached: fetchCachedOmniMediaMock.mock.calls.map(describeMediaArgs),
+      fetch: fetchOmniMediaMock.mock.calls.map(describeMediaArgs),
+      save: saveToAgentAttachmentsMock.mock.calls.map(describeMediaArgs),
+      transcribe: transcribeAudioMock.mock.calls.map(describeMediaArgs),
+    },
     prompts: promptCalls,
     chatMessages: chatMessageCalls,
     chatParticipants: chatParticipantCalls,
@@ -386,7 +415,7 @@ function snapshot() {
     chatUpserts: chatUpsertCalls,
     chatCanonicalizations: chatCanonicalizeCalls,
     tagRules: tagRuleCalls,
-    natsEmits: natsEmitCalls,
+    natsEmits: goldenNatsEmits(),
     commitRoute: commitMatchedRouteCalls,
     channelTrace: channelMessageTraceCalls,
   });
@@ -394,12 +423,16 @@ function snapshot() {
 
 type OmniConsumerInstance = InstanceType<typeof OmniConsumer>;
 
+let consumerUnderTest: OmniConsumerInstance | null = null;
+
 type Scenario = {
   name: string;
   subject?: string;
   payload?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
   setup?: () => void;
+  /** What the transport knows about the group; the consumer receives it from its metadata resolver. */
+  groupMetadata?: Record<string, unknown> | null;
   /** Drives the consumer itself (several events, reactions); replaces the single message event. */
   run?: (consumer: OmniConsumerInstance) => Promise<void>;
 };
@@ -441,7 +474,34 @@ async function deliverReaction(
 }
 
 /** Lets the queued tag-rule microtask run before the snapshot. */
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = async () => {
+  // The typing heartbeat starts without being awaited and the tag-rule job is a microtask, so both can finish after
+  // the handler returns, and later on a loaded machine. Every dispatched prompt is followed by one typing emit: wait
+  // for them, then until the emits stop arriving.
+  const typingEmits = () => goldenNatsEmits().filter(([topic]) => topic === "ravi.presence.typing").length;
+  for (let attempt = 0; attempt < 300 && typingEmits() < promptCalls.length; attempt++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  let stable = 0;
+  let seen = -1;
+  for (let attempt = 0; attempt < 200 && stable < 3; attempt++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    const count = goldenNatsEmits().length + tagRuleCalls.length;
+    stable = count === seen ? stable + 1 : 0;
+    seen = count;
+  }
+};
+
+/** Raw payload of a quote reply: the provider puts the quoted message in `contextInfo`. */
+const quotedReplyPayload = (quotedId: string, quotedMessage: Record<string, unknown>) => ({
+  pushName: "Alice",
+  message: {
+    extendedTextMessage: {
+      text: "resposta",
+      contextInfo: { stanzaId: quotedId, participant: `${PHONE_B}@s.whatsapp.net`, quotedMessage },
+    },
+  },
+});
 
 const knownContactAlice = () => {
   platformIdentityByUser.set(PHONE_A, {
@@ -968,6 +1028,333 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "dm audio (not a voice note) is saved and transcribed with the audio size cap",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio-mp3"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-m1.mp3");
+      transcribeAudioMock.mockImplementation(async () => ({ text: "audio transcrito" }));
+    },
+    payload: {
+      externalId: "m-m1",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "audio", mediaUrl: "/media/m-m1.mp3", mimeType: "audio/mpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm voice note with an http media url reads the omni cache first",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchCachedOmniMediaMock.mockImplementation(async () => Buffer.from("cached-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-m2.ogg");
+      transcribeAudioMock.mockImplementation(async () => ({ text: "do cache" }));
+    },
+    payload: {
+      externalId: "m-m2",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: {
+        type: "voice",
+        mediaUrl: "http://omni.local/media/m-m2.ogg",
+        mimeType: "audio/ogg",
+        isVoiceNote: true,
+      },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm image with an http media url falls back to the omni fetch when the cache misses",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fetched-image"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-m3.png");
+    },
+    payload: {
+      externalId: "m-m3",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "image", mediaUrl: "http://omni.local/media/m-m3.png", mimeType: "image/png" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm media that cannot be fetched is dropped",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-m4",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "image", text: "sem arquivo", mediaUrl: "/media/m-m4.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm audio whose attachment cannot be saved is still transcribed",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => {
+        throw new Error("disk full");
+      });
+      transcribeAudioMock.mockImplementation(async () => ({ text: "so a transcricao" }));
+    },
+    payload: {
+      externalId: "m-m5",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "voice", mediaUrl: "/media/m-m5.ogg", mimeType: "audio/ogg", isVoiceNote: true },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm audio whose transcription fails keeps the saved file",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-m6.ogg");
+      transcribeAudioMock.mockImplementation(async () => {
+        throw new Error("transcription down");
+      });
+    },
+    payload: {
+      externalId: "m-m6",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "voice", mediaUrl: "/media/m-m6.ogg", mimeType: "audio/ogg", isVoiceNote: true },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm audio with neither a saved file nor a transcript is dropped",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => {
+        throw new Error("disk full");
+      });
+      transcribeAudioMock.mockImplementation(async () => {
+        throw new Error("transcription down");
+      });
+    },
+    payload: {
+      externalId: "m-m7",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "voice", mediaUrl: "/media/m-m7.ogg", mimeType: "audio/ogg", isVoiceNote: true },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm image whose attachment cannot be saved is dropped",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-image"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => {
+        throw new Error("disk full");
+      });
+    },
+    payload: {
+      externalId: "m-m8",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "image", text: "legenda", mediaUrl: "/media/m-m8.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm video, document and sticker are saved without transcription",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-bytes"));
+      saveToAgentAttachmentsMock.mockImplementation(async (...args: unknown[]) => `/agent/attachments/${args[2]}.bin`);
+    },
+    run: async (consumer) => {
+      const base = {
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        rawPayload: { pushName: "Alice" },
+      };
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-m9a",
+        content: { type: "video", text: "um video", mediaUrl: "/media/m-m9a.mp4", mimeType: "video/mp4" },
+      });
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-m9b",
+        content: { type: "document", mediaUrl: "/media/m-m9b.pdf", mimeType: "application/pdf" },
+      });
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-m9c",
+        content: { type: "sticker", mediaUrl: "/media/m-m9c.webp" },
+      });
+    },
+  },
+  {
+    name: "dm text message that carries a media url does not fetch anything",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("must-not-be-read"));
+    },
+    payload: {
+      externalId: "m-m10",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "so texto", mediaUrl: "/media/m-m10.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm reply to a transcribed voice note quotes the transcript and the saved file",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-q9.ogg");
+      transcribeAudioMock.mockImplementation(async () => ({ text: "o que foi dito no audio" }));
+    },
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-q9",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "voice", mediaUrl: "/media/m-q9.ogg", mimeType: "audio/ogg", isVoiceNote: true },
+        rawPayload: { pushName: "Alice" },
+      });
+      await deliverMessage(consumer, {
+        externalId: "m-q10",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        replyToId: "m-q9",
+        content: { type: "text", text: "sobre aquele audio" },
+        rawPayload: quotedReplyPayload("m-q9", { audioMessage: {} }),
+      });
+    },
+  },
+  {
+    name: "dm reply to an image takes the transcript and the file from the stored metadata",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      messageMetaById.set("m-q11", {
+        messageId: "m-q11",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        mediaType: "image",
+        transcription: "  texto lido na imagem  ",
+        mediaPath: "/agent/attachments/m-q11.jpg",
+        createdAt: FIXED_TS - 1000,
+      } as never);
+    },
+    payload: {
+      externalId: "m-q12",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-q11",
+      content: { type: "text", text: "e essa imagem?" },
+      rawPayload: quotedReplyPayload("m-q11", { imageMessage: { caption: "foto" } }),
+    },
+  },
+  {
+    name: "dm reply takes the media type from the stored metadata when the quote has none",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      messageMetaById.set("m-q13", {
+        messageId: "m-q13",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        mediaType: "video",
+        mediaPath: "/agent/attachments/m-q13.mp4",
+        createdAt: FIXED_TS - 1000,
+      } as never);
+    },
+    payload: {
+      externalId: "m-q14",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-q13",
+      content: { type: "text", text: "o video" },
+      rawPayload: quotedReplyPayload("m-q13", { conversation: "veja" }),
+    },
+  },
+  {
+    name: "dm reply to a document finds the saved attachment by message id",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      mkdirSync(join(agentCwd, "attachments"), { recursive: true });
+      writeFileSync(join(agentCwd, "attachments", "1790000000000-m-q15.pdf"), "pdf");
+    },
+    payload: {
+      externalId: "m-q16",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-q15",
+      content: { type: "text", text: "o documento" },
+      rawPayload: quotedReplyPayload("m-q15", { documentMessage: { fileName: "contrato.pdf" } }),
+    },
+  },
+  {
+    name: "dm reply to a document whose id has unsafe characters finds the attachment by the sanitized id",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      mkdirSync(join(agentCwd, "attachments"), { recursive: true });
+      writeFileSync(join(agentCwd, "attachments", "1790000000000-m_q19_x.pdf"), "pdf");
+    },
+    payload: {
+      externalId: "m-q20",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m.q19:x",
+      content: { type: "text", text: "o outro documento" },
+      rawPayload: quotedReplyPayload("m.q19:x", { documentMessage: { fileName: "outro.pdf" } }),
+    },
+  },
+  {
+    name: "dm reply to media with no stored file leaves the file line out",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-q18",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-q17",
+      content: { type: "text", text: "a figurinha" },
+      rawPayload: quotedReplyPayload("m-q17", { stickerMessage: {} }),
+    },
+  },
+  {
+    name: "dm with default contact tags on the instance, intake pending",
+    setup: () => {
+      contactIntakeMode = "pending";
+      defaultContactTags = ["lead"];
+      routeResult = dmRoute(PHONE_B);
+    },
+    payload: {
+      externalId: "m-t1",
+      chatId: `${PHONE_B}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      content: { type: "text", text: "contato novo com tag padrao" },
+      rawPayload: { pushName: "Bruno" },
+    },
+  },
+  {
+    name: "dm with default contact tags on the instance, intake discovered",
+    setup: () => {
+      contactIntakeMode = "discovered";
+      defaultContactTags = ["lead", "whatsapp"];
+      routeResult = dmRoute(PHONE_B);
+    },
+    payload: {
+      externalId: "m-t2",
+      chatId: `${PHONE_B}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      content: { type: "text", text: "descoberto com tags" },
+      rawPayload: { pushName: "Bruno" },
+    },
+  },
+  {
     name: "reaction from a known contact in a known chat is persisted and emitted",
     setup: knownContactAlice,
     run: async (consumer) => {
@@ -1025,6 +1412,594 @@ const scenarios: Scenario[] = [
       );
     },
   },
+  {
+    name: "edit takes its target from the raw messageId key",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e10", editedMessageMeta("m-e10", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e11",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: "alvo pelo messageId" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, messageId: "m-e10" },
+    },
+  },
+  {
+    name: "edit takes its target from the quoted reply id",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e12", editedMessageMeta("m-e12", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e13",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-e12",
+      content: { type: "edit", text: "alvo pelo replyToId" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+    },
+  },
+  {
+    name: "edit without any text is a plain message of type edit",
+    setup: () => {
+      knownContactAlice();
+    },
+    payload: {
+      externalId: "m-e14",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-e0" },
+    },
+  },
+  {
+    name: "edit reads the new text from the raw newText and the time from a numeric string",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e15", editedMessageMeta("m-e15", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e16",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: "   " },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        editedMessageId: "m-e15",
+        newText: "texto do rawPayload",
+        editedAt: "1790000000123",
+      },
+    },
+  },
+  {
+    name: "edit reads the new text from the raw editedText and the time from editDate",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e17", editedMessageMeta("m-e17", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e18",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        targetMessageId: "m-e17",
+        editedText: "texto do editedText",
+        editDate: 1790000000456,
+      },
+    },
+  },
+  {
+    name: "message flagged as edited with no target id edits its own message id",
+    setup: () => {
+      knownContactAlice();
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-e19",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "reeditada" },
+      rawPayload: { pushName: "Alice", isEdited: true },
+    },
+  },
+  {
+    name: "message flagged as edited without any text is not an edit",
+    setup: () => {
+      knownContactAlice();
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-e20",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "image", mediaUrl: "/media/m-e20.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice", isEdited: true },
+    },
+  },
+  {
+    name: "edit of a message whose stored author is unknown keeps the sender of the edit",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e21", {
+        messageId: "m-e21",
+        chatId: GROUP,
+        actorType: "unknown",
+        rawSenderId: "stranger",
+        createdAt: FIXED_TS - 60_000,
+      } as never);
+    },
+    payload: {
+      externalId: "m-e22",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: "autor desconhecido" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-e21" },
+    },
+  },
+  {
+    name: "edit of a message written by an agent inherits the agent without a stored chat",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e23", {
+        messageId: "m-e23",
+        chatId: GROUP,
+        actorType: "agent",
+        agentId: "john",
+        platformIdentityId: "pi_agent_john",
+        rawSenderId: PHONE_B,
+        normalizedSenderId: PHONE_B,
+        createdAt: FIXED_TS - 60_000,
+      } as never);
+    },
+    payload: {
+      externalId: "m-e24",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: "editando algo de agente" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-e23" },
+    },
+  },
+  {
+    name: "group edit that mentions a participant normalizes the new text",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e25", editedMessageMeta("m-e25", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e26",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: `@${PHONE_B} veja de novo` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        editedMessageId: "m-e25",
+        message: {
+          extendedTextMessage: {
+            text: `@${PHONE_B} veja de novo`,
+            contextInfo: { mentionedJid: [`${PHONE_B}@s.whatsapp.net`] },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "a message delivered twice is dropped the second time but a repeated edit is processed again",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e27", editedMessageMeta("m-e27", GROUP) as never);
+    },
+    run: async (consumer) => {
+      const plain = {
+        externalId: "m-e28",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "uma vez so" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      };
+      await deliverMessage(consumer, plain);
+      await deliverMessage(consumer, plain);
+      const edit = {
+        externalId: "m-e29",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "edit", text: "duas vezes" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-e27" },
+      };
+      await deliverMessage(consumer, edit);
+      await deliverMessage(consumer, edit);
+    },
+  },
+  {
+    name: "reaction timestamp in seconds is converted to milliseconds",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x10",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "base" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      await deliverReaction(
+        consumer,
+        { messageId: "m-x10", chatId: GROUP, from: `${PHONE_A}@s.whatsapp.net`, emoji: "👍" },
+        { timestamp: FIXED_TS / 1000 },
+      );
+    },
+  },
+  {
+    name: "reaction older than the daemon start in seconds is skipped",
+    run: async (consumer) => {
+      await deliverReaction(
+        consumer,
+        { messageId: "m-x11", chatId: GROUP, from: `${PHONE_A}@s.whatsapp.net`, emoji: "😮" },
+        { timestamp: (FIXED_TS - 60_000) / 1000 },
+      );
+    },
+  },
+  {
+    name: "reactions from different senders or with different emojis are not duplicates",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x12",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "varias reacoes" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      const reaction = { messageId: "m-x12", chatId: GROUP, from: `${PHONE_A}@s.whatsapp.net`, emoji: "👍" };
+      await deliverReaction(consumer, reaction, { eventId: "evt-r1" });
+      await deliverReaction(consumer, { ...reaction, from: `${PHONE_B}@s.whatsapp.net` }, { eventId: "evt-r2" });
+      await deliverReaction(consumer, { ...reaction, emoji: "❤️" }, { eventId: "evt-r3" });
+      await deliverReaction(consumer, { ...reaction, from: `${PHONE_A}:12@s.whatsapp.net` }, { eventId: "evt-r4" });
+    },
+  },
+  {
+    name: "reaction from a LID participant and from a sender nobody knows",
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x13",
+        chatId: GROUP,
+        from: `${PHONE_B}@s.whatsapp.net`,
+        content: { type: "text", text: "lid reage" },
+        rawPayload: { pushName: "Bruno", chatName: "Grupo Teste", isGroup: true },
+      });
+      await deliverReaction(consumer, { messageId: "m-x13", chatId: GROUP, from: `${LID_A}@lid`, emoji: "🙏" });
+      await deliverReaction(consumer, { messageId: "m-x13", chatId: GROUP, from: `${LID_B}@lid`, emoji: "🔥" });
+    },
+  },
+  {
+    name: "reaction in a dm chat is persisted for the known contact",
+    setup: () => {
+      knownContactAlice();
+      routeResult = dmRoute(PHONE_A);
+    },
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x14",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "dm para reagir" },
+        rawPayload: { pushName: "Alice" },
+      });
+      await deliverReaction(consumer, {
+        messageId: "m-x14",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        emoji: "😂",
+      });
+    },
+  },
+  {
+    name: "reaction whose config read fails is still emitted",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x16",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "config cai" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      failConfigRead = true;
+      await deliverReaction(consumer, {
+        messageId: "m-x16",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        emoji: "💥",
+      });
+    },
+  },
+  {
+    name: "reaction whose ledger write fails is still emitted",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x15",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "falha ao gravar" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      failReactionLedgerWrite = true;
+      await deliverReaction(consumer, {
+        messageId: "m-x15",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        emoji: "💥",
+      });
+    },
+  },
+  {
+    name: "group mention of two participants takes their names from the mentioned contacts",
+    payload: {
+      externalId: "m-n1",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} e @5511999990003 vejam` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [
+          { jid: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" },
+          { id: "5511999990003", displayName: "Carla" },
+        ],
+      },
+    },
+  },
+  {
+    name: "group mention takes the name from the contact book",
+    payload: {
+      externalId: "m-n2",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "@5511947879044 olha isto" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedJids: ["5511947879044@s.whatsapp.net"],
+      },
+    },
+  },
+  {
+    name: "group mention of a contact the payload does not name takes the name from the contact book",
+    payload: {
+      externalId: "m-n15",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "@5511947879044 sem nome no payload" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [{ jid: "5511947879044@s.whatsapp.net" }],
+      },
+    },
+  },
+  {
+    name: "group mention of someone with no known name stays numeric",
+    payload: {
+      externalId: "m-n3",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} sem nome` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedJids: [`${PHONE_B}@s.whatsapp.net`],
+      },
+    },
+  },
+  {
+    name: "group mention placeholder that is not in the mention list stays",
+    payload: {
+      externalId: "m-n4",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} e @5511999990077` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [{ jid: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" }],
+      },
+    },
+  },
+  {
+    name: "dm mention is renamed but gets no mentioned-contact context",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-n5",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `fala com @${PHONE_B}` },
+      rawPayload: {
+        pushName: "Alice",
+        mentionedContacts: [{ jid: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" }],
+      },
+    },
+  },
+  {
+    name: "group mention with a raw identifier as its name is not renamed",
+    payload: {
+      externalId: "m-n6",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} id cru` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [{ jid: `${PHONE_B}@s.whatsapp.net`, name: "5511999990002" }],
+      },
+    },
+  },
+  {
+    name: "group mention list with invalid records and a repeated target: the text takes the last name",
+    payload: {
+      externalId: "m-n7",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} repetido` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [
+          123,
+          {},
+          { jid: `${PHONE_B}@s.whatsapp.net`, name: "-" },
+          { jid: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" },
+          { jid: `${PHONE_B}@s.whatsapp.net`, name: "Outro Nome" },
+        ],
+        message: {
+          extendedTextMessage: { contextInfo: { mentionedJid: [`${PHONE_B}@s.whatsapp.net`, "  ", 7] } },
+        },
+      },
+    },
+  },
+  {
+    name: "group name comes from the contact book when the payload has none",
+    payload: {
+      externalId: "m-n8",
+      chatId: "120363424772797713@g.us",
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "grupo conhecido" },
+      rawPayload: { pushName: "Alice", isGroup: true },
+    },
+  },
+  {
+    name: "group with no known name falls back to its id",
+    payload: {
+      externalId: "m-n9",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "grupo sem nome" },
+      rawPayload: { pushName: "Alice", isGroup: true },
+    },
+  },
+  {
+    name: "group name and members come from the transport metadata",
+    groupMetadata: {
+      accountId: "main",
+      instanceId: "instance-1",
+      chatId: GROUP,
+      name: "Nome vindo do omni",
+      participants: [
+        { platformUserId: PHONE_A, displayName: "Alice", role: "admin" },
+        { platformUserId: PHONE_B, displayName: "Bruno", role: "member" },
+        { platformUserId: "5511999990009", displayName: "5511999990009", role: "superadmin" },
+        { platformUserId: "5511999990004", displayName: "   " },
+        { platformUserId: "5511999990005", displayName: "Carla", role: "-" },
+      ],
+      fetchedAt: FIXED_TS,
+    },
+    payload: {
+      externalId: "m-n10",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "metadados do omni" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Nome do payload",
+        isGroup: true,
+        participants: [`${PHONE_A}@s.whatsapp.net`],
+      },
+    },
+  },
+  {
+    name: "transport metadata without a name or members falls back to the payload",
+    groupMetadata: {
+      accountId: "main",
+      instanceId: "instance-1",
+      chatId: GROUP,
+      name: null,
+      participants: [],
+      fetchedAt: FIXED_TS,
+    },
+    payload: {
+      externalId: "m-n11",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "cai no payload" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Nome do payload",
+        isGroup: true,
+        participants: [{ id: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" }, `${PHONE_A}@s.whatsapp.net`],
+      },
+    },
+  },
+  {
+    name: "group members are read from groupParticipants, then members, without duplicates",
+    run: async (consumer) => {
+      const base = { chatId: GROUP, from: `${PHONE_A}@s.whatsapp.net`, content: { type: "text", text: "lista" } };
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-n12",
+        rawPayload: {
+          pushName: "Alice",
+          chatName: "Grupo Teste",
+          isGroup: true,
+          participants: "nao e lista",
+          groupParticipants: [
+            `${PHONE_A}@s.whatsapp.net`,
+            `${PHONE_A}@s.whatsapp.net`,
+            { jid: `${PHONE_B}:3@s.whatsapp.net` },
+            7,
+            null,
+          ],
+        },
+      });
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-n13",
+        rawPayload: {
+          pushName: "Alice",
+          chatName: "Grupo Teste",
+          isGroup: true,
+          members: [{ phone: PHONE_B }, { notify: "Carla" }],
+        },
+      });
+    },
+  },
+  {
+    name: "dm ignores the transport group metadata",
+    groupMetadata: {
+      accountId: "main",
+      instanceId: "instance-1",
+      chatId: GROUP,
+      name: "Nao deve aparecer",
+      participants: [{ platformUserId: PHONE_B, displayName: "Bruno" }],
+      fetchedAt: FIXED_TS,
+    },
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-n14",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "dm sem grupo" },
+      rawPayload: { pushName: "Alice", chatName: "Nome na dm", participants: [`${PHONE_B}@s.whatsapp.net`] },
+    },
+  },
 ];
 
 describe("OmniConsumer inbound pipeline golden", () => {
@@ -1035,6 +2010,7 @@ describe("OmniConsumer inbound pipeline golden", () => {
     configuredAgentMode = "active";
     routeResult = defaultRouteResult();
     contactIntakeMode = "off";
+    defaultContactTags = null;
     configuredRoutes = [];
     useAccountAgentFallback = true;
     commitMatchedRouteCalls.length = 0;
@@ -1059,6 +2035,8 @@ describe("OmniConsumer inbound pipeline golden", () => {
     natsEmitCalls.length = 0;
     grantDeliveryMessageIds.clear();
     grantDeliveryMatchesAnyRef = false;
+    failReactionLedgerWrite = false;
+    failConfigRead = false;
     channelMessageTraceCalls.length = 0;
     fetchCachedOmniMediaMock.mockClear();
     fetchOmniMediaMock.mockClear();
@@ -1073,6 +2051,9 @@ describe("OmniConsumer inbound pipeline golden", () => {
   });
 
   afterEach(async () => {
+    // A typing heartbeat left running would emit into the next scenario's snapshot when the run is slow.
+    await consumerUnderTest?.stop();
+    consumerUnderTest = null;
     nowSpy?.mockRestore();
     nowSpy = null;
     await cleanupIsolatedRaviState(stateDir);
@@ -1084,8 +2065,9 @@ describe("OmniConsumer inbound pipeline golden", () => {
       scenario.setup?.();
       const sender = { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) };
       const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
-        resolveGroupMetadata: async () => null,
+        resolveGroupMetadata: async () => (scenario.groupMetadata ?? null) as never,
       });
+      consumerUnderTest = consumer;
 
       if (scenario.run) {
         await scenario.run(consumer);
@@ -1098,12 +2080,14 @@ describe("OmniConsumer inbound pipeline golden", () => {
       await settle();
 
       const actual = snapshot();
+      // The heartbeat timers (20 s) outlive the scenario; left running they emit into the snapshot of a later one.
+      await consumer["typingPresence"].stopAll();
       if (writeMode) {
         goldenStore[scenario.name] = actual;
         return;
       }
       expect(actual, scenario.name).toEqual(expectedGolden[scenario.name] as never);
-    });
+    }, 30_000);
   }
 
   afterAll(() => {

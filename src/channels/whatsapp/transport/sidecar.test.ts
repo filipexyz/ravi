@@ -235,6 +235,35 @@ describe("SidecarTransport handshake", () => {
     expect(h.children).toHaveLength(1);
   });
 
+  it("treats exit code 75 as another process holding the device database, for good and by name", async () => {
+    const h = harness();
+    await h.transport.start();
+
+    h.child().exit(75);
+    await settle();
+
+    expect(h.transport.snapshot()).toMatchObject({ phase: "failed", reason: "device_locked" });
+    await h.timers.advance(120_000);
+    expect(h.children).toHaveLength(1);
+  });
+
+  it("names device_locked when the sidecar exits with 75 before the handshake finishes", async () => {
+    const h = harness({ configure: (child) => (child.autoHello = false) });
+
+    const started = h.transport.start();
+    const outcome = started.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await settle();
+    h.child().exit(75);
+
+    expect(await outcome).toMatchObject({ code: "device_locked", retryable: false });
+    expect(h.transport.snapshot()).toMatchObject({ phase: "failed", reason: "device_locked" });
+    await h.timers.advance(120_000);
+    expect(h.children).toHaveLength(1);
+  });
+
   it("fails for good when the binary is not installed", async () => {
     const h = harness({ binaryExists: false });
 

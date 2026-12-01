@@ -13,6 +13,7 @@ import {
   TRANSPORT_PROTOCOL_VERSION,
   TRANSPORT_REQUEST_OPS,
   transportEventRequiresAck,
+  transportSendMediaProblem,
 } from "./transport.v1.js";
 
 const dir = import.meta.dir;
@@ -138,5 +139,43 @@ describe("ravi.whatsapp.transport v1 schema and TypeScript mirror", () => {
 
   it("keeps the negative corpus non-empty so the Go validation test has something to reject", () => {
     expect(goldenLines("invalid.jsonl").length).toBeGreaterThanOrEqual(8);
+  });
+});
+
+describe("transportSendMediaProblem mirrors validateSendMedia of the sidecar", () => {
+  const ok = { kind: "image", path: "/srv/out/foto.png", mimeType: "image/png" };
+
+  it("accepts the arguments of every kind that the sidecar accepts", () => {
+    for (const args of [
+      { ...ok, caption: "x" },
+      { ...ok, kind: "video", mimeType: "video/mp4", caption: "x" },
+      { ...ok, kind: "audio", mimeType: "audio/mpeg" },
+      { ...ok, kind: "voice", mimeType: "audio/ogg" },
+      { ...ok, kind: "sticker", mimeType: "image/webp" },
+      { ...ok, kind: "document", mimeType: "application/pdf", caption: "x", fileName: "a.pdf" },
+    ]) {
+      expect(transportSendMediaProblem(args)).toBeUndefined();
+    }
+  });
+
+  it.each([
+    [{ kind: "gif" }, "kind must be"],
+    [{ path: "relative.png" }, "path must be absolute"],
+    [{ mimeType: "png" }, "mimeType must look like type/subtype"],
+    [{ mimeType: "a/" + "b".repeat(126) }, "mimeType must look like type/subtype"],
+    [{ caption: "c".repeat(65_537) }, "caption is at most 65536"],
+    [{ kind: "document", fileName: "n".repeat(256) }, "fileName at most 255"],
+    [{ kind: "audio", caption: "x" }, "a audio carries no caption"],
+    [{ kind: "voice", caption: "x" }, "a voice carries no caption"],
+    [{ kind: "sticker", caption: "x" }, "a sticker carries no caption"],
+    [{ kind: "image", fileName: "a.png" }, "fileName only applies to a document"],
+    [{ clientId: "c".repeat(65) }, "clientId is at most 64"],
+  ])("refuses %j", (overrides, reason) => {
+    expect(transportSendMediaProblem({ ...ok, ...overrides })).toContain(reason);
+  });
+
+  it("counts characters, not bytes, like the sidecar", () => {
+    expect(transportSendMediaProblem({ ...ok, caption: "ã".repeat(65_536) })).toBeUndefined();
+    expect(transportSendMediaProblem({ ...ok, kind: "document", fileName: "é".repeat(255) })).toBeUndefined();
   });
 });

@@ -438,6 +438,7 @@ const results = {}; let opened, started;
 createInterface({input:process.stdin}).on('line', line => {
  const m = JSON.parse(line);
  if (m.method === 'initialize') return send({id:m.id,result:{}});
+ if (m.method === 'mcpServerStatus/list') return send({id:m.id,result:{data:[],nextCursor:null}});
  if (m.method === 'thread/start') { opened=m.params; return send({id:m.id,result:{thread:{id:'t',turns:[]}}}); }
  if (m.method === 'turn/start') {
   started=m.params; send({id:m.id,result:{turn:{id:'u',status:'inProgress'}}});
