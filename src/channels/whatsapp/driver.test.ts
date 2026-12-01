@@ -25,7 +25,12 @@ import { sendLimitedError, type WhatsAppSendGate } from "./send-gate.js";
 import type { ChatSendLanesOptions, SendLaneTimers } from "./send-lanes.js";
 import { pairingDirFor, pairingSecretPathFor, writePairingSecret } from "./pairing-secret.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
-import { rejectEventByPolicy, WhatsAppTransportError, type WhatsAppTransportSnapshot } from "./transport/port.js";
+import {
+  rejectEventByPolicy,
+  WhatsAppTransportError,
+  type SendMediaArgs,
+  type WhatsAppTransportSnapshot,
+} from "./transport/port.js";
 
 const CHAT = "5511900000001@s.whatsapp.net";
 
@@ -805,7 +810,7 @@ describe("whatsapp media delivery", () => {
     expect(runtime.media!.supports({ ...target(), channel: "slack" })).toBe(false);
   });
 
-  it("sends the file to the normalized chat with its caption, name, type and the idempotency key as clientId", async () => {
+  it("sends the file to the normalized chat with its caption, type and the idempotency key as clientId, and no name for an image", async () => {
     const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile: okFile } });
     await runtime.start();
 
@@ -824,7 +829,6 @@ describe("whatsapp media delivery", () => {
       path: "/srv/ravi/out/foto.png",
       mimeType: "image/png",
       caption: "segue",
-      fileName: "foto-do-pedido.png",
       clientId: "m-1",
     });
     expect(result).toEqual({
@@ -832,6 +836,88 @@ describe("whatsapp media delivery", () => {
       platformMessageId: fake.sent[0]!.result.messageId,
       providerTimestamp: fake.sent[0]!.result.timestamp,
     });
+  });
+
+  it("sends to the transport, for each kind, exactly the arguments the sidecar's validator accepts", async () => {
+    const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile: okFile } });
+    await runtime.start();
+    const base = { to: CHAT };
+    const cases: Array<{
+      request: Record<string, unknown>;
+      args: Record<string, unknown>;
+    }> = [
+      {
+        request: { type: "image", filePath: "/srv/o/foto.png", filename: "nome.png", caption: "legenda" },
+        args: { kind: "image", path: "/srv/o/foto.png", mimeType: "image/png", caption: "legenda" },
+      },
+      {
+        request: { type: "video", filePath: "/srv/o/clip.mp4", filename: "nome.mp4", caption: "legenda" },
+        args: { kind: "video", path: "/srv/o/clip.mp4", mimeType: "video/mp4", caption: "legenda" },
+      },
+      {
+        request: { type: "audio", filePath: "/srv/o/musica.mp3", filename: "nome.mp3", caption: "legenda" },
+        args: { kind: "audio", path: "/srv/o/musica.mp3", mimeType: "audio/mpeg" },
+      },
+      {
+        request: {
+          type: "audio",
+          filePath: "/srv/o/nota.ogg",
+          filename: "nota.ogg",
+          caption: "legenda",
+          voiceNote: true,
+        },
+        args: { kind: "voice", path: "/srv/o/nota.ogg", mimeType: "audio/ogg" },
+      },
+      {
+        request: { type: "document", filePath: "/srv/o/relatorio.pdf", filename: "Relatório.pdf", caption: "legenda" },
+        args: {
+          kind: "document",
+          path: "/srv/o/relatorio.pdf",
+          mimeType: "application/pdf",
+          caption: "legenda",
+          fileName: "Relatório.pdf",
+        },
+      },
+      {
+        request: { type: "document", filePath: "/srv/o/relatorio.pdf" },
+        args: {
+          kind: "document",
+          path: "/srv/o/relatorio.pdf",
+          mimeType: "application/pdf",
+          fileName: "relatorio.pdf",
+        },
+      },
+    ];
+
+    for (const [index, { request }] of cases.entries()) await send(runtime, `k-${index}`, request);
+
+    expect(fake.sent.map((entry) => entry.args)).toEqual(
+      cases.map(({ args }, index) => ({ ...base, ...args, clientId: `k-${index}` }) as SendMediaArgs),
+    );
+  });
+
+  it("sends a voice note as plain audio unless the file is Ogg, because only Ogg can be a voice note", async () => {
+    const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile: okFile } });
+    await runtime.start();
+
+    await send(runtime, "v-1", { type: "audio", filePath: "/srv/a/nota.mp3", voiceNote: true });
+    await send(runtime, "v-2", { type: "audio", filePath: "/srv/a/nota.m4a", voiceNote: true });
+    await send(runtime, "v-3", { type: "audio", filePath: "/srv/a/nota.opus", voiceNote: true });
+    await send(runtime, "v-4", {
+      type: "audio",
+      filePath: "/srv/a/sem-extensao",
+      voiceNote: true,
+      mimeType: "audio/ogg; codecs=opus",
+    });
+    await send(runtime, "v-5", { type: "audio", filePath: "/srv/a/nota.ogg", voiceNote: true, mimeType: "audio/mpeg" });
+
+    expect(fake.sent.map((entry) => (entry.args as { kind: string }).kind)).toEqual([
+      "audio",
+      "audio",
+      "voice",
+      "voice",
+      "audio",
+    ]);
   });
 
   it("sends a voice note as a voice and any other audio as audio", async () => {

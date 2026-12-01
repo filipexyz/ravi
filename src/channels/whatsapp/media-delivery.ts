@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { basename, extname, isAbsolute } from "node:path";
 import type { NativeMediaKind } from "../native/types.js";
-import type { TransportMediaKind } from "./protocol/transport.v1.js";
+import { TRANSPORT_MEDIA_KINDS_WITHOUT_CAPTION, type TransportMediaKind } from "./protocol/transport.v1.js";
 import { WhatsAppTransportError } from "./transport/port.js";
 
 const MIB = 1024 * 1024;
@@ -54,9 +54,57 @@ export function mimeTypeFor(mimeType: string | undefined, fileName: string): str
   return MIME_BY_EXTENSION[extname(fileName).toLowerCase()] ?? "application/octet-stream";
 }
 
-/** A voice note is its own kind in the protocol; any other audio is a plain audio file. */
-export function transportKindFor(type: NativeMediaKind, voiceNote: boolean | undefined): TransportMediaKind {
-  return type === "audio" && voiceNote ? "voice" : type;
+/** The mime type without parameters (`audio/ogg; codecs=opus` is `audio/ogg`), in lower case. */
+function mimeEssence(mimeType: string): string {
+  return (mimeType.split(";")[0] ?? "").trim().toLowerCase();
+}
+
+/**
+ * A voice note is its own kind in the protocol, but only an Ogg file can be one: the sidecar sends a voice note as a
+ * push-to-talk message and adds the Opus codec only to `audio/ogg`, so another format marked as a voice note would
+ * arrive as a push-to-talk file some clients cannot play. Any other audio, voice-note flag or not, is a plain audio file.
+ */
+export function transportKindFor(
+  type: NativeMediaKind,
+  voiceNote: boolean | undefined,
+  mimeType: string,
+): TransportMediaKind {
+  return type === "audio" && voiceNote && mimeEssence(mimeType) === "audio/ogg" ? "voice" : type;
+}
+
+export interface WhatsAppSendMediaFields {
+  readonly kind: TransportMediaKind;
+  readonly mimeType: string;
+  readonly caption?: string;
+  readonly fileName?: string;
+}
+
+/**
+ * The kind, mime type, caption and file name that go to the sidecar for a checked file. The sidecar refuses a
+ * `fileName` on anything but a document and a caption on audio, voice and sticker (`invalid_args`, final), so the
+ * driver sends the name only with a document and DROPS the caption of audio: the file goes out, the caption does not.
+ * Whoever produces the media tells the agent that the caption was ignored. The driver sends the path it is given: it
+ * does not confine it to a directory or resolve links, the producer owns the outbound area. The video ceiling here is
+ * 16 MiB, stricter than the 64 MiB of the sidecar.
+ */
+export function sendMediaFieldsFor(
+  request: {
+    readonly type: NativeMediaKind;
+    readonly mimeType?: string;
+    readonly caption?: string;
+    readonly voiceNote?: boolean;
+  },
+  fileName: string,
+): WhatsAppSendMediaFields {
+  const mimeType = mimeTypeFor(request.mimeType, fileName);
+  const kind = transportKindFor(request.type, request.voiceNote, mimeType);
+  const keepsCaption = !TRANSPORT_MEDIA_KINDS_WITHOUT_CAPTION.includes(kind);
+  return {
+    kind,
+    mimeType,
+    ...(request.caption && keepsCaption ? { caption: request.caption } : {}),
+    ...(kind === "document" ? { fileName } : {}),
+  };
 }
 
 export interface CheckedMediaFile {
@@ -68,7 +116,9 @@ export interface CheckedMediaFile {
 /**
  * Checks the local file right before it is sent to the sidecar: absolute path, a regular file, within the size for
  * its kind. Every failure is typed and final (`retryable: false`): the file will not fix itself on a redelivery. The
- * message never carries the path, which can name a person or a customer.
+ * message never carries the path, which can name a person or a customer. There are three codes, `invalid_media` (not
+ * absolute, not a regular non-empty file), `media_not_found` (missing or unreadable) and `media_too_large`; a
+ * consumer classifies by `retryable`, not by the code.
  */
 export async function checkMediaFile(
   type: NativeMediaKind,

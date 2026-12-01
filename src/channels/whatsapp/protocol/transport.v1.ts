@@ -220,3 +220,51 @@ export type TransportFrame =
 export function transportEventRequiresAck(name: TransportEventName): boolean {
   return (TRANSPORT_ACK_EVENTS as readonly string[]).includes(name);
 }
+
+/** The kinds of `sendMedia`; a sticker is an image to the upload and a voice note is audio. */
+export const TRANSPORT_SEND_MEDIA_KINDS: readonly TransportMediaKind[] = [
+  "image",
+  "video",
+  "audio",
+  "voice",
+  "document",
+  "sticker",
+];
+
+/** Kinds that carry no caption: the sidecar refuses a caption on them. */
+export const TRANSPORT_MEDIA_KINDS_WITHOUT_CAPTION: readonly TransportMediaKind[] = ["audio", "voice", "sticker"];
+
+const countChars = (value: string): number => Array.from(value).length;
+
+/**
+ * The checks of `validateSendMedia` in `sidecars/whatsapp/media.go` that need no file system and no client, so the
+ * fake transport and the codec never accept a `sendMedia` the real sidecar refuses with `invalid_args` (a bad kind,
+ * a relative path, a malformed mime type, a too long caption or name, a caption on audio, voice or sticker, a
+ * `fileName` on anything but a document). It returns the reason, or `undefined` when the arguments pass. Keep it in
+ * step with the Go function; `transport.v1.test.ts` and the real-sidecar probe in the PR description pin it.
+ */
+export function transportSendMediaProblem(args: {
+  readonly kind: string;
+  readonly path: string;
+  readonly mimeType: string;
+  readonly caption?: string;
+  readonly fileName?: string;
+  readonly clientId?: string;
+}): string | undefined {
+  if (!(TRANSPORT_SEND_MEDIA_KINDS as readonly string[]).includes(args.kind)) {
+    return "kind must be image, video, audio, voice, document or sticker";
+  }
+  if (!args.path.startsWith("/")) return "path must be absolute";
+  if (args.mimeType.length < 3 || countChars(args.mimeType) > 127 || !args.mimeType.includes("/")) {
+    return "mimeType must look like type/subtype";
+  }
+  if (countChars(args.caption ?? "") > 65_536 || countChars(args.fileName ?? "") > 255) {
+    return "caption is at most 65536 characters and fileName at most 255";
+  }
+  if (args.caption && (TRANSPORT_MEDIA_KINDS_WITHOUT_CAPTION as readonly string[]).includes(args.kind)) {
+    return `a ${args.kind} carries no caption`;
+  }
+  if (args.fileName && args.kind !== "document") return "fileName only applies to a document";
+  if (countChars(args.clientId ?? "") > 64) return "clientId is at most 64 characters";
+  return undefined;
+}
