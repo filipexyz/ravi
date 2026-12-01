@@ -61,6 +61,32 @@ ainda precisa provar está na seção 11.
    A coluna da conta deve ser a mesma que você vai usar como nome da linha. A ponte legada (seção 5) precisa dessa
    conta mapeada em `instanceToAccount`; se `instances list` mostra a instância com a conta, está mapeada.
 5. **Número secundário primeiro**, se tiver. O desenho manda testar a sombra num número secundário antes do principal.
+6. **Pré-condição: o cérebro responde.** O teste pode terminar **sem resposta nenhuma por configuração, não por defeito do
+   canal**: sem rota para a conta, o remetente vira `pending` e **ninguém responde** (`inbound-route.ts`), e
+   `dmPolicy`/`groupPolicy` vêm da rota ou da instância (`routerConfig.instances[<conta>]`); `closed` rejeita.
+   **Estado em 01/12 ~06:45Z (confira de novo, muda):** `ravi instances show luis` dava `dmPolicy: closed`,
+   `groupPolicy: closed`, `routes: []`, `agent: generic`, `live.state: disconnected`. Conferir e configurar o mínimo
+   (comandos lidos em `src/cli/commands/instances.ts`):
+   ```bash
+   ravi instances show luis                  # dmPolicy, groupPolicy, agent, routes, live.state
+   ravi routes list luis                     # as rotas da conta (vazio = ninguém responde)
+   ravi routes explain luis <número do outro aparelho> --channel whatsapp   # qual rota pega esse remetente
+   ```
+   A configuração mínima é **uma rota só para o número do outro aparelho**, com política própria, sem abrir a conta
+   inteira: `ravi instances routes add luis <número do outro aparelho, só dígitos> generic --policy open`
+   (agente `generic`, o que a instância já usa; troque pelo agente que você quer testar). **Abrir `dmPolicy` na conta toda**
+   (`ravi instances set luis dmPolicy open`; valores `open|pairing|closed`) **é decisão do dono da conta**: não faça isso
+   por conta própria. **Se faltar rota ou política:** "enviei e não veio resposta" é **configuração**, não defeito do
+   nativo: olhe `ravi contacts pending` (e `-a luis`) e o log por `pending` (`ravi channels logs --lines 200`).
+7. **A sombra só compara com um Omni ATIVO na mesma conta e no mesmo número.** Estado em 01/12 ~06:45Z: o Omni `luis`
+   (whatsapp-baileys, 5511947879044) estava **ACTIVE: no**; o único Omni de WhatsApp ativo era o `main`
+   (5511921144703, o número do bot em produção, com clientes em grupos); `hana-zap` também inativo. Confira de novo pelo
+   CLI do Omni (`omni instances list`, coluna ACTIVE; é o `--help` do Omni que manda). Conta cuja instância Omni está
+   inativa: o relatório mostra **0 mensagens casadas e só-nativas, NÃO PASSA, e isso é esperado, não defeito**. Os dois
+   desfechos do teste estão na seção 4.4.
+8. **NÃO vire a conta `main` para `active` neste teste.** A conta `main` atende clientes em grupos; o nativo em `active`
+   serve só DM de texto e segura grupo, mídia, edição e reação com `retry`: **virar a `main` para `active` DEIXA GRUPOS DE
+   CLIENTE SEM RESPOSTA.** Em `shadow` ela só observa e é segura.
 
 ## 1. Criar a linha, em `shadow`, explícito
 
@@ -207,6 +233,19 @@ Se `ravi channels shadow-report --help` não existe, a release é anterior à so
 O que dá para olhar: `ravi channels status` e `ravi channels logs --lines 200`, mas o driver só loga, em `warn`, quando a
 gravação da sombra **falha** ("Shadow observation could not be recorded"); uma gravação com sucesso não deixa log.
 
+### 4.4 Os dois desfechos do teste
+
+**(A) Número com Omni ativo na mesma conta.** Sombra completa: o Omni responde, o nativo observa, o relatório casa as
+mensagens e dá `PASSA` (limites de hoje, 4.1). Depois, virada normal (seção 6) e **volta normal** (seção 7: o Omni está
+ativo e reassume).
+
+**(B) Número SEM Omni ativo, ou você só quer provar o nativo sozinho.** A sombra **não tem referência**: o relatório não
+casa nada e dá `NÃO PASSA`, esperado. Para ir a `active` use `ravi channels set <conta> mode active --force --execute`
+**conscientemente** (fica `forced: true`, seção 4.2) e **declare que NÃO houve prova de sombra neste modo**. Em (B) **a
+volta para o Omni não existe** (não há Omni ativo): voltar é só `ravi channels set <conta> mode shadow`, e **o número
+fica sem resposta até religar o Omni**. Em (B) o despachante da seção 5 e a rota da seção 0.6 são ainda mais necessários,
+porque nada mais responde por essa conta.
+
 ## 5. Antes de virar: ligar o despachante de entrada
 
 **Esta etapa vem ANTES de `mode active`.** Com a conta em `active` e **nenhum** despachante ligado (nem
@@ -262,6 +301,9 @@ qualquer outra chave): só use se quer a linha sem nenhum default.
 
 ## 6. A virada
 
+> **Não vire a conta `main` (o número do bot em produção) para `active` neste teste** (seção 0.8): ela atende clientes em
+> grupos, e o nativo em `active` não serve grupo.
+
 **Pré-condição: a seção 5 feita e conferida** (despachante ligado, `restart` dado, `show` mostrando o flag e
 `status` com a conta `connected`). Sem isso, não vire: ninguém responde.
 
@@ -297,6 +339,7 @@ ravi channels show luis --json    # mode: shadow, modeSince novo
   não é aceita duas vezes (reentrega depois da volta não duplica).
 - Confirme, depois da espera, mandando 3 mensagens do outro aparelho: uma resposta cada, pelo caminho do Omni.
 - A ponte (ou o despachante próprio) **pode ficar ligada**: em `shadow` não atrapalha.
+- **No desfecho (B) (seção 4.4) não há Omni ativo para reassumir:** a volta deixa o número **sem resposta** até o Omni ser religado.
 - Para desligar a conta do nativo de vez: `ravi channels set luis enabled false`.
 
 ## 8. Se X então Y
@@ -310,6 +353,7 @@ ravi channels show luis --json    # mode: shadow, modeSince novo
 | `credential_file_insecure` | Permissão do `device.db` ou do diretório da conta aberta demais; corrija com `chmod 600`/`700` e `ravi channels restart`. |
 | `undecryptable_burst` | Rajada de mensagens não decifráveis: anote o horário e leve ao `main`; não reparear. |
 | `send_limited` | O envio está contido; espere e não reenvie na mão. |
+| Mandei e não veio resposta com o nativo `active` | Em ordem: (a) `ravi channels status` mostra a conta `connected` e `ravi channels show luis --json` mostra `mode: active`; (b) o despachante está ligado: `defaults.neutralDispatch` (ou `legacyOmniBridge`) no `show` e o `ravi channels restart` feito depois de ligar (seção 5); (c) existe rota e política para esse remetente: `ravi instances show luis`, `ravi routes list luis`, `ravi routes explain luis <número> --channel whatsapp` (seção 0.6); (d) `ravi contacts pending -a luis`: o remetente aparece como pendente? então é rota/política, não o canal; (e) `ravi channels logs --lines 200` com o motivo do `retry` (`dispatch_unavailable`, `bridge_account_unmapped`, `bridge_media_unsupported`). |
 | Sem resposta (virada ou ponte) | Primeiro: **a conta está `active` sem despachante ligado?** (`defaults` sem `legacyOmniBridge` nem `neutralDispatch`): é a causa mais provável; ligue (seção 5) e dê `ravi channels restart`. Depois: `ravi channels show luis --json`: `mode` e `defaults`; `ravi instances list`: a conta está mapeada?; `ravi channels logs --lines 200` procurando `bridge_account_unmapped` ou `bridge_media_unsupported`. Se for mídia, é limite conhecido. |
 | Resposta dupla | Primeiro veja a hora: se a mensagem foi enviada nos ~30 s depois do `set`, é a janela de visão do consumer do Omni (seção 6) e é esperada. Fora dela: volte com `ravi channels set luis mode shadow`, anote o horário de envio, o `modeSince` do `show` e leve ao `main`; não mexa na conta de novo. |
 | Conta saiu do Omni sem você virar | A linha nasceu `active` (sem `--mode shadow`). `ravi channels set luis mode shadow`. |
