@@ -986,7 +986,7 @@ describe("native channel driver contract", () => {
             capabilities: ["inbound"],
           },
           start() {
-            throw new WhatsAppTransportError("sidecar_binary_not_found", "sensitive /secret/path", false);
+            throw new WhatsAppTransportError("sidecar_not_found", "sensitive /secret/path", false);
           },
           stop() {},
           health: () => ({ status: "connected" }),
@@ -1004,7 +1004,7 @@ describe("native channel driver contract", () => {
       channelId: "example",
       status: "failed",
       reason: "startup_failed",
-      detail: "sidecar_binary_not_found",
+      detail: "sidecar_not_found",
     });
     expect(JSON.stringify(manager.health())).not.toContain("/secret/path");
   });

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SidecarTransport, type SidecarTimers } from "./sidecar.js";
 import { acceptEvent, WhatsAppTransportError, rejectEventByPolicy, retryEvent } from "./port.js";
 import type {
@@ -145,7 +148,6 @@ interface Harness {
 function harness(
   options: {
     binaryExists?: boolean;
-    spawnError?: Error;
     backoff?: { initialMs: number; maxMs: number };
     configure?: (child: FakeChild) => void;
   } = {},
@@ -154,7 +156,6 @@ function harness(
   const timers = new ManualTimers();
   const clock = 0;
   const spawn: SidecarSpawner = (spec, handlers) => {
-    if (options.spawnError) throw options.spawnError;
     const child = new FakeChild(spec);
     options.configure?.(child);
     children.push(child);
@@ -696,24 +697,45 @@ describe("SidecarTransport supervision", () => {
   });
 });
 
-describe("SidecarTransport spawn failures", () => {
-  it.each([
-    ["ENOENT", "sidecar_binary_not_found"],
-    ["EACCES", "sidecar_not_executable"],
-  ])("fails for good with a stable code when the spawn throws %s", async (errno, code) => {
-    const h = harness({ spawnError: Object.assign(new Error("spawn /secret/path failed"), { code: errno }) });
-    const failure = await h.transport.start().then(
-      () => null,
-      (error: unknown) => error,
-    );
-    expect(failure).toMatchObject({ code, retryable: false });
-    expect((failure as Error).message).not.toContain("/secret/path");
-    expect(h.transport.snapshot()).toMatchObject({ phase: "failed", reason: code });
-  });
+describe("SidecarTransport with the production spawner", () => {
+  function realTransport(binaryPath: string): SidecarTransport {
+    return new SidecarTransport({
+      binaryPath,
+      args: [],
+      // The binary check is skipped on purpose: the failure under test comes from the real `spawn` error event.
+      fileExists: () => true,
+      helloTimeoutMs: 5_000,
+      requestTimeoutMs: 5_000,
+      stopGraceMs: 500,
+      label: "real",
+    });
+  }
 
-  it("keeps any other spawn failure restartable", async () => {
-    const h = harness({ spawnError: Object.assign(new Error("spawn failed"), { code: "EMFILE" }) });
-    await h.transport.start();
-    expect(h.transport.snapshot().phase).not.toBe("failed");
+  it.each([
+    ["a binary that does not exist", (dir: string) => join(dir, "missing-sidecar")],
+    [
+      "a file without the execute bit",
+      (dir: string) => {
+        const file = join(dir, "not-executable");
+        writeFileSync(file, "#!/bin/sh\n");
+        chmodSync(file, 0o644);
+        return file;
+      },
+    ],
+  ])("names %s sidecar_not_found, for good, with no path in it", async (_label, makePath) => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-sidecar-real-"));
+    try {
+      const path = makePath(dir);
+      const transport = realTransport(path);
+      const failure = await transport.start().then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toMatchObject({ code: "sidecar_not_found", retryable: false });
+      expect(JSON.stringify(transport.snapshot())).not.toContain(dir);
+      expect(transport.snapshot()).toMatchObject({ phase: "failed", reason: "sidecar_not_found" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

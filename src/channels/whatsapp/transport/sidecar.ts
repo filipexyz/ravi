@@ -154,8 +154,6 @@ const PERMANENT_CODES = new Set([
   "protocol_version",
   "protocol_violation",
   "sidecar_not_found",
-  "sidecar_binary_not_found",
-  "sidecar_not_executable",
   "unsupported_platform",
   "device_locked",
 ]);
@@ -397,7 +395,7 @@ export class SidecarTransport implements WhatsAppTransport {
     } catch (error) {
       session.exitedFlag = true;
       session.exited.resolve({ code: null, signal: null });
-      throw spawnFailure(error);
+      throw new WhatsAppTransportError("process_exited", errorName(error), true);
     }
     return session;
   }
@@ -753,25 +751,6 @@ export class SidecarTransport implements WhatsAppTransport {
 function toTransportError(error: unknown): WhatsAppTransportError {
   if (error instanceof WhatsAppTransportError) return error;
   return new WhatsAppTransportError("internal", errorName(error), false);
-}
-
-/**
- * What a spawn that throws means for the host: a missing binary and one that cannot be executed are stable codes an
- * operator can act on; any other failure stays a restartable `process_exited`. Never the message or the path.
- */
-function spawnFailure(error: unknown): WhatsAppTransportError {
-  const code = typeof error === "object" && error !== null ? (error as NodeJS.ErrnoException).code : undefined;
-  if (code === "ENOENT") {
-    return new WhatsAppTransportError("sidecar_binary_not_found", "the WhatsApp sidecar binary was not found", false);
-  }
-  if (code === "EACCES") {
-    return new WhatsAppTransportError(
-      "sidecar_not_executable",
-      "the WhatsApp sidecar binary cannot be executed",
-      false,
-    );
-  }
-  return new WhatsAppTransportError("process_exited", errorName(error), true);
 }
 
 function errorName(error: unknown): string {
