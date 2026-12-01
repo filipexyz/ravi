@@ -580,6 +580,30 @@ export const sessionCloneReturnSchema = z
   })
   .strict();
 
+/** The text receipt of create-thread: what was accepted, the id to follow it by, and whether repeating is safe. */
+export function formatCreateThreadReceipt(
+  payload: {
+    requestId: string;
+    title: string | null;
+    idempotencyKey: string;
+    replayed?: boolean;
+    publishPending: boolean;
+  },
+  status: string,
+): string {
+  const state = payload.replayed ? "duplicate" : "queued";
+  const title = payload.title ? ` "${payload.title}"` : "";
+  const repeat = payload.replayed
+    ? "Nothing new was created: this repeat returned the request that already exists."
+    : "Repeating this exact command is safe: it reports duplicate instead of creating a second thread.";
+  const pending = payload.publishPending ? " The Slack card is still being published; it retries on its own." : "";
+  return [
+    `Receipt: ${state}${title}. Request ${payload.requestId} (status ${status}, key ${payload.idempotencyKey}).${pending}`,
+    repeat,
+    `Follow it: ravi sessions threads --json (look for the request id), then ravi sessions thread-send ${payload.requestId} "<instructions>".`,
+  ].join("\n");
+}
+
 export const sessionCreateThreadReturnSchema = z
   .object({
     status: z.literal("queued"),
@@ -8043,9 +8067,16 @@ export class SessionCommands {
     if (!queued) return;
     const { payload } = queued;
     if (asJson) printJson(payload);
-    else if (payload.replayed) {
-      console.log(`Slack thread already requested in ${queued.chatId} (${queued.status}): ${payload.requestId}`);
-    } else console.log(`Queued Slack thread creation in ${queued.chatId}`);
+    else {
+      // A receipt, not a status line: the caller needs the request id to follow the thread, and to
+      // know whether repeating the command is safe. Without it a lost answer looked like a lost thread.
+      console.log(
+        payload.replayed
+          ? `Slack thread already requested in ${queued.chatId} (${queued.status}): ${payload.requestId}`
+          : `Queued Slack thread creation in ${queued.chatId}`,
+      );
+      console.log(formatCreateThreadReceipt(payload, queued.status));
+    }
     return payload;
   }
 

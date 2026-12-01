@@ -22,3 +22,6 @@ normative: false
   `sessionThreadSendReturnSchema`; the text output prints `Receipt: queued.` and `Receipt: duplicate.`.
 - SDK and both `openapi.json` files carry `--idempotency-key` and the `receipt` shape (`sdk:check`,
   `sdk:dart:check`, the OpenAPI gate).
+- `src/cli/commands/sessions-create-thread-receipt.test.ts`: the text receipt names the request id, the state
+  (`queued` or `duplicate`), the status, the key and the follow-up command, tells a pending publish apart and
+  prints no empty quotes without a title. Mutant killed: the state always `queued`.

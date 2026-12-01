@@ -18,6 +18,7 @@ applies_to:
   - src/channels/slack/thread-lifecycle.test.ts
   - src/cli/commands/sessions.ts
   - src/cli/commands/sessions.test.ts
+  - src/cli/commands/sessions-create-thread-receipt.test.ts
 owners:
   - ravi-dev
 status: active
@@ -46,6 +47,15 @@ instruction is queued, and must be able to repeat the command without queueing i
 - A blank `--idempotency-key` is no key: the content is used.
 - The core derives and reports this without knowing any channel; the stream and the receipt are the
   same for every thread transport.
+
+## create-thread receipt
+
+- `sessions create-thread` already accepts `--idempotency-key` and answers a repeat with the request that exists
+  (`replayed`); its JSON result carries `requestId`, `status` and the key. The text output now prints a
+  `Receipt:` line too (`queued` or `duplicate`, the request id, the request status and the key) and the
+  command to follow it (`ravi sessions thread-send <requestId> "<instructions>"`), so a caller that lost the
+  JSON can still tell which thread it asked for and that repeating the command is safe.
+- A thread that is still being created has no session name yet; its request id is the handle until it opens.
 
 ## Not covered
 
