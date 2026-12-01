@@ -10,6 +10,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession, RuntimeMessageTarget } from "./host-session.js";
+import { authorizePiToolCall, createPiApprovalHandler } from "./pi-tool-permissions.js";
 import { installCrashRecoveryApprovalFences } from "./runtime-request-builder.js";
 import { buildRuntimeStartRequest } from "./runtime-request-builder.js";
 import {
@@ -51,6 +52,47 @@ function coordinatorWithMarker(
 }
 
 describe("runtime request crash recovery approval fences", () => {
+  it("marks the attempt durably before the Pi tool gate answers allow (turnLiveness toolGate)", async () => {
+    // Pi's permission extension asks the host on agent-level beforeToolCall for every tool; the turn
+    // watchdog re-runs a silent Pi turn only because this marker lands before any tool may run.
+    const order: string[] = [];
+    const hostServices = createHostServices({
+      authorizeToolUse: mock(async () => {
+        order.push("authorize-tool");
+        return { approved: true };
+      }),
+      authorizeCommandExecution: mock(async () => {
+        order.push("authorize-command");
+        return { approved: true };
+      }),
+    });
+    installCrashRecoveryApprovalFences({
+      hostServices,
+      streamingSession: { currentCrashRecoveryAttemptId: "attempt-pi", currentTurnToolStarted: false },
+      crashRecovery: coordinatorWithMarker((attemptId, input) => {
+        if (input.startedTool) order.push(`marked:${attemptId}`);
+      }),
+    });
+    // The same canUseTool shape the request builder hands to Pi.
+    const canUseTool = async (toolName: string, input: Record<string, unknown>) => {
+      const result = await hostServices.authorizeToolUse({ toolName, input });
+      return result.approved
+        ? { behavior: "allow" as const, updatedInput: input }
+        : { behavior: "deny" as const, reason: result.reason ?? "denied" };
+    };
+
+    const decision = await authorizePiToolCall(
+      "bash",
+      { command: "ls" },
+      { canUseTool, approveRuntimeRequest: createPiApprovalHandler(hostServices) },
+    );
+    order.push(decision.allowed ? "allow" : "deny");
+
+    expect(order.indexOf("marked:attempt-pi")).toBeGreaterThan(-1);
+    expect(order.indexOf("marked:attempt-pi")).toBeLessThan(order.indexOf("allow"));
+    expect(order.at(-1)).toBe("allow");
+  });
+
   it("mutates the host services object captured by Codex-style approval and user-input closures", async () => {
     const order: string[] = [];
     const hostServices = createHostServices({

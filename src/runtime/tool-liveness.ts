@@ -151,6 +151,8 @@ export interface ApprovalWaitLeaseTracker {
   end(): void;
   /** Window for a tool that starts while an approval is still pending. */
   timeoutForStartingTool(timeoutMs: number): number;
+  /** Approvals still waiting on a person. */
+  pending(): number;
 }
 
 /**
@@ -180,6 +182,9 @@ export function createApprovalWaitLeaseTracker(options: {
     },
     timeoutForStartingTool(timeoutMs) {
       return pending > 0 ? Math.max(timeoutMs, APPROVAL_GATED_TOOL_TIMEOUT_MS) : timeoutMs;
+    },
+    pending() {
+      return pending;
     },
   };
 }
