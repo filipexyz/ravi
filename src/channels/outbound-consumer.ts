@@ -179,7 +179,7 @@ export class ChannelOutboundConsumer {
     deliveryAttempt?: number,
   ): Promise<ChannelOutboundProcessingResult> {
     return this.workDrain.run("outbound-job", async () => {
-      const result = await processChannelOutboundJob(job, {
+      const result = await processChannelOutboundJobAndCleanUp(job, {
         ...this.options,
         deliveryAttempt: deliveryAttempt ?? this.options.deliveryAttempt,
       });
@@ -385,7 +385,7 @@ export function acknowledgeChannelOutboundMessage(
  * `retryable`: a delivered result may need bookkeeping retried, and a terminal
  * integrity failure may NAK with a delay solely to retry its telemetry.
  */
-async function processChannelOutboundJobCore(
+export async function processChannelOutboundJob(
   inputJob: ChannelOutboundJob,
   options: ChannelOutboundConsumerOptions,
 ): Promise<ChannelOutboundProcessingResult> {
@@ -658,7 +658,7 @@ async function processChannelOutboundJobCore(
       );
     } catch (error) {
       const message = errorMessage(error);
-      const failure = classifyNativeOutboundFailure(job, message, error);
+      const failure = classifyNativeOutboundFailure(job, message);
       logNativeOutboundSendFailure(job, failure, message);
       try {
         receiptStore.releaseClaim({
@@ -783,15 +783,15 @@ async function processChannelOutboundJobCore(
 }
 
 /**
- * Processes one job (see `processChannelOutboundJobCore`) and, for a media job that reached a terminal acknowledgement
+ * Processes one job (see `processChannelOutboundJob`) and, for a media job that reached a terminal acknowledgement
  * (delivered, dropped or failed for good), removes its file from the outbound media area. A negative acknowledgement
  * keeps the file: the retry needs it. A file a job left behind is removed by the boot sweep after 24 hours.
  */
-export async function processChannelOutboundJob(
+export async function processChannelOutboundJobAndCleanUp(
   inputJob: ChannelOutboundJob,
   options: ChannelOutboundConsumerOptions,
 ): Promise<ChannelOutboundProcessingResult> {
-  const result = await processChannelOutboundJobCore(inputJob, options);
+  const result = await processChannelOutboundJob(inputJob, options);
   const content = inputJob.request.content;
   if (content.type === "media" && result.disposition === "ack") {
     try {
@@ -996,7 +996,7 @@ async function processWithoutReceiptLedger(
     delivered = await executeNativeOutbound(job, adapter, undefined, mediaRoot);
   } catch (error) {
     const message = errorMessage(error);
-    const failure = classifyNativeOutboundFailure(job, message, error);
+    const failure = classifyNativeOutboundFailure(job, message);
     logNativeOutboundSendFailure(job, failure, message);
     await emitDelivery(emitEvent, traceRecorderForAttempt(recordTrace, deliveryAttempt), job, {
       status: "failed",
@@ -1095,21 +1095,25 @@ async function executeNativeOutbound(
     const media = job.request.content.media;
     // Resolved and verified here, immediately before the adapter is called: a name outside the area, a link, a file
     // that changed or vanished, a wrong size or checksum all throw `invalid_media` and the adapter is never reached.
-    const filePath = resolveStagedOutboundMedia({
-      stagedRef: media.stagedRef,
-      sha256: media.sha256,
-      size: media.size,
-      ...(mediaRoot ? { root: mediaRoot } : {}),
-    });
-    return adapter.deliverMedia({
-      ...baseRequest,
-      type: media.kind,
-      filePath,
-      filename: media.filename,
-      ...(media.mimeType ? { mimeType: media.mimeType } : {}),
-      ...(media.caption ? { caption: media.caption } : {}),
-      ...(media.voiceNote ? { voiceNote: true } : {}),
-    });
+    try {
+      const filePath = resolveStagedOutboundMedia({
+        stagedRef: media.stagedRef,
+        sha256: media.sha256,
+        size: media.size,
+        ...(mediaRoot ? { root: mediaRoot } : {}),
+      });
+      return await adapter.deliverMedia({
+        ...baseRequest,
+        type: media.kind,
+        filePath,
+        filename: media.filename,
+        ...(media.mimeType ? { mimeType: media.mimeType } : {}),
+        ...(media.caption ? { caption: media.caption } : {}),
+        ...(media.voiceNote ? { voiceNote: true } : {}),
+      });
+    } catch (error) {
+      throw markPermanentMediaFailure(error);
+    }
   }
   if (!("executeChatAction" in adapter)) {
     throw new Error(`Native chat action adapter is unavailable for channel: ${job.request.channelId}`);
@@ -1120,18 +1124,31 @@ async function executeNativeOutbound(
   });
 }
 
+/** The message prefix that tells `classifyNativeOutboundFailure` a media failure is final. */
+const PERMANENT_MEDIA_FAILURE_PREFIX = "invalid_media: ";
+
+/**
+ * A media failure that says `retryable: false` (the staged file is wrong, or the adapter refuses the file for good) is
+ * rethrown with a marker the classifier reads, keeping the original as the cause. Any other error is returned as it is
+ * and keeps the default rule: retried with the same idempotency key.
+ */
+function markPermanentMediaFailure(error: unknown): unknown {
+  if ((error as { retryable?: unknown } | undefined)?.retryable !== false) return error;
+  return new Error(`${PERMANENT_MEDIA_FAILURE_PREFIX}${errorMessage(error)}`, { cause: error });
+}
+
 function classifyNativeOutboundFailure(
   job: ChannelOutboundJob,
   message: string,
-  error?: unknown,
 ): {
   retryable: boolean;
   reasonCode?: "missing_connection" | "missing_scope" | "permission_denied" | "invalid_target";
 } {
   // A media job fails for good when the file is wrong (`invalid_media`: a missing, changed or out-of-area file, a size or
-  // type the adapter refuses). The error says so with `retryable: false`; a transport error or `send_limited` says true
-  // and is retried later with the same idempotency key. Text and chat actions keep their rule below.
-  if (job.request.content.type === "media" && (error as { retryable?: unknown } | undefined)?.retryable === false) {
+  // type the adapter refuses). `executeNativeOutbound` marks such a failure (see `markPermanentMediaFailure`); a transport
+  // error or `send_limited` is not marked and is retried later with the same idempotency key. Text and chat actions keep
+  // their rule below.
+  if (job.request.content.type === "media" && message.startsWith(PERMANENT_MEDIA_FAILURE_PREFIX)) {
     return { retryable: false };
   }
   if (job.request.channelId.toLowerCase() !== "slack") {

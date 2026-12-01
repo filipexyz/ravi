@@ -20,7 +20,7 @@ import {
   type ChannelOutboundConsumerOptions,
   type PersistDeliveredMessageDependencies,
   persistDeliveredMedia,
-  processChannelOutboundJob as processChannelOutboundJobWithNats,
+  processChannelOutboundJobAndCleanUp as processChannelOutboundJobWithNats,
 } from "./outbound-consumer.js";
 import { stageOutboundMedia } from "./outbound-media-staging.js";
 import { getChannelOutboundReceipt } from "./outbound-receipts.js";

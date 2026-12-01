@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { MessageTarget } from "../../runtime/message-types.js";
 import type { NativeChannelDriverRuntime } from "../native/driver.js";
 import type { NativeChannelDriverHostLease } from "../native/host.js";
-import { processChannelOutboundJob } from "../outbound-consumer.js";
+import { processChannelOutboundJobAndCleanUp as processChannelOutboundJob } from "../outbound-consumer.js";
 import { type ChannelMediaDescriptor, stageOutboundMedia } from "../outbound-media-staging.js";
 import { type ChannelOutboundJob, buildChannelMediaOutboundJob } from "../outbound-stream.js";
 import { createWhatsAppNativeChannelDriver } from "./driver.js";

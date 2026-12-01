@@ -65,8 +65,8 @@ export type OutboundMediaStagingErrorCode = "invalid_media";
 export class OutboundMediaStagingError extends Error {
   readonly code: OutboundMediaStagingErrorCode = "invalid_media";
   readonly retryable = false as const;
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "OutboundMediaStagingError";
   }
 }
@@ -136,6 +136,7 @@ export function stageOutboundMedia(input: StageOutboundMediaInput): StagedOutbou
   } catch (error) {
     throw new OutboundMediaStagingError(
       `The media file cannot be read: ${(error as NodeJS.ErrnoException).code ?? "error"}`,
+      { cause: error },
     );
   }
 
@@ -190,7 +191,7 @@ export function stageOutboundMedia(input: StageOutboundMediaInput): StagedOutbou
       try {
         closeSync(targetFd);
       } catch {
-        // already closed
+        // no-cause: closing a descriptor that is already closed changes nothing; the copy error is rethrown below.
       }
     }
     sweepPartials(root);
@@ -209,7 +210,7 @@ function sweepPartials(root: string): void {
       if (Date.now() - statSync(path).mtimeMs > 60_000) rmSync(path, { force: true });
     }
   } catch {
-    // best effort
+    // no-cause: a partial copy that cannot be listed or removed now is swept by the next copy or the boot sweep.
   }
 }
 
@@ -234,16 +235,16 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   let realRoot: string;
   try {
     realRoot = realpathSync(root);
-  } catch {
-    throw new OutboundMediaStagingError("The staged media is no longer available");
+  } catch (error) {
+    throw new OutboundMediaStagingError("The staged media is no longer available", { cause: error });
   }
   const path = join(realRoot, input.stagedRef);
 
   let stat: ReturnType<typeof lstatSync>;
   try {
     stat = lstatSync(path);
-  } catch {
-    throw new OutboundMediaStagingError("The staged media is no longer available");
+  } catch (error) {
+    throw new OutboundMediaStagingError("The staged media is no longer available", { cause: error });
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new OutboundMediaStagingError("The staged media is not a regular file");
@@ -252,8 +253,8 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   let real: string;
   try {
     real = realpathSync(path);
-  } catch {
-    throw new OutboundMediaStagingError("The staged media is no longer available");
+  } catch (error) {
+    throw new OutboundMediaStagingError("The staged media is no longer available", { cause: error });
   }
   if (!real.startsWith(realRoot + sep)) throw new OutboundMediaStagingError("The staged media is outside its area");
 
@@ -261,10 +262,10 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   let digest: string;
   try {
     digest = sha256OfFile(real);
-  } catch {
+  } catch (error) {
     // Opened with O_NOFOLLOW: a link swapped in after the checks, or a file that became unreadable, ends here as a final
     // refusal, never as an untyped error that would be retried forever.
-    throw new OutboundMediaStagingError("The staged media cannot be read");
+    throw new OutboundMediaStagingError("The staged media cannot be read", { cause: error });
   }
   if (digest !== input.sha256) throw new OutboundMediaStagingError("The staged media checksum does not match");
   return real;
@@ -314,7 +315,7 @@ export function sweepOutboundMediaStaging(options: { now?: number; maxAgeMs?: nu
         removed += 1;
       }
     } catch {
-      // another sweep or the consumer removed it first
+      // no-cause: another sweep or the consumer removed the entry first; the sweep goes on with the next one.
     }
   }
   return removed;
