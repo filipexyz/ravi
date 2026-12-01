@@ -122,6 +122,25 @@ export function nativeOwnsAccount(
   );
 }
 
+/**
+ * The enabled native row of this provider that names the account (or its alias) and is in `shadow`, or undefined.
+ * The reference path keeps delivering such an account; it only records what it saw for the shadow comparison.
+ * `active` rows (and every row of a native-only provider, which is always active) are `nativeOwnsAccount`'s.
+ */
+export function nativeShadowChannel(
+  config: OutboundAccountConfig,
+  provider: string,
+  accountId: string | undefined,
+): ChannelConfig | undefined {
+  const account = accountId?.trim() ?? "";
+  if (!account) return undefined;
+  const row = findNativeChannelAccount(config.channels, account, {
+    provider,
+    aliases: nativeAccountAliases(config, account),
+  });
+  return row && !isActiveChannelMode(row) ? row : undefined;
+}
+
 export function nativeChannelCredentialConfigured(
   config: OutboundAccountConfig,
   accountId: string,

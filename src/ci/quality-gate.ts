@@ -152,6 +152,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
     "src/omni/workspace-inspection.test.ts",
+    // The Omni consumer as the reference observer of the native shadow comparison: the observation and the single hook.
+    "src/omni/shadow-reference.test.ts",
+    "src/omni/consumer-shadow-reference.test.ts",
     "src/omni/consumer-context.test.ts",
     "src/omni/consumer-policy.test.ts",
     "src/omni/session-stream.test.ts",
