@@ -184,7 +184,12 @@ func prepareDest(mediaDir, dest string) (string, *ProtoError) {
 	if !filepath.IsAbs(dest) {
 		return "", newErr(CodeInvalidArgs, false, "destPath must be absolute")
 	}
-	dest = filepath.Clean(dest)
+	// Only a clean path is accepted. The kernel resolves `..` after a symlink and Clean resolves it before, so a path
+	// like <media>/link/../x checks out as <media>/x and then writes through the link. Refusing anything Clean would
+	// change means the path that was checked is the path that is used.
+	if filepath.Clean(dest) != dest {
+		return "", newErr(CodeInvalidArgs, false, "destPath must be a clean absolute path (no .., //, or trailing slash)")
+	}
 	if mediaDir != "" {
 		root, err := filepath.EvalSymlinks(mediaDir)
 		if err != nil {

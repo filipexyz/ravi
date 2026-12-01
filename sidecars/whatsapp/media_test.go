@@ -236,6 +236,28 @@ func TestDownloadDestinationStaysInsideTheMediaDirectoryAndNeverOverwrites(t *te
 	if _, e := prepareDest(dir, filepath.Join(dir, "..", filepath.Base(outside), "x.jpg")); e == nil {
 		t.Error("a dot-dot path must not escape the media directory")
 	}
+	// B1 of the review: a symlink followed by `..`. Clean makes <media>/link/../x.jpg into <media>/x.jpg, but the kernel
+	// resolves `..` after the link, so the file would land next to the link target. The raw path must be refused.
+	target := filepath.Join(outside, "sub")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string]string{
+		"symlink then dot-dot": dir + "/link/../x.jpg",
+		"dot-dot":              dir + "/chat/../x.jpg",
+		"double slash":         dir + "//x.jpg",
+		"trailing slash":       dir + "/x.jpg/",
+	} {
+		if _, e := prepareDest(dir, raw); e == nil || e.Code != CodeInvalidArgs {
+			t.Errorf("%s: %q must be refused, got %v", name, raw, e)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(outside, "x.jpg")); err == nil {
+		t.Error("nothing may have been written outside the media directory")
+	}
 	existing := filepath.Join(dir, "chat", "taken.jpg")
 	if err := os.WriteFile(existing, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -271,7 +293,8 @@ func TestMediaThroughTheSessionIsIdempotentAndValidated(t *testing.T) {
 	h.req("d1", "downloadMedia", map[string]any{"mediaRef": "AAAA", "destPath": dest})
 	h.req("d2", "downloadMedia", map[string]any{"mediaRef": "AAAA", "destPath": "rel.jpg"})
 	h.req("d3", "downloadMedia", map[string]any{"mediaRef": "", "destPath": dest})
-	for _, id := range []string{"bad", "extra", "d2", "d3"} {
+	h.req("d4", "downloadMedia", map[string]any{"mediaRef": "AAAA", "destPath": filepath.Dir(dest) + "/sub/../d4.jpg"})
+	for _, id := range []string{"bad", "extra", "d2", "d3", "d4"} {
 		if r := h.res(id); r["ok"] != false || errCode(r) != "invalid_args" {
 			t.Errorf("%s: %v", id, r)
 		}
