@@ -97,6 +97,7 @@ const sentSlackThreadMessages: Array<{
   origin?: unknown;
   deliveryBarrier?: string;
   deliveryBarrierSource?: string;
+  idempotencyKey?: string;
 }> = [];
 const configuredSlackThreadCalls: Array<{
   parentSession: Record<string, unknown>;
@@ -371,7 +372,9 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
     origin?: unknown;
     deliveryBarrier?: string;
     deliveryBarrierSource?: string;
+    idempotencyKey?: string;
   }) => {
+    const repeated = input.idempotencyKey === "repeat-me" && sentSlackThreadMessages.length > 0;
     sentSlackThreadMessages.push(input);
     if (sendSlackThreadError !== null) throw sendSlackThreadError;
     if (input.ref === "missing") {
@@ -383,6 +386,8 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
     return {
       messageId: "slack-thread-send:slack-thread:req-1:m1",
       reopened: true,
+      duplicate: repeated,
+      deduplicatedBy: input.idempotencyKey ? ("key" as const) : ("content" as const),
       record: {
         requestId: "slack-thread:req-1",
         childSessionName: "dev-slack-t-1713000000000100",
@@ -3989,6 +3994,13 @@ describe("SessionCommands attach hints", () => {
       reopened: true,
       thread: fakeSlackThreadSummary,
       delivery: { barrier: "after_response", barrierSource: "default" },
+      receipt: {
+        state: "queued",
+        messageId: "slack-thread-send:slack-thread:req-1:m1",
+        deduplicatedBy: "content",
+        idempotencyKey: null,
+        dedupeWindowSeconds: 60,
+      },
     });
     expectReturnShape(sessionThreadSendReturnSchema, sent);
     expect(sentSlackThreadMessages).toEqual([
@@ -4046,6 +4058,64 @@ describe("SessionCommands attach hints", () => {
       ["immediate_interrupt", "explicit"],
       ["after_task", "explicit"],
     ]);
+  });
+
+  it("gives thread-send a receipt: queued first, duplicate when the same send is repeated", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    sentSlackThreadMessages.length = 0;
+    const threadRef = "dev-slack-t-1713000000000100";
+    const send = (key?: string) =>
+      new SessionCommands().threadSend(
+        threadRef,
+        "rebase on dev",
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        key,
+      ) as Promise<Record<string, any>>;
+
+    const first = await send("repeat-me");
+    const again = await send("repeat-me");
+    expect(first.receipt).toMatchObject({ state: "queued", deduplicatedBy: "key", idempotencyKey: "repeat-me" });
+    expect(again.receipt).toMatchObject({ state: "duplicate", deduplicatedBy: "key", idempotencyKey: "repeat-me" });
+    expect(sentSlackThreadMessages.map((m) => m.idempotencyKey)).toEqual(["repeat-me", "repeat-me"]);
+    expectReturnShape(sessionThreadSendReturnSchema, again);
+
+    // A blank key is not forwarded: the core falls back to the content.
+    sentSlackThreadMessages.length = 0;
+    const blank = await send("   ");
+    expect(sentSlackThreadMessages[0]).not.toHaveProperty("idempotencyKey");
+    expect(blank.receipt).toMatchObject({ state: "queued", deduplicatedBy: "content", idempotencyKey: null });
+
+    // The text output carries the receipt too, so a human or a job log still shows it.
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => void lines.push(args.join(" "));
+    try {
+      await new SessionCommands().threadSend(threadRef, "rebase on dev", undefined, false);
+      await new SessionCommands().threadSend(
+        threadRef,
+        "rebase on dev",
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "repeat-me",
+      );
+    } finally {
+      console.log = original;
+    }
+    expect(lines.some((l) => l.startsWith("Receipt: queued. Message slack-thread-send:slack-thread:req-1:m1"))).toBe(
+      true,
+    );
+    expect(lines.some((l) => l.startsWith("Receipt: duplicate."))).toBe(true);
   });
 
   it("returns a result the thread-send return schema registered with the gateway accepts", async () => {

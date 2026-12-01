@@ -21,6 +21,7 @@ import { mkdirSync, existsSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { logger } from "../utils/logger.js";
+import { defaultChannelModeFor } from "../channels/native-only.js";
 import {
   agentDefaultsDiffIsEmpty,
   describeAgentWriteActor,
@@ -7136,11 +7137,11 @@ function getStatements(): PreparedStatements {
       INSERT INTO channels (
         name, provider, enabled, mode, credential_connection, defaults, created_at, updated_at
       )
-      VALUES (?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         provider = excluded.provider,
         enabled = excluded.enabled,
-        mode = COALESCE(?, channels.mode),
+        mode = CASE WHEN channels.deleted_at IS NOT NULL THEN ? ELSE COALESCE(?, channels.mode) END,
         credential_connection = excluded.credential_connection,
         defaults = excluded.defaults,
         updated_at = excluded.updated_at,
@@ -11016,15 +11017,19 @@ export function dbUpsertChannel(input: z.input<typeof ChannelInputSchema>): Chan
   const validated = ChannelInputSchema.parse(input);
   const s = getStatements();
   const now = Date.now();
+  const mode = validated.mode ?? defaultChannelModeFor(validated.provider);
   s.upsertChannel.run(
     validated.name,
     validated.provider,
     validated.enabled ? 1 : 0,
-    validated.mode ?? null,
+    mode,
     validated.credentialConnection ?? null,
     validated.defaults ? JSON.stringify(validated.defaults) : null,
     now,
     now,
+    // Recreating a soft-deleted row starts over (the mode it had when deleted is not inherited); a live row that is
+    // upserted without a mode keeps the stored one.
+    mode,
     validated.mode ?? null,
   );
   log.info("Upserted channel", { name: validated.name, provider: validated.provider });

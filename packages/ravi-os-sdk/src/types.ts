@@ -22447,6 +22447,7 @@ export type SessionsThreadConfigureReturn = {
 export type SessionsThreadSendInput = {
   barrier?: string;
   continue?: boolean;
+  idempotencyKey?: string;
   immediate?: boolean;
   message: string;
   session?: string;
@@ -22467,6 +22468,13 @@ export type SessionsThreadSendReturn = {
     decisionId: string;
     handoffId: string;
   }>;
+  receipt?: {
+    dedupeWindowSeconds: number;
+    deduplicatedBy: "key" | "content";
+    idempotencyKey: string | null;
+    messageId: string;
+    state: "queued" | "duplicate";
+  };
   reopened: boolean;
   requestId: string;
   status: "published";

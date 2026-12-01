@@ -26884,10 +26884,11 @@ class SessionsThreadConfigureReturn {
 SessionsThreadConfigureReturn sessionsThreadConfigureReturnFromJson(Object? json) => SessionsThreadConfigureReturn.fromJsonValue(json);
 
 class SessionsThreadSendOptions {
-  const SessionsThreadSendOptions({this.barrier, this.continue_, this.immediate, this.session, this.steer});
+  const SessionsThreadSendOptions({this.barrier, this.continue_, this.idempotencyKey, this.immediate, this.session, this.steer});
 
   final String? barrier;
   final bool? continue_;
+  final String? idempotencyKey;
   final bool? immediate;
   final String? session;
   final bool? steer;
@@ -26898,6 +26899,9 @@ class SessionsThreadSendOptions {
     }
     if (continue_ != null) {
       into["continue"] = RaviJson.from(continue_);
+    }
+    if (idempotencyKey != null) {
+      into["idempotencyKey"] = RaviJson.from(idempotencyKey);
     }
     if (immediate != null) {
       into["immediate"] = RaviJson.from(immediate);
@@ -26912,13 +26916,14 @@ class SessionsThreadSendOptions {
 }
 
 class SessionsThreadSendReturn {
-  const SessionsThreadSendReturn({required this.actionId, this.continued, this.delivery, required this.messageId, this.openDecisionWaits, required this.reopened, required this.requestId, required this.status, required this.thread});
+  const SessionsThreadSendReturn({required this.actionId, this.continued, this.delivery, required this.messageId, this.openDecisionWaits, this.receipt, required this.reopened, required this.requestId, required this.status, required this.thread});
 
   final String actionId;
   final bool? continued;
   final RaviJson? delivery;
   final String messageId;
   final List<RaviJson>? openDecisionWaits;
+  final RaviJson? receipt;
   final bool reopened;
   final String requestId;
   final String status;
@@ -26931,6 +26936,7 @@ class SessionsThreadSendReturn {
       delivery: json["delivery"] == null ? null : RaviJson.from(json["delivery"]),
       messageId: raviJsonAsString(json["messageId"]),
       openDecisionWaits: json["openDecisionWaits"] == null ? null : raviJsonAsList(json["openDecisionWaits"], RaviJson.from),
+      receipt: json["receipt"] == null ? null : RaviJson.from(json["receipt"]),
       reopened: raviJsonAsBool(json["reopened"]),
       requestId: raviJsonAsString(json["requestId"]),
       status: raviJsonAsString(json["status"]),

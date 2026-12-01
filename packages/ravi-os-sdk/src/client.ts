@@ -8520,6 +8520,7 @@ export class RaviClient {
     threadSend: async (thread: string, message: string, options?: {
       barrier?: string;
       continue?: boolean;
+      idempotencyKey?: string;
       immediate?: boolean;
       session?: string;
       steer?: boolean;
