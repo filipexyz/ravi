@@ -3052,6 +3052,26 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       deleted_at   INTEGER
     );
 
+    -- Shadow comparison of a native channel against its reference path (A3). Additive; kept 7 days.
+    CREATE TABLE IF NOT EXISTS channel_shadow_observations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(source IN ('native','reference')),
+      message_key TEXT NOT NULL,
+      fingerprint_json TEXT NOT NULL,
+      observed_at INTEGER NOT NULL,
+      UNIQUE(account, source, message_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_shadow_observations_account_time
+      ON channel_shadow_observations(account, observed_at);
+
+    CREATE TABLE IF NOT EXISTS channel_shadow_verdicts (
+      account TEXT PRIMARY KEY,
+      passed INTEGER NOT NULL CHECK(passed IN (0,1)),
+      report_json TEXT NOT NULL,
+      generated_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS contexts (
       context_id TEXT PRIMARY KEY,
       context_key TEXT NOT NULL UNIQUE,
@@ -10859,6 +10879,83 @@ export function dbListChannels(): ChannelConfig[] {
   const s = getStatements();
   const rows = s.listChannels.all() as ChannelRow[];
   return rows.map(rowToChannel);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Shadow comparison (A3): what the native path and the reference path each saw, and the last verdict per account.
+
+export interface ShadowObservationRecord {
+  account: string;
+  source: "native" | "reference";
+  messageKey: string;
+  fingerprintJson: string;
+  observedAt: number;
+}
+
+export interface ShadowVerdictRecord {
+  account: string;
+  passed: boolean;
+  reportJson: string;
+  generatedAt: number;
+}
+
+/** First observation of an (account, source, message key) wins; a redelivery stores nothing. Returns whether a row was stored. */
+export function dbRecordShadowObservation(input: ShadowObservationRecord): boolean {
+  const db = getDb();
+  db.prepare(
+    `INSERT OR IGNORE INTO channel_shadow_observations (account, source, message_key, fingerprint_json, observed_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(input.account, input.source, input.messageKey, input.fingerprintJson, input.observedAt);
+  return getDbChanges() > 0;
+}
+
+export function dbListShadowObservations(account: string, sinceMs: number): ShadowObservationRecord[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT account, source, message_key, fingerprint_json, observed_at
+         FROM channel_shadow_observations
+        WHERE account = ? AND observed_at >= ?
+        ORDER BY observed_at ASC, id ASC`,
+    )
+    .all(account, sinceMs) as Array<{
+    account: string;
+    source: "native" | "reference";
+    message_key: string;
+    fingerprint_json: string;
+    observed_at: number;
+  }>;
+  return rows.map((row) => ({
+    account: row.account,
+    source: row.source,
+    messageKey: row.message_key,
+    fingerprintJson: row.fingerprint_json,
+    observedAt: row.observed_at,
+  }));
+}
+
+/** Deletes observations older than `beforeMs`; returns how many. */
+export function dbPruneShadowObservations(beforeMs: number): number {
+  getDb().prepare("DELETE FROM channel_shadow_observations WHERE observed_at < ?").run(beforeMs);
+  return getDbChanges();
+}
+
+export function dbSaveShadowVerdict(input: ShadowVerdictRecord): void {
+  getDb()
+    .prepare(
+      `INSERT INTO channel_shadow_verdicts (account, passed, report_json, generated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(account) DO UPDATE SET passed = excluded.passed, report_json = excluded.report_json,
+         generated_at = excluded.generated_at`,
+    )
+    .run(input.account, input.passed ? 1 : 0, input.reportJson, input.generatedAt);
+}
+
+export function dbGetShadowVerdict(account: string): ShadowVerdictRecord | null {
+  const row = getDb()
+    .prepare("SELECT account, passed, report_json, generated_at FROM channel_shadow_verdicts WHERE account = ?")
+    .get(account) as { account: string; passed: number; report_json: string; generated_at: number } | undefined;
+  return row
+    ? { account: row.account, passed: row.passed === 1, reportJson: row.report_json, generatedAt: row.generated_at }
+    : null;
 }
 
 export function dbUpdateChannel(

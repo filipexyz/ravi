@@ -1,7 +1,9 @@
 import { CHANNEL_MODES, type ChannelConfig, type ChannelMode } from "../router/router-db.js";
+import { isNativeOnlyProvider } from "./account-resolution.js";
+import { lastShadowVerdict } from "./shadow.js";
 
 export interface ChannelModeTransitionOptions {
-  /** Operator override for a transition the rules would refuse. No rule uses it yet. */
+  /** Operator override for a transition the rules would refuse. No caller sets it today. */
   readonly force?: boolean;
 }
 
@@ -28,13 +30,29 @@ export interface ChannelModeTransition {
 /**
  * The single place a mode change is checked before it is stored.
  *
- * Today every transition between the two modes is allowed. The rule "an account only becomes `active` after an
- * approved shadow verdict, unless the operator forces it" belongs here, and it comes with the shadow report, not with
- * the mode column; adding it is a change to this function only.
+ * An account that is in `shadow` only becomes `active` after the last `ravi channels shadow-report` passed for it.
+ * Not gated: going back to `shadow`; creating a row (the operator picks its mode); a row already `active`; and a
+ * provider with no reference path (`isNativeOnlyProvider`), which has nothing to compare against.
  */
 export function assertModeTransitionAllowed(
   transition: ChannelModeTransition,
-  _options: ChannelModeTransitionOptions = {},
+  options: ChannelModeTransitionOptions = {},
 ): void {
   parseChannelMode(transition.to);
+  if (options.force) return;
+  const { current, to } = transition;
+  if (to !== "active" || !current || (current.mode ?? "active") === "active") return;
+  if (isNativeOnlyProvider(current.provider)) return;
+  const verdict = lastShadowVerdict(transition.name);
+  if (!verdict) {
+    throw new Error(
+      `Channel ${transition.name} has no shadow verdict yet. Run: ravi channels shadow-report ${transition.name}`,
+    );
+  }
+  if (!verdict.passed) {
+    throw new Error(
+      `The last shadow verdict of ${transition.name} (${new Date(verdict.generatedAt).toISOString()}) did not pass. ` +
+        `Run ravi channels shadow-report ${transition.name} until it passes.`,
+    );
+  }
 }

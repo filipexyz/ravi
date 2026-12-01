@@ -20,9 +20,10 @@ describe("channel mode", () => {
     expect(() => parseChannelMode("paused")).toThrow('Invalid mode "paused". Valid: active, shadow');
   });
 
-  it("allows every transition today: the verdict rule lands here later", () => {
+  it("allows every transition that does not move a shadow account to active; that one is covered by the shadow verdict tests", () => {
     for (const from of ["active", "shadow", undefined] as const) {
       for (const to of ["active", "shadow"] as const) {
+        if (from === "shadow" && to === "active") continue;
         expect(() => assertModeTransitionAllowed({ name: "luis", current: channel(from), to })).not.toThrow();
       }
     }

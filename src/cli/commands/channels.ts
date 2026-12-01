@@ -39,6 +39,8 @@ import {
   type Pm2EnvOptions,
 } from "../../pm2.js";
 import { assertModeTransitionAllowed, parseChannelMode } from "../../channels/channel-mode.js";
+import { buildShadowReport, saveShadowVerdict, type ShadowReport } from "../../channels/shadow.js";
+import { parseDurationMs } from "../../cron/schedule.js";
 import {
   dbGetChannel,
   dbListChannels,
@@ -215,6 +217,65 @@ const channelMutationReturnSchema = z
     changedCount: z.number(),
   })
   .strict();
+
+const shadowReportBodySchema = z
+  .object({
+    account: z.string(),
+    generatedAt: z.number(),
+    windowStart: z.number(),
+    verdict: z.enum(["PASSA", "NAO_PASSA"]),
+    reasons: z.array(z.string()),
+    thresholds: z.object({ minMessages: z.number(), minGroups: z.number(), toleranceMs: z.number() }).strict(),
+    counts: z
+      .object({
+        matched: z.number(),
+        identical: z.number(),
+        divergent: z.number(),
+        onlyNative: z.number(),
+        onlyReference: z.number(),
+        pending: z.number(),
+        groupsWithLid: z.number(),
+        history: z.number(),
+      })
+      .strict(),
+    divergences: z.array(
+      z.object({ messageKey: z.string(), fields: z.array(z.string()), blocking: z.boolean() }).strict(),
+    ),
+    onlyNative: z.array(z.string()),
+    onlyReference: z.array(z.string()),
+  })
+  .strict();
+
+const channelShadowReportReturnSchema = z.object({ status: z.literal("ok"), report: shadowReportBodySchema }).strict();
+
+function parseNonNegativeInt(value: string, label: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 0) throw new Error(`${label} must be a whole number, 0 or more`);
+  return parsed;
+}
+
+function printShadowReport(report: ShadowReport): void {
+  const { counts } = report;
+  console.log(`Shadow report: ${report.account}`);
+  console.log(`  verdict: ${report.verdict === "PASSA" ? "PASSA" : "NÃO PASSA"}`);
+  console.log(
+    `  matched ${counts.matched} (identical ${counts.identical}, divergent ${counts.divergent}), ` +
+      `only native ${counts.onlyNative}, only reference ${counts.onlyReference}, pending ${counts.pending}, ` +
+      `history ${counts.history}`,
+  );
+  console.log(
+    `  groups with a LID participant: ${counts.groupsWithLid} (need ${report.thresholds.minGroups}); ` +
+      `messages need ${report.thresholds.minMessages}`,
+  );
+  for (const reason of report.reasons) console.log(`  - ${reason}`);
+  for (const divergence of report.divergences.slice(0, 10)) {
+    console.log(
+      `  divergent${divergence.blocking ? " (blocking)" : ""}: ${divergence.messageKey} [${divergence.fields.join(", ")}]`,
+    );
+  }
+  for (const key of report.onlyReference.slice(0, 10)) console.log(`  only reference: ${key}`);
+  for (const key of report.onlyNative.slice(0, 10)) console.log(`  only native: ${key}`);
+}
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -639,6 +700,49 @@ export class ChannelsCommands {
       console.log(`  credentialConnection: ${channel.credentialConnection ?? "(not set)"}`);
     }
     return channel;
+  }
+
+  // Writes only the stored verdict (the last report per channel); it starts and stops nothing.
+  @Command({
+    name: "shadow-report",
+    description: "Compare what the native path and the reference path each saw for a channel in shadow mode",
+  })
+  @CommandAccess({ kind: "mutate", resource: "channels", action: "shadow-report", risk: "low" })
+  @Returns(channelShadowReportReturnSchema)
+  shadowReport(
+    @Arg("name", { description: "Channel config name (the account being compared)" }) name: string,
+    @Option({
+      flags: "--since <duration>",
+      description: "Only compare observations from this far back, e.g. 2h or 7d (default: everything kept, 7d)",
+    })
+    since?: string,
+    @Option({ flags: "--min-messages <n>", description: "Matched messages required to pass (default 50)" })
+    minMessages?: string,
+    @Option({
+      flags: "--min-groups <n>",
+      description:
+        "Groups with a LID participant required to pass (default 1; lower it only if groups are not supported yet)",
+    })
+    minGroups?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const existing = dbGetChannel(name);
+    if (!existing) failChannelNotFound("channels shadow-report", name, asJson);
+    const options: { windowMs?: number; minMessages?: number; minGroups?: number } = {};
+    try {
+      if (since !== undefined) options.windowMs = parseDurationMs(since);
+      if (minMessages !== undefined) options.minMessages = parseNonNegativeInt(minMessages, "--min-messages");
+      if (minGroups !== undefined) options.minGroups = parseNonNegativeInt(minGroups, "--min-groups");
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+    const report = buildShadowReport(name, options);
+    // The stored verdict is what lets `mode active` through; it is the last report run, with the thresholds it used.
+    saveShadowVerdict(report);
+    const payload = { status: "ok" as const, report };
+    if (asJson) printJson(payload);
+    else printShadowReport(report);
+    return payload;
   }
 
   // Manual v2: `create` and `set` are intentionally UNBRAKED — they only write
