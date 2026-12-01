@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { configStore } from "../../config-store.js";
 import * as natsModule from "../../nats.js";
@@ -37,14 +38,18 @@ import type { ResponseMessage } from "../../runtime/message-types.js";
 
 const WINDOW_MS = 300_000;
 let stateDir: string | null = null;
+// Media lives outside the state directory: nothing under it may leave as an upload.
+let mediaDir = "";
 let time = 10_000;
 
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("slack-automatic-media-");
+  mediaDir = mkdtempSync(join(tmpdir(), "slack-automatic-media-files-"));
   time = 10_000;
 });
 afterEach(async () => {
   await cleanupIsolatedRaviState(stateDir);
+  rmSync(mediaDir, { recursive: true, force: true });
   stateDir = null;
 });
 
@@ -131,7 +136,7 @@ function fixture(index = 1, senderKind: "bot" | "user" = "bot", duplicateMedia =
   };
   const media: ResponseMediaAttachment[] = ["a", "b"].map((name) => ({
     type: "image",
-    filePath: join(stateDir!, `${index}-${name}.png`),
+    filePath: join(mediaDir, `${index}-${name}.png`),
     filename: `${name}.png`,
     caption: `Original ${name}`,
     idempotencyKey: `${index}-${name}`,
@@ -226,7 +231,7 @@ function gatewayFixture(index = 1, count = 1, unavailable = false) {
   if (!context) throw new Error("Test bot origin was not resolved");
   const media: ResponseMediaAttachment[] = Array.from({ length: count }, (_, ordinal) => ({
     type: "image",
-    filePath: join(stateDir!, `gateway-${index}-${ordinal}.png`),
+    filePath: join(mediaDir, `gateway-${index}-${ordinal}.png`),
     filename: `gateway-${index}-${ordinal}.png`,
     idempotencyKey: `gateway-media-${index}-${ordinal}`,
     source: "runtime.generated_media",

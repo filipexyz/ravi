@@ -76,10 +76,12 @@ export async function sendSlackMedia(
   input: SlackMediaSendInput,
   dependencies: SlackMediaSendDependencies = {},
 ): Promise<SlackNativeMediaDelivery> {
-  // Refused before any byte is read, whatever the caller: the state directory,
+  // Refused before credentials or any byte is read: the state directory,
   // credentials directories and files, secrets by name and hard links never
-  // leave as an upload (src/security/sensitive-upload-path.ts).
-  const source = assertUploadablePath(input.filePath);
+  // leave as an upload (src/security/sensitive-upload-path.ts). Supplied
+  // fileBytes were read by the automatic-delivery caller, which applies the
+  // same refusal at its read (readSlackAutomaticTerminalMediaBytes).
+  const source = input.fileBytes ? undefined : assertUploadablePath(input.filePath);
   const channels = dependencies.channels ?? configStore.getConfig().channels ?? {};
   const channel = resolveSlackMediaChannel(channels, input.accountId);
   if (!channel) {
@@ -97,7 +99,7 @@ export async function sendSlackMedia(
     throw new Error(`Slack credentials not configured for channel "${channel.name}".`);
   }
 
-  const bytes = input.fileBytes ?? (await readFile(source));
+  const bytes = input.fileBytes ?? (await readFile(source ?? input.filePath));
   const fetchImpl = dependencies.fetchImpl ?? fetch;
   const apiBaseUrl = (dependencies.apiBaseUrl ?? credentials.apiBaseUrl ?? DEFAULT_SLACK_API_BASE_URL).replace(
     /\/+$/,

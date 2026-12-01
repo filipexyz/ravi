@@ -5,6 +5,7 @@ import { getDb } from "../../router/router-db.js";
 import type { MessageTarget, ResponseMediaAttachment } from "../../runtime/message-types.js";
 import { reportErrorDiagnostic } from "../../utils/error-reporting.js";
 import { logger } from "../../utils/logger.js";
+import { assertUploadablePath } from "../../security/sensitive-upload-path.js";
 
 const log = logger.child("channels:slack:automatic-terminal-manifest");
 
@@ -204,7 +205,8 @@ export function readSlackAutomaticTerminalMediaBytes(
   // The existing Slack uploader already reads the complete file once. Return
   // that same verified buffer to it, closing the hash-then-reopen race without
   // an additional copy, a new file-size cap, or storing bytes in the ledger.
-  const bytes = readFileSync(part.media.filePath);
+  // The same upload refusal as every other Slack upload, before reading.
+  const bytes = readFileSync(assertUploadablePath(part.media.filePath));
   if (createHash("sha256").update(bytes).digest("hex") !== manifest.mediaByteFingerprints[part.index]) {
     throw new Error("Media bytes changed after the Slack automatic terminal was frozen");
   }
