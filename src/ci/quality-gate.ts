@@ -281,6 +281,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/provider-login-stub.test.ts",
     // Inactivity windows for long-running tools and their declared timeouts.
     "src/runtime/tool-liveness.test.ts",
+    // First-output window and the one-time re-run of a turn whose provider stream never answered.
+    "src/runtime/turn-liveness.test.ts",
     // Aviso de tool demorada: o runtime conta que está ocupado em vez de ficar mudo.
     "src/runtime/slow-tool-notice.test.ts",
     // Dispatcher abort semantics: an explicit abort cancels the running tool
