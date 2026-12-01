@@ -423,6 +423,8 @@ function snapshot() {
 
 type OmniConsumerInstance = InstanceType<typeof OmniConsumer>;
 
+let consumerUnderTest: OmniConsumerInstance | null = null;
+
 type Scenario = {
   name: string;
   subject?: string;
@@ -2049,6 +2051,9 @@ describe("OmniConsumer inbound pipeline golden", () => {
   });
 
   afterEach(async () => {
+    // A typing heartbeat left running would emit into the next scenario's snapshot when the run is slow.
+    await consumerUnderTest?.stop();
+    consumerUnderTest = null;
     nowSpy?.mockRestore();
     nowSpy = null;
     await cleanupIsolatedRaviState(stateDir);
@@ -2062,6 +2067,7 @@ describe("OmniConsumer inbound pipeline golden", () => {
       const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
         resolveGroupMetadata: async () => (scenario.groupMetadata ?? null) as never,
       });
+      consumerUnderTest = consumer;
 
       if (scenario.run) {
         await scenario.run(consumer);
