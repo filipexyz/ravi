@@ -112,6 +112,24 @@ describe("ChatSendLanes block after a spent hold", () => {
     expect(await lanes.run(CHAT, "B", async () => "sent")).toBe("sent");
   });
 
+  it("drops the expired blocks of other chats when a new block is added, so the map does not grow", async () => {
+    const timers = new ManualTimers();
+    const lanes = lanesFor(timers);
+    const other = "5500000000003@s.whatsapp.net";
+    await spendHold(lanes, timers, "A");
+    expect(lanes.trackedBlocks).toBe(1);
+
+    await timers.advance(1_100);
+    const request = lanes.run(other, "C", () => Promise.reject(refused())).catch((error) => error);
+    await settle();
+    await timers.advance(250);
+    expect(await request).toMatchObject({ code: "rate_limited" });
+
+    // The block of the first chat expired and went away; only the new one is held.
+    expect(lanes.trackedBlocks).toBe(1);
+    expect(lanes.blockedChats).toBe(1);
+  });
+
   it("keeps other chats free", async () => {
     const timers = new ManualTimers();
     const lanes = lanesFor(timers);
