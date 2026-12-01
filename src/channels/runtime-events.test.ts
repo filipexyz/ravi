@@ -1619,6 +1619,99 @@ describe("channel runtime event projection", () => {
     expect(outputs).toHaveLength(0);
   });
 
+  it("delivers text written before a tool call as progress instead of holding it until the turn ends", async () => {
+    const metadata = await acceptedMetadata();
+    const events: KnownChannelRuntimeEvent[] = [];
+    const outputs: ChannelOutputEnvelope[] = [];
+    const emitSpy = spyOn(nats, "emit").mockImplementation(async () => {});
+    unregisterRuntimeEvents = channelRuntimeEventSinks.register(metadata.target, {
+      async emit(event) {
+        events.push(event);
+      },
+    });
+    unregisterOutput = channelOutputSinks.register(metadata.target, {
+      async emit(output) {
+        outputs.push(output);
+      },
+    });
+
+    try {
+      await runAcceptedHostRuntime(metadata, [
+        { type: "assistant.message", text: "Creating the line and restarting the runner." },
+        { type: "tool.started", toolUse: { id: "progress-tool-a", name: "read", input: {} } },
+        { type: "tool.completed", toolUseId: "progress-tool-a", toolName: "read", content: "done" },
+        { type: "assistant.message", text: "Line created, but its status came back failed." },
+        { type: "tool.started", toolUse: { id: "progress-tool-b", name: "read", input: {} } },
+        { type: "tool.completed", toolUseId: "progress-tool-b", toolName: "read", content: "done" },
+        { type: "assistant.message", text: "Opened the fix thread." },
+        { type: "turn.complete", usage: { inputTokens: 2, outputTokens: 1 } },
+      ]);
+    } finally {
+      emitSpy.mockRestore();
+    }
+
+    const kinds = events.map((event) => event.kind);
+    const firstProgress = kinds.indexOf("turn.assistant_message");
+    const firstTool = kinds.indexOf("turn.tool_summary");
+    expect(firstProgress).toBeGreaterThanOrEqual(0);
+    expect(firstProgress).toBeLessThan(firstTool);
+    expect(events.filter((event) => event.kind === "turn.assistant_message")).toEqual([
+      expect.objectContaining({
+        payload: {
+          phase: "commentary",
+          content: [{ type: "text", text: "Creating the line and restarting the runner." }],
+        },
+      }),
+      expect.objectContaining({
+        payload: {
+          phase: "commentary",
+          content: [{ type: "text", text: "Line created, but its status came back failed." }],
+        },
+      }),
+    ]);
+    expect(outputs).toHaveLength(1);
+    expect(outputs[0]).toMatchObject({
+      kind: "assistant_message",
+      content: [{ type: "text", text: "Opened the fix thread." }],
+    });
+  });
+
+  it("keeps progress text for the terminal output when the channel sink cannot take it", async () => {
+    const metadata = await acceptedMetadata();
+    const events: KnownChannelRuntimeEvent[] = [];
+    const outputs: ChannelOutputEnvelope[] = [];
+    const emitSpy = spyOn(nats, "emit").mockImplementation(async () => {});
+    unregisterRuntimeEvents = channelRuntimeEventSinks.register(metadata.target, {
+      async emit(event) {
+        if (event.kind === "turn.assistant_message") throw new Error("channel runner restarting");
+        events.push(event);
+      },
+    });
+    unregisterOutput = channelOutputSinks.register(metadata.target, {
+      async emit(output) {
+        outputs.push(output);
+      },
+    });
+
+    try {
+      await runAcceptedHostRuntime(metadata, [
+        { type: "assistant.message", text: "Creating the line and restarting the runner." },
+        { type: "tool.started", toolUse: { id: "held-tool", name: "read", input: {} } },
+        { type: "tool.completed", toolUseId: "held-tool", toolName: "read", content: "done" },
+        { type: "assistant.message", text: "Opened the fix thread." },
+        { type: "turn.complete", usage: { inputTokens: 2, outputTokens: 1 } },
+      ]);
+    } finally {
+      emitSpy.mockRestore();
+    }
+
+    expect(outputs).toHaveLength(1);
+    expect(outputs[0]).toMatchObject({
+      kind: "assistant_message",
+      content: [{ type: "text", text: "Creating the line and restarting the runner.\n\nOpened the fix thread." }],
+    });
+  });
+
   it("keeps suppressed non-commentary outcomes off the channel and off durable chat.db rows", async () => {
     const metadata = await acceptedMetadata();
     const events: KnownChannelRuntimeEvent[] = [];
