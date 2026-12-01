@@ -13,8 +13,11 @@ A3a e A3b). Antes de cada passo marcado, confira no CLI instalado que a release 
 etapa e leve ao `main`**; as outras seguem.
 
 Regra de ouro: o dono de cada mensagem é decidido pelo instante dela (`channels.mode_since`, #1158). Virar ou voltar
-**não exige restart** e não perde nem duplica mensagem, **com a janela de ~30 s da seção 5**. O que o número real ainda
-precisa provar está na seção 11.
+**não exige restart do runner**, e cada mensagem tem um dono só, **com duas ressalvas**: a **janela de ~30 s** depois do
+`set` (seção 6) e o **segundo da virada**, que fica com o Omni (seção 10). Além disso, **a virada só funciona com um
+despachante de entrada ligado** (seção 5): sem ele, o Omni descarta a conta e o nativo segura a mensagem, e **ninguém
+responde**. Ligar ou desligar o despachante, ao contrário de virar, **pede `ravi channels restart`**. O que o número real
+ainda precisa provar está na seção 11.
 
 ## 0. Antes de começar
 
@@ -34,7 +37,7 @@ precisa provar está na seção 11.
    ravi channels shadow-report --help                     # (depende da #1160/#1161) veredito da sombra
    ```
    Sem `--mode` não há como criar a linha em `shadow` de forma explícita: pare e peça outra release. Sem `whatsapp pair`
-   não há como parear pelo CLI: pare e leve ao `main`. Sem `shadow-report` a seção 4 vira conferência manual (4.2) e a
+   não há como parear pelo CLI: pare e leve ao `main`. Sem `shadow-report` a seção 4 vira conferência manual sem prova (4.3) e a
    virada não tem a trava de veredito (a trava vem junto com o relatório). **Não confie em número de versão escrito
    neste documento**: o `main` informa qual `@next` precisa estar instalado, e a conferência acima é a prova.
 3. **O binário do sidecar vai dentro do pacote** e precisa de bit de execução. Neste Mac (Apple silício):
@@ -53,7 +56,7 @@ precisa provar está na seção 11.
    ```bash
    ravi instances list
    ```
-   A coluna da conta deve ser a mesma que você vai usar como nome da linha. A ponte legada (seção 6) precisa dessa
+   A coluna da conta deve ser a mesma que você vai usar como nome da linha. A ponte legada (seção 5) precisa dessa
    conta mapeada em `instanceToAccount`; se `instances list` mostra a instância com a conta, está mapeada.
 5. **Número secundário primeiro**, se tiver. O desenho manda testar a sombra num número secundário antes do principal.
 
@@ -69,7 +72,7 @@ ravi channels show luis --json
   `active` e tira a conta do Omni na hora. O `--mode shadow` explícito dá o mesmo resultado nas duas, e o `show` mostra
   o que você pediu. Se esqueceu e a conta saiu do Omni: `ravi channels set luis mode shadow`.
 - Depois de parear, a conta **só responde por esta linha** quando você rodar `ravi channels set luis mode active`
-  (seção 5), com o veredito PASSA da sombra quando a #1160 estiver na release. Em `shadow` o número pareado "não responde nada" pelo
+  (seção 6), com o veredito PASSA da sombra quando a #1160 estiver na release. Em `shadow` o número pareado "não responde nada" pelo
   nativo: quem responde é o Omni. Isso é o padrão, não defeito.
 - `show` deve mostrar `provider: whatsapp`, `enabled: true`, `mode: shadow`.
 - Em `shadow` o Omni segue entregando tudo; o nativo só **observa**. Nada muda para quem manda mensagem.
@@ -109,8 +112,9 @@ Motivos que importam em `whatsapp:luis: <status> (<motivo>)`: `unpaired`, `pairi
 
 ## 3. Reiniciar o runner depois de parear? Não
 
-Parear, virar e voltar **não pedem restart do runner**: o driver relê a linha a cada mensagem (#1158). O restart só é
-resposta a defeito (tabela, seção 8).
+Parear, virar e voltar **não pedem restart do runner**: o driver relê a linha a cada mensagem (#1158). **Ligar ou
+desligar o despachante de entrada pede** `ravi channels restart` (seção 5), porque o driver lê esse flag quando o
+runtime sobe. Fora isso, o restart só é resposta a defeito (tabela, seção 8).
 
 ## 4. Sombra: provar que o nativo vê o que o Omni vê
 
@@ -126,32 +130,112 @@ Em `shadow`, o Omni responde e o nativo só registra. Do **outro aparelho** (out
 Forma, lida no código da #1160 (a #1161 só faz o consumer do Omni gravar o lado da referência: sem ela o relatório não
 tem com o que comparar; ela não muda flag nem tem `--force`):
 `ravi channels shadow-report <conta> [--since <duração>] [--min-messages <n>] [--min-groups <n>] [--json]`
-(`--since` ex.: `2h`, `7d`; mínimo padrão 50 mensagens casadas e 1 grupo com participante LID).
+(`--since` ex.: `2h`, `7d`; padrão do desenho: 50 mensagens casadas e 1 grupo com participante LID).
+
+**Para o teste de hoje (um número, não a virada de produção)** os limites padrão são o alvo da virada de verdade, não
+deste teste. Depois de mandar o que der do outro aparelho, rode:
 
 ```bash
-ravi channels shadow-report luis
+ravi channels shadow-report luis --min-messages 10 --min-groups 0     # sem grupo com participante LID
+ravi channels shadow-report luis --min-messages 10 --min-groups 1     # se você conseguiu um grupo com participante LID
 ```
 
-Repita até **PASSA** (0 divergência de chat/remetente, 0 "só na referência", mínimo de mensagens e de grupo LID).
-**O que grava:** o último relatório rodado fica gravado como o veredito da conta, com os limites que usou. Rodar de
-novo com `--min-messages`/`--min-groups` menores **muda o veredito**: não baixe os limites para forçar um PASSA sem
-anotar por quê.
+**PASSA com limite reduzido vale para o teste de hoje** (decisão do `main`, em nome do operador e dono do número).
+**Anote o que usou e por quê** (por exemplo "sem grupo LID disponível hoje"). Continuam **obrigatórios**: 0 divergência de
+chat/remetente e 0 "só na referência". **O que grava:** o relatório grava o **ÚLTIMO** veredito da conta, com os limites
+que usou, e é esse que o `ravi channels set luis mode active` lê. Rodar de novo com limite menor **muda o veredito**:
+não baixe sem anotar.
 
 **Com a #1160 na release, `ravi channels set luis mode active` RECUSA** enquanto não houver veredito PASSA (as mensagens
-são "has no shadow verdict yet" e "did not pass"). Não há `--force` no comando `set` (o `force` existe só no código, não
-na CLI). Voltar para `shadow` e criar a linha nunca são recusados.
+são "has no shadow verdict yet" e "did not pass"). Voltar para `shadow` e criar a linha em `shadow` nunca são recusados.
 
-**NÃO PASSA** lista o que divergiu. Copie a lista e **leve ao `main`**: não tente contornar baixando limite nem pela
-criação da linha já `active`. O que dá para fazer sozinho é mandar mais mensagens (DM, grupo com LID) e rodar de novo.
+**NÃO PASSA** lista o que divergiu. Divergência de chat ou remetente, ou "só na referência", **vai ao `main`** (é bug do
+dono por instante ou da entrada nativa, nunca se contorna). O que dá para fazer sozinho é mandar mais mensagens (DM,
+grupo com LID) e rodar de novo.
 
-### 4.2 Enquanto a #1160 e a #1161 não estão na release
+### 4.2 Saída de emergência: `--force` `(depende da #1160)`
 
-Sem `shadow-report` não há veredito gravado e a virada **não tem trava**: o `mode active` passa sem relatório
-(o gancho `registerShadowVerdictLookup` existe no código, a #1160 liga). Substitua por conferência manual: cada mensagem
-do passo 4 foi respondida **uma vez** pelo caminho de hoje (Omni), e `ravi channels status` mostra a conta
-`connected` o tempo todo.
+No head `b80907e3d` da #1160 existe `--force` em `ravi channels set` e em `ravi channels create`. **`--force` sozinho só
+mostra o que faria (preview); só `--force --execute` aplica.** O uso fica no audit do comando e no log do daemon
+("Channel mode forced without a passing shadow verdict"), e a resposta marca `forced: true`:
 
-## 5. A virada
+```bash
+ravi channels set luis mode active --force             # só prévia
+ravi channels set luis mode active --force --execute   # aplica
+```
+
+Use **só** se o `shadow-report` não passa por um motivo que **você entende e aceita** (por exemplo, uma divergência de
+mídia irrelevante para o teste de hoje). **NUNCA** para tapar divergência de chat ou remetente. Confira a flag exata no
+CLI instalado (`ravi channels set --help`) antes de usar: o nome final vem do código que mergear.
+
+### 4.3 Enquanto a #1160 e a #1161 não estão na release
+
+Sem `shadow-report` **não há prova de que o nativo observou as mensagens**, e a virada não tem trava (o gancho
+`registerShadowVerdictLookup` existe no código, a #1160 liga). Uma resposta do Omni e `connected` no status **não provam**
+que o nativo gravou nada. **Virar assim é aceitar esse risco conscientemente.**
+
+O que dá para olhar: `ravi channels status` (conta `connected`) e `ravi channels logs --lines 200`. **Mas o driver não
+registra em log uma observação de sombra gravada com sucesso** (só avisa, em `warn`, quando a gravação falha: "Shadow
+observation could not be recorded"), e hoje o destino da observação é só memória do processo: **não há como inspecionar
+o que o nativo viu** sem o relatório. Se mesmo assim for virar, anote que foi sem veredito.
+
+## 5. Antes de virar: ligar o despachante de entrada
+
+**Esta etapa vem ANTES de `mode active`.** Com a conta em `active` e **nenhum** despachante ligado (nem
+`legacyOmniBridge` nem `neutralDispatch`), o consumer do Omni descarta a conta e o driver nativo segura a mensagem
+(`retry`, "dispatch_unavailable"): **ninguém responde**. Em `shadow` o despachante não atrapalha: pode ficar ligado.
+
+### 5.1 Ponte legada: texto nativo, resposta pelo caminho de hoje
+
+Para o nativo receber de verdade e o cérebro (rota, política, sessão, agente) continuar o do Omni. Liga **por linha**:
+
+```bash
+ravi channels set luis defaults '{"legacyOmniBridge":true}'
+ravi channels restart
+ravi channels show luis --json    # defaults.legacyOmniBridge: true
+ravi channels status              # whatsapp:luis: connected
+```
+
+Limites de projeto (de `legacy-omni-bridge.ts`):
+
+- **Só texto e só DM.** Mídia responde `retry("bridge_media_unsupported")`: fica retida, não se perde nem é confirmada.
+- A conta precisa estar mapeada a uma instância Omni (`instanceToAccount`, seção 0.4). Conta sem mapa responde
+  `retry("bridge_account_unmapped")`: nada some, mas nada responde. Corrija o mapa e a retida sai sozinha.
+- O evento da ponte leva `metadata.nativeBridge=true` e é o único que o consumer do Omni deixa passar de uma conta
+  nativa `active` (#1153).
+- Cada mensagem grava duas vezes no ledger (nativo e consumer); é esperado.
+- O driver lê esse flag da linha **como estava quando o runtime subiu**: por isso o `ravi channels restart` depois de
+  ligar ou desligar.
+
+### 5.2 Despachante próprio do driver `(depende da #1157)`
+
+A #1157 (aberta) dá ao driver o despachante próprio. Só vale se a release instalada a trouxer; confira no CLI e no
+código antes de usar. No head da #1157 o flag é `channels.defaults.neutralDispatch` (o valor tem de ser o booleano
+`true`; `"true"` ou `1` não ligam):
+
+```bash
+ravi channels set luis defaults '{"neutralDispatch":true}'
+ravi channels restart
+ravi channels show luis --json    # defaults.neutralDispatch: true
+ravi channels status
+```
+
+Se a ponte e o despachante próprio estiverem ligados, o despachante próprio ganha; deixe a ponte como plano B. Limite
+do corpo da PR: só mensagem **direta de texto**; grupo, mídia, edição e reação não são servidos ali (ficam `retry`,
+não somem).
+
+### 5.3 Desligar e `defaults` é um objeto só
+
+`ravi channels set luis defaults '<json>'` **substitui o objeto inteiro**. Para desligar só um flag, **reescreva o JSON
+completo com o que deve ficar** (por exemplo, para desligar a ponte e manter o despachante próprio:
+`ravi channels set luis defaults '{"neutralDispatch":true}'`), rode `ravi channels restart` e **confira com
+`ravi channels show luis --json`**. `ravi channels set luis defaults -` **apaga tudo** (inclusive `neutralDispatch` e
+qualquer outra chave): só use se quer a linha sem nenhum default.
+
+## 6. A virada
+
+**Pré-condição: a seção 5 feita e conferida** (despachante ligado, `restart` dado, `show` mostrando o flag e
+`status` com a conta `connected`). Sem isso, não vire: ninguém responde.
 
 ```bash
 ravi channels set luis mode active
@@ -168,43 +252,9 @@ O que esperar (#1158):
 - A partir do carimbo, **toda mensagem enviada naquele instante ou depois** é do nativo; as enviadas antes (chegada
   atrasada, reentrega, sincronização de histórico) continuam do Omni. Cada mensagem tem um dono só. **Sem restart.**
 - Passados os ~30 s, mande 5 mensagens de texto do outro aparelho e confira **uma resposta por mensagem**, nem zero nem duas.
-- Enquanto a entrada nativa própria não existe, o texto entra pela **ponte legada** (seção 6).
+- O texto entra pelo despachante que você ligou na seção 5 (ponte legada, ou o despachante próprio com a #1157).
 - Saída: depois da virada, tudo da conta sai pelo nativo (mesmo número pareado). Mídia de saída ainda não tem caminho
   no core (depende da #1138): só texto nesta etapa.
-
-## 6. Ponte legada: texto nativo, resposta pelo caminho de hoje
-
-Para o nativo receber de verdade e o cérebro (rota, política, sessão, agente) continuar o do Omni, enquanto o despachante
-nativo (#1157, aberta) não entra. Liga **por linha**:
-
-```bash
-ravi channels set luis defaults '{"legacyOmniBridge":true}'
-ravi channels show luis --json    # defaults.legacyOmniBridge: true
-```
-
-Limites de projeto (de `legacy-omni-bridge.ts`):
-
-- **Só texto.** Mídia responde `retry("bridge_media_unsupported")`: fica retida, não se perde nem é confirmada.
-- A conta precisa estar mapeada a uma instância Omni (`instanceToAccount`, seção 0.4). Conta sem mapa responde
-  `retry("bridge_account_unmapped")`: nada some, mas nada responde. Corrija o mapa e a retida sai sozinha.
-- O evento da ponte leva `metadata.nativeBridge=true` e é o único que o consumer do Omni deixa passar de uma conta
-  nativa `active` (#1153).
-- Cada mensagem grava duas vezes no ledger (nativo e consumer); é esperado.
-- O driver lê esse flag da linha **como estava quando o runtime subiu**: depois de ligar ou desligar, rode
-  `ravi channels restart` e confira `ravi channels status`. Desligar: `ravi channels set luis defaults -`.
-- `defaults` é um objeto só: o `set` **substitui** tudo. Se a linha já tinha outras chaves em `defaults`, junte-as no mesmo JSON.
-
-### Despachante próprio do driver `(depende da #1157)`
-
-A #1157 (aberta) dá ao driver o despachante próprio. Só vale se a release instalada a trouxer; confira no código/CLI
-antes de usar. Pelo corpo da PR, a entrada passa a ser ligada por
-`ravi channels set luis defaults '{"neutralDispatch":true}'` seguido de `ravi channels restart` (o driver lê o flag da
-linha quando o runtime sobe) `(o nome do flag ainda não está no dev: confira em driver.ts depois do merge)`. Se a ponte e
-o despachante próprio estiverem ligados, o despachante próprio ganha; deixe a ponte como plano B. Limite do corpo da PR:
-só mensagem **direta de texto**; grupo, mídia, edição e reação não são servidos ali (ficam `retry`, não somem).
-Lembre que `defaults` é um objeto só: junte `legacyOmniBridge` e `neutralDispatch` no mesmo JSON se quiser os dois.
-
-Quando a entrada nativa própria entrar (#1157), desligue a ponte se o teste for só dela.
 
 ## 7. A volta
 
@@ -213,11 +263,12 @@ ravi channels set luis mode shadow
 ravi channels show luis --json    # mode: shadow, modeSince novo
 ```
 
-- **Espere ~30 s** depois do `set` antes de testar (mesma janela da seção 5: na volta, uma mensagem dessa janela pode
+- **Espere ~30 s** depois do `set` antes de testar (mesma janela da seção 6: na volta, uma mensagem dessa janela pode
   ficar sem dono).
 - Mensagens enviadas **a partir desse instante** voltam ao Omni, sem restart. Uma que o nativo já tinha aceitado antes
   não é aceita duas vezes (reentrega depois da volta não duplica).
 - Confirme, depois da espera, mandando 3 mensagens do outro aparelho: uma resposta cada, pelo caminho do Omni.
+- A ponte (ou o despachante próprio) **pode ficar ligada**: em `shadow` não atrapalha.
 - Para desligar a conta do nativo de vez: `ravi channels set luis enabled false`.
 
 ## 8. Se X então Y
@@ -231,25 +282,29 @@ ravi channels show luis --json    # mode: shadow, modeSince novo
 | `credential_file_insecure` | Permissão do `device.db` ou do diretório da conta aberta demais; corrija com `chmod 600`/`700` e `ravi channels restart`. |
 | `undecryptable_burst` | Rajada de mensagens não decifráveis: anote o horário e leve ao `main`; não reparear. |
 | `send_limited` | O envio está contido; espere e não reenvie na mão. |
-| Sem resposta (virada ou ponte) | `ravi channels show luis --json`: `mode` e `defaults.legacyOmniBridge`; `ravi instances list`: a conta está mapeada?; `ravi channels logs --lines 200` procurando `bridge_account_unmapped` ou `bridge_media_unsupported`. Se for mídia, é limite conhecido. |
-| Resposta dupla | Primeiro veja a hora: se a mensagem foi enviada nos ~30 s depois do `set`, é a janela de visão do consumer do Omni (seção 5) e é esperada. Fora dela: volte com `ravi channels set luis mode shadow`, anote o horário de envio, o `modeSince` do `show` e leve ao `main`; não mexa na conta de novo. |
+| Sem resposta (virada ou ponte) | Primeiro: **a conta está `active` sem despachante ligado?** (`defaults` sem `legacyOmniBridge` nem `neutralDispatch`): é a causa mais provável; ligue (seção 5) e dê `ravi channels restart`. Depois: `ravi channels show luis --json`: `mode` e `defaults`; `ravi instances list`: a conta está mapeada?; `ravi channels logs --lines 200` procurando `bridge_account_unmapped` ou `bridge_media_unsupported`. Se for mídia, é limite conhecido. |
+| Resposta dupla | Primeiro veja a hora: se a mensagem foi enviada nos ~30 s depois do `set`, é a janela de visão do consumer do Omni (seção 6) e é esperada. Fora dela: volte com `ravi channels set luis mode shadow`, anote o horário de envio, o `modeSince` do `show` e leve ao `main`; não mexa na conta de novo. |
 | Conta saiu do Omni sem você virar | A linha nasceu `active` (sem `--mode shadow`). `ravi channels set luis mode shadow`. |
-| Número pareado e nada responde | Veja o `mode` no `show`: em `shadow` só o Omni responde (e, com a #1156, é o padrão do `create`). Sombra provada: `ravi channels set luis mode active`. Em `active` com a ponte desligada, o nativo não tem despachante: ligue a ponte (seção 6). |
+| Número pareado e nada responde | Veja o `mode` no `show`: em `shadow` só o Omni responde (e, com a #1156, é o padrão do `create`). Sombra provada: `ravi channels set luis mode active`. Em `active` com a ponte desligada, o nativo não tem despachante: ligue o despachante (seção 5), rode `ravi channels restart` e confira `show` e `status`. |
 | Qualquer coisa estranha com o runner | `ravi channels logs --lines 200`, depois `ravi channels restart` e `ravi channels status`. |
 | Comando de pareamento ou de relatório não existe | A release instalada não traz o pareamento (#1154) ou o relatório (#1160): pare essa etapa, siga as outras. |
-| `set mode active` recusa ("no shadow verdict" / "did not pass") `(depende da #1160)` | Rode `ravi channels shadow-report luis`. Se não PASSA, leve a lista ao `main`; não há `--force` na CLI. |
+| `set mode active` recusa ("no shadow verdict" / "did not pass") `(depende da #1160)` | Rode `ravi channels shadow-report luis` (limites do teste de hoje na seção 4.1). Se não PASSA por chat ou remetente, leve a lista ao `main`. `--force --execute` só nos casos da seção 4.2. |
 
 ## 9. Cuidado: alvo de saída sem `accountId` (N2 da A1)
 
-Com duas contas WhatsApp, uma nativa `active` e outra no Omni, uma resposta **sem `accountId`** no alvo de saída sai
-pela fila nativa mesmo sendo da conta do Omni (`nativeOwnsAccount`, ramo sem conta: vale se QUALQUER linha `active` do
-provedor existe). Hoje não aparece (há uma conta WhatsApp). **Não ative uma segunda conta WhatsApp `active` durante o
-teste.** Se mandar de uma conta e a resposta sair de outra, é isto: volte para `shadow` e leve ao `main`.
+O risco precisa de **UMA conta nativa `active` e UMA OUTRA conta WhatsApp servida pelo Omni** (não é preciso uma segunda
+conta `active`). Nessa combinação, uma resposta **sem `accountId`** no alvo de saída sai pela fila nativa mesmo sendo da
+conta do Omni: em `nativeOwnsAccount`, o ramo sem conta devolve verdadeiro se **qualquer** linha WhatsApp `enabled` e
+`active` existe, sem olhar de quem é a mensagem. Com uma conta só (a do teste), não aparece.
+
+**Cuidado: enquanto uma conta nativa estiver `active`, não use outra conta WhatsApp do Omni na mesma máquina.** Se mandar
+de uma conta e a resposta sair de outra, é isto: volte a conta nativa para `shadow` e leve ao `main`.
 
 ## 10. Limites conhecidos desta noite
 
 Não são defeitos a reportar; é o que ainda não existe:
 
+- **Despachante de entrada obrigatório para virar** (seção 5): sem ele ninguém responde.
 - **Ponte legada: só texto e só DM.** Mídia fica retida (`bridge_media_unsupported`), não some.
 - **Despachante próprio (#1157), se entrar:** só DM de texto; grupo, mídia, edição e reação ficam retidos (`retry`), não somem.
 - **Mídia de SAÍDA ainda sem caminho no core** (#1138 aberta): só texto sai.
@@ -258,7 +313,7 @@ Não são defeitos a reportar; é o que ainda não existe:
 - **Mensagem no MESMO segundo da virada fica com o Omni:** o carimbo de tempo do WhatsApp tem precisão de segundos, e o
   `modeSince` é em milissegundos, então uma mensagem enviada no segundo da virada tem carimbo anterior a ele.
 - **Linha de canal apagada e recriada recomeça em `shadow`** e com `modeSince` novo (não herda o modo nem o carimbo).
-- **Janela de ~30 s** depois de `set mode` (seção 5).
+- **Janela de ~30 s** depois de `set mode` (seção 6).
 
 ## 11. Só o número real prova
 
