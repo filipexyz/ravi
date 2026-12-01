@@ -778,11 +778,12 @@ export class ChannelsCommands {
     return payload;
   }
 
-  // Manual v2: `create` and `set` are intentionally UNBRAKED — they only write
-  // reversible local channel CONFIG rows (create ⇄ set enabled=false, set has
-  // an inverse `set` for every key); nothing starts or stops the runner.
+  // Manual v2: `create` and `set` write reversible local channel CONFIG rows (create ⇄ set enabled=false, set has
+  // an inverse `set` for every key) and nothing starts or stops the runner, so a plain call runs immediately. The one
+  // exception is `--force` (move to `active` without a passing shadow verdict): it only previews until `--execute`.
+  // `requiresConfirmation` is the declaration of that brake (the body reads `execute`).
   @Command({ name: "create", description: "Create or update a native channel config" })
-  @CommandAccess({ kind: "mutate", resource: "channels", action: "create", risk: "medium" })
+  @CommandAccess({ kind: "mutate", resource: "channels", action: "create", risk: "medium", requiresConfirmation: true })
   @Returns(channelMutationReturnSchema)
   create(
     @Arg("name", { description: "Channel config name" }) name: string,
@@ -835,7 +836,7 @@ export class ChannelsCommands {
   }
 
   @Command({ name: "set", description: "Set a native channel config property" })
-  @CommandAccess({ kind: "mutate", resource: "channels", action: "set", risk: "medium" })
+  @CommandAccess({ kind: "mutate", resource: "channels", action: "set", risk: "medium", requiresConfirmation: true })
   @Returns(channelMutationReturnSchema)
   set(
     @Arg("name", { description: "Channel config name" }) name: string,
