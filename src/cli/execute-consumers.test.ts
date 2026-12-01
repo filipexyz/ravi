@@ -193,7 +193,7 @@ const executeConsumers: readonly ExecuteConsumer[] = [
   },
   {
     name: "sentinel WhatsApp DM reply hint",
-    path: "src/omni/consumer.ts",
+    path: "src/channels/whatsapp/semantics/inbound-dispatch.ts",
     marker: "use whatsapp dm send",
     expected: "--execute",
     matches: 1,

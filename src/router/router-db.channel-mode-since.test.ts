@@ -29,9 +29,13 @@ describe("channels.mode_since: the instant the mode last changed", () => {
   it("stamps a new row with its creation instant, in either mode", () => {
     const shadow = atTime(1_000, () => dbUpsertChannel({ name: "luis", provider: "whatsapp", mode: "shadow" }));
     expect(shadow.modeSince).toBe(1_000);
-    const active = atTime(2_000, () => dbUpsertChannel({ name: "other", provider: "whatsapp" }));
+    const active = atTime(2_000, () => dbUpsertChannel({ name: "other", provider: "whatsapp", mode: "active" }));
     expect(active.mode).toBe("active");
     expect(active.modeSince).toBe(2_000);
+    // Without a mode a WhatsApp row is born in shadow (A1c), and its stamp is its creation instant too.
+    const defaulted = atTime(3_000, () => dbUpsertChannel({ name: "third", provider: "whatsapp" }));
+    expect(defaulted.mode).toBe("shadow");
+    expect(defaulted.modeSince).toBe(3_000);
   });
 
   it("moves the stamp only when the mode really changes (set, then the same value again)", () => {
@@ -61,6 +65,19 @@ describe("channels.mode_since: the instant the mode last changed", () => {
     expect(dbDeleteChannel("luis")).toBe(true);
     const revived = atTime(8_000, () => dbUpsertChannel({ name: "luis", provider: "whatsapp", mode: "active" }));
     expect(revived.modeSince).toBe(8_000);
+  });
+
+  it("restarts a recreated row without a mode in the default mode and at the recreation instant (no inherited mode or stamp)", () => {
+    atTime(1_000, () => dbUpsertChannel({ name: "luis", provider: "whatsapp", mode: "active" }));
+    expect(dbDeleteChannel("luis")).toBe(true);
+    const revived = atTime(9_000, () => dbUpsertChannel({ name: "luis", provider: "whatsapp" }));
+    expect(revived.mode).toBe("shadow");
+    expect(revived.modeSince).toBe(9_000);
+    // A live row upserted without a mode keeps its mode and its stamp.
+    atTime(9_500, () => dbUpdateChannel("luis", { mode: "active" }));
+    const kept = atTime(10_000, () => dbUpsertChannel({ name: "luis", provider: "whatsapp" }));
+    expect(kept.mode).toBe("active");
+    expect(kept.modeSince).toBe(9_500);
   });
 
   it("projects the stamp into the router config the consumer and the driver read", () => {

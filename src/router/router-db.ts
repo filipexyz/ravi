@@ -21,6 +21,7 @@ import { mkdirSync, existsSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { logger } from "../utils/logger.js";
+import { defaultChannelModeFor } from "../channels/native-only.js";
 import {
   agentDefaultsDiffIsEmpty,
   describeAgentWriteActor,
@@ -6978,11 +6979,11 @@ function getStatements(): PreparedStatements {
       INSERT INTO channels (
         name, provider, enabled, mode, credential_connection, defaults, created_at, updated_at, mode_since
       )
-      VALUES (?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         provider = excluded.provider,
         enabled = excluded.enabled,
-        mode = COALESCE(?, channels.mode),
+        mode = CASE WHEN channels.deleted_at IS NOT NULL THEN ? ELSE COALESCE(?, channels.mode) END,
         mode_since = ?,
         credential_connection = excluded.credential_connection,
         defaults = excluded.defaults,
@@ -10849,23 +10850,29 @@ export function dbUpsertChannel(input: z.input<typeof ChannelInputSchema>): Chan
   const validated = ChannelInputSchema.parse(input);
   const s = getStatements();
   const now = Date.now();
-  // `mode_since` moves only when the mode really changes: a new row or a revived (soft-deleted) one counts as a change,
+  const mode = validated.mode ?? defaultChannelModeFor(validated.provider);
+  // `mode_since` moves only when the mode really changes: a new row or a revived (soft-deleted) one starts over
+  // (it does not inherit the stamp it had), a live row upserted without a mode keeps the stored mode and its stamp, and
   // a legacy row that keeps its mode keeps its absent stamp ("since always").
   const previous = s.getChannelRawByName.get(validated.name) as ChannelRow | undefined;
   const previousMode: ChannelMode = previous?.mode === "shadow" ? "shadow" : "active";
-  const nextMode: ChannelMode = validated.mode ?? (previous ? previousMode : "active");
-  const modeChanged = !previous || previous.deleted_at !== null || nextMode !== previousMode;
+  const startsOver = !previous || previous.deleted_at !== null;
+  const nextMode: ChannelMode = startsOver ? mode : (validated.mode ?? previousMode);
+  const modeChanged = startsOver || nextMode !== previousMode;
   const modeSince = modeChanged ? now : (previous?.mode_since ?? null);
   s.upsertChannel.run(
     validated.name,
     validated.provider,
     validated.enabled ? 1 : 0,
-    validated.mode ?? null,
+    mode,
     validated.credentialConnection ?? null,
     validated.defaults ? JSON.stringify(validated.defaults) : null,
     now,
     now,
     modeSince ?? now,
+    // Recreating a soft-deleted row starts over (the mode it had when deleted is not inherited); a live row that is
+    // upserted without a mode keeps the stored one.
+    mode,
     validated.mode ?? null,
     modeSince,
   );
