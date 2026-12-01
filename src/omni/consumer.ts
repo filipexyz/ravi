@@ -19,6 +19,7 @@ import {
 import { interceptCloudChatMessage } from "../cloud-agents/chat-routing.js";
 import { isNativeOnlyProvider, nativeOwnsMessage } from "../channels/account-resolution.js";
 import { isIgnoredOmniInstanceId } from "../router/omni-ignore.js";
+import { observeShadowReference } from "./shadow-reference.js";
 
 const CONSUMER_READY_TIMEOUT = 60_000; // Wait up to 60s for streams to appear
 const CONSUMER_RETRY_DELAY_MS = 2_000;
@@ -582,6 +583,8 @@ export class OmniConsumer {
     // signal. It must not depend on us resolving the agent identity first.
     const providerSelfEcho = isProviderSelfEcho(rawPayload);
     let editInfo = extractMessageEditInfo(payload, rawPayload);
+    // The text as the event carried it: the shadow comparison hashes it before the mention rewrite below.
+    const referenceText = payload.content?.text;
     const normalizedMentionText = normalizeInboundMentionText({
       text: editInfo?.newText ?? payload.content?.text,
       rawPayload,
@@ -664,6 +667,26 @@ export class OmniConsumer {
         channelType,
       });
       return;
+    }
+    // An account whose native row is in `shadow` is still delivered by this path; the native driver only observes it.
+    // Record what this path saw, for `ravi channels shadow-report`. It never changes what happens next.
+    if (event.metadata?.nativeBridge !== true) {
+      observeShadowReference({
+        config: routerConfig,
+        channelType,
+        accountId: effectiveAccountId,
+        externalId: payload.externalId,
+        routePhone,
+        senderId: resolvedSenderPhone || senderPhone,
+        from: payload.from,
+        isGroup,
+        contentType: payload.content?.type ?? "",
+        text: referenceText,
+        replyToId: payload.replyToId,
+        fromMe: providerSelfEcho,
+        history: event.metadata?.ingestMode === "history-sync",
+        isEdit: editInfo !== null,
+      });
     }
     const instanceConfig = routerConfig.instances?.[effectiveAccountId];
     if (instanceConfig?.enabled === false) {

@@ -60,13 +60,23 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/handover.e2e.test.ts",
     // LEGACY bridge from the native WhatsApp driver back to the Omni consumer (off by default), until the neutral dispatcher.
     "src/channels/whatsapp/legacy-omni-bridge.test.ts",
+    // The native dispatcher: the neutral dispatch published through the channel backend, picked by the channel row.
+    "src/channels/whatsapp/neutral-dispatcher.test.ts",
+    // The media of a native direct message: the loader over the transport, and its parity with the Omni path's prompt.
+    "src/channels/whatsapp/inbound-media-loader.test.ts",
+    "src/channels/whatsapp/inbound-media-parity.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
+    "src/channels/whatsapp/recent-outcomes.test.ts",
+    "src/channels/whatsapp/send-lanes.test.ts",
     "src/channels/whatsapp/transport/sidecar.test.ts",
     "src/channels/whatsapp/transport/fake.test.ts",
     "src/channels/whatsapp/transport/framing.test.ts",
     // Who delivers an account: the native channel mode (`active` or `shadow`) against the Omni reference path.
     "src/channels/account-resolution.test.ts",
     "src/channels/channel-mode.test.ts",
+    // Shadow comparison of a native channel against its reference path: observations, report, verdict and the mode gate.
+    "src/channels/shadow.test.ts",
+    "src/channels/whatsapp/shadow-sink.test.ts",
     "src/channels/grant-request-cross-channel.test.ts",
     // The Slack conversation authority of the Omie read executor (turn proof, membership, capabilities).
     "src/channels/slack/omie-conversation-authority.test.ts",
@@ -174,6 +184,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
     "src/omni/workspace-inspection.test.ts",
+    // The Omni consumer as the reference observer of the native shadow comparison: the observation and the single hook.
+    "src/omni/shadow-reference.test.ts",
+    "src/omni/consumer-shadow-reference.test.ts",
     "src/omni/consumer-context.test.ts",
     "src/omni/consumer-policy.test.ts",
     "src/omni/session-stream.test.ts",

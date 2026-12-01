@@ -27,6 +27,16 @@ describe("channel mode", () => {
   });
 
   it("allows every transition while no shadow report is registered", () => {
+    // `ravi channels` registers the real lookup when it loads (the same process in a shared test run): start without it.
+    const previous = registerShadowVerdictLookup(undefined);
+    try {
+      allowsEveryTransition();
+    } finally {
+      registerShadowVerdictLookup(previous);
+    }
+  });
+
+  function allowsEveryTransition(): void {
     for (const from of ["active", "shadow", undefined] as const) {
       for (const to of ["active", "shadow"] as const) {
         expect(() => assertModeTransitionAllowed({ name: "luis", current: channel(from), to })).not.toThrow();
@@ -34,7 +44,7 @@ describe("channel mode", () => {
     }
     expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "shadow" })).not.toThrow();
     expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "paused" as never })).toThrow();
-  });
+  }
 
   it("starts a native-only provider active and every other provider in shadow", () => {
     expect(defaultChannelModeFor("slack")).toBe("active");

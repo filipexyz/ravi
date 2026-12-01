@@ -27,7 +27,12 @@ import {
   dbListChannels,
   dbListContexts,
   dbPruneContexts,
+  dbGetShadowVerdict,
+  dbListShadowObservations,
+  dbPruneShadowObservations,
   dbPruneStaleRows,
+  dbRecordShadowObservation,
+  dbSaveShadowVerdict,
   dbSetSetting,
   dbUpdateAgent,
   dbUpdateChannel,
@@ -1232,5 +1237,70 @@ describe("active contacts per session (authority parity report)", () => {
       { contactId: "c-1", sessionKey: "agent:agent-a:main", agentId: "agent-a", lastSeenAt: now - DAY },
       { contactId: "c-1", sessionKey: "agent:agent-b:main", agentId: "agent-b", lastSeenAt: now - 2 * DAY },
     ]);
+  });
+});
+
+describe("channel shadow tables", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-router-shadow-tables-test-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  const observation = (
+    source: "native" | "reference",
+    messageKey: string,
+    observedAt: number,
+    fingerprintJson = "{}",
+  ) => ({
+    account: "luis",
+    source,
+    messageKey,
+    fingerprintJson,
+    observedAt,
+  });
+
+  it("keeps the first observation of a source and message key; the other source and other keys are distinct", () => {
+    expect(dbRecordShadowObservation(observation("native", "luis:55:a", 100, '{"v":1}'))).toBe(true);
+    expect(dbRecordShadowObservation(observation("native", "luis:55:a", 200, '{"v":2}'))).toBe(false);
+    expect(dbRecordShadowObservation(observation("reference", "luis:55:a", 150))).toBe(true);
+    expect(dbRecordShadowObservation(observation("native", "luis:55:b", 120))).toBe(true);
+
+    const rows = dbListShadowObservations("luis", 0);
+    expect(rows.map((r) => [r.source, r.messageKey, r.observedAt])).toEqual([
+      ["native", "luis:55:a", 100],
+      ["native", "luis:55:b", 120],
+      ["reference", "luis:55:a", 150],
+    ]);
+    expect(rows[0]?.fingerprintJson).toBe('{"v":1}');
+  });
+
+  it("lists one account since a time, and prunes only what is older than the cutoff", () => {
+    dbRecordShadowObservation(observation("native", "luis:55:old", 100));
+    dbRecordShadowObservation(observation("native", "luis:55:new", 300));
+    dbRecordShadowObservation({ ...observation("native", "other:55:x", 300), account: "other" });
+
+    expect(dbListShadowObservations("luis", 200).map((r) => r.messageKey)).toEqual(["luis:55:new"]);
+    expect(dbPruneShadowObservations(200)).toBe(1);
+    expect(dbListShadowObservations("luis", 0).map((r) => r.messageKey)).toEqual(["luis:55:new"]);
+    expect(dbListShadowObservations("other", 0)).toHaveLength(1);
+  });
+
+  it("keeps one verdict per account and the last write wins", () => {
+    expect(dbGetShadowVerdict("luis")).toBeNull();
+    dbSaveShadowVerdict({ account: "luis", passed: false, reportJson: '{"n":1}', generatedAt: 10 });
+    dbSaveShadowVerdict({ account: "luis", passed: true, reportJson: '{"n":2}', generatedAt: 20 });
+    dbSaveShadowVerdict({ account: "other", passed: false, reportJson: "{}", generatedAt: 5 });
+
+    expect(dbGetShadowVerdict("luis")).toEqual({
+      account: "luis",
+      passed: true,
+      reportJson: '{"n":2}',
+      generatedAt: 20,
+    });
+    expect(dbGetShadowVerdict("other")?.passed).toBe(false);
   });
 });
