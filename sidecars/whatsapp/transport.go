@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // ConnState mirrors the schema's connectionState.
@@ -78,6 +79,30 @@ type TypingArgs struct {
 	State string `json:"state"`
 }
 
+// ReactionArgs is the request of `sendReaction`. Emoji is a pointer so a request that forgot it is refused instead of
+// silently removing the reaction: an empty emoji removes it.
+type ReactionArgs struct {
+	Chat      string  `json:"chat"`
+	MessageID string  `json:"messageId"`
+	Sender    string  `json:"sender,omitempty"`
+	Emoji     *string `json:"emoji"`
+}
+
+// EditArgs is the request of `editMessage`.
+type EditArgs struct {
+	Chat      string `json:"chat"`
+	MessageID string `json:"messageId"`
+	Text      string `json:"text"`
+}
+
+// DeleteArgs is the request of `deleteMessage`. ForEveryone is a pointer so a request that forgot it is refused.
+type DeleteArgs struct {
+	Chat        string `json:"chat"`
+	MessageID   string `json:"messageId"`
+	Sender      string `json:"sender,omitempty"`
+	ForEveryone *bool  `json:"forEveryone"`
+}
+
 // GroupInfoArgs is the request of the `groupInfo` operation.
 type GroupInfoArgs struct {
 	Group string `json:"group"`
@@ -118,6 +143,9 @@ type Transport interface {
 	SetTyping(ctx context.Context, a TypingArgs) error
 	MarkRead(ctx context.Context, a MarkReadArgs) error
 	GroupInfo(ctx context.Context, a GroupInfoArgs) (GroupInfoResult, error)
+	SendReaction(ctx context.Context, a ReactionArgs) (Sent, error)
+	EditMessage(ctx context.Context, a EditArgs) (Sent, error)
+	DeleteMessage(ctx context.Context, a DeleteArgs) error
 	// Close disconnects without logging out: the paired session survives.
 	Close()
 }
@@ -126,7 +154,20 @@ var phonePattern = regexp.MustCompile(`^[0-9]{6,20}$`)
 
 var jidPattern = regexp.MustCompile(`^[^@\s]+@[a-z.]+$`)
 
+// overChars reports whether s is longer than max characters. The schema's maxLength counts characters (code points),
+// not bytes: a skin-toned family emoji is 41 bytes and 11 characters, and the schema accepts it.
+func overChars(s string, max int) bool {
+	// A string of max characters is at most 4*max bytes: skip the count for anything that cannot be over.
+	if len(s) <= max {
+		return false
+	}
+	return utf8.RuneCountInString(s) > max
+}
+
 func validJID(s string) bool { return len(s) >= 3 && len(s) <= 160 && jidPattern.MatchString(s) }
 
 // validGroupJID is a valid JID on the group server.
 func validGroupJID(s string) bool { return validJID(s) && strings.HasSuffix(s, "@g.us") }
+
+// validMessageID is the schema's messageId: 1 to 128 characters.
+func validMessageID(s string) bool { return len(s) >= 1 && len(s) <= 128 }
