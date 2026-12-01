@@ -6805,6 +6805,7 @@ describe("runtime session trace instrumentation", () => {
       turnId: string;
       priorReplays?: number;
       idleMs: string;
+      superseded?: boolean;
       beforeLoop?: (streaming: RuntimeHostStreamingSession) => void;
     }) {
       const previousTimeout = process.env.RAVI_RUNTIME_TURN_INACTIVITY_MS;
@@ -6816,9 +6817,15 @@ describe("runtime session trace instrumentation", () => {
         _agentId: AGENT_ID,
       });
       if (input.priorReplays) queued.silentTurnReplays = input.priorReplays;
+      const successor = createQueuedRuntimeUserMessage({
+        prompt: "mensagem que chegou depois",
+        source,
+        _agentId: AGENT_ID,
+      });
       const streaming = makeStreamingSession({
-        pendingMessages: [queued],
+        pendingMessages: input.superseded ? [queued, successor] : [queued],
         currentTurnPendingIds: queued.pendingId ? [queued.pendingId] : [],
+        ...(input.superseded ? { currentTurnSuperseded: true } : {}),
         lastActivity: Date.now() - 2_000,
         toolEffectFence: "provider_event_only",
       });
@@ -6878,6 +6885,20 @@ describe("runtime session trace instrumentation", () => {
       expect(terminal?.payloadJson).toMatchObject({ cause: "Provider produced no model output for 1000ms." });
       const failed = emitted.find((event) => event.data.type === "turn.failed");
       expect(failed?.data).toMatchObject({ phase: "first_output" });
+      expect(failed?.data.turnReplayed).toBeUndefined();
+    });
+
+    it("does not report a re-run when only the successors of a superseded turn come back", async () => {
+      const { stashedMessages, emitted } = await runSilentTurn({
+        turnId: "turn-silent-superseded",
+        idleMs: "60000",
+        superseded: true,
+      });
+
+      expect((stashedMessages.get(SESSION_NAME) ?? []).map((message) => message.message.content)).toEqual([
+        "mensagem que chegou depois",
+      ]);
+      const failed = emitted.find((event) => event.data.type === "turn.failed");
       expect(failed?.data.turnReplayed).toBeUndefined();
     });
 
