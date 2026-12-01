@@ -18,6 +18,7 @@ import { nats } from "../../nats.js";
 import type { RouterConfig } from "../../router/types.js";
 import { logger } from "../../utils/logger.js";
 import type { WhatsAppInboundDispatchInput, WhatsAppInboundDispatcher } from "./inbound.js";
+import { InboundMediaLoadError, type InboundMediaLoadRequest } from "./inbound-media-loader.js";
 import type {
   dispatchInbound,
   InboundDispatchInput,
@@ -88,12 +89,21 @@ const defaultDeps: NeutralDispatcherDeps = {
   warn: (message, fields) => log.warn(message, fields),
 };
 
-/** What the transport lends the dispatch: a direct message needs no group data, media bytes or runtime abort. */
-export function directMessagePorts(sendText: (chatId: string, text: string) => Promise<void>): InboundDispatchPorts {
+/** The media kinds the native dispatch serves: the ones `processInboundMedia` knows (a voice note arrives as `audio`). */
+const SERVED_MEDIA_TYPES: ReadonlySet<string> = new Set(["image", "video", "audio", "document", "sticker"]);
+
+/**
+ * What the transport lends the dispatch: a direct message needs no group data or runtime abort. The media bytes come from
+ * `loadMedia` (the driver's `createInboundMediaLoader`); without it a media message is dispatched without its file.
+ */
+export function directMessagePorts(
+  sendText: (chatId: string, text: string) => Promise<void>,
+  loadMedia?: (request: InboundMediaLoadRequest) => Promise<Buffer | null>,
+): InboundDispatchPorts {
   return {
     resolveGroupMetadata: async () => null,
     formatGroupMembers: () => undefined,
-    loadMedia: async () => null,
+    loadMedia: loadMedia ? (request) => loadMedia(request) : async () => null,
     sendText,
   };
 }
@@ -156,13 +166,24 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
   }
 
   async dispatch(input: WhatsAppInboundDispatchInput): Promise<WhatsAppAckOutcome> {
-    // Media and its transcription are a slice of their own: a media message is held, never lost.
-    if (input.content.type !== "text") return retryEvent("native_media_unsupported");
+    // Text and the media kinds the neutral block serves go on; anything else (a reaction, an edit, a poll) is held,
+    // never lost, until its own slice.
+    const contentType = input.content.type;
+    if (contentType !== "text" && !(contentType !== undefined && SERVED_MEDIA_TYPES.has(contentType))) {
+      return retryEvent("native_media_unsupported");
+    }
 
     let result: InboundDispatchResult;
     try {
       result = await this.deps.dispatch(this.toDispatchInput(input), this.ports);
     } catch (error) {
+      if (error instanceof InboundMediaLoadError) {
+        log.warn("The message media could not be loaded; the message will be retried", {
+          instance: input.instance,
+          reason: error.reason,
+        });
+        return retryEvent(error.reason);
+      }
       log.warn("The native dispatch failed; the message will be retried", {
         instance: input.instance,
         error: error instanceof Error ? error.name : typeof error,
@@ -225,13 +246,20 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
         externalId: input.externalId,
         chatId: input.chatJid,
         from: input.from,
-        content: input.content as InboundDispatchInput["message"]["content"],
+        content: this.contentOf(input),
         ...(input.replyToId ? { replyToId: input.replyToId } : {}),
         rawPayload: input.rawPayload,
       },
       editInfo: null,
       quoteReplyAnnounced: input.announcedQuoteReply,
     };
+  }
+
+  /** The content the neutral block reads: a media message names its sidecar reference as `mediaUrl`. */
+  private contentOf(input: WhatsAppInboundDispatchInput): InboundDispatchInput["message"]["content"] {
+    const content = input.content as InboundDispatchInput["message"]["content"];
+    if (!content.type || !SERVED_MEDIA_TYPES.has(content.type) || !input.mediaRef) return content;
+    return { ...content, mediaUrl: input.mediaRef };
   }
 
   private async publish(
