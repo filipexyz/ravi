@@ -1,5 +1,5 @@
 import { describe, expect, it, mock } from "bun:test";
-import { parseYouTubeCredential, YouTubeClient } from "./client.js";
+import { parseYouTubeCredential, YouTubeClient, youtubeWriteTarget } from "./client.js";
 
 type RequestRecord = { url: URL; init: RequestInit };
 
@@ -378,5 +378,47 @@ describe("YouTubeClient", () => {
     expect(parseYouTubeCredential(JSON.stringify({ accessToken: "  trimmed-token  " }))).toEqual({
       accessToken: "trimmed-token",
     });
+  });
+});
+
+describe("what a YouTube write shows on the approval card", () => {
+  it("names the resource and the id for a delete, and asks the resolver with it", async () => {
+    const credentialResolver = mock(async (_connection: string, _action: string, _target?: unknown) => ({
+      accessToken: ["ya", "29.fixture-only"].join(""),
+    }));
+    const client = new YouTubeClient({
+      fetch: fakeFetch(() => new Response("", { status: 204 })),
+      credentialResolver,
+      connectionInspector: () => ({ status: "active" }),
+    });
+    await client.deletePlaylist("PL123");
+    expect(credentialResolver).toHaveBeenCalledWith("default", "playlists.delete", {
+      where: "YouTube /playlists",
+      item: "id PL123",
+    });
+  });
+
+  it("names the video and playlist for an add, and the title for a create; a read has no target", () => {
+    const base = "https://www.googleapis.com/youtube/v3";
+    expect(
+      youtubeWriteTarget(
+        `${base}/playlistItems`,
+        { part: "snippet" },
+        {
+          method: "POST",
+          body: JSON.stringify({
+            snippet: { playlistId: "PL1", resourceId: { kind: "youtube#video", videoId: "v9" } },
+          }),
+        },
+      ),
+    ).toEqual({ where: "YouTube /playlistItems", item: "video v9 in playlist PL1" });
+    expect(
+      youtubeWriteTarget(
+        `${base}/playlists`,
+        {},
+        { method: "POST", body: JSON.stringify({ snippet: { title: "Aulas" } }) },
+      ),
+    ).toEqual({ where: "YouTube /playlists", preview: "Aulas" });
+    expect(youtubeWriteTarget(`${base}/videos`, { id: "v1" }, {})).toBeUndefined();
   });
 });
