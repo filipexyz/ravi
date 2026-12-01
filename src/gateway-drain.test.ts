@@ -348,6 +348,31 @@ describe("gateway drain", () => {
     }
   });
 
+  it("joins a reconciliation already in flight instead of starting an overlapping one", async () => {
+    const finish = deferred();
+    let calls = 0;
+    const reconcile = spyOn(lifecycle, "reconcileSlackThreadLifecycle").mockImplementation(async () => {
+      calls += 1;
+      await finish.promise;
+      return { creations: 0, parentReturns: 0, failures: 0 };
+    });
+    try {
+      const { internals } = gatewayHarness();
+      const first = internals.reconcileSlackThreads();
+      // A timer tick while the first run is still going: it must not start a second run.
+      const second = internals.reconcileSlackThreads();
+      expect(second).toBe(first);
+      finish.resolve();
+      await Promise.all([first, second]);
+      expect(calls).toBe(1);
+      // Once the run ends, the next tick starts a new one.
+      await internals.reconcileSlackThreads();
+      expect(calls).toBe(2);
+    } finally {
+      reconcile.mockRestore();
+    }
+  });
+
   it("blocks on a reconciliation failure even after its promise resolves", async () => {
     const reconcile = spyOn(lifecycle, "reconcileSlackThreadLifecycle").mockResolvedValue({
       creations: 0,

@@ -432,6 +432,9 @@ export class Gateway {
   private postDeliveryRenewals = new Map<string, ReturnType<typeof setTimeout>>();
   private interruptedPresenceStops = new Map<string, ReturnType<typeof setTimeout>>();
   private slackThreadReconciliationTimer?: ReturnType<typeof setInterval>;
+  /** The reconciliation run in flight; a timer tick that finds one joins it instead of overlapping. */
+  private slackThreadReconciliationInFlight: Promise<void> | null = null;
+  private slackThreadReconciliationJoinedTicks = 0;
   private readonly workDrain = new TrackedWorkDrain("gateway.handlers-and-slack-reconciliation");
 
   constructor(options: GatewayOptions) {
@@ -1240,7 +1243,36 @@ export class Gateway {
     this.schedulePostDeliveryPresenceRenewal(sessionName, outboundTarget, "native-delivery-renew");
   }
 
+  /**
+   * One reconciliation at a time. `setInterval` fires every 30 s whether or not the last run ended, so
+   * under load runs piled up and overlapped (two completions 7 s apart on 2026-12-01), each re-reading
+   * the same threads. A tick that finds a run in flight joins it; a run that outlasts the interval is
+   * logged with its duration and how many ticks it absorbed.
+   */
   private reconcileSlackThreads(): Promise<void> {
+    if (this.slackThreadReconciliationInFlight) {
+      this.slackThreadReconciliationJoinedTicks += 1;
+      return this.slackThreadReconciliationInFlight;
+    }
+    const startedAt = Date.now();
+    const run = this.runSlackThreadReconciliation().finally(() => {
+      const durationMs = Date.now() - startedAt;
+      const joinedTicks = this.slackThreadReconciliationJoinedTicks;
+      this.slackThreadReconciliationInFlight = null;
+      this.slackThreadReconciliationJoinedTicks = 0;
+      if (durationMs > SLACK_THREAD_RECONCILIATION_INTERVAL_MS) {
+        log.warn("Slack thread reconciliation outlasted its interval", {
+          durationMs,
+          intervalMs: SLACK_THREAD_RECONCILIATION_INTERVAL_MS,
+          joinedTicks,
+        });
+      }
+    });
+    this.slackThreadReconciliationInFlight = run;
+    return run;
+  }
+
+  private runSlackThreadReconciliation(): Promise<void> {
     return this.workDrain.run("slack-thread-reconciliation", async () => {
       // The channel-free handoff reconciler runs even when the Slack one throws, and its failure never
       // hides the Slack result: each is caught on its own.
