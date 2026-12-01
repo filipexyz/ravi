@@ -35855,6 +35855,9 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "modeSince": {
+            "type": "number"
+          },
           "name": {
             "type": "string"
           },
@@ -35984,6 +35987,9 @@ public enum RaviSchemas {
               ],
               "type": "string"
             },
+            "modeSince": {
+              "type": "number"
+            },
             "name": {
               "type": "string"
             },
@@ -36035,6 +36041,9 @@ public enum RaviSchemas {
                 "shadow"
               ],
               "type": "string"
+            },
+            "modeSince": {
+              "type": "number"
             },
             "name": {
               "type": "string"
@@ -37208,6 +37217,9 @@ public enum RaviSchemas {
             ],
             "type": "string"
           },
+          "modeSince": {
+            "type": "number"
+          },
           "name": {
             "type": "string"
           },
@@ -37323,6 +37335,9 @@ public enum RaviSchemas {
           "shadow"
         ],
         "type": "string"
+      },
+      "modeSince": {
+        "type": "number"
       },
       "name": {
         "type": "string"

@@ -35591,6 +35591,9 @@ export const ChannelsCreateReturnSchema = {
           ],
           "type": "string"
         },
+        "modeSince": {
+          "type": "number"
+        },
         "name": {
           "type": "string"
         },
@@ -35718,6 +35721,9 @@ export const ChannelsListReturnSchema = {
             ],
             "type": "string"
           },
+          "modeSince": {
+            "type": "number"
+          },
           "name": {
             "type": "string"
           },
@@ -35769,6 +35775,9 @@ export const ChannelsListReturnSchema = {
               "shadow"
             ],
             "type": "string"
+          },
+          "modeSince": {
+            "type": "number"
           },
           "name": {
             "type": "string"
@@ -36936,6 +36945,9 @@ export const ChannelsSetReturnSchema = {
           ],
           "type": "string"
         },
+        "modeSince": {
+          "type": "number"
+        },
         "name": {
           "type": "string"
         },
@@ -37049,6 +37061,9 @@ export const ChannelsShowReturnSchema = {
         "shadow"
       ],
       "type": "string"
+    },
+    "modeSince": {
+      "type": "number"
     },
     "name": {
       "type": "string"
