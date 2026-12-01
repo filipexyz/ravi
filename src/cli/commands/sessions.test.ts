@@ -97,6 +97,7 @@ const sentSlackThreadMessages: Array<{
   origin?: unknown;
   deliveryBarrier?: string;
   deliveryBarrierSource?: string;
+  idempotencyKey?: string;
 }> = [];
 const configuredSlackThreadCalls: Array<{
   parentSession: Record<string, unknown>;
