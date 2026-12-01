@@ -240,6 +240,7 @@ interface ChannelRow {
   provider: string;
   enabled: number | null;
   mode?: string | null;
+  mode_since?: number | null;
   credential_connection: string | null;
   defaults: string | null;
   created_at: number;
@@ -499,6 +500,13 @@ export interface ChannelConfig {
    * reference path keeps delivering. Absent reads as `active`, so a row that predates the column behaves as before.
    */
   mode?: ChannelMode;
+  /**
+   * Epoch ms of the last change of `mode` (a new or revived row counts as a change). The owner of a message is decided
+   * by the message's own instant against this stamp, the same way on both sides of a switch to `active`
+   * (`channelOwnsMessageAt`), so a message has exactly one owner and no restart is needed. Absent (a row that predates
+   * the column) means "since always".
+   */
+  modeSince?: number;
   credentialConnection?: string;
   defaults?: Record<string, unknown>;
   createdAt: number;
@@ -3046,6 +3054,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       provider     TEXT NOT NULL,
       enabled      INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
       mode         TEXT NOT NULL DEFAULT 'active' CHECK(mode IN ('active','shadow')),
+      mode_since   INTEGER,
       credential_connection TEXT,
       defaults     TEXT,
       created_at   INTEGER NOT NULL,
@@ -3713,6 +3722,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "instances", "default_contact_tags", "TEXT");
   ensureColumn(db, "channels", "enabled", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(db, "channels", "mode", "TEXT NOT NULL DEFAULT 'active' CHECK(mode IN ('active','shadow'))");
+  ensureColumn(db, "channels", "mode_since", "INTEGER");
   ensureColumn(db, "channels", "credential_connection", "TEXT");
   ensureColumn(db, "channels", "defaults", "TEXT");
   ensureColumn(db, "channels", "deleted_at", "INTEGER");
@@ -6706,6 +6716,7 @@ interface PreparedStatements {
   // Channels
   upsertChannel: Statement;
   getChannelByName: Statement;
+  getChannelRawByName: Statement;
   listChannels: Statement;
   updateChannel: Statement;
   softDeleteChannel: Statement;
@@ -6966,25 +6977,28 @@ function getStatements(): PreparedStatements {
     // Channels
     upsertChannel: database.prepare(`
       INSERT INTO channels (
-        name, provider, enabled, mode, credential_connection, defaults, created_at, updated_at
+        name, provider, enabled, mode, credential_connection, defaults, created_at, updated_at, mode_since
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         provider = excluded.provider,
         enabled = excluded.enabled,
         mode = CASE WHEN channels.deleted_at IS NOT NULL THEN ? ELSE COALESCE(?, channels.mode) END,
+        mode_since = ?,
         credential_connection = excluded.credential_connection,
         defaults = excluded.defaults,
         updated_at = excluded.updated_at,
         deleted_at = NULL
     `),
     getChannelByName: database.prepare("SELECT * FROM channels WHERE name = ? AND deleted_at IS NULL"),
+    getChannelRawByName: database.prepare("SELECT * FROM channels WHERE name = ?"),
     listChannels: database.prepare("SELECT * FROM channels WHERE deleted_at IS NULL ORDER BY name"),
     updateChannel: database.prepare(`
       UPDATE channels SET
         provider = ?,
         enabled = ?,
         mode = ?,
+        mode_since = ?,
         credential_connection = ?,
         defaults = ?,
         updated_at = ?
@@ -7186,6 +7200,7 @@ function rowToChannel(row: ChannelRow): ChannelConfig {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+  if (typeof row.mode_since === "number") result.modeSince = row.mode_since;
   if (row.credential_connection) result.credentialConnection = row.credential_connection;
   if (row.defaults) {
     try {
@@ -10836,6 +10851,15 @@ export function dbUpsertChannel(input: z.input<typeof ChannelInputSchema>): Chan
   const s = getStatements();
   const now = Date.now();
   const mode = validated.mode ?? defaultChannelModeFor(validated.provider);
+  // `mode_since` moves only when the mode really changes: a new row or a revived (soft-deleted) one starts over
+  // (it does not inherit the stamp it had), a live row upserted without a mode keeps the stored mode and its stamp, and
+  // a legacy row that keeps its mode keeps its absent stamp ("since always").
+  const previous = s.getChannelRawByName.get(validated.name) as ChannelRow | undefined;
+  const previousMode: ChannelMode = previous?.mode === "shadow" ? "shadow" : "active";
+  const startsOver = !previous || previous.deleted_at !== null;
+  const nextMode: ChannelMode = startsOver ? mode : (validated.mode ?? previousMode);
+  const modeChanged = startsOver || nextMode !== previousMode;
+  const modeSince = modeChanged ? now : (previous?.mode_since ?? null);
   s.upsertChannel.run(
     validated.name,
     validated.provider,
@@ -10845,10 +10869,12 @@ export function dbUpsertChannel(input: z.input<typeof ChannelInputSchema>): Chan
     validated.defaults ? JSON.stringify(validated.defaults) : null,
     now,
     now,
+    modeSince ?? now,
     // Recreating a soft-deleted row starts over (the mode it had when deleted is not inherited); a live row that is
     // upserted without a mode keeps the stored one.
     mode,
     validated.mode ?? null,
+    modeSince,
   );
   log.info("Upserted channel", { name: validated.name, provider: validated.provider });
   return dbGetChannel(validated.name)!;
@@ -10877,10 +10903,15 @@ export function dbUpdateChannel(
   const row = s.getChannelByName.get(name) as ChannelRow | undefined;
   if (!row) throw new Error(`Channel not found: ${name}`);
   const now = Date.now();
+  const currentMode: ChannelMode = row.mode === "shadow" ? "shadow" : "active";
+  const nextMode: ChannelMode =
+    updates.mode !== undefined ? (ChannelInputSchema.shape.mode.parse(updates.mode) ?? currentMode) : currentMode;
   s.updateChannel.run(
     updates.provider ?? row.provider,
     updates.enabled !== undefined ? (updates.enabled ? 1 : 0) : (row.enabled ?? 1),
-    updates.mode !== undefined ? ChannelInputSchema.shape.mode.parse(updates.mode) : (row.mode ?? "active"),
+    nextMode,
+    // The instant the mode changed: the owner of each message is decided against it (`channelOwnsMessageAt`).
+    nextMode !== currentMode ? now : (row.mode_since ?? null),
     updates.credentialConnection !== undefined ? (updates.credentialConnection ?? null) : row.credential_connection,
     updates.defaults !== undefined ? (updates.defaults ? JSON.stringify(updates.defaults) : null) : row.defaults,
     now,
