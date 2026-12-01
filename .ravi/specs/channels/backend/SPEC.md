@@ -125,7 +125,15 @@ MUST both recover after expiry or restart.
   receive assistant content only after the complete message is classified.
 - Only assistant content explicitly classified as commentary MAY be
   externalized before terminal output. Unknown phases MUST remain durable
-  without being treated as commentary.
+  without being treated as commentary, except as the next rule classifies them.
+- When the provider declares no phase, the host MUST classify assistant
+  content that is followed by a tool call in the same turn as commentary, and
+  MUST project it when that tool starts, before the tool activity event. A
+  long turn must not leave the person without any reply until it ends. The
+  content leaves the terminal output only after its commentary event was
+  recorded and dispatched; if the sink refuses it (for example while the
+  channel runner restarts), it stays in the terminal output instead of being
+  dropped. Content after the last tool call remains the terminal answer.
 - Commentary MAY be handed off immediately by a provider, but MUST remain
   separate from terminal output, MUST enter the durable outbound delivery
   path before the sink reports success, and MUST use the event ID as its

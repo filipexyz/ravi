@@ -2455,7 +2455,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     mayProject: () => boolean = () => true,
     capturedTerminal?: CapturedChannelTerminalProjection,
   ) => {
-    if (!metadata || !mayProject()) return;
+    if (!metadata || !mayProject()) return [];
     const projectionTraceTurnId = capturedTerminal ? capturedTerminal.traceTurnId : streaming.currentTraceTurnId;
     // The physical turn ends, but its queued continuation still owns this channel request.
     if (
@@ -2463,7 +2463,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       !streaming.internalAbortReason &&
       (event.type === "turn.interrupted" || event.type === "turn.complete")
     ) {
-      return;
+      return [];
     }
     const toolProjection =
       event.type === "tool.started"
@@ -2485,9 +2485,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           : {};
     let automaticReply: AutomaticSlackReply | undefined;
     let terminalManifestReady = false;
+    let projected: Awaited<ReturnType<typeof projectChannelRuntimeEvent>> = [];
     try {
       automaticReply = automaticSlackReply(metadata);
-      await projectChannelRuntimeEvent({
+      projected = await projectChannelRuntimeEvent({
         metadata: { ...metadata, traceTurnId: projectionTraceTurnId },
         event: stripRuntimeRawEvent(event),
         // Initial running-state sinks can yield to another owner. The pure
@@ -2561,6 +2562,28 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         });
       }
     }
+    return projected;
+  };
+
+  /**
+   * A channel-backend turn holds its final answer until the terminal
+   * projection, so text the model writes before calling a tool would otherwise
+   * stay invisible until the whole turn ends. That text is progress, not the
+   * answer: it is projected as commentary before the tool starts, and leaves
+   * the terminal buffer only after the projection succeeded, so a sink that is
+   * down (e.g. the channel runner restarting) keeps it for the terminal output.
+   */
+  const flushChannelBackendProgressText = async () => {
+    if (!streaming.currentChannelBackend || streaming.agentMode === "sentinel" || streaming.interrupted) return;
+    const pending = channelResponseText.trim();
+    if (!pending) return;
+    const projected = await projectRuntimeEventToChannel({
+      type: "assistant.message",
+      text: pending,
+      metadata: { item: { phase: "commentary" } },
+    });
+    const delivered = projected.some((projectedEvent) => projectedEvent.kind === "turn.assistant_message");
+    if (delivered && channelResponseText.trim() === pending) channelResponseText = "";
   };
 
   const recordProviderTurnInactivityTimeout = (idleMs: number, autoRecovered: boolean) => {
@@ -3692,6 +3715,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       }
 
       await chunkEmitTail;
+
+      if (event.type === "tool.started") await flushChannelBackendProgressText();
 
       if (
         event.type !== "turn.failed" &&
