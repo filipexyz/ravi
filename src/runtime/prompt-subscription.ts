@@ -315,10 +315,10 @@ export class RuntimePromptSubscription {
   resumeRetainedStarts(): Promise<RetainedStartDecision[]> {
     if (this.resumeInFlight) return this.resumeInFlight;
     const pass = resumeRetainedStarts({
+      // The pass re-checks and claims the request inside the lane, then runs it there with a single start attempt.
+      inLane: (sessionName, work) => this.runInSessionLane(sessionName, work),
       runOnce: (sessionName, prompt) =>
-        this.runInSessionLane(sessionName, () =>
-          this.admitAndRun(sessionName, prompt, (accepted) => this.options.handlePrompt(sessionName, accepted)),
-        ),
+        this.admitAndRun(sessionName, prompt, (accepted) => this.options.handlePrompt(sessionName, accepted)),
       emit: (topic, payload) => nats.emit(topic, payload),
     }).finally(() => {
       this.resumeInFlight = null;

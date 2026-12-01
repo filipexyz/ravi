@@ -1,9 +1,12 @@
 import { getDb } from "../router/router-db.js";
+import { getSession } from "../router/sessions.js";
 import {
   claimLocalInboxItem,
-  listLocalInboxItems,
+  latestLocalInboxEventIsClaim,
+  listLocalInboxItemsBySourceType,
   markLocalInboxItem,
   type LocalInboxItem,
+  type LocalInboxStatus,
 } from "../inbox/local-db.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
@@ -15,10 +18,19 @@ const log = logger.child("runtime:start-admission-resume");
 /** A request saved for lack of capacity is worth running for this long; after that it expires. */
 export const RETAINED_START_TTL_MS = 4 * 60 * 60_000;
 export const RETAINED_START_RESUME_INTERVAL_MS = 60_000;
-const RETAINED_START_SOURCE_TYPE = "runtime_start_rejected";
+export const RETAINED_START_SOURCE_TYPE = "runtime_start_rejected";
 // `assigned` means a resume was claimed and may have reached the provider: list it, never run it again.
-const OPEN_STATUSES = ["open", "seen", "assigned"] as const;
-const RESUMABLE_STATUSES = ["open", "seen"] as const;
+const OPEN_STATUSES: readonly LocalInboxStatus[] = ["open", "seen", "assigned"];
+const RESUMABLE_STATUSES: readonly LocalInboxStatus[] = ["open", "seen"];
+/**
+ * Resume ownership lives in the item's event log, not in its status: `ravi inbox read` turns any open item into
+ * `seen`, which would otherwise make a claimed request look runnable again. Only a capacity deferral (no provider
+ * handoff) releases a claim.
+ */
+export const RETAINED_START_FENCE = {
+  claimEvents: ["resume_claimed", "resume_requeue_claimed"],
+  releaseEvents: ["resume_deferred"],
+} as const;
 
 export type RetainedStartOutcome = "resumed" | "superseded" | "expired" | "deferred" | "failed" | "invalid";
 
@@ -38,6 +50,11 @@ export interface RetainedStartResumeDeps {
    * provider handoff happened; any other error means the turn may have started and must not run again.
    */
   runOnce(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void>;
+  /**
+   * Runs `work` inside the session's dispatch lane, after the work already queued for it. The pass re-checks the
+   * request and claims it there, so a live turn that started while it waited supersedes it. Default: no lane.
+   */
+  inLane?(sessionName: string, work: () => Promise<void>): Promise<void>;
   emit(topic: string, payload: Record<string, unknown>): Promise<void>;
 }
 
@@ -51,13 +68,60 @@ function refusedAt(item: LocalInboxItem): number {
   return item.occurredAt ?? item.createdAt;
 }
 
+/** True when a resume (daemon or operator) claimed this request and did not release it: never run it again. */
+export function isRetainedStartClaimed(itemId: string): boolean {
+  return latestLocalInboxEventIsClaim(itemId, RETAINED_START_FENCE);
+}
+
 /** Saved capacity refusals still open, oldest first. `resumableOnly` drops the ones already claimed. */
 export function listRetainedStarts(options: { resumableOnly?: boolean } = {}): LocalInboxItem[] {
-  const statuses: readonly string[] = options.resumableOnly ? RESUMABLE_STATUSES : OPEN_STATUSES;
-  return listLocalInboxItems({ sourceDomain: "system", limit: 500 })
-    .filter((item) => item.sourceType === RETAINED_START_SOURCE_TYPE)
-    .filter((item) => statuses.includes(item.status))
-    .sort((a, b) => refusedAt(a) - refusedAt(b));
+  const items = listLocalInboxItemsBySourceType({
+    sourceDomain: "system",
+    sourceType: RETAINED_START_SOURCE_TYPE,
+    statuses: options.resumableOnly ? RESUMABLE_STATUSES : OPEN_STATUSES,
+    limit: 5000,
+  });
+  return options.resumableOnly ? items.filter((item) => !isRetainedStartClaimed(item.id)) : items;
+}
+
+/** Claims a saved request for one run. False when another runner owns it or it left the expected status. */
+export function claimRetainedStart(
+  itemId: string,
+  from: readonly LocalInboxStatus[],
+  eventType: (typeof RETAINED_START_FENCE.claimEvents)[number],
+  payload?: Record<string, unknown>,
+): boolean {
+  return claimLocalInboxItem(itemId, from, "assigned", { eventType, payload, fence: RETAINED_START_FENCE });
+}
+
+type RetainedEnvelope = NonNullable<ReturnType<typeof retainedStartEnvelope>>;
+
+/** Prompts whose admission owner checks the frozen target name: they are never moved to another name. */
+function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
+  const bound = prompt as RuntimeLaunchPrompt & {
+    _taskAssignmentId?: unknown;
+    _decisionDeliveryId?: unknown;
+    _slackThreadLifecycle?: unknown;
+  };
+  return Boolean(bound._taskAssignmentId || bound._decisionDeliveryId || bound._slackThreadLifecycle);
+}
+
+/**
+ * The name to run the saved request under. A session keeps its key across a rename, so the saved key resolves to
+ * the current name; a request that never had a session row keeps the saved name (cold start). A request whose
+ * admission owner froze the old name is refused instead of moved.
+ */
+export function resolveRetainedStartTarget(
+  envelope: RetainedEnvelope,
+): { sessionName: string; renamedFrom?: string } | { invalid: string } {
+  const current = getSession(envelope.sessionKey)?.name;
+  if (!current || current === envelope.sessionName) return { sessionName: envelope.sessionName };
+  if (isBoundToSessionName(envelope.prompt)) {
+    return {
+      invalid: `session renamed from ${envelope.sessionName} to ${current}; a request bound to the old name is not moved`,
+    };
+  }
+  return { sessionName: current, renamedFrom: envelope.sessionName };
 }
 
 export function retainedStartEnvelope(
@@ -115,64 +179,121 @@ function closeRetainedStart(
   });
 }
 
+function promptLane(prompt: RuntimeLaunchPrompt): "background" | "interactive" {
+  return classifyTurnProvenance({ prompt }).background === true ? "background" : "interactive";
+}
+
+/** Closes a request the pass will not run (invalid, expired, superseded) and tells whoever needs to know. */
+async function closeUnrunnable(
+  deps: RetainedStartResumeDeps,
+  item: LocalInboxItem,
+  decision: ReturnType<typeof classifyRetainedStart>,
+  now: number,
+  ttlMs: number,
+): Promise<void> {
+  const envelope = decision.envelope;
+  if (decision.outcome === "invalid" || !envelope) {
+    closeRetainedStart(item, "archived", "invalid", { reason: decision.reason });
+    return;
+  }
+  if (decision.outcome === "expired") {
+    closeRetainedStart(item, "archived", "expired", { ttlMs });
+    await notifyExpired(deps, item, envelope);
+    return;
+  }
+  closeRetainedStart(item, "done", "superseded");
+  await deps
+    .emit(`ravi.session.${envelope.sessionName}.runtime`, {
+      type: "dispatch.resume_superseded",
+      receipt: item.id,
+      providerHandoff: false,
+      timestamp: new Date(now).toISOString(),
+    })
+    .catch((error) => log.warn("Failed to emit retained start event", { error }));
+}
+
 /**
- * One pass over saved capacity refusals, oldest first. Each request runs at most once: the item is claimed
- * before the attempt, and only a capacity refusal (no provider handoff) puts it back. The first capacity refusal
- * ends the pass, since the next requests would meet the same full pool.
+ * One pass over saved capacity refusals, oldest first. Each request runs at most once: inside its session lane the
+ * pass re-checks TTL and supersession with the current clock, claims the item, then runs it; only a capacity
+ * refusal (no provider handoff) releases the claim. A refusal blocks the rest of its lane for this pass (an
+ * interactive refusal means the pool is full and blocks both), so background refusals never hide interactive
+ * requests that reserved slots could still admit.
  */
 export async function resumeRetainedStarts(deps: RetainedStartResumeDeps): Promise<RetainedStartDecision[]> {
-  const now = deps.now?.() ?? Date.now();
+  const clock = () => deps.now?.() ?? Date.now();
   const ttlMs = deps.ttlMs ?? RETAINED_START_TTL_MS;
+  const inLane = deps.inLane ?? ((_sessionName: string, work: () => Promise<void>) => work());
   const decisions: RetainedStartDecision[] = [];
+  const blocked = new Set<"background" | "interactive">();
   for (const item of listRetainedStarts({ resumableOnly: true })) {
+    const now = clock();
     const decision = classifyRetainedStart(item, now, ttlMs);
     const { envelope, ...report } = decision;
-    if (decision.outcome === "invalid") {
-      closeRetainedStart(item, "archived", "invalid", { reason: decision.reason });
+    if (decision.outcome !== "resumed" || !envelope) {
+      await closeUnrunnable(deps, item, decision, now, ttlMs);
       decisions.push(report);
       continue;
     }
-    if (decision.outcome === "expired") {
-      closeRetainedStart(item, "archived", "expired", { ttlMs });
-      await notifyExpired(deps, item, envelope!);
-      decisions.push(report);
+    const lane = promptLane(envelope.prompt);
+    if (blocked.has("interactive") || blocked.has(lane)) continue;
+    const target = resolveRetainedStartTarget(envelope);
+    if ("invalid" in target) {
+      closeRetainedStart(item, "archived", "invalid", { reason: target.invalid });
+      decisions.push({ ...report, outcome: "invalid", reason: target.invalid });
       continue;
     }
-    if (decision.outcome === "superseded") {
-      closeRetainedStart(item, "done", "superseded");
-      await deps
-        .emit(`ravi.session.${envelope!.sessionName}.runtime`, {
-          type: "dispatch.resume_superseded",
-          receipt: item.id,
-          providerHandoff: false,
-          timestamp: new Date(now).toISOString(),
-        })
-        .catch((error) => log.warn("Failed to emit retained start event", { error }));
-      decisions.push(report);
-      continue;
-    }
-    // Claim before running: a second pass or a second daemon must not run the same request.
-    if (!claimLocalInboxItem(item.id, ["open", "seen"], "assigned", { eventType: "resume_claimed" })) continue;
+    let claimed = false;
+    let laneDecision: RetainedStartDecision | null = null;
     try {
-      await deps.runOnce(envelope!.sessionName, envelope!.prompt);
-      closeRetainedStart(item, "done", "resumed");
-      decisions.push(report);
+      await inLane(target.sessionName, async () => {
+        // Live work queued ahead of this request may have started a turn, or the TTL may have passed while waiting.
+        const laneNow = clock();
+        const fresh = classifyRetainedStart(item, laneNow, ttlMs);
+        if (fresh.outcome !== "resumed") {
+          const { envelope: _ignored, ...freshReport } = fresh;
+          await closeUnrunnable(deps, item, fresh, laneNow, ttlMs);
+          laneDecision = freshReport;
+          return;
+        }
+        // Claim before running: a second pass, a second daemon or an operator resume must not run it too.
+        if (
+          !claimRetainedStart(item.id, RESUMABLE_STATUSES, "resume_claimed", {
+            sessionName: target.sessionName,
+            ...(target.renamedFrom ? { renamedFrom: target.renamedFrom } : {}),
+          })
+        )
+          return;
+        claimed = true;
+        await deps.runOnce(target.sessionName, envelope.prompt);
+      });
     } catch (error) {
+      if (!claimed) {
+        log.warn("Saved request lane work failed before its claim; left for the next pass", { itemId: item.id, error });
+        continue;
+      }
       if (error instanceof RuntimeStartCapacityError) {
         markLocalInboxItem(item.id, "open", {
           eventType: "resume_deferred",
           payload: { status: "open", outcome: "deferred", reason: error.capacity.reason },
         });
         decisions.push({ ...report, outcome: "deferred", reason: error.capacity.reason });
-        break;
+        blocked.add(error.capacity.lane === "background" ? "background" : "interactive");
+        continue;
       }
       // The turn may already have reached the provider: never run it a second time.
+      const message = error instanceof Error ? error.message : String(error);
       log.warn("Saved request failed on resume; not retrying", { itemId: item.id, error });
-      closeRetainedStart(item, "done", "failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      decisions.push({ ...report, outcome: "failed", reason: error instanceof Error ? error.message : String(error) });
+      closeRetainedStart(item, "done", "failed", { error: message });
+      decisions.push({ ...report, outcome: "failed", reason: message });
+      continue;
     }
+    if (laneDecision) {
+      decisions.push(laneDecision);
+      continue;
+    }
+    if (!claimed) continue;
+    closeRetainedStart(item, "done", "resumed");
+    decisions.push({ ...report, sessionName: target.sessionName });
   }
   return decisions;
 }

@@ -6,7 +6,10 @@ import {
   listLocalInboxEvents,
   listLocalInboxItems,
   markLocalInboxItem,
+  readLocalInboxItem,
+  upsertLocalInboxItem,
 } from "../inbox/local-db.js";
+import { getOrCreateSession, renameSessionName } from "../router/sessions.js";
 import { preserveRejectedRuntimeStart } from "./start-admission-inbox.js";
 import { RuntimeStartCapacityError, type RuntimeStartCapacitySnapshot } from "./start-admission.js";
 import {
@@ -90,12 +93,12 @@ describe("resumeRetainedStarts", () => {
     expect(h.runs).toHaveLength(1);
   });
 
-  it("keeps the request open on a capacity refusal and stops the pass there", async () => {
+  it("keeps the request open on a capacity refusal and stops that lane for the pass", async () => {
     const first = save("a", { prompt: "um" });
     backdate(first.id, Date.now() - 2_000);
     const second = save("b", { prompt: "dois" });
     const h = harness(async () => {
-      throw new RuntimeStartCapacityError(capacity);
+      throw new RuntimeStartCapacityError({ ...capacity, lane: "interactive", reason: "pool_full" });
     });
     const decisions = await resumeRetainedStarts(h.deps);
     expect(decisions.map((d) => d.outcome)).toEqual(["deferred"]);
@@ -103,6 +106,126 @@ describe("resumeRetainedStarts", () => {
     expect(statusOf(first.id)).toBe("open");
     expect(statusOf(second.id)).toBe("open");
     expect(listRetainedStarts({ resumableOnly: true }).map((i) => i.id)).toEqual([first.id, second.id]);
+  });
+
+  it("a background refusal does not hide an interactive request that reserved slots can still admit", async () => {
+    const cron = save("cron", {
+      prompt: "[Cron: x] rotina",
+      _cron: true,
+      _jobId: "c1",
+    } as unknown as RuntimeLaunchPrompt);
+    backdate(cron.id, Date.now() - 3_000);
+    const cron2 = save("cron2", {
+      prompt: "[Cron: y] rotina",
+      _cron: true,
+      _jobId: "c2",
+    } as unknown as RuntimeLaunchPrompt);
+    backdate(cron2.id, Date.now() - 2_000);
+    const person = save("dm", { prompt: "pedido de gente" });
+    const h = harness(async (sessionName) => {
+      if (sessionName.startsWith("cron")) throw new RuntimeStartCapacityError(capacity);
+    });
+    const decisions = await resumeRetainedStarts(h.deps);
+    expect(decisions.map((d) => d.outcome)).toEqual(["deferred", "resumed"]);
+    expect(h.runs.map((r) => r.sessionName)).toEqual(["cron", "dm"]);
+    expect(statusOf(cron2.id)).toBe("open");
+    expect(statusOf(person.id)).toBe("done");
+  });
+
+  it("reads only saved refusals oldest first, however many other system items exist", async () => {
+    const item = save("child", { prompt: "pedido" });
+    backdate(item.id, Date.now() - 60_000);
+    for (let i = 0; i < 520; i++) {
+      upsertLocalInboxItem({
+        sourceDomain: "system",
+        sourceType: "cron_failure",
+        sourceId: `noise-${i}`,
+        dedupeKey: `noise-${i}`,
+        title: "noise",
+        status: "open",
+        priority: "urgent",
+        occurredAt: Date.now(),
+        actorType: "system",
+      });
+    }
+    expect(listRetainedStarts({ resumableOnly: true }).map((i) => i.id)).toEqual([item.id]);
+  });
+
+  it("a claim survives an inbox read that turns the item back to seen", async () => {
+    const item = save("child", { prompt: "pedido" });
+    expect(claimLocalInboxItem(item.id, ["open", "seen"], "assigned", { eventType: "resume_claimed" })).toBe(true);
+    readLocalInboxItem(item.id);
+    expect(statusOf(item.id)).toBe("seen");
+    const h = harness();
+    await resumeRetainedStarts(h.deps);
+    expect(h.runs).toHaveLength(0);
+    expect(listRetainedStarts({ resumableOnly: true })).toHaveLength(0);
+    // A capacity deferral releases the claim: the request is runnable again.
+    markLocalInboxItem(item.id, "open", { eventType: "resume_deferred" });
+    await resumeRetainedStarts(h.deps);
+    expect(h.runs).toHaveLength(1);
+  });
+
+  it("re-checks supersession inside the session lane, after the live work queued ahead of it", async () => {
+    const item = save("child", { prompt: "velho" });
+    const refusedAt = Date.now() - 60_000;
+    backdate(item.id, refusedAt);
+    const sessionKey = (item.metadata as { sessionKey: string }).sessionKey;
+    const h = harness();
+    const decisions = await resumeRetainedStarts({
+      ...h.deps,
+      // A live prompt queued in the lane records its turn before the saved request gets its turn.
+      inLane: async (_sessionName, work) => {
+        recordTurn(sessionKey, Date.now());
+        await work();
+      },
+    });
+    expect(decisions.map((d) => d.outcome)).toEqual(["superseded"]);
+    expect(h.runs).toHaveLength(0);
+    expect(statusOf(item.id)).toBe("done");
+  });
+
+  it("re-checks the TTL with the current clock inside the session lane", async () => {
+    const item = save("child", { prompt: "pedido" });
+    const refusedAt = Date.now() - RETAINED_START_TTL_MS + 1_000;
+    backdate(item.id, refusedAt);
+    let now = Date.now();
+    const h = harness();
+    const decisions = await resumeRetainedStarts({
+      ...h.deps,
+      now: () => now,
+      inLane: async (_sessionName, work) => {
+        now += 5_000;
+        await work();
+      },
+    });
+    expect(decisions.map((d) => d.outcome)).toEqual(["expired"]);
+    expect(h.runs).toHaveLength(0);
+    expect(statusOf(item.id)).toBe("archived");
+  });
+
+  it("runs a saved request under the session's current name after a rename", async () => {
+    const sessionKey = "agent:main:renamed-test";
+    getOrCreateSession(sessionKey, "main", "/tmp", { name: "old-name" });
+    const item = save("old-name", { prompt: "pedido" });
+    expect((item.metadata as { sessionKey: string }).sessionKey).toBe(sessionKey);
+    renameSessionName(sessionKey, "new-name");
+    const h = harness();
+    const decisions = await resumeRetainedStarts(h.deps);
+    expect(decisions.map((d) => d.outcome)).toEqual(["resumed"]);
+    expect(h.runs).toEqual([{ sessionName: "new-name", prompt: "pedido" }]);
+  });
+
+  it("refuses to move a request bound to the old name by its admission owner", async () => {
+    const sessionKey = "agent:main:bound-test";
+    getOrCreateSession(sessionKey, "main", "/tmp", { name: "old-bound" });
+    const item = save("old-bound", { prompt: "tarefa", _taskAssignmentId: "asg-1" } as unknown as RuntimeLaunchPrompt);
+    renameSessionName(sessionKey, "new-bound");
+    const h = harness();
+    const decisions = await resumeRetainedStarts(h.deps);
+    expect(decisions.map((d) => d.outcome)).toEqual(["invalid"]);
+    expect(h.runs).toHaveLength(0);
+    expect(statusOf(item.id)).toBe("archived");
   });
 
   it("never runs a request twice after a failure that may have reached the provider", async () => {

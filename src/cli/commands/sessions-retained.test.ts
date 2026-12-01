@@ -1,9 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { getDb } from "../../router/router-db.js";
-import { listLocalInboxItems, markLocalInboxItem } from "../../inbox/local-db.js";
+import {
+  claimLocalInboxItem,
+  listLocalInboxEvents,
+  listLocalInboxItems,
+  markLocalInboxItem,
+  peekLocalInboxItem,
+  readLocalInboxItem,
+} from "../../inbox/local-db.js";
 import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
-import { RETAINED_START_TTL_MS } from "../../runtime/start-admission-resume.js";
+import { RETAINED_START_TTL_MS, resumeRetainedStarts } from "../../runtime/start-admission-resume.js";
 import { ContractError } from "../agent-contract.js";
 import { runWithContext } from "../context.js";
 import { getCommandAccessMetadata } from "../decorators.js";
@@ -48,6 +55,10 @@ function command() {
       },
     }),
   };
+}
+
+function codeOf(error: unknown): string | undefined {
+  return error instanceof ContractError ? error.code : undefined;
 }
 
 async function contractError(run: () => Promise<unknown> | unknown) {
@@ -100,7 +111,7 @@ describe("ravi sessions retained", () => {
       .prepare("UPDATE inbox_items SET occurred_at = ? WHERE id = ?")
       .run(Date.now() - RETAINED_START_TTL_MS - 1, item.id);
     const { cmd, published } = command();
-    expect(await contractError(() => cmd.resume(item.id, false, true, true))).toBeDefined();
+    expect(codeOf(await contractError(() => cmd.resume(item.id, false, true, true)))).toBe("RETAINED_START_EXPIRED");
     expect(published).toEqual([]);
     await runWithContext({}, () => cmd.resume(item.id, true, true, true));
     expect(published).toHaveLength(1);
@@ -110,7 +121,83 @@ describe("ravi sessions retained", () => {
     const item = save("a", "pedido");
     markLocalInboxItem(item.id, "assigned", { eventType: "resume_claimed" });
     const { cmd, published } = command();
-    expect(await contractError(() => cmd.resume(item.id, true, true, true))).toBeDefined();
+    expect(codeOf(await contractError(() => cmd.resume(item.id, true, true, true)))).toBe("RETAINED_START_CLAIMED");
     expect(published).toEqual([]);
+  });
+
+  it("a claim survives an inbox read: the item looks seen but is still never requeued", async () => {
+    const item = save("a", "pedido");
+    expect(claimLocalInboxItem(item.id, ["open", "seen"], "assigned", { eventType: "resume_claimed" })).toBe(true);
+    readLocalInboxItem(item.id);
+    expect(peekLocalInboxItem(item.id)?.status).toBe("seen");
+    const { cmd, published } = command();
+    expect(codeOf(await contractError(() => cmd.resume(item.id, true, true, true)))).toBe("RETAINED_START_CLAIMED");
+    expect(published).toEqual([]);
+  });
+
+  it("claims the request before publishing, so a daemon pass during the publish does not run it too", async () => {
+    const item = save("a", "pedido");
+    const daemonRuns: string[] = [];
+    const published: string[] = [];
+    const cmd = new SessionRetainedCommands({
+      publishSessionPrompt: async (sessionName) => {
+        // Capacity frees up while the broker publish is pending: the daemon pass runs now.
+        await resumeRetainedStarts({
+          runOnce: async (name) => {
+            daemonRuns.push(name);
+          },
+          emit: async () => {},
+        });
+        published.push(sessionName);
+      },
+    });
+    await runWithContext({}, () => cmd.resume(item.id, false, true, true));
+    expect(published).toEqual(["a"]);
+    expect(daemonRuns).toEqual([]);
+    expect(peekLocalInboxItem(item.id)?.status).toBe("done");
+  });
+
+  it("keeps the claim when the publish fails, since it may have reached the broker", async () => {
+    const item = save("a", "pedido");
+    const cmd = new SessionRetainedCommands({
+      publishSessionPrompt: async () => {
+        throw new Error("broker timeout");
+      },
+    });
+    expect(await contractError(() => cmd.resume(item.id, false, true, true))).toBeInstanceOf(Error);
+    const daemonRuns: string[] = [];
+    await resumeRetainedStarts({ runOnce: async (name) => void daemonRuns.push(name), emit: async () => {} });
+    expect(daemonRuns).toEqual([]);
+    expect(listLocalInboxEvents(item.id).map((e) => e.eventType)).toContain("resume_requeue_failed");
+  });
+
+  it("--force requeues a request the daemon already closed as expired or superseded", async () => {
+    const item = save("a", "velho");
+    getDb()
+      .prepare("UPDATE inbox_items SET occurred_at = ? WHERE id = ?")
+      .run(Date.now() - RETAINED_START_TTL_MS - 1, item.id);
+    await resumeRetainedStarts({ runOnce: async () => {}, emit: async () => {} });
+    expect(peekLocalInboxItem(item.id)?.status).toBe("archived");
+    const { cmd, published } = command();
+    expect(codeOf(await contractError(() => cmd.resume(item.id, false, true, true)))).toBe("RETAINED_START_EXPIRED");
+    await runWithContext({}, () => cmd.resume(item.id, true, true, true));
+    expect(published).toEqual([{ sessionName: "a", prompt: "velho" }]);
+    expect(peekLocalInboxItem(item.id)?.status).toBe("done");
+  });
+
+  it("never requeues a request the daemon closed after running it, even with --force", async () => {
+    const item = save("a", "pedido");
+    await resumeRetainedStarts({ runOnce: async () => {}, emit: async () => {} });
+    expect(peekLocalInboxItem(item.id)?.status).toBe("done");
+    const { cmd, published } = command();
+    expect(codeOf(await contractError(() => cmd.resume(item.id, true, true, true)))).toBe("RETAINED_START_CLOSED");
+    expect(published).toEqual([]);
+  });
+
+  it("reports an unknown id with a stable code", async () => {
+    const { cmd } = command();
+    expect(codeOf(await contractError(() => cmd.resume("inbox_item_nope", true, true, true)))).toBe(
+      "RETAINED_START_NOT_FOUND",
+    );
   });
 });
