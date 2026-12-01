@@ -32,6 +32,9 @@ ainda precisa provar está na seção 11.
    `update --next` ainda pode deixar o runner de canais na versão velha; o `restart` e a conferência de versão do
    `status` fecham isso. Versão do daemon e a do runner têm de ser a mesma. Depois, confira **`ravi --version` contra a
    versão que o `main` informar** na mensagem da manhã; se não bater, pare e avise.
+   **Se o `update --next` quebrar o daemon ou o runner:** a saída é `ravi update --rollback` (**só de um terminal no host**;
+   sem `--execute` mostra a prévia da volta à release anterior, com o estado dela; `ravi update --rollback --execute`
+   aplica) e **avise o `main`**.
 2. **O que a release precisa trazer.** Confira cada item no CLI instalado, não na memória:
    ```bash
    ravi channels create --help | grep -- --mode          # --mode na criação da linha
@@ -150,7 +153,9 @@ Em `shadow`, o Omni responde e o nativo só registra. Do **outro aparelho** (out
 
 1. Uma DM de texto, 5 a 10 mensagens, com uma resposta esperada de cada.
 2. Uma mensagem num **grupo** onde um participante só aparece por **LID** (celular novo, contato sem número salvo).
-3. Uma **mídia** (imagem), uma **reação**, uma **edição** de mensagem e um **apagar para todos**.
+3. Uma **mídia** (imagem), uma **reação** e uma **edição** de mensagem. **NÃO mande "apagar para todos" (revogação), enquete
+   nem mensagem de sistema durante a sombra**: o relatório pode listá-los como "só na referência" e dar NÃO PASSA falso.
+   Teste esses eventos **depois da virada**, com a conta em `active` (seção 6).
 4. O alvo do desenho para a **virada de produção** é pelo menos 50 mensagens e 1 grupo com participante LID; o mínimo
    do teste de hoje está em 4.1.
 
@@ -219,20 +224,23 @@ ravi channels set luis mode active --force --execute   # aplica
 **Registro:** o audit do CLI grava o input (inclui `--force` e `--execute`), o retorno traz `forced: true` e o log do
 runtime emite "Channel mode forced without a passing shadow verdict".
 
-**Quando é aceitável:** só se o `shadow-report` não passa por um motivo que **você entende e aceita**. O caso conhecido
-é o **NÃO PASSA falso**: "apagar para todos" (revogação), **enquete** e **mensagem de sistema** podem aparecer como
-"só na referência". **O relatório não diz o tipo do evento**: cada entrada é só uma chave `conta:chat:id`, o texto mostra
-as **10** primeiras, o `--json` guarda no máximo **50** (`SHADOW_LIST_CAP`) e o total aparece só como contagem. Por isso a
-regra para forçar é **por número**, não por leitura de chave:
+**Quando é aceitável:** só se o `shadow-report` não passa por um motivo que **você entende e aceita**. Como o teste não
+manda revogação, enquete nem mensagem de sistema durante a sombra (seção 4), **normalmente não deve haver "só na
+referência"**. **O relatório não diz o tipo do evento**: cada entrada é só uma chave `conta:chat:id`, o texto mostra as
+**10** primeiras, o `--json` guarda no máximo **50** (`SHADOW_LIST_CAP`) e o total aparece só como contagem. Se mesmo
+assim houver "só na referência", a regra para forçar é **por número**, não por leitura de chave:
 
-1. Rode `ravi channels shadow-report <conta> --json` e leia `report.counts.onlyReference` e a lista `report.onlyReference`.
-2. Conte quantos eventos desse tipo **você mesmo mandou de propósito** (apagar para todos, enquete) no teste.
-3. **Só force** se `report.counts.onlyReference` for **menor ou igual** ao que você mandou de propósito **e** couber inteiro na
-   lista mostrada (no máximo 10 no texto, 50 no `--json`). Se a contagem for **maior**, ou **passar do que a lista
-   mostra**, há mensagem que o nativo não viu e que você não consegue classificar: **não force, leve ao `main`**.
+1. Rode `ravi channels shadow-report <conta> --json` e leia `report.counts.onlyReference` (a contagem) e a lista
+   `report.onlyReference` (até 50 chaves).
+2. Conte quantos desses eventos especiais (apagar para todos, enquete, mensagem de sistema) você mandou **de propósito**
+   durante a sombra, apesar do aviso.
+3. **Só force** se a **contagem** for **menor ou igual** ao número de eventos especiais que você mandou **e** você
+   conferiu, no `--json` (até 50 chaves), que **cada chave listada** corresponde a um deles. Se a contagem for
+   **maior** que o número de eventos especiais enviados, ou houver **mais chaves que a lista mostra**, **há mensagem de
+   texto perdida de verdade: NÃO force; leve ao `main` com o `--json` inteiro.**
 
-Se o **único** motivo é esse, `--force --execute` é aceitável e fica registrado como `forced: true`. **NUNCA** para tapar
-divergência de chat ou de remetente (isso é bug do dono por instante: leve ao `main`).
+Se isso fecha, `--force --execute` é aceitável e fica registrado como `forced: true`. **NUNCA** para tapar divergência de
+chat ou de remetente (isso é bug do dono por instante: leve ao `main`).
 
 ### 4.3 Release sem o relatório
 
@@ -285,6 +293,10 @@ Limites de projeto (de `legacy-omni-bridge.ts`):
 
 ### 5.2 Despachante próprio do driver (#1157, em `dev`): caminho principal
 
+> **Release sem `neutralDispatch`: use SÓ a 5.1.** `defaults` substitui o objeto inteiro: **nunca rode a 5.2 depois da 5.1
+> sem repetir `legacyOmniBridge` no JSON** (`{"neutralDispatch":true,"legacyOmniBridge":true}`, com o despachante próprio
+> ganhando onde existe).
+
 A #1157 dá ao driver o despachante próprio. É o **caminho principal** da entrada quando a release o traz (o flag
 existe em `neutral-dispatcher.ts`; se a release for anterior, ele é ignorado e vale a ponte da 5.1). O flag é
 `channels.defaults.neutralDispatch` (o valor tem de ser o booleano `true`; `"true"` ou `1` não ligam):
@@ -296,7 +308,7 @@ ravi channels show luis --json    # defaults.neutralDispatch: true e defaults.le
 ravi channels status
 ```
 
-**Ligue os dois no mesmo JSON.** `defaults` é um objeto só e o `set` o substitui inteiro: numa release **sem** a #1157 o
+**Ligue os dois no mesmo JSON, e nunca rode esta 5.2 depois da 5.1 sem repetir `legacyOmniBridge` no JSON.** `defaults` é um objeto só e o `set` o substitui inteiro: numa release **sem** a #1157 o
 driver ignora `neutralDispatch`, e se o JSON não trouxer `legacyOmniBridge` a ponte da 5.1 some e **nenhum despachante
 fica ligado** (ninguém responde). Com os dois, a ponte vale onde o `neutralDispatch` não existe. Se a release for
 anterior à #1157, **use só a 5.1**. Se a ponte e o despachante próprio estiverem ligados, o despachante próprio ganha
@@ -334,6 +346,8 @@ O que esperar (#1158):
 - A partir do carimbo, **toda mensagem enviada naquele instante ou depois** é do nativo; as enviadas antes (chegada
   atrasada, reentrega, sincronização de histórico) continuam do Omni. Cada mensagem tem um dono só. **Sem restart.**
 - Passados os ~30 s, mande 5 mensagens de texto do outro aparelho e confira **uma resposta por mensagem**, nem zero nem duas.
+- **Depois da virada** (e só depois), teste os eventos que ficaram fora da sombra: **apagar para todos**, **enquete** e
+  mensagem de sistema. O despachante próprio só serve DM de texto: o que ele não serve fica retido (`retry`), não some.
 - O texto entra pelo despachante que você ligou na seção 5 (ponte legada, ou o despachante próprio com a #1157).
 - Saída: depois da virada, tudo da conta sai pelo nativo (mesmo número pareado). Mídia de saída ainda não tem caminho
   no core (#1138, ainda aberta): só texto nesta etapa.
@@ -374,7 +388,7 @@ ravi channels show luis --json    # mode: shadow, modeSince novo
 | Comando de pareamento ou de relatório não existe | A release instalada não traz o pareamento (#1154) ou o relatório (#1160): pare essa etapa, siga as outras. |
 | `set mode active` recusa ("there is no shadow report yet" / "did not pass") | Rode `ravi channels shadow-report luis` (limites do teste de hoje na seção 4.1). Se não PASSA por chat ou remetente, leve a lista ao `main`. `--force --execute` só nos casos da seção 4.2. |
 | `shadow-hmac.key` vazio (0 bytes), por queda entre criar e gravar | Todo registro nativo em `shadow` vira `retry` (log `warn`: "Shadow observation could not be recorded"; erro "shadow HMAC key file is truncated") e o relatório não enche. Conserto: apagar `<estado>/channels/shadow-hmac.key` (padrão `~/.ravi/channels/shadow-hmac.key`; `$RAVI_STATE_DIR/channels/` se a variável existir) e rodar `ravi channels restart`: a chave é recriada (0600, 32 bytes). O que estava gravado com a chave antiga some do relatório, o que é aceitável no teste. |
-| `shadow-report` dá NÃO PASSA só por "seen only by the reference path" | Leia as chaves listadas. Se o único motivo são "apagar para todos" (revogação), enquete ou mensagem de sistema, é NÃO PASSA falso: `--force --execute` é aceitável (seção 4.2) e fica `forced: true`. Se houver qualquer mensagem de texto comum, é perda do nativo: leve ao `main`. |
+| `shadow-report` dá NÃO PASSA só por "seen only by the reference path" | **Não force por leitura de chave.** Siga a regra por número da seção 4.2: só se a contagem for menor ou igual aos eventos especiais (apagar para todos, enquete, sistema) que você mandou de propósito e cada chave da lista `--json` bater com um deles. Se a contagem for maior, ou passar da lista, é mensagem de texto perdida: leve ao `main` com o `--json` inteiro. |
 | `shadow-report` NÃO PASSA por poucas mensagens ou "pendentes" | Mande mais mensagens, **espere mais de 2 min** (tolerância) e rode de novo. Não baixe o mínimo de hoje (10 mensagens). |
 | Rodei o relatório faz tempo e vou virar de novo | O veredito gravado **não expira**: rode `shadow-report` de novo antes de um novo `mode active`. |
 
