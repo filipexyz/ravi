@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { configStore } from "../../config-store.js";
 import type { CredentialBrokerAuthority } from "../../credentials/broker.js";
 import type { ChannelConfig } from "../../router/router-db.js";
+import { assertUploadablePath } from "../../security/sensitive-upload-path.js";
 import { findNativeChannelAccount } from "../account-resolution.js";
 import { resolveSlackCredentialConfigFromEnv, type SlackCredentialResolver } from "./credentials.js";
 
@@ -75,6 +76,10 @@ export async function sendSlackMedia(
   input: SlackMediaSendInput,
   dependencies: SlackMediaSendDependencies = {},
 ): Promise<SlackNativeMediaDelivery> {
+  // Refused before any byte is read, whatever the caller: the state directory,
+  // credentials directories and files, secrets by name and hard links never
+  // leave as an upload (src/security/sensitive-upload-path.ts).
+  const source = assertUploadablePath(input.filePath);
   const channels = dependencies.channels ?? configStore.getConfig().channels ?? {};
   const channel = resolveSlackMediaChannel(channels, input.accountId);
   if (!channel) {
@@ -87,21 +92,12 @@ export async function sendSlackMedia(
     channels,
     resolveSecret: dependencies.resolveSecret,
     authority: dependencies.authority,
-    // The upload completes into exactly this chat and thread (below), so the
-    // broker can tell a delivery into the turn's own conversation from one
-    // anywhere else.
-    destination: {
-      channel: "slack",
-      accountId: input.accountId,
-      chatId: input.chatId,
-      ...(input.threadId ? { threadId: input.threadId } : {}),
-    },
   });
   if (!credentials) {
     throw new Error(`Slack credentials not configured for channel "${channel.name}".`);
   }
 
-  const bytes = input.fileBytes ?? (await readFile(input.filePath));
+  const bytes = input.fileBytes ?? (await readFile(source));
   const fetchImpl = dependencies.fetchImpl ?? fetch;
   const apiBaseUrl = (dependencies.apiBaseUrl ?? credentials.apiBaseUrl ?? DEFAULT_SLACK_API_BASE_URL).replace(
     /\/+$/,

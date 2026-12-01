@@ -13,11 +13,9 @@
  * `media_delivery` sends it. The producer never hands the runner a path of the agent's.
  */
 
-import { existsSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { extname, resolve, sep } from "node:path";
+import { extname } from "node:path";
 import type { MessageTarget } from "../runtime/message-types.js";
-import { getRaviStateDir } from "../utils/paths.js";
+import { SensitiveUploadPathError, assertUploadablePath } from "../security/sensitive-upload-path.js";
 import {
   type OutboundAccountConfig,
   type OutboundAccountResolution,
@@ -155,50 +153,22 @@ export class OutboundMediaRouteError extends Error {
   }
 }
 
-/** Roots a producer never sends a file from: the state directory holds credentials, databases and keys. */
-function protectedRoots(): string[] {
-  const roots = new Set<string>();
-  for (const candidate of [getRaviStateDir(), resolve(homedir(), ".ravi")]) {
-    roots.add(resolve(candidate));
-    try {
-      roots.add(realpathSync(candidate));
-    } catch {
-      // no-cause: a root that does not exist holds no file to protect; the resolved path above still covers it.
-    }
-  }
-  return [...roots];
-}
-
 /**
- * The real path of the file to send, or an `invalid_media` error. A file inside the Ravi state directory (state,
- * credentials, `.env`, `device.db`, the shadow key, any `*.key`, the outbound media area itself) is refused, and so is
- * a link that resolves into it: the real path is what is compared. Runtime-generated media lives in the temporary
- * directory, never here. *
- * Limit: `realpath` does not see a hard link, so a hard link to a protected file made outside the directory passes. This
- * guard is defence in depth against a mistaken path, not a security boundary: an agent that can create the link can read
- * the file directly.
+ * The real path of the file to send, or an `invalid_media` error. The file must pass the shared upload refusal
+ * (`src/security/sensitive-upload-path.ts`): nothing from the Ravi state directory, a credentials directory
+ * (`~/.ssh`, `~/.aws`, ...), a credentials file, a secret by name (`.env`, private keys, `*.pem`, `*.key`) or a file
+ * with more than one hard link (`realpath` cannot see a hard link to a protected file) leaves as media, and a link
+ * that resolves into any of them is refused too. Runtime-generated media lives in the temporary directory.
  */
 export function guardOutboundMediaSource(filePath: string): string {
-  const absolute = resolve(filePath);
-  if (!existsSync(absolute)) {
-    throw new OutboundMediaRouteError("invalid_media", `File not found: ${absolute}`, false);
-  }
-  let real: string;
   try {
-    real = realpathSync(absolute);
+    return assertUploadablePath(filePath);
   } catch (error) {
+    if (error instanceof SensitiveUploadPathError) {
+      throw new OutboundMediaRouteError("invalid_media", error.message, false, { cause: error });
+    }
     throw new OutboundMediaRouteError("invalid_media", "The media file cannot be resolved.", false, { cause: error });
   }
-  for (const root of protectedRoots()) {
-    if (real === root || real.startsWith(root.endsWith(sep) ? root : root + sep)) {
-      throw new OutboundMediaRouteError(
-        "invalid_media",
-        "A file inside the Ravi state directory cannot be sent as media.",
-        false,
-      );
-    }
-  }
-  return real;
 }
 
 /** What happened to a published media job, for a log line or a message that must not say `queued` when it was not. */

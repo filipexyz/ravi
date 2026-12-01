@@ -4,7 +4,6 @@
 
 import "reflect-metadata";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import type { CredentialActionTarget } from "../../credentials/broker.js";
 import { type CredentialBrokerErrorCode, isCredentialBrokerError } from "../../credentials/errors.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -155,8 +154,6 @@ interface SlackOpsTarget {
 interface SlackMutationContextInput {
   channelName?: string;
   action: string;
-  /** The mutation removes content although `action` does not say so. */
-  destructive?: boolean;
   op: string;
   method: string;
   request: Record<string, unknown>;
@@ -167,46 +164,6 @@ interface SlackMutationContextInput {
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-/**
- * What a Slack write touches, read from the same request the command sends:
- * where it lands, the item it changes and the start of what it writes. The
- * broker shows it on the approval card; it never changes the decision. A local
- * file path keeps only its name.
- */
-export function slackMutationApprovalTarget(request: Record<string, unknown>): CredentialActionTarget | undefined {
-  const conversation = nonEmptyString(request.channel) ?? nonEmptyString(request.channelId);
-  const canvas = nonEmptyString(request.canvasId);
-  const thread = nonEmptyString(request.threadTs);
-  const where = conversation
-    ? `${conversation}${thread ? ` (thread ${thread})` : ""}`
-    : canvas
-      ? `canvas ${canvas}`
-      : undefined;
-  const ts = nonEmptyString(request.ts);
-  const file = nonEmptyString(request.file);
-  const name = nonEmptyString(request.name);
-  const userIds = Array.isArray(request.userIds) ? request.userIds.length : undefined;
-  const channelIds = Array.isArray(request.channelIds) ? request.channelIds.length : undefined;
-  const item = ts
-    ? `message ${ts}`
-    : file
-      ? `file ${basename(file)}`
-      : name
-        ? `name "${name}"`
-        : userIds !== undefined
-          ? `${userIds} user(s)`
-          : channelIds !== undefined
-            ? `${channelIds} channel(s)`
-            : undefined;
-  const preview = nonEmptyString(request.text) ?? nonEmptyString(request.markdown);
-  if (!where && !item && !preview) return undefined;
-  return { ...(where ? { where } : {}), ...(item ? { item } : {}), ...(preview ? { preview } : {}) };
 }
 
 function summarizeSlackDryRunRequest(request: Record<string, unknown>): Record<string, unknown> {
@@ -366,15 +323,12 @@ async function resolveSlackCredentialContext(
   target: SlackOpsTarget,
   action: string,
   contract: SlackContractContext,
-  options: { destructive?: boolean; target?: CredentialActionTarget } = {},
 ): Promise<SlackCredentialConfig> {
   const { channel, channels } = target;
   let config: SlackCredentialConfig | null;
   try {
     config = await resolveSlackCredentialConfigFromEnv(process.env, {
       action,
-      ...(options.destructive ? { destructive: true } : {}),
-      ...(options.target ? { target: options.target } : {}),
       channel,
       channels,
       authority: { kind: "local-operator" },
@@ -427,15 +381,6 @@ async function resolveSlackCredentialContext(
     );
   }
   return config;
-}
-
-/**
- * A canvas change that removes existing content: deleting a section, or
- * replacing the whole canvas (its previous body is gone). A section
- * `replace`, `rename` and inserts stay ordinary writes.
- */
-export function isSlackCanvasRemovalChange(change: SlackCanvasEditChange): boolean {
-  return change.operation === "delete" || isWholeCanvasReplace(change);
 }
 
 /** Resolve credentials and construct a Slack client for an executing/read operation. */
@@ -3033,8 +2978,6 @@ export class SlackCommands {
     const { client, config } = await this.mutationOpsContext({
       channelName: raviChannel,
       action: "slack.canvas.showcase",
-      // Publishes a whole canvas body over whatever was there: destructive.
-      destructive: true,
       op,
       method: "slack.canvas.showcase",
       request,
@@ -3085,8 +3028,6 @@ export class SlackCommands {
     const { client, config } = await this.mutationOpsContext({
       channelName: raviChannel,
       action: "slack.canvas.channelShowcase",
-      // Publishes a whole canvas body over whatever was there: destructive.
-      destructive: true,
       op,
       method: "slack.canvas.channelShowcase",
       request,
@@ -3209,8 +3150,6 @@ export class SlackCommands {
     const { client, config } = await this.mutationOpsContext({
       channelName: raviChannel,
       action: "slack.canvas.artifact.publish",
-      // Publishes a whole canvas body over whatever was there: destructive.
-      destructive: true,
       op,
       method: "slack.canvas.artifact.publish",
       request,
@@ -3357,7 +3296,6 @@ export class SlackCommands {
       action: "canvases.edit",
       // Deleting a section removes content: always ask, even on the author's
       // own turn (the broker cannot see the change inside canvases.edit).
-      destructive: isSlackCanvasRemovalChange(change),
       op,
       method: "canvases.edit",
       request,
@@ -3677,11 +3615,7 @@ export class SlackCommands {
     if (!input.execute) {
       this.brakeDryRun(input.op, target.summary, input.method, input.request, input.asJson, input.item);
     }
-    const approvalTarget = slackMutationApprovalTarget(input.request);
-    return resolveSlackCredentialContext(target, input.action, contract, {
-      ...(input.destructive ? { destructive: true } : {}),
-      ...(approvalTarget ? { target: approvalTarget } : {}),
-    });
+    return resolveSlackCredentialContext(target, input.action, contract);
   }
 
   private async mutationOpsContext(input: SlackMutationContextInput): Promise<SlackOpsContext> {

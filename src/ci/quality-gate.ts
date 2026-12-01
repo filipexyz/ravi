@@ -120,7 +120,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/credential-intake.test.ts",
     // Private MCP elicitation modals: the bound user, one view, one published answer, block mapping.
     "src/channels/slack/mcp-elicitation.test.ts",
-    // Broker-backed Slack credentials: action, authority and destructive mark reach the broker.
+    // Broker-backed Slack credentials: action and authority reach the broker.
     "src/channels/slack/credentials.test.ts",
     // Slack `/ravi`: parser and event shape, the daemon handler and its authority, response handle limits.
     "src/channels/slack/slash-commands.test.ts",

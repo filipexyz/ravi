@@ -47,59 +47,29 @@ Tests MUST cover:
 - Approval denial prevents backend read.
 - The approval card text carries the declared target (`Where:`, `Item:`,
   `Content: "..."`), one line each, bounded, with `<`, `>` and `&`
-  neutralized; with no target it is the bare question. `ravi slack`
-  mutations derive the target from the request they send and keep only a
-  file's name, never its local path.
-- On the author's own human turn, with the contact holding both
-  capabilities, a non-destructive write reads without a card and is audited
-  as `actor_authorized` with `approval_required = 1`.
-- `*.archive`, `*.kick`, `*.delete` and `*.remove` still ask for approval on
-  the author's own turn.
-- A call marked `destructive: true` (`canvases.edit` with a `delete` change)
-  asks for approval on the author's own turn, while the same `canvases.edit`
-  without the mark passes; `ravi slack canvas-edit` sends the mark for
-  `delete` and for a whole-canvas `replace`, and not for a section
-  `replace`.
-- `src/channels/slack/credentials.ts` forwards `destructive` to the broker
-  only when set.
-- The exception never applies to a provider other than `slack`.
-- A Slack file upload whose declared destination is the turn's own chat reads
-  without a card and is audited as `turn_origin_delivery` with
-  `approval_required = 1`, on a `system`, `cron`, `agent`, `unknown` and
-  `human` origin alike (the 28/11 incident was a `[System] Inform` turn;
-  mutants: skip the card for any destination; skip it always).
-- The same upload still asks for approval when the destination differs in
-  chat, account, channel or thread (both ways: the channel root of a threaded
-  turn, a thread of a root turn), when no destination is declared, when the
-  context has no origin of its own or only a borrowed one (`approvalSourceOnly`),
-  and when the action is destructive by name or by the caller's mark (mutants:
-  each comparison removed one at a time; raw `context.source`; no-destination
-  and no-origin answered yes; each destructive test removed).
-- A caller without `execute:slack:files.getUploadURLExternal` is denied before
-  any card even for a delivery into its own chat.
-- Only `slack` `files.getUploadURLExternal` may declare a destination:
-  `chat.postMessage` and `conversations.create` that declare the turn's own
-  chat still ask for approval, and the list is scoped to its provider (mutants:
-  action list removed from the broker; `chat.postMessage` added; provider
-  ignored).
-- A relay that carries its caller's origin only as `approvalSource` (no origin
-  of its own), or whose `source` is marked `approvalSourceOnly`, still asks
-  even when the destination equals that origin (mutant: the approval hint
-  counted as an origin).
-- Contract test: only `authorization.ts`, `broker.ts` and
-  `channels/slack/credentials.ts` name the destination plumbing, and only
-  `channels/slack/media.ts` passes a `destination` to
-  `resolveSlackCredentialConfigFromEnv` (mutant: a new file naming the
-  plumbing). A new caller fails it and is reviewed as a security decision.
-- `sendSlackMedia` declares `{ channel: "slack", accountId, chatId, threadId? }`
-  to the credential resolver, from the same `chatId`/`threadId` it completes
-  the upload into.
-- Agent, system and unknown turn origins never skip the card.
+  neutralized; with no target it is the bare question (tested on a provider
+  that still asks; mutants: target dropped, `<` kept).
+- Slack never asks: every bot action (`chat.postMessage`, `chat.update`,
+  `chat.delete`, `files.getUploadURLExternal`, `conversations.create`,
+  `conversations.rename`, `conversations.invite`, `conversations.kick`,
+  `conversations.archive`, `canvases.edit`, `canvases.delete`, `files.list`,
+  `slack.topology`) reads without calling the approval service on a human,
+  daemon-restart, cron, agent-relay and provenance-less turn, audited with
+  `approval_required = 0` and no `approval_status`; `explainCredentialPolicy`
+  says `provider_without_approval` for each, and still
+  `write_or_destructive_provider_action` for the same name on another
+  provider (mutant: `slack` removed from `PROVIDERS_WITHOUT_APPROVAL`).
+- A Slack caller without `execute:slack:<action>` is still denied before any
+  card or secret read.
+- Sensitive upload refusal (`src/security/sensitive-upload-path.test.ts`,
+  `src/channels/slack/media.test.ts`): state directory and `~/.ravi`,
+  credentials directories and files under home, secrets by name (env
+  templates and `.pub` allowed), a symlink with an innocent name into any of
+  them, and a hard link are refused; `sendSlackMedia` refuses before
+  resolving credentials or calling the transport (mutants: hard-link check
+  removed; guard removed from `sendSlackMedia`).
 - An approval refusal keeps `detail` only for fixed approval-service text;
   an arbitrary reason (exception text) is dropped.
-- Cron/trigger provenance, missing provenance, agent relay, unresolved
-  speaker, thread projection, an author without the action and a blocked
-  author never skip the card.
 - Conversation reads (`conversations.history` and the rest of the read set)
   ask nobody.
 - An invalid key never falls back to default credentials or operator-control.
@@ -238,10 +208,8 @@ call (alias, other receiver, value); a mutation call's object has a spread;
 an entry point is exported or re-exported, or a mutation method is not
 `private`; a site's action is not a string literal (or a
 conditional / same-function `const` of literals); the number of sites for an
-action or in total differs from the table; the broker's read/write/destructive
-class differs from the table; a whole-canvas publisher's top-level
-`destructive` is not the literal `true`; or a non-literal `destructive` appears
-anywhere but `canvases.edit`. Comments never count.
+action or in total differs from the table; or an action explains as
+requiring approval. Comments never count.
 
 Out of reach of this test (code review owns them): string or computed keys
 (`this["mutationOpsContext"](...)`) and mutation of the argument after it is
@@ -288,7 +256,3 @@ built.
 - Let delivery complete after the caller or request-reply deadline: the gateway must still persist correlation and finalize terminal cards.
 - With no source or no delivery adapter, assert fixed safe diagnostics; caller invalidation must be `caller_invalid`.
 - Check schema readiness before any CLI/channel consumer; only daemon/isolated initialization adds approval linkage.
-- The `identity-link` link DM (`chat.postMessage`) inside a turn reads without
-  a card and is audited as `host_link_message`; a `slack-delivery` post in
-  the same turn still asks (`bun test src/credentials/broker-authorization.test.ts -t "link message"`;
-  mutants: exemption off; exemption for every host service).

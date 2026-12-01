@@ -1,0 +1,107 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SensitiveUploadPathError, assertUploadablePath, sensitiveUploadReason } from "./sensitive-upload-path.js";
+
+describe("files Ravi never uploads or sends as media", () => {
+  let root: string;
+  let home: string;
+  let stateDir: string;
+  let outside: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "sensitive-upload-"));
+    home = join(root, "home");
+    stateDir = join(root, "state");
+    outside = join(root, "work");
+    for (const dir of [home, stateDir, outside]) mkdirSync(dir, { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function file(path: string, bytes = "x"): string {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, bytes);
+    return path;
+  }
+
+  const options = () => ({ home, stateDir });
+
+  it("lets an ordinary file through and returns its real path", () => {
+    const photo = file(join(outside, "foto.png"));
+    expect(sensitiveUploadReason(photo, options())).toBeNull();
+    expect(assertUploadablePath(photo, options())).toBe(realpathSync(photo));
+  });
+
+  it("refuses the state directory and ~/.ravi", () => {
+    expect(sensitiveUploadReason(file(join(stateDir, "device.db")), options())).toBe("ravi_state");
+    expect(sensitiveUploadReason(file(join(home, ".ravi", "credentials.json")), options())).toBe("ravi_state");
+  });
+
+  it("refuses every credentials directory under home", () => {
+    for (const dir of [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".config/gh"]) {
+      expect(sensitiveUploadReason(file(join(home, dir, "anything.txt")), options())).toBe("credential_directory");
+    }
+  });
+
+  it("refuses credentials files under home", () => {
+    for (const name of [".netrc", ".npmrc", ".pgpass", ".git-credentials"]) {
+      expect(sensitiveUploadReason(file(join(home, name)), options())).toBe("credential_file");
+    }
+  });
+
+  it("refuses secrets by name anywhere, but not env templates", () => {
+    for (const name of [
+      ".env",
+      ".env.local",
+      ".env.production",
+      "id_rsa",
+      "id_ed25519",
+      "server.pem",
+      "tls.key",
+      "cert.p12",
+      "a.pfx",
+      "store.jks",
+      "x.keystore",
+    ]) {
+      expect(sensitiveUploadReason(file(join(outside, name)), options())).toBe("secret_file_name");
+    }
+    for (const name of [".env.example", ".env.sample", ".env.template", "id_rsa.pub", "keynote.md"]) {
+      expect(sensitiveUploadReason(file(join(outside, name)), options())).toBeNull();
+    }
+  });
+
+  it("refuses a symlink with an innocent name that resolves into a protected place", () => {
+    const key = file(join(home, ".ssh", "id_ed25519"));
+    const link = join(outside, "photo.png");
+    symlinkSync(key, link);
+    expect(sensitiveUploadReason(link, options())).toBe("credential_directory");
+    const dirLink = join(outside, "dir");
+    symlinkSync(join(home, ".aws"), dirLink);
+    file(join(home, ".aws", "credentials"));
+    expect(sensitiveUploadReason(join(dirLink, "credentials"), options())).toBe("credential_directory");
+  });
+
+  it("refuses a hard link, which realpath cannot tell from its protected original", () => {
+    const secret = file(join(home, ".ssh", "config"));
+    const link = join(outside, "innocent.txt");
+    linkSync(secret, link);
+    expect(sensitiveUploadReason(link, options())).toBe("hard_link");
+    expect(() => assertUploadablePath(link, options())).toThrow(SensitiveUploadPathError);
+  });
+
+  it("says a missing file is missing, with a fixed refusal for the rest", () => {
+    expect(sensitiveUploadReason(join(outside, "nope.png"), options())).toBe("not_found");
+    try {
+      assertUploadablePath(file(join(outside, ".env")), options());
+      throw new Error("expected a refusal");
+    } catch (error) {
+      expect(error).toBeInstanceOf(SensitiveUploadPathError);
+      expect((error as SensitiveUploadPathError).reason).toBe("secret_file_name");
+      expect((error as Error).message).not.toContain(outside);
+    }
+  });
+});
