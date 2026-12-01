@@ -105,6 +105,8 @@ ravi-whatsapp-sidecar --selftest   # scripted conversation against a fake transp
 ravi-whatsapp-sidecar --version
 ```
 
+One process per device database: the sidecar takes an exclusive `flock` on `device.lock`, next to `device.db`, before it opens the database. A second sidecar on the same account logs `device_locked` and exits with code 75 (EX_TEMPFAIL); the host treats that as a permanent failure named `device_locked` (two runners for one account), not as a crash to restart. A killed process frees the lock.
+
 ## Develop
 
 ```bash

@@ -48,6 +48,9 @@ const log = logger.child("channels:whatsapp:sidecar");
 /** The sidecar exits with this code when the host and the sidecar do not agree on a protocol version. */
 const EXIT_CONFIG = 78;
 
+/** The sidecar exits with this code when another process already holds the account's device database (`flock`). */
+const EXIT_DEVICE_LOCKED = 75;
+
 export interface SidecarBackoff {
   readonly initialMs: number;
   readonly maxMs: number;
@@ -151,6 +154,7 @@ const PERMANENT_CODES = new Set([
   "protocol_violation",
   "sidecar_not_found",
   "unsupported_platform",
+  "device_locked",
 ]);
 
 /**
@@ -429,6 +433,14 @@ export class SidecarTransport implements WhatsAppTransport {
     if (session.exitedFlag) return;
     session.exitedFlag = true;
     session.exited.resolve(exit);
+    if (exit.code === EXIT_DEVICE_LOCKED && !session.permanent) {
+      // Two runners on one account: a restart cannot fix it and each attempt would fight the other for the database.
+      session.permanent = new WhatsAppTransportError(
+        "device_locked",
+        "another process holds this account's device database",
+        false,
+      );
+    }
     if (exit.code === EXIT_CONFIG && !session.permanent) {
       session.permanent = new WhatsAppTransportError(
         "protocol_version",

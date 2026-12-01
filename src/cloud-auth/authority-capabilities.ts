@@ -240,6 +240,7 @@ export const ADMIN_ONLY_GROUPS: readonly string[] = [
   "service",
   "settings",
   "sync",
+  "whatsapp",
 ];
 
 const SOURCE = "console-authority";
