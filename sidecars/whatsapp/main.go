@@ -15,8 +15,18 @@ import (
 	"time"
 )
 
-// sidecarVersion is stamped by the build script (-ldflags "-X main.sidecarVersion=...").
-var sidecarVersion = "0.1.0-dev"
+// sidecarVersion and sidecarCommit are stamped by the build script
+// (-ldflags "-X main.sidecarVersion=... -X main.sidecarCommit=..."). The commit is the exact source the binary was
+// built from, which is what the GPL-3.0 "corresponding source" has to point at (see SOURCE.md in the package).
+var (
+	sidecarVersion = "0.1.0-dev"
+	sidecarCommit  = "unknown"
+)
+
+// versionLine is what `--version` prints. The hello frame keeps its own build record; the commit only lives here.
+func versionLine(build BuildInfo, commit string) string {
+	return fmt.Sprintf("ravi-whatsapp-sidecar %s (commit %s, whatsmeow %s, %s)", build.Sidecar, commit, build.Whatsmeow, build.Go)
+}
 
 const exitConfig = 78 // EX_CONFIG: the host and the sidecar do not agree on a protocol version
 
@@ -32,7 +42,7 @@ func run() int {
 	flag.Parse()
 	build := BuildInfo{Sidecar: sidecarVersion, Whatsmeow: whatsmeowVersion(), Go: runtime.Version()}
 	if *showVer {
-		fmt.Printf("ravi-whatsapp-sidecar %s (whatsmeow %s, %s)\n", build.Sidecar, build.Whatsmeow, build.Go)
+		fmt.Println(versionLine(build, sidecarCommit))
 		return 0
 	}
 	log := NewLogger()
