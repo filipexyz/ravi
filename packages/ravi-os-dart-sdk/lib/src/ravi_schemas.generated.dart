@@ -37137,7 +37137,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "key": {
-      "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
+      "description": "Property key: provider|enabled|mode|credentialConnection|defaults, or an account setting kept on the line: agent|dmPolicy|groupPolicy|dmScope|contactIntakeMode",
       "type": "string"
     },
     "name": {

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { parsePm2Jlist } from "../pm2-output.js";
-import { getRaviDbPath, dbGetInstance } from "../router/router-db.js";
+import { getRaviDbPath, dbGetChannel, dbGetInstance } from "../router/router-db.js";
 
 type DaemonRuntimeInfo = {
   online: boolean;
@@ -95,6 +95,9 @@ function readDaemonRuntimeInfo(): DaemonRuntimeInfo {
 
 export function inspectCliRuntimeTarget(instanceName?: string | null): CliRuntimeTargetSummary {
   const instance = instanceName ? dbGetInstance(instanceName) : null;
+  // A native account has no instance row; its channel line is what the account is.
+  const line = instanceName && !instance ? dbGetChannel(instanceName) : null;
+  const lineExists = Boolean(line && !line.deletedAt);
 
   return {
     cliExecPath: safeRealpath(process.env._ ?? null),
@@ -104,10 +107,10 @@ export function inspectCliRuntimeTarget(instanceName?: string | null): CliRuntim
     instance: instanceName
       ? {
           name: instanceName,
-          exists: Boolean(instance),
-          enabled: instance?.enabled !== false,
+          exists: Boolean(instance) || lineExists,
+          enabled: lineExists ? line?.enabled !== false : instance?.enabled !== false,
           instanceId: instance?.instanceId ?? null,
-          channel: instance?.channel ?? null,
+          channel: instance?.channel ?? (lineExists ? (line?.provider ?? null) : null),
           affectsLiveMain: instanceName === "main",
         }
       : null,

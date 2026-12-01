@@ -272,6 +272,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Runtime override writes are configuration, not activity: updated_at stays (30/11 agents set --force incident).
     "src/router/sessions.provider-state.test.ts",
     "src/router/config.channel.test.ts",
+    // An account with no instance takes its default agent and policies from its channel line (defaults.account).
+    "src/router/config.account.test.ts",
     // Route-agent migration detaches inbound subscriptions so the next DM follows the new agent.
     "src/router/route-sticky-attach.test.ts",
     // Route CRUD persistence: pattern normalize, dmScope updates, soft-delete.

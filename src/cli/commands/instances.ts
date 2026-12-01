@@ -63,6 +63,7 @@ import {
   dbDeleteRoute,
   dbRestoreRoute,
   dbListDeletedRoutes,
+  dbGetChannel,
   DmScopeSchema,
   DmPolicySchema,
   GroupPolicySchema,
@@ -204,6 +205,21 @@ function requireInstance(op: string, name: string, asJson?: boolean) {
   const instance = dbGetInstance(name);
   if (!instance) failInstanceNotFound(op, name, asJson);
   return instance;
+}
+
+/**
+ * Routes are keyed by account, not by instance row. An account is anything with an instance row OR a live channel line
+ * (a native account has no instance). Used by the route commands only; every other instance command still needs the
+ * instance itself.
+ */
+function accountExists(name: string): boolean {
+  if (dbGetInstance(name)) return true;
+  const channel = dbGetChannel(name);
+  return Boolean(channel && !channel.deletedAt);
+}
+
+function requireRouteAccount(op: string, name: string, asJson?: boolean): void {
+  if (!accountExists(name)) failInstanceNotFound(op, name, asJson);
 }
 
 function printInstanceMutationTarget(name: string): void {
@@ -458,7 +474,7 @@ function printRouteList(
   baseCommand: Array<string | null | undefined> = ["ravi", "routes", "list", name],
 ): void {
   if (name) {
-    requireInstance(op, name);
+    requireRouteAccount(op, name);
     const routes = filterRoutesByTag(dbListRoutes(name), tagSlug);
     const page = paginateCliItems(routes, { limit, offset });
     const pagination = buildCliOffsetPagination({
@@ -530,7 +546,7 @@ function buildRouteListPayload(
   asJson?: boolean,
 ) {
   if (name) {
-    requireInstance(op, name, asJson);
+    requireRouteAccount(op, name, asJson);
   }
   const routes = filterRoutesByTag(dbListRoutes(name), tagSlug);
   const page = paginateCliItems(routes, { limit, offset });
@@ -561,7 +577,7 @@ function buildRouteListPayload(
 }
 
 function printRouteDetails(op: string, name: string, pattern: string): void {
-  requireInstance(op, name);
+  requireRouteAccount(op, name);
   const routePattern = canonicalizeRoutePatternArg(pattern);
   const route = dbGetRoute(routePattern, name);
   if (!route) failRouteNotFound(op, name, routePattern);
@@ -580,7 +596,7 @@ function printRouteDetails(op: string, name: string, pattern: string): void {
 }
 
 function buildRouteDetailsPayload(op: string, name: string, pattern: string, asJson?: boolean) {
-  requireInstance(op, name, asJson);
+  requireRouteAccount(op, name, asJson);
   const routePattern = canonicalizeRoutePatternArg(pattern);
   const route = dbGetRoute(routePattern, name);
   if (!route) failRouteNotFound(op, name, routePattern, asJson);
@@ -597,7 +613,7 @@ function buildRouteDetailsPayload(op: string, name: string, pattern: string, asJ
 function buildRouteExplanationPayload(op: string, name: string, pattern?: string, channel?: string, asJson?: boolean) {
   const target = inspectCliRuntimeTarget(name);
 
-  if (!target.instance?.exists) {
+  if (!target.instance?.exists && !accountExists(name)) {
     failInstanceNotFound(op, name, asJson);
   }
 
@@ -1906,7 +1922,7 @@ export class InstancesRoutesCommands {
     allowRuntimeMismatch?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    if (!dbGetInstance(name)) failInstanceNotFound("instances routes add", name, asJson);
+    requireRouteAccount("instances routes add", name, asJson);
     if (!dbGetAgent(agent))
       fail(
         `Agent not found: ${agent}. Available: ${dbListAgents()
@@ -2001,7 +2017,7 @@ export class InstancesRoutesCommands {
     allowRuntimeMismatch?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    if (!dbGetInstance(name)) failInstanceNotFound("instances routes remove", name, asJson);
+    requireRouteAccount("instances routes remove", name, asJson);
     const routePattern = canonicalizeRoutePatternArg(pattern);
     const route = dbGetRoute(routePattern, name);
     if (!route) failRouteNotFound("instances routes remove", name, routePattern, asJson);
@@ -2128,7 +2144,7 @@ export class InstancesRoutesCommands {
     allowRuntimeMismatch?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    if (!dbGetInstance(name)) failInstanceNotFound("instances routes set", name, asJson);
+    requireRouteAccount("instances routes set", name, asJson);
     const routePattern = canonicalizeRoutePatternArg(pattern);
     if (!dbGetRoute(routePattern, name)) failRouteNotFound("instances routes set", name, routePattern, asJson);
     if (!ROUTE_SETTABLE_KEYS.includes(key as (typeof ROUTE_SETTABLE_KEYS)[number])) {
