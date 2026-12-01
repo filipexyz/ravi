@@ -1,4 +1,8 @@
-import { resolveCredentialSecret, type CredentialBrokerAuthority } from "../../credentials/broker.js";
+import {
+  resolveCredentialSecret,
+  type CredentialActionTarget,
+  type CredentialBrokerAuthority,
+} from "../../credentials/broker.js";
 import { getCredentialConnection } from "../../credentials/store.js";
 
 export interface YouTubeCredential {
@@ -74,7 +78,11 @@ export interface AnalyticsResultTable {
   rows?: unknown[][];
 }
 
-type CredentialResolver = (connection: string, action: string) => Promise<YouTubeCredential>;
+type CredentialResolver = (
+  connection: string,
+  action: string,
+  target?: CredentialActionTarget,
+) => Promise<YouTubeCredential>;
 type ConnectionInspector = (connection: string) => { status?: string } | null;
 type QueryValue = string | number | boolean | undefined;
 
@@ -95,7 +103,7 @@ export class YouTubeClient {
     this.#credential = options.credential;
     this.#credentialResolver =
       options.credentialResolver ??
-      (async (connection, action) =>
+      (async (connection, action, target) =>
         parseYouTubeCredential(
           (
             await resolveCredentialSecret({
@@ -103,6 +111,7 @@ export class YouTubeClient {
               connection,
               action,
               authority: options.authority,
+              ...(target ? { target } : {}),
             })
           ).secret,
         ));
@@ -687,7 +696,7 @@ export class YouTubeClient {
     action: string,
     init: RequestInit,
   ): Promise<Response> {
-    const credential = await this.resolveCredential(action);
+    const credential = await this.resolveCredential(action, youtubeWriteTarget(baseUrl, query, init));
     const url = new URL(baseUrl);
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined) url.searchParams.set(key, String(value));
@@ -702,10 +711,10 @@ export class YouTubeClient {
     });
   }
 
-  private async resolveCredential(action: string): Promise<YouTubeCredential> {
+  private async resolveCredential(action: string, target?: CredentialActionTarget): Promise<YouTubeCredential> {
     if (this.#credential) return this.#credential;
     try {
-      return await this.#credentialResolver(this.#connection, action);
+      return await this.#credentialResolver(this.#connection, action, target);
     } catch {
       throw new Error(
         `YouTube credential unavailable for connection "${this.#connection}". ` +
@@ -713,6 +722,38 @@ export class YouTubeClient {
       );
     }
   }
+}
+
+/**
+ * What a YouTube write touches, for the approval card: the API resource, the id it changes (or the video and
+ * playlist it links) and the title it writes. Read from the same request sent to YouTube; a read has none.
+ */
+export function youtubeWriteTarget(
+  baseUrl: string,
+  query: Record<string, QueryValue>,
+  init: RequestInit,
+): CredentialActionTarget | undefined {
+  const method = (init.method ?? "GET").toUpperCase();
+  if (method === "GET") return undefined;
+  const where = `YouTube ${new URL(baseUrl).pathname.replace(/^\/youtube\/v3/, "")}`;
+  let snippet: Record<string, unknown> | undefined;
+  if (typeof init.body === "string") {
+    try {
+      const parsed = JSON.parse(init.body) as { snippet?: unknown };
+      if (parsed.snippet && typeof parsed.snippet === "object") snippet = parsed.snippet as Record<string, unknown>;
+    } catch {
+      // no-cause: a body that is not JSON has no snippet to show; the card keeps the resource and id.
+    }
+  }
+  const resource = snippet?.resourceId as { videoId?: unknown } | undefined;
+  const id = typeof query.id === "string" && query.id ? query.id : undefined;
+  const item = id
+    ? `id ${id}`
+    : typeof resource?.videoId === "string" && typeof snippet?.playlistId === "string"
+      ? `video ${resource.videoId} in playlist ${snippet.playlistId}`
+      : undefined;
+  const preview = typeof snippet?.title === "string" ? snippet.title : undefined;
+  return { where, ...(item ? { item } : {}), ...(preview ? { preview } : {}) };
 }
 
 export function parseYouTubeCredential(value: string): YouTubeCredential {

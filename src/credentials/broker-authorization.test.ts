@@ -664,6 +664,36 @@ describe("credential approval card text", () => {
     expect(lines[2]!.endsWith('\u2026"')).toBe(true);
   });
 
+  it("redacts a secret in the target before it reaches the card, even when the bound would cut it", () => {
+    // Token-shaped values are assembled at run time so the repository holds no
+    // literal a secret scanner would block (GitHub push protection refused one).
+    const token = ["xox", "b-", "123456789012-abcdefABCDEF1234"].join("");
+    const githubToken = ["gh", "p_", "ABCDEFGHIJKLMNOPQRSTUV"].join("");
+    const awsKey = ["AK", "IA", "ABCDEFGHIJKLMNOP"].join("");
+    const text = credentialApprovalText({
+      provider: "fixtureapi",
+      connection: "c",
+      action: "chat.postMessage",
+      target: {
+        where: "C1",
+        preview: `${"a".repeat(150)} ${token} password=hunter2-fixture ${githubToken}`,
+      },
+    });
+    expect(text).not.toContain("xoxb-");
+    expect(text).not.toContain("hunter2");
+    expect(text).not.toContain("ghp_");
+    const short = credentialApprovalText({
+      provider: "fixtureapi",
+      connection: "c",
+      action: "chat.postMessage",
+      target: { preview: `token ${token} and ${awsKey}`, item: "password=hunter2-fixture" },
+    });
+    expect(short).toContain("[REDACTED]");
+    expect(short).not.toContain("123456789012");
+    expect(short).not.toContain(awsKey);
+    expect(short).not.toContain("hunter2");
+  });
+
   it("omits blank target fields", () => {
     expect(
       credentialApprovalText({
