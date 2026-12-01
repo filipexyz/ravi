@@ -1742,6 +1742,7 @@ describe("channel outbound consumer", () => {
     const upsertChatMessage = mock(() => {
       throw new Error("must not insert a second canonical message");
     });
+    const recordDeliveredPlatformId = mock(() => undefined);
 
     const persisted = persistDeliveredMessage(
       job,
@@ -1762,6 +1763,7 @@ describe("channel outbound consumer", () => {
         getChatMessage,
         saveMessageMeta: saveMessageMeta as never,
         upsertChatMessage: upsertChatMessage as never,
+        recordDeliveredPlatformId,
       },
     );
 
@@ -1779,6 +1781,8 @@ describe("channel outbound consumer", () => {
       }),
     );
     expect(upsertChatMessage).not.toHaveBeenCalled();
+    // The semantic ledger id stays; the real Slack ts is kept so edit/delete can address the message.
+    expect(recordDeliveredPlatformId).toHaveBeenCalledWith("cm_terminal", "1711111111.000100");
     expect(persisted).toEqual({
       canonicalMessageId: "cm_terminal",
       platformMessageId: "1711111111.000100",

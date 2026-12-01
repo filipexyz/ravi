@@ -1,4 +1,6 @@
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
+import { isSlackMessageTs } from "../../channels/slack/chat-action-target.js";
+import { findChannelOutboundPlatformMessageIdByCanonicalMessageId } from "../../channels/outbound-receipts.js";
 import { logger } from "../../utils/logger.js";
 /**
  * Session Commands - manage agent sessions
@@ -1273,12 +1275,55 @@ function callerIsThreadParent(
   return !isScopeEnforced(scopeCtx) || canModifySession(scopeCtx, callerKey);
 }
 
+function textFromContentBlocks(blocks: unknown): string | undefined {
+  if (!Array.isArray(blocks)) return undefined;
+  const parts: string[] = [];
+  for (const block of blocks) {
+    if (!block || typeof block !== "object") continue;
+    const record = block as Record<string, unknown>;
+    if (record.type === "text" && typeof record.text === "string" && record.text.trim()) parts.push(record.text.trim());
+  }
+  return parts.length > 0 ? parts.join("\n\n") : undefined;
+}
+
+/**
+ * Slack edit/delete need the real message `ts`. Rows written by the channel
+ * runtime keep a semantic provider id, so the delivered ts comes from the
+ * row's provenance (or, for older rows, a retained outbound receipt).
+ */
+export function resolveSlackActionProviderMessageId(message: ChatMessageRecord): string | undefined {
+  if (isSlackMessageTs(message.providerMessageId)) return message.providerMessageId;
+  const delivered = message.rawProvenance?.deliveredPlatformMessageId;
+  if (typeof delivered === "string" && isSlackMessageTs(delivered)) return delivered;
+  const fromReceipt = findChannelOutboundPlatformMessageIdByCanonicalMessageId(message.id);
+  return fromReceipt && isSlackMessageTs(fromReceipt) ? fromReceipt : undefined;
+}
+
+function failUnresolvedSlackProviderMessageId(operation: string, message: ChatMessageRecord, asJson?: boolean): never {
+  return contractFail(
+    operation,
+    "PROVIDER_MESSAGE_ID_UNRESOLVED",
+    `The Slack message id of ${message.id} was not recorded, so it cannot be changed from here.`,
+    {
+      asJson,
+      details: {
+        messageId: message.id,
+        suggestedAction:
+          "Use the Slack ts of the message with the Slack write command, or send a new message. The delivery did not record its ts.",
+      },
+      diagnostic: errorDiagnostic("Slack message id unresolved for a chat action", { operation }),
+    },
+  ) as never;
+}
+
 function extractActionMessageText(message: ChatMessageWithSortKey | ChatMessageRecord): string | undefined {
   const content = message.content ?? {};
   const text = content.text;
   if (typeof text === "string" && text.trim()) return text.trim();
   const caption = content.caption;
   if (typeof caption === "string" && caption.trim()) return caption.trim();
+  const blocksText = textFromContentBlocks(content.blocks);
+  if (blocksText) return blocksText;
   const type = typeof content.type === "string" ? content.type : message.messageType;
   return type ? `[${type}]` : undefined;
 }
@@ -9401,11 +9446,13 @@ export class SessionCommands {
     }
 
     if (message.channel.toLowerCase() === "slack") {
+      const slackProviderMessageId = resolveSlackActionProviderMessageId(message);
+      if (!slackProviderMessageId) failUnresolvedSlackProviderMessageId("sessions delete-message", message, asJson);
       const queued = await queueSlackChatAction(session, message, {
         type: "chat_action",
         actionId: "message.delete",
         canonicalMessageId: message.id,
-        providerMessageId: message.providerMessageId,
+        providerMessageId: slackProviderMessageId,
       });
       const payload = {
         deleted: false,
@@ -9588,11 +9635,13 @@ export class SessionCommands {
     }
 
     if (message.channel.toLowerCase() === "slack") {
+      const slackProviderMessageId = resolveSlackActionProviderMessageId(message);
+      if (!slackProviderMessageId) failUnresolvedSlackProviderMessageId("sessions edit-message", message, asJson);
       const queued = await queueSlackChatAction(session, message, {
         type: "chat_action",
         actionId: "message.edit",
         canonicalMessageId: message.id,
-        providerMessageId: message.providerMessageId,
+        providerMessageId: slackProviderMessageId,
         text: nextText,
       });
       const payload = {
