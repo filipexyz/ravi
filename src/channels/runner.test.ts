@@ -160,6 +160,7 @@ describe("channel runner native delivery registry", () => {
     ).toEqual({
       deliveries: [delivery],
       actionDeliveries: [actions],
+      mediaDeliveries: [],
       presenceDeliveries: [presence],
     });
   });

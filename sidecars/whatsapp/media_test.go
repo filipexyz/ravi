@@ -117,6 +117,50 @@ func TestMediaSourceMustBeARegularFileInsideTheMediaDirAndUnderItsCap(t *testing
 	}
 }
 
+// The host puts a file it already checked into the media directory as a hard link under a random name (a copy where a
+// link cannot cross devices). A hard link is a directory entry of the same file, so its real path is inside the
+// directory and the sidecar takes it, while the file under its original name stays outside and is refused. A symlink
+// back out of the directory (to the device database in its parent, say) must stay refused. The host relies on all three.
+func TestMediaSourceAcceptsAHardLinkTheHostPlacedAndRefusesWhatLeadsOutOfTheDirectory(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "media")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staging := t.TempDir()
+	staged := filepath.Join(staging, "staged.png")
+	if err := os.WriteFile(staged, bytes.Repeat([]byte("p"), 12), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, e := checkMediaSource(dir, staged, "image"); e == nil || !strings.Contains(e.Message, "outside") {
+		t.Fatalf("the staged file under its own name is outside the media directory: %v", e)
+	}
+
+	placed := filepath.Join(dir, "out-0123456789abcdef0123456789abcdef")
+	if err := os.Link(staged, placed); err != nil {
+		t.Skipf("hard links are not available here: %v", err)
+	}
+	if n, e := checkMediaSource(dir, placed, "image"); e != nil || n != 12 {
+		t.Fatalf("a hard link placed in the media directory must be accepted: %d %v", n, e)
+	}
+
+	credential := filepath.Join(parent, "device.db")
+	if err := os.WriteFile(credential, []byte("credential"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escape := filepath.Join(dir, "out-fedcba9876543210fedcba9876543210")
+	if err := os.Symlink(credential, escape); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := checkMediaSource(dir, escape, "image"); e == nil || !strings.Contains(e.Message, "outside") {
+		t.Fatalf("a link out of the media directory to the credential must be refused: %v", e)
+	}
+	if _, e := checkMediaSource(dir, credential, "image"); e == nil || !strings.Contains(e.Message, "outside") {
+		t.Fatalf("the credential in the parent directory is outside: %v", e)
+	}
+}
+
 func TestCapReaderFailsInsteadOfTruncatingAGrowingFile(t *testing.T) {
 	type result struct {
 		got []byte

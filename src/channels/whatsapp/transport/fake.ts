@@ -1,3 +1,5 @@
+import { realpathSync, statSync } from "node:fs";
+import { sep } from "node:path";
 import {
   transportEventRequiresAck,
   TRANSPORT_CHAT_ORDERED_OPS,
@@ -37,6 +39,12 @@ export interface FakeWhatsAppTransportOptions {
   readonly initialConnection?: TransportConnectionState;
   /** Chat-ordered requests allowed in flight per chat before `rate_limited`, like the sidecar's per-chat queue. */
   readonly maxQueuePerChat?: number;
+  /**
+   * The media directory the sidecar is started with (`--media-dir`). With it the fake refuses a media path whose real
+   * location is outside, like the real sidecar (`invalid_args`, "path is outside the media directory"); a missing or
+   * non-regular file is refused too. Without it there is no confinement, which is what an empty `--media-dir` means.
+   */
+  readonly mediaDir?: string;
 }
 
 export interface FakeCall {
@@ -58,6 +66,32 @@ function createGate(): Gate {
 }
 
 const CHAT_ORDERED = new Set<string>(TRANSPORT_CHAT_ORDERED_OPS);
+
+/**
+ * The sidecar's `checkMediaSource` (`sidecars/whatsapp/media.go`): a media path must be a regular file whose real
+ * location (symlinks resolved) lies inside the media directory. The messages are the sidecar's own.
+ */
+function mediaSourceProblem(mediaDir: string, path: string): string | undefined {
+  let info: ReturnType<typeof statSync>;
+  try {
+    info = statSync(path);
+  } catch {
+    // no-cause: the fake reports what the sidecar reports for an unreadable path.
+    return "the media file cannot be read";
+  }
+  if (!info.isFile()) return "path is not a regular file";
+  let root: string;
+  let real: string;
+  try {
+    root = realpathSync(mediaDir);
+    real = realpathSync(path);
+  } catch {
+    // no-cause: an unresolvable path is outside the directory for the sidecar too.
+    return "path is outside the media directory";
+  }
+  const inside = real !== root && real.startsWith(root + sep);
+  return inside ? undefined : "path is outside the media directory";
+}
 
 /** Same chat in any device form is one queue, like the contract says the host sends it. */
 function chatKey(chat: string): string {
@@ -82,6 +116,7 @@ export class FakeWhatsAppTransport implements WhatsAppTransport {
   private readonly now: () => number;
   private readonly maxQueuePerChat: number;
   private readonly initialConnection: TransportConnectionState;
+  private readonly mediaDir: string | undefined;
   private phase: WhatsAppTransportPhase = "stopped";
   private connection: TransportConnectionState = "disconnected";
   private reason: string | undefined;
@@ -99,6 +134,7 @@ export class FakeWhatsAppTransport implements WhatsAppTransport {
     this.now = options.now ?? Date.now;
     this.maxQueuePerChat = options.maxQueuePerChat ?? Number.POSITIVE_INFINITY;
     this.initialConnection = options.initialConnection ?? "connected";
+    this.mediaDir = options.mediaDir;
   }
 
   // --- lifecycle ---------------------------------------------------------------------------------------------------
@@ -238,6 +274,8 @@ export class FakeWhatsAppTransport implements WhatsAppTransport {
       // The refusals of the real sidecar's validator, so a test cannot send what the sidecar would not take.
       const problem = transportSendMediaProblem(args);
       if (problem) throw new WhatsAppTransportError("invalid_args", problem, false);
+      const confinement = this.mediaDir ? mediaSourceProblem(this.mediaDir, args.path) : undefined;
+      if (confinement) throw new WhatsAppTransportError("invalid_args", confinement, false);
       const repeated = args.clientId ? this.byClientId.get(args.clientId) : undefined;
       if (repeated) return repeated;
       const result = this.nextSent();
