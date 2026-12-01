@@ -3552,13 +3552,6 @@
       "count": 1
     },
     {
-      "id": "src/omni/consumer.ts:a06d73f089a30555b058cc70",
-      "file": "src/omni/consumer.ts",
-      "boundary": "omni",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/omni/group-metadata-cache.ts:745e69a422622e7d582d3d32",
       "file": "src/omni/group-metadata-cache.ts",
       "boundary": "omni",
@@ -5702,7 +5695,7 @@
     }
   ],
   "totals": {
-    "violations": 853,
+    "violations": 852,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5758,7 +5751,7 @@
       "src/mailbox": 2,
       "src/meetings": 4,
       "src/meetings/google-meet": 2,
-      "src/omni": 12,
+      "src/omni": 11,
       "src/pages": 14,
       "src/permissions": 20,
       "src/plugins": 1,

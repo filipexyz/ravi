@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { logger } from "../utils/logger.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -46,14 +46,15 @@ const natsEmitCalls: Array<[string, unknown]> = [];
 const grantDeliveryMessageIds = new Set<string>();
 let grantDeliveryMatchesAnyRef = false;
 const channelMessageTraceCalls: Array<Record<string, unknown>> = [];
-const fetchCachedOmniMediaMock = mock(async () => null as Buffer | null);
-const fetchOmniMediaMock = mock(async () => null as Buffer | null);
-const saveToAgentAttachmentsMock = mock(async () => null as string | null);
-const transcribeAudioMock = mock(async () => ({ text: "" }));
+const fetchCachedOmniMediaMock = mock(async (..._args: unknown[]) => null as Buffer | null);
+const fetchOmniMediaMock = mock(async (..._args: unknown[]) => null as Buffer | null);
+const saveToAgentAttachmentsMock = mock(async (..._args: unknown[]) => null as string | null);
+const transcribeAudioMock = mock(async (..._args: unknown[]) => ({ text: "" }));
 const handleSlashCommandMock = mock(async (_input: Record<string, unknown>) => false);
 let stateDir: string | null = null;
 let agentCwd = "/tmp/ravi-agent";
 let contactIntakeMode: "off" | "discovered" | "pending" = "off";
+let defaultContactTags: string[] | null = null;
 let routeResult: Record<string, unknown> | null = null;
 let configuredAgentMode: "active" | "sentinel" = "active";
 let configuredRoutes: RouteConfig[] = [];
@@ -145,6 +146,7 @@ mock.module("../config-store.js", () => ({
           groupPolicy: "open",
           dmPolicy: "open",
           contactIntakeMode,
+          ...(defaultContactTags ? { defaultContactTags } : {}),
         },
       },
       routes: configuredRoutes,
@@ -378,8 +380,18 @@ function scrub(value: unknown): unknown {
   return JSON.parse(scrubbed);
 }
 
+/** Buffers become their size, so the golden pins what was fetched without storing the bytes. */
+const describeMediaArgs = (args: unknown[]) =>
+  args.map((arg) => (Buffer.isBuffer(arg) ? `<buffer ${arg.length}>` : arg));
+
 function snapshot() {
   return scrub({
+    media: {
+      fetchCached: fetchCachedOmniMediaMock.mock.calls.map(describeMediaArgs),
+      fetch: fetchOmniMediaMock.mock.calls.map(describeMediaArgs),
+      save: saveToAgentAttachmentsMock.mock.calls.map(describeMediaArgs),
+      transcribe: transcribeAudioMock.mock.calls.map(describeMediaArgs),
+    },
     prompts: promptCalls,
     chatMessages: chatMessageCalls,
     chatParticipants: chatParticipantCalls,
@@ -446,6 +458,17 @@ async function deliverReaction(
 
 /** Lets the queued tag-rule microtask run before the snapshot. */
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** Raw payload of a quote reply: the provider puts the quoted message in `contextInfo`. */
+const quotedReplyPayload = (quotedId: string, quotedMessage: Record<string, unknown>) => ({
+  pushName: "Alice",
+  message: {
+    extendedTextMessage: {
+      text: "resposta",
+      contextInfo: { stanzaId: quotedId, participant: `${PHONE_B}@s.whatsapp.net`, quotedMessage },
+    },
+  },
+});
 
 const knownContactAlice = () => {
   platformIdentityByUser.set(PHONE_A, {
@@ -972,6 +995,333 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "dm audio (not a voice note) is saved and transcribed with the audio size cap",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio-mp3"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-m1.mp3");
+      transcribeAudioMock.mockImplementation(async () => ({ text: "audio transcrito" }));
+    },
+    payload: {
+      externalId: "m-m1",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "audio", mediaUrl: "/media/m-m1.mp3", mimeType: "audio/mpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm voice note with an http media url reads the omni cache first",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchCachedOmniMediaMock.mockImplementation(async () => Buffer.from("cached-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-m2.ogg");
+      transcribeAudioMock.mockImplementation(async () => ({ text: "do cache" }));
+    },
+    payload: {
+      externalId: "m-m2",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: {
+        type: "voice",
+        mediaUrl: "http://omni.local/media/m-m2.ogg",
+        mimeType: "audio/ogg",
+        isVoiceNote: true,
+      },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm image with an http media url falls back to the omni fetch when the cache misses",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fetched-image"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-m3.png");
+    },
+    payload: {
+      externalId: "m-m3",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "image", mediaUrl: "http://omni.local/media/m-m3.png", mimeType: "image/png" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm media that cannot be fetched is dropped",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-m4",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "image", text: "sem arquivo", mediaUrl: "/media/m-m4.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm audio whose attachment cannot be saved is still transcribed",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => {
+        throw new Error("disk full");
+      });
+      transcribeAudioMock.mockImplementation(async () => ({ text: "so a transcricao" }));
+    },
+    payload: {
+      externalId: "m-m5",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "voice", mediaUrl: "/media/m-m5.ogg", mimeType: "audio/ogg", isVoiceNote: true },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm audio whose transcription fails keeps the saved file",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-m6.ogg");
+      transcribeAudioMock.mockImplementation(async () => {
+        throw new Error("transcription down");
+      });
+    },
+    payload: {
+      externalId: "m-m6",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "voice", mediaUrl: "/media/m-m6.ogg", mimeType: "audio/ogg", isVoiceNote: true },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm audio with neither a saved file nor a transcript is dropped",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => {
+        throw new Error("disk full");
+      });
+      transcribeAudioMock.mockImplementation(async () => {
+        throw new Error("transcription down");
+      });
+    },
+    payload: {
+      externalId: "m-m7",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "voice", mediaUrl: "/media/m-m7.ogg", mimeType: "audio/ogg", isVoiceNote: true },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm image whose attachment cannot be saved is dropped",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-image"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => {
+        throw new Error("disk full");
+      });
+    },
+    payload: {
+      externalId: "m-m8",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "image", text: "legenda", mediaUrl: "/media/m-m8.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm video, document and sticker are saved without transcription",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-bytes"));
+      saveToAgentAttachmentsMock.mockImplementation(async (...args: unknown[]) => `/agent/attachments/${args[2]}.bin`);
+    },
+    run: async (consumer) => {
+      const base = {
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        rawPayload: { pushName: "Alice" },
+      };
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-m9a",
+        content: { type: "video", text: "um video", mediaUrl: "/media/m-m9a.mp4", mimeType: "video/mp4" },
+      });
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-m9b",
+        content: { type: "document", mediaUrl: "/media/m-m9b.pdf", mimeType: "application/pdf" },
+      });
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-m9c",
+        content: { type: "sticker", mediaUrl: "/media/m-m9c.webp" },
+      });
+    },
+  },
+  {
+    name: "dm text message that carries a media url does not fetch anything",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("must-not-be-read"));
+    },
+    payload: {
+      externalId: "m-m10",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "so texto", mediaUrl: "/media/m-m10.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm reply to a transcribed voice note quotes the transcript and the saved file",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-q9.ogg");
+      transcribeAudioMock.mockImplementation(async () => ({ text: "o que foi dito no audio" }));
+    },
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-q9",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "voice", mediaUrl: "/media/m-q9.ogg", mimeType: "audio/ogg", isVoiceNote: true },
+        rawPayload: { pushName: "Alice" },
+      });
+      await deliverMessage(consumer, {
+        externalId: "m-q10",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        replyToId: "m-q9",
+        content: { type: "text", text: "sobre aquele audio" },
+        rawPayload: quotedReplyPayload("m-q9", { audioMessage: {} }),
+      });
+    },
+  },
+  {
+    name: "dm reply to an image takes the transcript and the file from the stored metadata",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      messageMetaById.set("m-q11", {
+        messageId: "m-q11",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        mediaType: "image",
+        transcription: "  texto lido na imagem  ",
+        mediaPath: "/agent/attachments/m-q11.jpg",
+        createdAt: FIXED_TS - 1000,
+      } as never);
+    },
+    payload: {
+      externalId: "m-q12",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-q11",
+      content: { type: "text", text: "e essa imagem?" },
+      rawPayload: quotedReplyPayload("m-q11", { imageMessage: { caption: "foto" } }),
+    },
+  },
+  {
+    name: "dm reply takes the media type from the stored metadata when the quote has none",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      messageMetaById.set("m-q13", {
+        messageId: "m-q13",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        mediaType: "video",
+        mediaPath: "/agent/attachments/m-q13.mp4",
+        createdAt: FIXED_TS - 1000,
+      } as never);
+    },
+    payload: {
+      externalId: "m-q14",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-q13",
+      content: { type: "text", text: "o video" },
+      rawPayload: quotedReplyPayload("m-q13", { conversation: "veja" }),
+    },
+  },
+  {
+    name: "dm reply to a document finds the saved attachment by message id",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      mkdirSync(join(agentCwd, "attachments"), { recursive: true });
+      writeFileSync(join(agentCwd, "attachments", "1790000000000-m-q15.pdf"), "pdf");
+    },
+    payload: {
+      externalId: "m-q16",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-q15",
+      content: { type: "text", text: "o documento" },
+      rawPayload: quotedReplyPayload("m-q15", { documentMessage: { fileName: "contrato.pdf" } }),
+    },
+  },
+  {
+    name: "dm reply to a document whose id has unsafe characters finds the attachment by the sanitized id",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      mkdirSync(join(agentCwd, "attachments"), { recursive: true });
+      writeFileSync(join(agentCwd, "attachments", "1790000000000-m_q19_x.pdf"), "pdf");
+    },
+    payload: {
+      externalId: "m-q20",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m.q19:x",
+      content: { type: "text", text: "o outro documento" },
+      rawPayload: quotedReplyPayload("m.q19:x", { documentMessage: { fileName: "outro.pdf" } }),
+    },
+  },
+  {
+    name: "dm reply to media with no stored file leaves the file line out",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-q18",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-q17",
+      content: { type: "text", text: "a figurinha" },
+      rawPayload: quotedReplyPayload("m-q17", { stickerMessage: {} }),
+    },
+  },
+  {
+    name: "dm with default contact tags on the instance, intake pending",
+    setup: () => {
+      contactIntakeMode = "pending";
+      defaultContactTags = ["lead"];
+      routeResult = dmRoute(PHONE_B);
+    },
+    payload: {
+      externalId: "m-t1",
+      chatId: `${PHONE_B}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      content: { type: "text", text: "contato novo com tag padrao" },
+      rawPayload: { pushName: "Bruno" },
+    },
+  },
+  {
+    name: "dm with default contact tags on the instance, intake discovered",
+    setup: () => {
+      contactIntakeMode = "discovered";
+      defaultContactTags = ["lead", "whatsapp"];
+      routeResult = dmRoute(PHONE_B);
+    },
+    payload: {
+      externalId: "m-t2",
+      chatId: `${PHONE_B}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      content: { type: "text", text: "descoberto com tags" },
+      rawPayload: { pushName: "Bruno" },
+    },
+  },
+  {
     name: "reaction from a known contact in a known chat is persisted and emitted",
     setup: knownContactAlice,
     run: async (consumer) => {
@@ -1039,6 +1389,7 @@ describe("OmniConsumer inbound pipeline golden", () => {
     configuredAgentMode = "active";
     routeResult = defaultRouteResult();
     contactIntakeMode = "off";
+    defaultContactTags = null;
     configuredRoutes = [];
     useAccountAgentFallback = true;
     commitMatchedRouteCalls.length = 0;

@@ -89,6 +89,13 @@ import {
   resolveInboundChat,
 } from "../channels/whatsapp/semantics/inbound-ledger.js";
 import {
+  formatInboundContent,
+  inboundMediaMetadata,
+  processInboundMedia,
+  recoverQuotedMedia,
+  type InboundMediaResult,
+} from "../channels/whatsapp/semantics/inbound-media.js";
+import {
   cloudChatInterceptInput,
   grantQuoteReplyAnnouncement,
   inboundDedupKey,
@@ -113,10 +120,8 @@ import type { OmniSender } from "./sender.js";
 import { formatOmniGroupMembersForPrompt, resolveOmniGroupMetadata } from "./group-metadata-cache.js";
 import { extractInboundMentionTargets, normalizeInboundMentionText } from "./mentions.js";
 import { TypingPresenceHeartbeat, type TypingPresenceEvent } from "./typing-presence.js";
-import { fetchCachedOmniMedia, fetchOmniMedia, saveToAgentAttachments, MAX_AUDIO_BYTES } from "../utils/media.js";
+import { fetchCachedOmniMedia, fetchOmniMedia } from "../utils/media.js";
 import { firstProviderTimestampMs, timestampLikeToMs } from "../utils/provider-timestamp.js";
-import { transcribeAudio } from "../transcribe/openai.js";
-import { readdir } from "node:fs/promises";
 import type { RuntimeAbortProvenance } from "../runtime/session-dispatcher.js";
 import { inspectAgentWorkspaceChanges, type WorkspaceChangeInspection } from "./workspace-inspection.js";
 
@@ -1507,11 +1512,7 @@ export class OmniConsumer {
     const mediaResult = await this.processMedia(payload, agentCwd, instanceId);
 
     try {
-      saveInboundMessageMeta({
-        transcription: mediaResult?.transcript,
-        mediaPath: mediaResult?.localPath,
-        mediaType: mediaResult?.transcript || mediaResult?.localPath ? payload.content.type : undefined,
-      });
+      saveInboundMessageMeta(inboundMediaMetadata(payload.content, mediaResult));
     } catch (error) {
       this.releaseInboundMessage(dedupKey);
       throw error;
@@ -1521,36 +1522,13 @@ export class OmniConsumer {
     const replyContext = this.extractReplyContext(payload.replyToId, rawPayload);
 
     // If reply references media, recover durable metadata from the quoted message.
-    let replyMediaPath: string | undefined;
-    if (replyContext?.quotedId) {
-      const replyMeta = dbGetMessageMeta(replyContext.quotedId);
-      const transcript = replyMeta?.transcription?.trim();
-      if (replyMeta?.mediaType && !replyContext.quotedMediaType) {
-        replyContext.quotedMediaType = replyMeta.mediaType;
-      }
-      if (transcript) {
-        const mediaType = replyMeta?.mediaType ?? replyContext.quotedMediaType;
-        replyContext.quotedText =
-          mediaType === "audio" || mediaType === "voice"
-            ? `[Audio]\nTranscript:\n${transcript}`
-            : `${replyContext.quotedText ?? `[${mediaType ?? "media"}]`}\nTranscript:\n${transcript}`;
-      }
-      if (replyMeta?.mediaPath) {
-        replyMediaPath = replyMeta.mediaPath;
-      }
-    }
-
-    // If reply references media but metadata has no stored path, try to find the saved attachment.
-    if (replyContext?.quotedId && replyContext.quotedMediaType && !replyMediaPath) {
-      replyMediaPath = await this.findAttachmentByMessageId(agentCwd, replyContext.quotedId);
-      log.debug("Reply media lookup", {
-        quotedId: replyContext.quotedId,
-        quotedMediaType: replyContext.quotedMediaType,
-        agentCwd,
-        found: !!replyMediaPath,
-        path: replyMediaPath,
-      });
-    }
+    const replyMediaPath = replyContext
+      ? await recoverQuotedMedia({
+          replyContext,
+          replyMeta: replyContext.quotedId ? dbGetMessageMeta(replyContext.quotedId) : null,
+          agentCwd,
+        })
+      : undefined;
 
     const rawText = editInfo?.newText ?? payload.content.text ?? "";
     const leadingPrefix = editInfo ? null : parseChannelMessagePrefix(payload.content.text);
@@ -2488,124 +2466,34 @@ export class OmniConsumer {
   }
 
   /**
-   * Find a previously-saved attachment file by message externalId.
-   * Attachments are saved as `{timestamp}-{externalId}.{ext}` by saveToAgentAttachments.
-   */
-  private async findAttachmentByMessageId(agentCwd: string, messageId: string): Promise<string | undefined> {
-    try {
-      const attachDir = `${agentCwd}/attachments`;
-      const safeId = messageId.replace(/[^a-zA-Z0-9_-]/g, "_");
-      const files = await readdir(attachDir);
-      const match = files.find((f) => f.includes(safeId));
-      return match ? `${attachDir}/${match}` : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  /**
-   * Process media: fetch from omni HTTP API, save to agent attachments, transcribe audio.
+   * Process media: the transport side only fetches the bytes from omni; saving the
+   * attachment and transcribing audio are the same for any transport.
    */
   private async processMedia(
     payload: MessageReceivedPayload,
     agentCwd: string,
     instanceId: string,
-  ): Promise<{ localPath?: string; transcript?: string } | null> {
+  ): Promise<InboundMediaResult | null> {
     const { content } = payload;
-    if (!content.mediaUrl || content.type === "text" || !content.type) return null;
-
-    const mimeType = content.mimeType ?? "application/octet-stream";
-    const isAudio = content.type === "audio" || content.type === "voice";
-    const maxBytes = isAudio ? MAX_AUDIO_BYTES : undefined;
-
-    const buffer = content.mediaUrl.startsWith("http")
-      ? ((await fetchCachedOmniMedia(
-          { instanceId, chatExternalId: payload.chatId, externalId: payload.externalId },
-          this.omniApiUrl,
-          this.omniApiKey,
-          maxBytes,
-          mimeType,
-        )) ?? (await fetchOmniMedia(content.mediaUrl, this.omniApiUrl, this.omniApiKey, maxBytes, mimeType)))
-      : await fetchOmniMedia(content.mediaUrl, this.omniApiUrl, this.omniApiKey, maxBytes, mimeType);
-    if (!buffer) return null;
-
-    // Audio needs both: transcript for the prompt and durable file path for later editing/rendering work.
-    if (isAudio) {
-      let localPath: string | undefined;
-      try {
-        localPath = await saveToAgentAttachments(buffer, agentCwd, payload.externalId, mimeType);
-      } catch (err) {
-        log.warn("Failed to save audio to agent attachments", { error: err });
-      }
-
-      try {
-        const result = await transcribeAudio(buffer, mimeType);
-        return { transcript: result.text, localPath };
-      } catch (err) {
-        log.warn("Audio transcription failed", { error: err });
-        return localPath ? { localPath } : null;
-      }
-    }
-
-    // Images, videos, documents, stickers: save to agent attachments
-    try {
-      const dest = await saveToAgentAttachments(buffer, agentCwd, payload.externalId, mimeType);
-      return { localPath: dest };
-    } catch (err) {
-      log.warn("Failed to save media to agent attachments", { error: err });
-      return null;
-    }
-  }
-
-  /**
-   * Format message content as text for the prompt.
-   * mediaResult comes from processMedia() — undefined for text-only messages.
-   */
-  private formatContent(
-    payload: MessageReceivedPayload,
-    mediaResult?: { localPath?: string; transcript?: string } | null,
-  ): string {
-    const { content } = payload;
-    if (content.type === "text" || !content.type) {
-      return content.text ?? "[message]";
-    }
-
-    if (content.type === "edit") {
-      return `[Message edited]\n${content.text ?? "[message]"}`;
-    }
-
-    const isAudio = content.type === "audio" || content.type === "voice";
-
-    // Audio with transcript
-    if (isAudio && mediaResult?.transcript) {
-      const fileLine = mediaResult.localPath ? `\nfile: ${mediaResult.localPath}` : "";
-      return `[Audio]\nTranscript:\n${mediaResult.transcript}${fileLine}`;
-    }
-
-    // Audio without transcript but with file
-    if (isAudio && mediaResult?.localPath) {
-      return `[Audio]\nfile: ${mediaResult.localPath}`;
-    }
-
-    if (isAudio) {
-      return "[Audio]";
-    }
-
-    // Other media (image, video, document, sticker)
-    const parts: string[] = [];
-    const label = content.type.charAt(0).toUpperCase() + content.type.slice(1);
-
-    if (mediaResult?.localPath) {
-      parts.push(`[${label}: ${mediaResult.localPath}]`);
-    } else {
-      parts.push(`[${label}]`);
-    }
-
-    if (content.text) {
-      parts.push(content.text);
-    }
-
-    return parts.join("\n");
+    return processInboundMedia({
+      content,
+      externalId: payload.externalId,
+      agentCwd,
+      loadBuffer: ({ maxBytes, mimeType }) =>
+        content.mediaUrl?.startsWith("http")
+          ? fetchCachedOmniMedia(
+              { instanceId, chatExternalId: payload.chatId, externalId: payload.externalId },
+              this.omniApiUrl,
+              this.omniApiKey,
+              maxBytes,
+              mimeType,
+            ).then(
+              (cached) =>
+                cached ??
+                fetchOmniMedia(content.mediaUrl as string, this.omniApiUrl, this.omniApiKey, maxBytes, mimeType),
+            )
+          : fetchOmniMedia(content.mediaUrl as string, this.omniApiUrl, this.omniApiKey, maxBytes, mimeType),
+    });
   }
 
   private formatEnvelope(
@@ -2640,7 +2528,7 @@ export class OmniConsumer {
       })
       .toLowerCase();
 
-    const content = contentOverride ?? this.formatContent(payload, mediaResult);
+    const content = contentOverride ?? formatInboundContent(payload.content, mediaResult);
     const midTag = payload.externalId ? ` mid:${payload.externalId}` : "";
     const threadTag = threadId ? ` thread:${threadId}` : "";
 
