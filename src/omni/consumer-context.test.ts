@@ -297,7 +297,16 @@ const loggerChildSpy = spyOn(logger, "child").mockImplementation(
     }) as never,
 );
 
-const { OmniConsumer, supportsOmniReadReceipts } = await import("./consumer.js");
+const { OmniConsumer: BaseOmniConsumer, supportsOmniReadReceipts } = await import("./consumer.js");
+
+/** Every consumer a test builds, so a typing heartbeat it left running cannot emit into a later test file. */
+const consumersToStop: Array<InstanceType<typeof BaseOmniConsumer>> = [];
+class OmniConsumer extends BaseOmniConsumer {
+  constructor(...args: ConstructorParameters<typeof BaseOmniConsumer>) {
+    super(...args);
+    consumersToStop.push(this);
+  }
+}
 const { nats: natsMock } = await import("../nats.js");
 
 afterAll(() => {
@@ -363,6 +372,9 @@ describe("OmniConsumer channel context", () => {
   });
 
   afterEach(async () => {
+    // Not awaited: stop() clears every heartbeat timer synchronously, and a presence call that never
+    // answers (one test below) would hold the afterEach until its timeout.
+    for (const consumer of consumersToStop.splice(0)) consumer.stop().catch(() => {});
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
   });
@@ -621,6 +633,115 @@ describe("OmniConsumer channel context", () => {
       await receiveReply(newConsumer(), "plain", null);
 
       expect(replyEmits()).toHaveLength(0);
+    });
+
+    describe("to a question Ravi asked that person", () => {
+      /** A consumer whose open questions are the given message ids, and what it was asked about. */
+      function consumerWithOpenQuestions(openQuestionIds: string[]) {
+        const sender = {
+          send: mock(async () => {}),
+          sendTyping: mock(async () => {}),
+          markRead: mock(async () => {}),
+        };
+        const asked: Array<{ reply: Record<string, unknown>; announcedBefore: number }> = [];
+        const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+          resolveGroupMetadata: async () => null,
+          answersPersonQuestion: (reply) => {
+            asked.push({ reply: { ...reply }, announcedBefore: replyEmits().length });
+            return openQuestionIds.includes(String(reply.targetMessageId));
+          },
+        });
+        return { consumer, sender, asked };
+      }
+
+      it("announces the answer to an open question and records it without a turn, like a `!!` message", async () => {
+        (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+        routeResult = defaultRouteResult();
+        const { consumer, sender, asked } = consumerWithOpenQuestions(["question-1"]);
+
+        await receiveReply(consumer, "answer", "question-1");
+
+        const announced = {
+          targetMessageId: "question-1",
+          text: "aprovo",
+          senderId: "178035101794451",
+          senderJid: "178035101794451@lid",
+          instanceId: "instance-1",
+          accountId: "main",
+        };
+        // Asked with what is announced, and before it: the announcement is what closes the question.
+        expect(asked).toEqual([{ reply: announced, announcedBefore: 0 }]);
+        expect(replyEmits().map(([, data]) => data)).toEqual([announced]);
+        expect(promptCalls).toHaveLength(1);
+        const [sessionName, prompt] = promptCalls[0];
+        expect(sessionName).toBe("dev");
+        expect(prompt).toMatchObject({
+          _skipTurn: true,
+          source: { chatId: "178035101794451@lid", sourceMessageId: "msg-answer" },
+          context: { messageId: "msg-answer" },
+        });
+        expect(prompt.prompt).toEndWith("aprovo");
+        expect(prompt.deliveryBarrier).toBeUndefined();
+        expect(sender.sendTyping).not.toHaveBeenCalled();
+      });
+
+      it("keeps a quote-reply to a question no longer open, or to anything else, an ordinary message", async () => {
+        (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+        routeResult = defaultRouteResult();
+        const closed = consumerWithOpenQuestions([]);
+
+        await receiveReply(closed.consumer, "late-answer", "question-1");
+
+        expect(closed.asked).toHaveLength(1);
+        expect(replyEmits()).toHaveLength(1);
+        expect(promptCalls).toHaveLength(1);
+        expect(promptCalls[0]?.[1]._skipTurn).toBeUndefined();
+        expect(closed.sender.sendTyping).toHaveBeenCalled();
+
+        // With nothing injected the consumer reads the approval service's own open questions: none here.
+        const sender = {
+          send: mock(async () => {}),
+          sendTyping: mock(async () => {}),
+          markRead: mock(async () => {}),
+        };
+        const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+          resolveGroupMetadata: async () => null,
+        });
+        await receiveReply(consumer, "not-a-question", "someone-elses-message");
+
+        expect(replyEmits()).toHaveLength(2);
+        expect(promptCalls).toHaveLength(2);
+        expect(promptCalls[1]?.[1]._skipTurn).toBeUndefined();
+        expect(sender.sendTyping).toHaveBeenCalled();
+      });
+
+      it("marks a quote-reply written in a group, which is never the answer to a direct-chat question", async () => {
+        (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+        routeResult = defaultRouteResult();
+        const { consumer, asked } = consumerWithOpenQuestions([]);
+
+        await receiveReply(consumer, "group-reply", "question-1", { isGroup: true });
+
+        expect(asked).toHaveLength(1);
+        expect(asked[0]?.reply).toMatchObject({ targetMessageId: "question-1", isGroup: true });
+        expect(replyEmits().map(([, data]) => data.isGroup)).toEqual([true]);
+        expect(promptCalls[0]?.[1]._skipTurn).toBeUndefined();
+      });
+
+      it("does not ask about a message that quotes nothing, nor about a grant prompt's reply", async () => {
+        (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+        routeResult = defaultRouteResult();
+        recordGrantPrompt("bot-message-6");
+        const { consumer, asked } = consumerWithOpenQuestions(["bot-message-6"]);
+
+        await receiveReply(consumer, "plain-while-open", null);
+        await receiveReply(consumer, "grant-reply", "bot-message-6");
+
+        expect(asked).toHaveLength(0);
+        expect(replyEmits()).toHaveLength(1);
+        expect(promptCalls).toHaveLength(2);
+        expect(promptCalls.map(([, prompt]) => prompt._skipTurn)).toEqual([undefined, undefined]);
+      });
     });
   });
 
@@ -1755,6 +1876,54 @@ describe("OmniConsumer channel context", () => {
     expect(promptCalls).toHaveLength(1);
   });
 
+  it("keeps a lid: route matching a LID DM whose sender resolved to a phone", async () => {
+    const lidRoute: RouteConfig = {
+      pattern: "lid:178035101794451",
+      accountId: "main",
+      agent: "john",
+      priority: 10,
+    };
+    const fallbackRoute: RouteConfig = { pattern: "*", accountId: "main", agent: "main", priority: 0 };
+    configuredRoutes = [lidRoute, fallbackRoute];
+    useAccountAgentFallback = true;
+    routeResult = {
+      sessionKey: "agent:john:dm:5511947879044",
+      sessionName: "john-dm-879044",
+      dmScope: "per-peer",
+      route: lidRoute,
+      agent: { id: "john", cwd: agentCwd, mode: "active" },
+    };
+    actualGetOrCreateSession("agent:john:dm:5511947879044", "john", agentCwd);
+
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+    });
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-dm-lid-resolved-route",
+      type: "message.received",
+      payload: {
+        externalId: "msg-dm-lid-resolved-route",
+        chatId: "178035101794451@lid",
+        from: "178035101794451@lid",
+        content: { type: "text", text: "oi" },
+        rawPayload: { pushName: "Luis", resolvedSenderPhone: "5511947879044", isGroup: false },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(commitMatchedRouteCalls).toHaveLength(1);
+    expect(commitMatchedRouteCalls[0]?.params.phone).toBe("5511947879044");
+    expect(commitMatchedRouteCalls[0]?.matched.agentId).toBe("john");
+    expect(commitMatchedRouteCalls[0]?.matched.route?.pattern).toBe("lid:178035101794451");
+  });
+
   it("does not canonicalize Slack U-ids when routing DMs", async () => {
     const slackRoute: RouteConfig = {
       pattern: "U012ABCDEF",
@@ -2466,6 +2635,67 @@ describe("OmniConsumer channel context", () => {
       rawSenderId: "178035101794451",
       normalizedSenderId: "5511947879044",
     });
+  });
+
+  it("keeps the edit of a quote-reply on the edit path even while the quoted question is open", async () => {
+    const sessionKey = "agent:main:whatsapp:main:group:120363424772797713";
+    actualUpdateProviderSession(sessionKey, "codex", "provider-before-edit");
+    actualChatDbModule.saveMessage("dev", "user", "[WhatsApp Ravi - Dev mid:msg-answered] Luis: Atlas", null, {
+      agentId: "main",
+      channel: "whatsapp-baileys",
+      accountId: "main",
+      chatId: "120363424772797713@g.us",
+      sourceMessageId: "msg-answered",
+    });
+    messageMetaById.set("msg-answered", {
+      messageId: "msg-answered",
+      chatId: "120363424772797713@g.us",
+      canonicalChatId: "chat_ravi_dev",
+      actorType: "contact",
+      contactId: "contact_luis",
+      rawSenderId: "178035101794451",
+      normalizedSenderId: "5511947879044",
+      createdAt: Date.now(),
+    });
+    const answersPersonQuestion = mock((_reply: Record<string, unknown>) => true);
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+      abortRuntimeSession: () => true,
+      answersPersonQuestion,
+    });
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-edit-answer",
+      type: "message.received",
+      payload: {
+        externalId: "msg-answered-edit-1",
+        chatId: "120363424772797713@g.us",
+        from: "120363424772797713@g.us",
+        replyToId: "question-1",
+        content: { type: "edit", text: "Atlas 2" },
+        rawPayload: {
+          editedMessageId: "msg-answered",
+          newText: "Atlas 2",
+          editedAt: 1778000000000,
+          isGroup: true,
+        },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    // The edit already restarted the session by the time the reply is announced: it must run its turn.
+    expect(answersPersonQuestion).not.toHaveBeenCalled();
+    expect(promptCalls).toHaveLength(1);
+    const [, prompt] = promptCalls[0];
+    expect(prompt.prompt).toContain("## Mensagem editada detectada pelo Omni");
+    expect(prompt._skipTurn).toBeUndefined();
+    expect(prompt._humanUrgent).toBe(true);
   });
 
   it("observes same-instance agent messages without publishing a prompt", async () => {

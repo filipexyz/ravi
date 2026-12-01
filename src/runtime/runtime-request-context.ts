@@ -1,6 +1,7 @@
 import { getAccountForAgent, type AgentConfig } from "../router/index.js";
 import { getContactDetails } from "../contacts.js";
 import { logger } from "../utils/logger.js";
+import { approvalOrigin, readApprovalSourceHint } from "./context-source.js";
 import { resolveBridgeInvocation } from "../bridge/authority.js";
 import { assertBridgeProvider, isBridgeSessionRef } from "../bridge/isolation.js";
 import {
@@ -74,6 +75,7 @@ import { TURN_REPLY_TARGET_METADATA_KEY, type TurnReplyTarget } from "./turn-rep
 import { isRuntimeContextLive } from "./context-liveness.js";
 import { isWorkHandoff, resolveHumanRequestCaller } from "./human-request.js";
 import { resolvePersonCredentialCaller } from "./person-credential.js";
+import { MCP_CALL_ID_PATTERN } from "../mcp/calls-db.js";
 
 export interface RuntimeRequestContextOptions {
   dbSessionKey: string;
@@ -361,7 +363,7 @@ export function refreshRuntimeRequestContextForTurn(options: {
       runtimeProviderId: options.runtimeProviderId,
       model: options.model,
       runtimeResolution: options.runtimeResolution,
-      approvalSource: options.approvalSource,
+      approvalSource: options.prompt._approvalSource,
       replyTarget: options.replyTarget,
     }),
   });
@@ -491,14 +493,32 @@ function deriveRuntimeContextForPrompt(options: {
     return { ...bridge, metadata: { ...options.metadata, ...bridge.metadata } };
   }
   const identity = buildAgentIdentityRuntimeContextInputForPrompt(options);
-  return {
-    capabilities: identity.capabilities,
-    metadata: {
-      ...options.metadata,
-      ...identity.metadata,
-    },
-    source: buildContextSource(options.resolvedSource),
-  };
+  const turnOrigin = resolveRuntimeTurnOrigin(options.prompt._turnOrigin);
+  const callerContextId = turnOrigin?.callerContextId;
+  // A relay that is not the caller's own conversation (an answer through an Ask) narrows the turn
+  // through the caller context but never borrows its chat for approval cards.
+  const borrowsApprovalOrigin = turnOrigin?.borrowApprovalOrigin !== false;
+  // Older hints carry an empty account id; read them with the same tolerance as a stored hint.
+  const suppliedSource = readApprovalSourceHint(options.metadata.approvalSource);
+  // An exact caller with no origin must not fall back to a historical hint.
+  const caller = callerContextId ? dbGetContext(callerContextId) : undefined;
+  const approvalSource = !borrowsApprovalOrigin
+    ? undefined
+    : callerContextId
+      ? caller
+        ? approvalOrigin(caller)
+        : undefined
+      : suppliedSource;
+  // `source` is this turn's own origin only. A borrowed origin lives in `metadata.approvalSource`, which only the
+  // approval path reads, so no command, follow or delivery can take it as an implicit destination.
+  const source = buildContextSource(options.resolvedSource);
+  const metadata = { ...options.metadata, ...identity.metadata };
+  delete metadata.approvalSource;
+  delete metadata.approvalSourceOnly;
+  const borrowedSource = buildContextSource(approvalSource);
+  if (borrowedSource) metadata.approvalSource = borrowedSource;
+  if (!source && borrowedSource) metadata.approvalSourceOnly = true;
+  return { capabilities: identity.capabilities, metadata, source };
 }
 
 function persistRuntimeContextInPlace(
@@ -529,10 +549,14 @@ function persistRuntimeContextInPlace(
 
 /** Keep host service references, but never inherit omitted fields from the previous turn. */
 function replaceRuntimeContextSnapshot(target: ContextRecord, snapshot: ContextRecord): void {
+  // The registry stores only key hashes: a snapshot read back for the same
+  // context carries no key, so the key already held in memory is kept.
+  const keptKey = !snapshot.contextKey && snapshot.contextId === target.contextId ? target.contextKey : undefined;
   for (const key of Object.keys(target)) {
     if (!Object.hasOwn(snapshot, key)) Reflect.deleteProperty(target, key);
   }
   Object.assign(target, snapshot);
+  if (keptKey) target.contextKey = keptKey;
 }
 
 function buildAgentIdentityRuntimeContextInputForPrompt(options: {
@@ -544,6 +568,7 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
 }): {
   capabilities: ContextCapability[];
   metadata: Record<string, unknown>;
+  agentIdentityCapabilities: ContextCapability[];
 } {
   const actorMetadata = resolveAuthorityActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
   const actorPrincipal = resolveActorPrincipal(actorMetadata);
@@ -572,6 +597,38 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
     consoleBinding,
     userOverlay,
   });
+}
+
+/**
+ * For the authority parity report (spec cloud/authority), which decides nothing: what a turn of `contactId` in the
+ * Ravi chat `chatId` gets from `agentId` today, computed as a live turn from that person is (agent identity, their chat
+ * grants, owner authority, break-glass), with no relay, automation or observation; and the agent identity's own
+ * capabilities there, the ceiling any person's power is cut by.
+ */
+export function contactTurnAuthority(input: {
+  agentId: string;
+  contactId: string;
+  chatId: string;
+  channel?: string;
+  accountId?: string;
+}): { today: ContextCapability[]; ceiling: ContextCapability[] } {
+  const prompt: RuntimeLaunchPrompt = {
+    prompt: "",
+    source: {
+      channel: input.channel ?? "",
+      accountId: input.accountId ?? "",
+      chatId: input.chatId,
+      canonicalChatId: input.chatId,
+      actorType: "contact",
+      contactId: input.contactId,
+    },
+  };
+  const result = buildAgentIdentityRuntimeContextInputForPrompt({
+    agentId: input.agentId,
+    prompt,
+    capabilities: buildRuntimeContextCapabilities(input.agentId),
+  });
+  return { today: result.capabilities, ceiling: result.agentIdentityCapabilities };
 }
 
 /**
@@ -617,6 +674,8 @@ function buildAgentIdentityRuntimeContextInput(options: {
 }): {
   capabilities: ContextCapability[];
   metadata: Record<string, unknown>;
+  /** The agent identity's own capabilities in this compartment: the ceiling a person's power is cut by. */
+  agentIdentityCapabilities: ContextCapability[];
 } {
   const observationCapabilities = parseObservationPermissionGrants(options.prompt._observation?.permissionGrants);
   const compartment = resolveAgentIdentityCompartment(options.prompt, options.actorPrincipal, options.surfacePrincipal);
@@ -700,6 +759,7 @@ function buildAgentIdentityRuntimeContextInput(options: {
 
   return {
     capabilities: turnScopedCapabilities,
+    agentIdentityCapabilities,
     metadata: {
       authorityMode: AGENT_IDENTITY_AUTHORITY_MODE,
       authorityResolver: AGENT_IDENTITY_AUTHORITY_RESOLVER,
@@ -1287,6 +1347,15 @@ function resolveAutomationPromptPrincipal(
       subjectId: "session-followup",
     };
   }
+  if (prompt._mcpCall) {
+    // A background MCP call's outcome: its own automation principal, never the
+    // operator or the person who started the call. A malformed id fails closed.
+    const callId = typeof prompt._mcpCall.id === "string" ? prompt._mcpCall.id : "";
+    return {
+      subjectType: "automation",
+      subjectId: MCP_CALL_ID_PATTERN.test(callId) ? `mcp-call:${callId}` : "mcp-call:invalid",
+    };
+  }
   if (prompt._heartbeat) {
     return { subjectType: "automation", subjectId: "heartbeat" };
   }
@@ -1363,6 +1432,14 @@ function buildAutomationIdentityProvenance(prompt: RuntimeLaunchPrompt): Record<
       source: "session-followup",
       ...(prompt._sessionFollowupCadenceId ? { cadenceId: prompt._sessionFollowupCadenceId } : {}),
       ...(prompt._sessionFollowupRunId ? { runId: prompt._sessionFollowupRunId } : {}),
+    };
+  }
+  if (prompt._mcpCall) {
+    return {
+      source: "mcp-call",
+      ...(typeof prompt._mcpCall.id === "string" && MCP_CALL_ID_PATTERN.test(prompt._mcpCall.id)
+        ? { callId: prompt._mcpCall.id }
+        : {}),
     };
   }
   if (prompt._heartbeat) return { source: "heartbeat" };

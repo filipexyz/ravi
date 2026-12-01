@@ -80,6 +80,7 @@ The Codex provider always runs `codex` from `PATH`.
 | `NATS_URL` | `nats://127.0.0.1:4222` | The NATS JetStream server. The daemon retries for about a minute at start, then fails. |
 | `OMNI_API_URL` | from `~/.omni/config.json` | Omni API base URL. Set it together with `OMNI_API_KEY`. |
 | `OMNI_API_KEY` | from `~/.omni/config.json` | Omni API key. If either Omni variable is missing, Ravi reads both from Omni's config file. |
+| `OMNI_CLI_PATH` | looked up | Absolute path of the `omni` binary that `ravi media send` runs. Without it Ravi looks on the PATH, then in `$BUN_INSTALL/bin`, `~/.bun/bin` and the directory of the runtime. |
 | `RAVI_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `RAVI_STATE_DIR` | `~/.ravi` | Where databases and state live. See the warning above. |
 

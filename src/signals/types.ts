@@ -323,6 +323,8 @@ export interface SignalTickDependencies {
     idempotencyKey: string,
   ) => Promise<"sent" | "skipped_no_binding" | "failed">;
   runWatchers?: boolean;
+  /** Owner notice when the disk is almost full and the signals system is off. Tests inject it. */
+  notifyOwner?: (text: string) => Promise<boolean>;
   probe?: typeof import("./probes.js").probeSignal;
 }
 

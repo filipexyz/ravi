@@ -10,6 +10,7 @@ import { getThreadReturnWatch, markThreadParentReturn } from "../channels/slack/
 import { getDb } from "./router-db.js";
 import { deleteSession, getOrCreateSession, renameSessionName, resolveSession } from "./sessions.js";
 import { assessSessionThreadIdentity, findOpenThreadIdentity } from "./thread-identity.js";
+import { claimThreadStallNudge, getThreadStallWatch } from "../channels/slack/thread-stall.js";
 
 let stateDir: string | null = null;
 
@@ -200,6 +201,34 @@ describe("thread parent return watch schema", () => {
 
     expect(() =>
       db.prepare("UPDATE slack_thread_return_watch SET stage = 'pending' WHERE request_id = ?").run(record.requestId),
+    ).toThrow();
+  });
+});
+
+describe("thread stall watch schema", () => {
+  it("keeps one stall-watch row per thread, claims a stalled turn once and rejects unknown stages", () => {
+    const record = registerThread();
+    const db = getDb();
+    const columns = (db.prepare("PRAGMA table_info(slack_thread_stall_watch)").all() as Array<{ name: string }>).map(
+      (column) => column.name,
+    );
+    expect(columns).toEqual([
+      "request_id",
+      "turn_id",
+      "stage",
+      "nudged_at",
+      "followup_turn_id",
+      "resolved_at",
+      "updated_at",
+    ]);
+
+    expect(claimThreadStallNudge(record.requestId, "t1", 1_000)).toBe(true);
+    // The same stalled turn is never asked twice, by a second tick or a second reconciler.
+    expect(claimThreadStallNudge(record.requestId, "t1", 2_000)).toBe(false);
+    expect(getThreadStallWatch(record.requestId)).toMatchObject({ turnId: "t1", stage: "nudged", nudgedAt: 1_000 });
+
+    expect(() =>
+      db.prepare("UPDATE slack_thread_stall_watch SET stage = 'pending' WHERE request_id = ?").run(record.requestId),
     ).toThrow();
   });
 });

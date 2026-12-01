@@ -1,6 +1,15 @@
 import { getContext } from "../cli/context.js";
-import { actorHoldsCredentialAction, authorizeCredentialUse, type CredentialBrokerAuthority } from "./authorization.js";
-export type { CredentialBrokerAuthority } from "./authorization.js";
+import { approvalOrigin, runtimeCommandSource } from "../runtime/context-source.js";
+import {
+  actorHoldsCredentialAction,
+  authorizeCredentialUse,
+  deliversToTurnOrigin,
+  isIdentityLinkHostMessage,
+  mayDeclareDeliveryDestination,
+  type CredentialBrokerAuthority,
+  type CredentialDeliveryDestination,
+} from "./authorization.js";
+export type { CredentialBrokerAuthority, CredentialDeliveryDestination } from "./authorization.js";
 import { readSecret, redactSecretRef } from "./backends.js";
 import { CredentialBrokerError } from "./errors.js";
 import { getCredentialConnection, recordCredentialAuditEvent, type CredentialStoreOptions } from "./store.js";
@@ -39,6 +48,12 @@ export async function resolveCredentialSecret(input: {
    */
   destructive?: boolean;
   authority?: CredentialBrokerAuthority;
+  /**
+   * The only conversation this action delivers into, declared by the host code
+   * that performs the delivery. When it is the turn's own origin, the card is
+   * skipped (`turn_origin_delivery`): a text reply already reaches it.
+   */
+  destination?: CredentialDeliveryDestination;
   /** Host-only additional guard, after approval and immediately before backend access. */
   beforeResolve?: () => Promise<void>;
   options?: CredentialStoreOptions;
@@ -85,14 +100,34 @@ export async function resolveCredentialSecret(input: {
     ) {
       // The card would ask the turn's author to approve their own request.
       approvalStatus = "actor_authorized";
+    } else if (
+      policy.approval.required &&
+      authorization.context &&
+      input.destructive !== true &&
+      !isDestructiveAction(input.action) &&
+      mayDeclareDeliveryDestination(input.provider, input.action) &&
+      deliversToTurnOrigin(authorization.context, input.destination)
+    ) {
+      // The action only delivers into the conversation this turn came from,
+      // where the agent's text reply already goes without a card.
+      approvalStatus = "turn_origin_delivery";
+    } else if (policy.approval.required && authorization.context && isIdentityLinkHostMessage(input)) {
+      // Ravi's own link message to the turn's actor, in their private chat: a card would make
+      // grantors approve the person's own sign-in link, and it held the caller until it timed out.
+      approvalStatus = "host_link_message";
     } else if (policy.approval.required && authorization.context) {
       decision = "needs_approval";
       approvalStatus = "pending";
       audit("approval_pending");
-      const { isFixedApprovalRefusalReason, requestCascadingApproval } = await import("../approval/service.js");
+      const { APPROVAL_REFUSAL_REASON, isFixedApprovalRefusalReason, requestCascadingApproval } = await import(
+        "../approval/service.js"
+      );
       const context = authorization.context;
       const result = await requestCascadingApproval({
-        resolvedSource: context.source,
+        // A relayed turn has no origin of its own; its card goes to the caller's origin, marked as delegated.
+        resolvedSource: runtimeCommandSource(context),
+        approvalSource: runtimeCommandSource(context) ? undefined : approvalOrigin(context),
+        callerContextId: context.contextId,
         type: "permission",
         sessionName: context.sessionName ?? context.contextId,
         agentId: context.agentId!,
@@ -106,6 +141,10 @@ export async function resolveCredentialSecret(input: {
         },
       });
       if (!result.approved) {
+        if (result.reason === APPROVAL_REFUSAL_REASON.callerInvalid) {
+          approvalStatus = "expired";
+          throw new CredentialBrokerError("caller_invalid", APPROVAL_REFUSAL_REASON.callerInvalid);
+        }
         approvalStatus = "denied";
         // Keep only fixed text the approval service wrote: an exception
         // message or a rejecting human's words never leave as `detail`.
@@ -164,7 +203,12 @@ export async function resolveCredentialSecret(input: {
     // An approval refusal keeps its reason only when it is fixed text the
     // approval service wrote (checked where it was thrown), so the caller can
     // show the way out without echoing an exception or a person's words.
-    const detail = error instanceof CredentialBrokerError && code === "approval_denied" ? error.detail : undefined;
+    const detail =
+      code === "caller_invalid"
+        ? "O chamador da operação não está mais válido. Inicie uma nova tentativa; a aprovação anterior não pode ser aplicada."
+        : error instanceof CredentialBrokerError && code === "approval_denied"
+          ? error.detail
+          : undefined;
     throw new CredentialBrokerError(
       code,
       `Credential operation failed (${code}): ${input.provider}:${input.connection}`,

@@ -11,7 +11,7 @@ applies_to:
   - scripts/error-cause-scan.ts
   - scripts/error-cause-baseline.json
   - scripts/error-cause-baseline.frozen.json
-  - design/error-cause-inventory.md
+  - .gitignore
 ---
 
 # Error Cause Ratchet
@@ -28,6 +28,7 @@ applies_to:
 - CI MUST fetch the `error-cause-baseline` tag explicitly: the immutable anchor is not guaranteed to be an ancestor of any branch. Missing refs MUST fail with the unresolved ref and instructions to fetch the required history/tag.
 - PR runs MUST use `pull_request.base.sha` as the comparison base. Only push runs may use `event.before`; a PR synchronize event's previous head can disappear after a rebase or force-push.
 - Removing an allowance while the violation remains MUST fail; fixing a violation MUST remove its stale allowance.
-- `--update` MUST only prune existing debt and regenerate documentation. It MUST NOT accept new debt.
+- `--update` MUST only prune existing debt. It MUST NOT accept new debt.
+- Every scan run MUST write the inventory to `design/error-cause-inventory.md`. The inventory MUST NOT be versioned: the path is in `.gitignore` and CI uploads it as the `error-cause-inventory` artifact. A checked-in copy changed its totals line with every catch site any PR added or removed, so open PRs conflicted with each other on it after almost every merge, and a PR in conflict gets no CI.
 - The generated inventory MUST expose total handlers, current debt, baseline debt, closed debt and counts by directory, with one row per handler.
 - Static classification is not an end-to-end proof. `fixed` in this inventory means the local AST rule passes; aliases, dynamic execution and cause semantics require the independently enforced runtime corpus.

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
 import { DEFAULT_DELIVERY_BARRIER, type DeliveryBarrier } from "../delivery-barriers.js";
+import { dbGetContextByKey } from "../router/router-db.js";
 import type { RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
 import { dbHasActiveTaskForSession } from "../tasks/task-db.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
@@ -93,6 +95,7 @@ export type RuntimeTurnAuthorityEnvelope = Pick<
   | "_sessionFollowup"
   | "_sessionFollowupCadenceId"
   | "_sessionFollowupRunId"
+  | "_mcpCall"
 >;
 
 /**
@@ -127,6 +130,7 @@ export function pickRuntimeTurnAuthorityEnvelope(
     if (prompt._sessionFollowupCadenceId) envelope._sessionFollowupCadenceId = prompt._sessionFollowupCadenceId;
     if (prompt._sessionFollowupRunId) envelope._sessionFollowupRunId = prompt._sessionFollowupRunId;
   }
+  if (prompt._mcpCall) envelope._mcpCall = { ...prompt._mcpCall };
   return envelope;
 }
 
@@ -237,6 +241,27 @@ export function prepareRuntimeInterruptSuccessor(
   const interrupting = cohort[cohort.length - 1];
   if (!interrupting?.pendingId) return null;
 
+  // Superseding a turn drops its own input from replay on the assumption that the provider already has it.
+  // Until the provider emitted any event for that turn nothing proves it does: a message sent right before
+  // another one was lost when the second interrupted the first. Carry the unacknowledged input forward
+  // ahead of the successor, as long as it is the same compatible channel stream.
+  const unacknowledgedActive =
+    session.currentTurnProviderAcknowledged === true || !compatibilityKey
+      ? []
+      : session.pendingMessages.filter(
+          (message) =>
+            message.pendingId !== undefined &&
+            activePendingIds.has(message.pendingId) &&
+            // Handing a message to the provider stamps its delivery id; that does not make it a different stream.
+            channelSteeringCompatibilityKey({ ...message, clientMessageId: undefined }) === compatibilityKey,
+        );
+  const activeCount = session.pendingMessages.filter(
+    (message) => message.pendingId !== undefined && activePendingIds.has(message.pendingId),
+  ).length;
+  if (unacknowledgedActive.length > 0 && unacknowledgedActive.length === activeCount) {
+    cohort.unshift(...unacknowledgedActive);
+  }
+
   const merged = mergeRuntimeSteeringCohort(cohort, interrupting);
   const cohortSet = new Set(cohort);
   const active = session.pendingMessages.filter(
@@ -249,7 +274,8 @@ export function prepareRuntimeInterruptSuccessor(
 
   return {
     message: merged,
-    coalescedMessages: cohort.filter((message) => message !== interrupting),
+    // The carried-forward input still belongs to the interrupted turn, which terminalizes it itself.
+    coalescedMessages: cohort.filter((message) => message !== interrupting && !unacknowledgedActive.includes(message)),
   };
 }
 
@@ -325,6 +351,7 @@ function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | 
     prompt._cron ||
     prompt._trigger ||
     prompt._sessionFollowup ||
+    prompt._mcpCall ||
     prompt._thread ||
     prompt._resumeStashedMessages ||
     prompt._daemonRestartResume
@@ -570,6 +597,7 @@ function progressReportEnvelope(message: RuntimeUserMessage): object | null {
     prompt._trigger ||
     prompt._heartbeat ||
     prompt._sessionFollowup ||
+    prompt._mcpCall ||
     (message.commands?.length ?? 0) > 0 ||
     (prompt.commands?.length ?? 0) > 0
   )
@@ -682,6 +710,13 @@ export function shouldInterruptRuntimeForIncoming(
   if (session.toolResultDeliveryPending) {
     return { interrupt: false, reason: "tool_result_delivery" };
   }
+  // A request waiting for the person (an approval card to click, a question an MCP
+  // server asked inside this turn's tool call) belongs to this turn's credential;
+  // superseding the turn revokes it and expires the request. Only an explicit stop
+  // may still cut the turn.
+  if (barrier !== "immediate_interrupt" && turnHasOpenApprovalRequest(sessionName, session)) {
+    return { interrupt: false, reason: "pending_approval" };
+  }
   if (session.toolRunning) {
     // Interrupt explícito sempre vence. A restrição de tool "unsafe" saiu daqui: ela
     // existia quando abortar uma tool em execução não era possível, e desde que o
@@ -704,6 +739,67 @@ export function shouldInterruptRuntimeForIncoming(
     return { interrupt: false, reason: "response" };
   }
   return { interrupt: true, reason: "response" };
+}
+
+function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
+  return turnOpenApprovalRequestTypes(sessionName, session).length > 0;
+}
+
+/** The types of the requests still waiting for a person under this turn's credential; none when it has none. */
+function turnOpenApprovalRequestTypes(
+  sessionName: string,
+  session: RuntimeHostStreamingSession,
+): ApprovalRequestType[] {
+  const key = session.currentRuntimeContextKey;
+  if (!key) return [];
+  let contextId: string | undefined;
+  try {
+    contextId = dbGetContextByKey(key)?.contextId;
+    if (!contextId) return [];
+    return openApprovalRequestTypesForCaller(contextId, Date.now());
+  } catch (error) {
+    // Reading state must not hold a person's message: keep the old behavior.
+    // The context id names the credential without exposing its key.
+    log.warn("Could not read open approvals for the turn", { sessionName, contextId: contextId ?? null, error });
+    return [];
+  }
+}
+
+/** One line to the person whose message waits behind an open approval card. */
+export const PENDING_APPROVAL_HOLD_NOTICE =
+  "Tem uma aprovação aberta esperando o teu clique; respondo esta mensagem logo depois dela.";
+
+/** The same line when what is open is a question asked of the person: it is answered, not clicked. */
+export const PENDING_QUESTION_HOLD_NOTICE =
+  "Tem uma pergunta aberta esperando a tua resposta; respondo esta mensagem logo depois dela.";
+
+/**
+ * The line for a message held behind this turn's open request. The question's
+ * line only when every open request of the turn is a question (`elicitation`);
+ * an approval card keeps its own line, which also stands when the open request
+ * can no longer be read.
+ */
+export function pendingApprovalHoldNotice(sessionName: string, session: RuntimeHostStreamingSession): string {
+  const types = turnOpenApprovalRequestTypes(sessionName, session);
+  return types.length > 0 && types.every((type) => type === "elicitation")
+    ? PENDING_QUESTION_HOLD_NOTICE
+    : PENDING_APPROVAL_HOLD_NOTICE;
+}
+
+/**
+ * Where to tell the person their message waits on an open approval, or null.
+ * Once per turn credential; only for a person's message that came from a chat.
+ */
+export function pendingApprovalHoldNoticeTarget<T>(input: {
+  credential: string | undefined;
+  noticedCredential: string | undefined;
+  prompt: Pick<RuntimeLaunchPrompt, "_channelBackend" | "_cliDestination" | "_observation" | "source">;
+  resolveTarget: () => T | null;
+}): T | null {
+  const { credential, noticedCredential, prompt } = input;
+  if (!credential || noticedCredential === credential) return null;
+  if (prompt._channelBackend || prompt._cliDestination || prompt._observation || !prompt.source) return null;
+  return input.resolveTarget();
 }
 
 export function wakeRuntimeSessionIfDeliverable(
@@ -922,6 +1018,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTurnYieldContinuationId = undefined;
       session.currentTurnToolStarted = false;
       session.currentTurnInputMutated = false;
+      session.currentTurnProviderAcknowledged = false;
       session.durableTurnPreparationFailed = false;
       session.turnActive = true;
       session.interrupted = false;
@@ -1020,6 +1117,7 @@ export async function* createRuntimeMessageGenerator({
     session.turnActive = true;
     session.currentTurnToolStarted = false;
     session.currentTurnInputMutated = false;
+    session.currentTurnProviderAcknowledged = false;
     session.durableTurnPreparationFailed = false;
     if (session.idleSessionEvictionTimer) {
       clearTimeout(session.idleSessionEvictionTimer);
@@ -1082,6 +1180,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTurnSuperseded = false;
       session.currentTurnToolStarted = false;
       session.currentTurnInputMutated = false;
+      session.currentTurnProviderAcknowledged = false;
       session.currentTraceTurnId = undefined;
       session.currentTraceTurnStartedAt = undefined;
       session.currentTraceUserPromptSha256 = undefined;

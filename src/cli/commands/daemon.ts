@@ -16,6 +16,8 @@ import { getRaviStateDir } from "../../utils/paths.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { getRestartReasonPath, resolveHandoffStateDir } from "../../runtime/restart-reason.js";
 import { readDaemonSchemaPhase } from "../../db/daemon-schema-owner.js";
+import { startUpdateFromTurn } from "../../update-from-turn.js";
+import { handOffUpdateFromTurn } from "./update.js";
 /**
  * Daemon Commands - Manage ravi via PM2
  */
@@ -44,6 +46,7 @@ import {
   daemonLogsReturnSchema,
   daemonMutationReturnSchema,
   daemonStatusReturnSchema,
+  daemonUpdateReturnSchema,
 } from "./operational-return-schemas.js";
 import { buildDaemonPm2StartArgs, maybeNeuterDaemonStdin } from "../../daemon-stdin.js";
 import {
@@ -64,6 +67,7 @@ import {
   getPm2Processes,
   PM2_PROCESS_NAME,
   pm2RegistrationLauncherMissing,
+  type Pm2EnvOptions,
 } from "../../pm2.js";
 import {
   buildManagedRuntimeIdentity,
@@ -184,12 +188,12 @@ function printJsonl(payload: unknown): void {
   console.log(JSON.stringify(payload));
 }
 
-function runPm2Quiet(args: string[], options: { cwd?: string } = {}): { status: number } {
+function runPm2Quiet(args: string[], options: { cwd?: string } & Pm2EnvOptions = {}): { status: number } {
   const result = spawnSync("pm2", args, {
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
     cwd: options.cwd,
-    env: buildPm2Env(),
+    env: buildPm2Env(undefined, { inheritPath: options.inheritPath }),
   });
   return { status: result.status ?? 1 };
 }
@@ -687,8 +691,10 @@ export class DaemonCommands {
     const daemonManaged = getPm2Processes().some((process) => process.name === PM2_PROCESS_NAME);
     if (!daemonManaged) this.cleanupLegacyServices({ silent: Boolean(asJson) });
 
-    const runPm2Status = (args: string[], cwd?: string) =>
-      (asJson ? runPm2Quiet(args, { cwd }) : runPm2(args, undefined, { cwd })).status;
+    // Read before the upgrade restart removes the registration: the new daemon keeps that process's PATH.
+    const predecessorPath = getPm2Processes().find((process) => process.name === PM2_PROCESS_NAME)?.pathEnv ?? null;
+    const runPm2Status = (args: string[], cwd?: string, inheritPath?: string | null) =>
+      (asJson ? runPm2Quiet(args, { cwd, inheritPath }) : runPm2(args, undefined, { cwd, inheritPath })).status;
     if (readiness === "adopt-on-start") {
       // No overlap here: the new daemon only adopts once every legacy writer is gone.
       const upgrade = await performUpgradeRestart({
@@ -706,7 +712,7 @@ export class DaemonCommands {
         stop: (name) => runPm2Status(["stop", name]),
         start: (name) => runPm2Status(["start", name]),
         remove: (name) => runPm2Status(["delete", name]),
-        startNew: () => runPm2Status(startDaemonPm2Args(target.bundlePath), target.cwd),
+        startNew: () => runPm2Status(startDaemonPm2Args(target.bundlePath), target.cwd, predecessorPath),
         daemonReady: () => {
           const daemon = getPm2Processes({ strict: true }).find(
             (process) => process.name === PM2_PROCESS_NAME && process.status === "online",
@@ -757,7 +763,13 @@ export class DaemonCommands {
             status: process.status,
             startedAt: process.startedAt ?? undefined,
           })),
-      start: ({ force }) => runPm2Status(startDaemonPm2Args(target.bundlePath, { force }), target.cwd),
+      // The standby starts while the predecessor is still registered: it keeps that process's PATH.
+      start: ({ force }) =>
+        runPm2Status(
+          startDaemonPm2Args(target.bundlePath, { force }),
+          target.cwd,
+          getPm2Processes().find((process) => process.name === PM2_PROCESS_NAME)?.pathEnv,
+        ),
       deletePmId: (pmId) => runPm2Status(["delete", String(pmId)]),
       save: () => persistPm2ProcessList(),
       pidAlive,
@@ -796,6 +808,50 @@ export class DaemonCommands {
       );
     }
     if (!asJson) console.log(cutover.message);
+    return payload;
+  }
+
+  @Command({
+    name: "update",
+    description:
+      "Update Ravi from the operator's own turn: a detached worker installs the release and rebinds daemon and channels; the session that asked hears the outcome after the restart",
+  })
+  @CommandAccess({ kind: "mutate", resource: "daemon", action: "update", risk: "high" })
+  @Returns(daemonUpdateReturnSchema)
+  async update(
+    @Option({ flags: "--version <version>", description: "Install one exact Ravi release" }) version?: string,
+    @Option({ flags: "--expected-integrity <sri>", description: "Require the npm sha512 SRI for an exact release" })
+    expectedIntegrity?: string,
+    @Option({ flags: "--next", description: "Switch to dev builds (npm @next tag)" }) next?: boolean,
+    @Option({ flags: "--stable", description: "Switch to stable releases (npm @latest tag)" }) stable?: boolean,
+    @Option({
+      flags: "--running-release <release>",
+      description: "The release the running daemon was started with, when it wrote no boot record",
+    })
+    runningRelease?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const op = "daemon update";
+    if (!hasRuntimeInvocationContext()) {
+      // The terminal has the full command, with its progress, rollback and inline run.
+      contractFail(op, "USAGE_ERROR", "From a terminal, run ravi update (ravi daemon update is the entry for turns).", {
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: { suggestedAction: "Run ravi update --next (or --version, --stable) in the terminal." },
+        diagnostic: errorDiagnostic("ravi daemon update called outside a turn", { operation: op }),
+      });
+    }
+    // Who asked comes first: a contact, a routine or another agent never starts an install.
+    const handoff = await startUpdateFromTurn(
+      { version, expectedIntegrity, next, stable, runningRelease, json: true },
+      { handOff: (options, origin) => handOffUpdateFromTurn(options, origin) },
+    );
+    const payload = { ...handoff, action: "update" as const, changed: true as const };
+    if (asJson) printJson(payload);
+    else
+      console.log(
+        `${handoff.message} This turn may be cut by the restart; the outcome comes back to session ${handoff.origin.sessionName}. Log: ${handoff.logPath}`,
+      );
     return payload;
   }
 

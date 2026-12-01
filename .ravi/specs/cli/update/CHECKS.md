@@ -207,3 +207,45 @@
 - `bun test src/update-preflight.test.ts` MUST also prove a second supervisor
   refused with `UPDATE_IN_PROGRESS`, before its rebind, while another process
   holds the update lock, and running once that process is gone.
+- `bun test src/update-from-turn.test.ts` MUST prove the update from a turn:
+  the operator's own direct chat and relay pass; a contact (known or new), a
+  heartbeat, a cron, a trigger, another agent, the operator in a group and an
+  unresolved turn are refused with `UPDATE_NOT_OPERATOR` and hand nothing off;
+  a turn without a session is refused with `UPDATE_ORIGIN_UNKNOWN`; the
+  handoff records `origin` and starts a worker without the turn's context;
+  `--rollback` is refused; the outcome (succeeded, failed, unknown after 2 h)
+  reaches the session that asked at least once (stable message id), is retried after a failed hand-off,
+  and terminal runs are left alone.
+- `bun test src/cli/root-commands-runtime-gate.test.ts` MUST prove that
+  `ravi update` in a runtime context goes to `ravi daemon update` through the
+  gateway and that `ravi update --rollback` is refused with `CLI_ONLY_COMMAND`.
+- `bun test src/update-from-turn.test.ts` MUST also prove the review
+  follow-ups of #1099: the outcome goes to the session with the recorded key
+  under its current name after a rename, and to the recorded name when the key
+  is unknown; a second request while a turn's run has no result is refused
+  with `UPDATE_IN_PROGRESS` before anything is written or started, and starts
+  once that run has a result; recorded text reaches the Inform on one line and
+  within the limit.
+- `bun test src/pm2.test.ts` MUST prove `mergePathEntries` and `buildPm2Env`
+  for the carried PATH: inherited entries are appended after the caller's, never
+  reordered or repeated, relative and empty entries are skipped, nothing to add
+  returns the PATH untouched, and `parsePm2Processes` reads `pm2_env.PATH` only
+  when PM2 recorded one.
+- `bun test src/pm2.test.ts src/update-preflight.test.ts` MUST also prove the
+  known tool directories: `globalBunBinOf` recognises only the bun global
+  install layout, `knownRuntimeBinDirs` keeps absolute directories that exist,
+  and an update whose target package sits under `<home>/install/global/...`
+  starts the daemon and the runner with `<home>/bin` after the caller's PATH even
+  when no predecessor recorded it. Dropping the append MUST fail them.
+- `bun test src/cli/commands/daemon.test.ts` MUST prove that the restart that
+  adopts a pre-fence database starts the daemon with the PATH the removed one
+  had, read before the remove.
+- `bun test src/update-preflight.test.ts` MUST prove, with a fake PM2, that an
+  update run with an SSH-shaped PATH starts the daemon and the runner with the
+  bun bin their predecessors had, each with its own predecessor's PATH, and
+  with the caller's PATH unchanged when no PATH was recorded. Starting the
+  daemon or the runner without the inherited PATH MUST fail it.
+- `bun test src/cli/commands/channels.test.ts src/cli/commands/daemon.test.ts`
+  MUST prove the same for `ravi channels restart` (recreated runner) and
+  `ravi daemon restart` (standby started beside the predecessor), through the
+  real CLI and a fake `pm2` that records the PATH of each `start`.

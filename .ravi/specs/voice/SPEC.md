@@ -42,6 +42,14 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
 2. **Interrupting speech never cancels work.** Cancel is explicit (`calls cancel-turn`).
 3. **Every result has a delivery class.** `speak` (now), `when_idle` (after the person stops
    talking), `silent` (screen and context only).
+   `when_idle` MUST hold the reply while the person is talking, as reported by `calls activity <call>
+   speaking|quiet` (sent by the client, e.g. on push-to-talk press and release), and speak it when
+   they stop, when the call ends (then it is not spoken) or after `WHEN_IDLE_MAX_WAIT_MS` (20 s)
+   counted from when that reply starts waiting, so a lost "quiet" never silences the call and a long
+   speaker is not talked over. While a reply is held the call shows `agentState: listening`.
+   A hold that reaches its ceiling with no "quiet" drops the stale "speaking" signal, so later
+   replies are not held again until a new "speaking" arrives. With no "speaking" signal it speaks at once. Live calls
+   speak as `speak`: the live model owns turn-taking.
 
 ## Modes and engines
 
@@ -140,25 +148,49 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
   allowed. `calls approve` MUST carry the approval's `--version` and `--digest` and `--execute`; it
   is accepted only from the paired person (operator or device), and is checked again by the approval
   grantor gate (`channel: voice`, sender = the device id or `operator`).
+- **Profiles are configuration, not a call right.** `voice profiles create|update|delete|bind|unbind`
+  MUST accept only the operator or a context the operator issued with `mutate:voice:profiles.*` (or
+  `admin:system:*`), and MUST refuse device and worker keys (`VOICE_OPERATOR_ONLY`) even though they
+  carry `mutate voice *` for their own calls. Every key may read profiles and voices. Provider keys
+  (ElevenLabs, Groq, OpenAI, LiveKit) stay in the daemon environment and never appear in a profile.
+- **Which profile a call uses.** `calls start` takes the named `--profile`, else the profile bound to
+  the session (`voice profiles bind <id> <session>`), else the device's only profile when it was
+  paired for exactly one, else `default`. A session's bound profile that a device was not paired
+  for is skipped for that device; a refusal names the profiles the device may use. A manager key
+  binds and unbinds only sessions it can reach (`canAccessSession`), like `sessions send`.
+- **Per-call overrides are closed by default.** `calls start` may set `voice`, `language`,
+  `ttsModel` and `liveVoice` for one call only when the profile lists the field in `overridable`, and
+  a `voice`/`liveVoice` only from `allowedVoices` when the profile sets it; anything else is refused
+  with `VOICE_OVERRIDE_FORBIDDEN`. Overrides are stored on the call and never change limits, delivery
+  or the profile itself. A pinned `sttProvider` refuses another provider's `sttModel`. A `language`
+  override also sets the transcription language over the profile's `sttLanguage`. `ttsModel` and
+  `language` overrides are free text within `overridable`: the profile owner accepts that a call may
+  pick a different ElevenLabs model, whose cost is still estimated per character. A device paired with `--profiles <ids>` MUST be refused any
+  other profile (`VOICE_PROFILE_FORBIDDEN`); devices paired without the option keep `*`. Deleting a
+  profile removes its session bindings.
 
 ## Surface
 
 ```
 ravi voice targets list
 ravi voice calls start <session> [--profile <id>] [--mode push|live|handsfree|mock] [--offer <sdp>]
+  [--voice <id>] [--language <code>] [--tts-model <id>] [--live-voice <name>]
 ravi voice calls connect <call> [--offer <sdp>]
 ravi voice calls list | show <call> | transcript <call> | events <call> [--after <seq>]
 ravi voice calls push <call> --audio <file> | --audio-data <base64> [--mime <type>]
 ravi voice calls audio <call> <item>
 ravi voice calls send <call> <text>
 ravi voice calls silence <call>
+ravi voice calls activity <call> speaking|quiet
 ravi voice calls cancel-turn <call> --turn <id>
 ravi voice calls approve <call> <approval> --version <n> --digest <d> --execute
 ravi voice calls deny <call> <approval>
 ravi voice calls end <call>
-ravi voice profiles list|show|create|update|delete
+ravi voice profiles list|show|create|update|delete [--stt-provider auto|groq|openai] [--stt-model <id>] [--stt-language <code>]
+  [--overridable voice,language,ttsModel,liveVoice|none] [--allowed-voices <ids>|*]
+ravi voice profiles bind <id> <session> | unbind <session>
 ravi voice voices list
-ravi voice devices pair|list|revoke
+ravi voice devices pair [--profiles <ids>]|list|revoke
 ravi voice engines list|check
 GET /api/v1/_stream/voice/{call}?after=<seq>
 ```
@@ -196,10 +228,18 @@ and resumes with `after`.
 - Each profile has `maxCallMinutes`, `maxCallCostUsd` and `maxDailyCostUsd`. The door ends the call
   with `reason: limit` when one is reached. Defaults: 30 minutes, US$ 2 per call, US$ 10 per day.
 - Usage is metered per call (audio seconds in and out, characters synthesized, engine minutes) and
-  summed per day.
+  summed per day, both in total and per profile.
+- `maxDailyCostUsd` MUST be checked against the day's spend of the call's own profile, never against
+  the total of every profile: another profile's spend neither refuses a start nor ends a call. The day
+  total is kept for reporting only.
 - No audio is recorded. Synthesized clips are kept only until the call ends, for `calls audio`.
 
 ## Storage
 
 `voice.db` under `RAVI_STATE_DIR`, owned by the daemon like every runtime store:
-`voice_calls`, `voice_events`, `voice_profiles`, `voice_devices`, `voice_usage_daily`.
+`voice_calls`, `voice_events`, `voice_profiles`, `voice_devices` (with `profiles_json`),
+`voice_session_profiles`, `voice_usage_daily`, `voice_usage_daily_profile`.
+- **Transcription is a profile setting.** `sttProvider` pins the push provider (unset: Groq when
+  `GROQ_API_KEY` is set, else OpenAI); `sttModel` overrides the provider's Whisper model and, on
+  hands-free, the worker's STT model; `sttLanguage` overrides `language` for transcription only.
+  `calls start` refuses a push call whose pinned provider has no key (`VOICE_ENGINE_NOT_READY`).

@@ -45,3 +45,46 @@ normative: false
 - Review of #1026 @6621657: new speech while a delegation settles never erases its request (pruning
   waits for pending delegations); words kept after the offset never reopen a closed utterance; a
   sideband replaced while the transcript is published starts no turn (`door.test.ts`).
+- Daily limit per profile: `door.test.ts` shows another profile's spend neither ends a call nor
+  counts against its profile, and a call ends with `limit: max_daily_cost` when its own profile
+  reaches the limit; `voice.test.ts` shows `calls start` refuses only the profile that spent its day.
+  Both tests fail when the check reads another profile's meter.
+- `when_idle` (`door.test.ts`, "when_idle delivery"): the reply is held while the person talks and
+  spoken when they stop; spoken at the ceiling when the stop never comes; spoken at once with nobody
+  talking, and `speak` never waits; ending the call drops the held reply and frees the session for
+  the next call. The ceiling is not reached early, and a person who starts talking while the clip
+  is synthesized still holds it. Mutants that skip the hold, keep waiters on "quiet", keep them on
+  end, hold for every delivery, or drop the wait after synthesis each fail one of them. `voice.test.ts`: `calls activity` sends the control and
+  refuses a state other than speaking or quiet.
+- Configuration through the SDK (`voice.test.ts`, "configuration through the SDK"): an issued key
+  without `mutate:voice:profiles.*` is refused and one with it updates; a device key is refused update
+  and bind but lists profiles; STT provider, model and language are stored, `auto` and empty clear,
+  an unknown provider is a usage error, a pinned provider without its key refuses `calls start`, and
+  the push engine forwards provider and model; a device paired for one profile starts with it and is
+  refused another; a session's bound profile is used until unbound, and deleting the profile drops
+  the binding. Six mutants (issued-key path off, device accepted, device check off, session default
+  off, delete keeps bindings, push drops the provider) each fail one test.
+- Review of #1063 (Devin): the gateway's own candidate check lets a key holding only
+  `mutate:voice:profiles.*` run create, update, delete, bind and unbind, and not `devices pair`;
+  pairing with an empty `--profiles` list is a usage error, never `*`; GPT transcription models get
+  `response_format: json` and Whisper keeps `verbose_json` with segments; transcription is priced by
+  model, and an unknown model at its provider's highest known rate (`engines.test.ts`).
+- Per-call overrides and review follow-ups (`voice.test.ts`, "per-call overrides and review
+  follow-ups"): a closed profile refuses an override; an open one refuses fields it does not list and
+  voices outside `allowedVoices`, and stores and applies the allowed ones; a device skips a session
+  profile it was not paired for and its refusal names its profiles; a pinned Groq provider refuses
+  an OpenAI model; a manager key that cannot reach the session is refused bind and unbind.
+  `door.test.ts`: a person who talked longer than the ceiling still holds a new reply, and the call
+  shows `listening` while it is held. Six mutants (override field check, allowed voices, device skip,
+  STT pair, bind reach, listening while held) each fail one test.
+- Review of #1064 (Devin): one reply gets one `when_idle` ceiling across the waits before and after
+  synthesis (`door.test.ts`; resetting the deadline fails it); switching the STT provider while
+  clearing the model is checked on the saved profile; the provider/model pair is a push setting and
+  a push call on a mismatched profile is refused at start (`voice.test.ts`). The kit gives each
+  push-to-talk press its own recorder and chunks and sends "quiet" without delaying the clip;
+  `connectLive` forwards overrides; hands-free passes `ttsModel` to the worker; the start answer's
+  `overrides` is optional for SDKs talking to older daemons.
+- Review of #1064: a hold that reaches its ceiling with no "quiet" drops the stale "speaking", so
+  the next reply is spoken at once (`door.test.ts`; keeping the signal fails it); a `language`
+  override also clears the profile's `sttLanguage` (removing that fails the unit test). The kit
+  sends "quiet" only after its press's "speaking" settles.

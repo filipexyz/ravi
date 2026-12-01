@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout, spyOn } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,8 @@ import {
 } from "../contacts.js";
 import { runApprovedBreakGlassGrant } from "./break-glass.js";
 import type { ContextCapability } from "../router/router-db.js";
-import { dbCreateAgent, dbGetAgent, dbUpsertChat, dbUpsertInstance } from "../router/router-db.js";
+import { dbCreateAgent, dbGetAgent, dbUpdateAgent, dbUpsertChat, dbUpsertInstance } from "../router/router-db.js";
+import * as routerConfigModule from "../router/config.js";
 import { dbCreateTagDefinition } from "../tags/index.js";
 import { dbEnsureContactChatGrant } from "./contact-chat-grants.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -198,35 +199,135 @@ describe("an agent never raises another agent to break-glass", () => {
     dbCreateAgent({ id: "victim", cwd: "/tmp" });
     const commands = new AgentsCommands();
     runWithContext(ADMIN_AGENT, () => {
-      expectBreakGlassDenied(() => commands.permissions("victim", "full-access", undefined, true, undefined, true));
       expectBreakGlassDenied(() =>
-        commands.permissions("victim", "explicit-only", "admin:system:*", true, undefined, true),
+        commands.permissions("victim", "full-access", undefined, true, undefined, undefined, true),
       );
       expectBreakGlassDenied(() =>
-        commands.permissions("victim", "explicit-only", "execute:executable:*", true, undefined, true),
+        commands.permissions("victim", "explicit-only", "admin:system:*", true, undefined, undefined, true),
+      );
+      expectBreakGlassDenied(() =>
+        commands.permissions("victim", "explicit-only", "execute:executable:*", true, undefined, undefined, true),
       );
     });
     expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).not.toContain("full-access");
+  });
+
+  it("refuses contactSandbox agent for another agent; the operator terminal sets and clears it", () => {
+    dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
+    dbCreateAgent({ id: "cassia-like", cwd: "/tmp" });
+    const commands = new AgentsCommands();
+    runWithContext(ADMIN_AGENT, () => {
+      expectBreakGlassDenied(() =>
+        commands.permissions("cassia-like", undefined, undefined, true, undefined, "agent", true),
+      );
+    });
+    expect(JSON.stringify(dbGetAgent("cassia-like")?.defaults ?? {})).not.toContain("contactSandbox");
+    commands.permissions("cassia-like", "full-access", undefined, true, undefined, "agent", true);
+    expect(dbGetAgent("cassia-like")?.defaults?.runtimePermissions).toEqual({
+      profile: "full-access",
+      contactSandbox: "agent",
+    });
+    // Back to restricted is narrowing: an agent may do it for another.
+    runWithContext(ADMIN_AGENT, () =>
+      commands.permissions("cassia-like", undefined, undefined, true, undefined, "restricted", true),
+    );
+    expect(JSON.stringify(dbGetAgent("cassia-like")?.defaults ?? {})).not.toContain("contactSandbox");
+  });
+
+  it("refuses contactSandbox agent from any agent turn: full-access target, the agent itself, and the sink", () => {
+    dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
+    dbCreateAgent({ id: "full-target", cwd: "/tmp" });
+    const commands = new AgentsCommands();
+    // The operator terminal makes the target full-access first: holding break-glass is no exit.
+    commands.permissions("full-target", "full-access", undefined, true, undefined, undefined, true);
+    runWithContext(ADMIN_AGENT, () => {
+      expectBreakGlassDenied(() =>
+        commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true),
+      );
+      // The agent changing itself is refused too: the power goes to its contacts, not to it.
+      expectBreakGlassDenied(() =>
+        commands.permissions("xone-like", undefined, undefined, true, undefined, "agent", true),
+      );
+      // The storage sink refuses a direct write as well.
+      expectBreakGlassDenied(() =>
+        dbUpdateAgent("full-target", {
+          defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } },
+        }),
+      );
+    });
+    expect(JSON.stringify(dbGetAgent("full-target")?.defaults ?? {})).not.toContain("contactSandbox");
+    expect(JSON.stringify(dbGetAgent("xone-like")?.defaults ?? {})).not.toContain("contactSandbox");
+    // Not even an approval opens it from an agent turn.
+    runWithContext(ADMIN_AGENT, () =>
+      expectBreakGlassDenied(() =>
+        runApprovedBreakGlassGrant("test-approval", () =>
+          commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true),
+        ),
+      ),
+    );
+    expect(JSON.stringify(dbGetAgent("full-target")?.defaults ?? {})).not.toContain("contactSandbox");
+    // The operator terminal, outside any agent turn, turns it on.
+    commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true);
+    expect(dbGetAgent("full-target")?.defaults?.runtimePermissions).toEqual({
+      profile: "full-access",
+      contactSandbox: "agent",
+    });
   });
 
   it("lets the operator terminal raise an agent and an agent narrow another", () => {
     dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
     dbCreateAgent({ id: "victim", cwd: "/tmp" });
     const commands = new AgentsCommands();
-    commands.permissions("victim", "full-access", undefined, true, undefined, true);
+    commands.permissions("victim", "full-access", undefined, true, undefined, undefined, true);
     expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).toContain("full-access");
     dbCreateAgent({ id: "narrow", cwd: "/tmp" });
     runWithContext(ADMIN_AGENT, () =>
-      commands.permissions("narrow", "explicit-only", "execute:executable:git", true, undefined, true),
+      commands.permissions("narrow", "explicit-only", "execute:executable:git", true, undefined, undefined, true),
     );
   });
 });
 
 describe("every writer of agent runtime permissions keeps the rule", () => {
+  it("re-judges break-glass inside the write transaction: a concurrent dormant plant refuses the agent's bootstrap", () => {
+    dbCreateAgent({ id: "race-victim", cwd: "/tmp" });
+    dbUpdateAgent("race-victim", { defaults: { runtimePermissions: { profile: "chat-only" } } });
+    const realRebase = routerConfigModule.rebaseAgentDefaults;
+    const spy = spyOn(routerConfigModule, "rebaseAgentDefaults").mockImplementation((id, base, next) => {
+      // An operator-approved write lands after the command's early check and
+      // before its write (the approval keeps the plant itself from being refused).
+      runApprovedBreakGlassGrant("race-test", () =>
+        dbUpdateAgent("race-victim", {
+          defaults: { runtimePermissions: { profile: "chat-only", capabilities: ["admin:system:*"] } },
+        }),
+      );
+      return realRebase(id, base, next);
+    });
+    let refusal: unknown;
+    try {
+      runWithContext(ADMIN_AGENT, () => {
+        try {
+          new AgentsCommands().permissions("race-victim", "bootstrap", undefined, true, undefined, undefined, true);
+        } catch (err) {
+          refusal = err;
+        }
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    // The early check passed (chat-only without capabilities); the refusal
+    // comes from the break-glass sink guard judging the row inside the write
+    // transaction, where the concurrent dormant plant is visible.
+    expect(refusal).toMatchObject({ code: "FULL_ACCESS_APPROVAL_REQUIRED" });
+    expect(String((refusal as Error).message)).toContain("agent defaults of race-victim");
+    // The refused transaction wrote nothing over the concurrent row.
+    expect(JSON.stringify(dbGetAgent("race-victim")?.defaults ?? {})).toContain("chat-only");
+  });
+
   it("refuses agents set defaults that carries full-access or break-glass capabilities for another agent", async () => {
     dbCreateAgent({ id: "victim", cwd: "/tmp" });
     const commands = new AgentsCommands();
-    const denied = { code: "FULL_ACCESS_APPROVAL_REQUIRED", exitCode: 3 };
+    // agents set defaults never writes runtimePermissions (27/11 fix): refused before the break-glass check.
+    const denied = { code: "AGENT_DEFAULTS_PERMISSIONS_READ_ONLY" };
     await runWithContext(ADMIN_AGENT, async () => {
       await expect(
         commands.set("victim", "defaults", JSON.stringify({ runtimePermissions: { profile: "full-access" } })),
@@ -242,29 +343,30 @@ describe("every writer of agent runtime permissions keeps the rule", () => {
     });
     expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).not.toContain("full-access");
     expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).toContain("tts_voice");
-    await new AgentsCommands().set(
-      "victim",
-      "defaults",
-      JSON.stringify({ runtimePermissions: { profile: "full-access" } }),
-      true,
-    );
+    // The operator terminal raises through agents permissions, the one writer of runtimePermissions.
+    new AgentsCommands().permissions("victim", "full-access", undefined, true, undefined, undefined, true);
     expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).toContain("full-access");
+    expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).toContain("tts_voice");
   });
 
   it("refuses planting dormant break-glass by agents set defaults, and waking it by agents permissions", async () => {
     dbCreateAgent({ id: "plant-victim", cwd: "/tmp" });
     const commands = new AgentsCommands();
-    const denied = { code: "FULL_ACCESS_APPROVAL_REQUIRED", exitCode: 3 };
-    const dormant = JSON.stringify({ runtimePermissions: { profile: "chat-only", capabilities: ["admin:system:*"] } });
+    const denied = { code: "AGENT_DEFAULTS_PERMISSIONS_READ_ONLY" };
+    const dormantConfig = { profile: "chat-only", capabilities: ["admin:system:*"] };
+    const dormant = JSON.stringify({ runtimePermissions: dormantConfig });
     await runWithContext(ADMIN_AGENT, async () => {
       await expect(commands.set("plant-victim", "defaults", dormant)).rejects.toMatchObject(denied);
     });
     expect(JSON.stringify(dbGetAgent("plant-victim")?.defaults ?? {})).not.toContain("admin");
 
-    // The operator stored it; an agent asking for "bootstrap" must not wake it.
-    await commands.set("plant-victim", "defaults", dormant, true);
+    // Legacy state: the operator stored it before agents set defaults stopped writing permissions.
+    dbUpdateAgent("plant-victim", { defaults: { runtimePermissions: dormantConfig } });
+    // An agent asking for "bootstrap" must not wake it.
     runWithContext(ADMIN_AGENT, () =>
-      expectBreakGlassDenied(() => commands.permissions("plant-victim", "bootstrap", undefined, true, undefined, true)),
+      expectBreakGlassDenied(() =>
+        commands.permissions("plant-victim", "bootstrap", undefined, true, undefined, undefined, true),
+      ),
     );
     expect(JSON.stringify(dbGetAgent("plant-victim")?.defaults ?? {})).toContain("chat-only");
   });
@@ -272,12 +374,10 @@ describe("every writer of agent runtime permissions keeps the rule", () => {
   it("warns the operator once, on the real write, not on the dry run", async () => {
     dbCreateAgent({ id: "dormant-terminal", cwd: "/tmp" });
     const commands = new AgentsCommands();
-    await commands.set(
-      "dormant-terminal",
-      "defaults",
-      JSON.stringify({ runtimePermissions: { profile: "chat-only", capabilities: ["admin:system:*"] } }),
-      true,
-    );
+    // Legacy dormant break-glass, stored before agents set defaults stopped writing permissions.
+    dbUpdateAgent("dormant-terminal", {
+      defaults: { runtimePermissions: { profile: "chat-only", capabilities: ["admin:system:*"] } },
+    });
     const stderr: string[] = [];
     const original = process.stderr.write.bind(process.stderr);
     process.stderr.write = ((chunk: string) => {
@@ -286,13 +386,13 @@ describe("every writer of agent runtime permissions keeps the rule", () => {
     }) as typeof process.stderr.write;
     try {
       try {
-        commands.permissions("dormant-terminal", "bootstrap", undefined, true, undefined, false);
+        commands.permissions("dormant-terminal", "bootstrap", undefined, true, undefined, undefined, false);
       } catch {
         // dry run exits with a contract error; nothing written
       }
       const afterDryRun = stderr.join("");
       expect(afterDryRun).not.toContain("waking dormant");
-      commands.permissions("dormant-terminal", "bootstrap", undefined, true, undefined, true);
+      commands.permissions("dormant-terminal", "bootstrap", undefined, true, undefined, undefined, true);
     } finally {
       process.stderr.write = original;
     }

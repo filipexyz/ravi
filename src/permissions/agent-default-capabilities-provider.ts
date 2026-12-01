@@ -1,5 +1,6 @@
 import type { ContextCapability } from "../router/router-db.js";
-import { dbGetAgent, dbUpdateAgent } from "../router/router-db.js";
+import { dbGetAgent } from "../router/router-db.js";
+import * as routerDb from "../router/router-db.js";
 import type { AgentConfig } from "../router/types.js";
 import { canWithCapabilities } from "./capability-snapshot.js";
 import type { PermissionProvider, PermissionProviderDecision, PermissionProviderRequest } from "./provider-types.js";
@@ -13,6 +14,18 @@ export type AgentRuntimePermissionProfile = (typeof AGENT_RUNTIME_PERMISSION_PRO
 export interface AgentRuntimePermissionsConfig {
   profile?: AgentRuntimePermissionProfile;
   capabilities?: Array<string | Partial<ContextCapability>>;
+  /**
+   * How a contact turn (a person held below the agent) runs on the codex provider.
+   * Absent = "restricted" (read-only sandbox). "agent" = the agent's own sandbox and
+   * approval policy: the contact gets the agent's write power on disk (apply_patch).
+   * Break-glass: only the operator sets it (Luís, 28/11, for the Convit agent cassia).
+   */
+  contactSandbox?: "agent";
+}
+
+/** True when the agent's contact turns run in the agent's own codex sandbox. */
+export function agentContactSandboxIsAgent(config: AgentRuntimePermissionsConfig | null | undefined): boolean {
+  return config?.contactSandbox === "agent";
 }
 
 export function formatAgentRuntimePermissionProfileChoices(): string {
@@ -182,7 +195,7 @@ export function ensureAgentRuntimeCapability(
     capabilities: [...existingCapabilities, normalizedCapability],
   };
   const nextDefaults = buildAgentRuntimePermissionsDefaults(agent.defaults, nextConfig);
-  const updated = dbUpdateAgent(agentId, { defaults: nextDefaults });
+  const updated = routerDb.dbRebaseAgentDefaults(agentId, agent.defaults, nextDefaults);
   return { changed: true, agent: updated, runtimePermissions: nextConfig };
 }
 
@@ -217,6 +230,7 @@ function normalizeAgentRuntimePermissionsConfig(value: unknown): AgentRuntimePer
   const config: AgentRuntimePermissionsConfig = {};
   if (profile && profile !== "none") config.profile = profile;
   if (capabilities?.length) config.capabilities = capabilities;
+  if (value.contactSandbox === "agent") config.contactSandbox = "agent";
   return Object.keys(config).length > 0 ? config : null;
 }
 
@@ -224,6 +238,7 @@ function compactRuntimePermissionsConfig(config: AgentRuntimePermissionsConfig):
   return {
     ...(config.profile ? { profile: config.profile } : {}),
     ...(config.capabilities?.length ? { capabilities: config.capabilities } : {}),
+    ...(config.contactSandbox === "agent" ? { contactSandbox: "agent" as const } : {}),
   };
 }
 

@@ -53,8 +53,9 @@ Terms and transport names follow the normative definitions in
     the actual failed lookup or validation.
 12. Run `bun scripts/error-cause-scan.ts`. After fixing a recorded site, run
     `bun scripts/error-cause-scan.ts --update` to regenerate the shrinking
-    baseline and inventory, then inspect the diff and rerun the gate. Do not
-    add baseline entries, increase counts, hand-edit generated inventory, or
+    baseline, then inspect the diff and rerun the gate. The inventory is
+    written on every run and is not committed. Do not
+    add baseline entries, increase counts, or
     hide a failure behind an unsupported `no-cause` annotation.
 13. Compare local and CI failures by test name and platform. A changed shared
     dependency can regress an unchanged test file.

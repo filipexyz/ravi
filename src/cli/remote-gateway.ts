@@ -25,13 +25,16 @@ import { errorDiagnostic } from "../utils/error-diagnostic.js";
 
 import { projectDiagnosticContext, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { request as httpRequest } from "node:http";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { resolveAccountHome } from "../utils/account-home.js";
+import { resolveCanonicalRaviCliPath } from "../runtime/ravi-cli-path.js";
 import {
   HOST_CLI_GATEWAY_ENV,
   HOST_CLI_GATEWAY_INTERNAL_ENV,
   getHostCliGatewaySocketPath,
-  probeUnixSocket,
+  probeUnixSocketDetailed,
+  type UnixSocketProbeFailure,
+  type UnixSocketProbeResult,
 } from "../isolation/execution-plane.js";
 import { resolveRuntimeContext } from "../runtime/context-registry.js";
 import { readCredentialsFile, selectDefaultCredentialsKey } from "../runtime/credentials-store.js";
@@ -161,6 +164,8 @@ export function getRemoteGatewayConfig(env: NodeJS.ProcessEnv = process.env, op 
 
 export interface ResolveRemoteGatewayConfigOptions {
   probeSocket?: (socketPath: string) => Promise<boolean>;
+  /** Test seam for the detailed probe used when `probeSocket` is not given. */
+  probeSocketDetailed?: (socketPath: string) => Promise<UnixSocketProbeResult>;
   stateDir?: string;
   /** Set only after the CLI has verified installed operator provenance. */
   installedOperator?: boolean;
@@ -181,24 +186,65 @@ export async function resolveRemoteGatewayConfig(
   return resolveAutoHostCliGateway(env, options);
 }
 
+/**
+ * Why the last automatic host-gateway resolution found no usable socket. The CLI
+ * is a short-lived process, so one slot is enough; `gatewayRequiredError` reads
+ * it to tell "socket missing" from "socket there, daemon not answering".
+ */
+type HostGatewayFailure = {
+  reason: UnixSocketProbeFailure;
+  socketPath: string;
+  code?: string;
+  attempts?: number;
+  elapsedMs?: number;
+  attemptMs?: number[];
+};
+
+let lastHostGatewayFailure: HostGatewayFailure | null = null;
+
+export function getLastHostGatewayFailure(): HostGatewayFailure | null {
+  return lastHostGatewayFailure;
+}
+
 export async function resolveAutoHostCliGateway(
   env: NodeJS.ProcessEnv = process.env,
   options: ResolveRemoteGatewayConfigOptions = {},
 ): Promise<RemoteGatewayConfig | null> {
+  lastHostGatewayFailure = null;
   if (!shouldAutoUseHostCliGateway(env, options.installedOperator)) return null;
   const stateDirs = options.stateDir ? [options.stateDir] : resolveHostCliGatewayStateDirs(env);
-  const probe = options.probeSocket ?? probeUnixSocket;
   for (const stateDir of stateDirs) {
     const socketPath = getHostCliGatewaySocketPath(stateDir);
-    try {
-      if (!(await probe(socketPath))) continue;
-    } catch {
-      continue;
-    }
-    return {
+    const config: RemoteGatewayConfig = {
       url: `${HOST_CLI_GATEWAY_URL_PREFIX}${socketPath}`,
       source: "host-socket",
       socketPath,
+    };
+    if (options.probeSocket) {
+      try {
+        if (!(await options.probeSocket(socketPath))) continue;
+      } catch {
+        continue;
+      }
+      return config;
+    }
+    const result = await (options.probeSocketDetailed ?? probeUnixSocketDetailed)(socketPath);
+    if (result.ok) return config;
+    // The socket file exists but the daemon did not accept within the retry
+    // budget (a stalled event loop, not an absent daemon). Hand the real
+    // request to the gateway transport with its normal timeout instead of
+    // declaring "no gateway": it still fails closed if the daemon is truly
+    // gone, and never falls back to local execution.
+    // Only for a runtime context key, which has no local fallback. An operator
+    // CLI (credential recovery, a stopped daemon) keeps its local path.
+    if (result.reason === "timeout" && requiresRemoteGateway(env)) return config;
+    lastHostGatewayFailure = {
+      reason: result.reason,
+      socketPath,
+      ...(result.code ? { code: result.code } : {}),
+      ...(result.attempts !== undefined ? { attempts: result.attempts } : {}),
+      ...(result.elapsedMs !== undefined ? { elapsedMs: result.elapsedMs } : {}),
+      ...(result.attemptMs ? { attemptMs: result.attemptMs } : {}),
     };
   }
   return null;
@@ -236,15 +282,88 @@ export function requiresRemoteGateway(env: NodeJS.ProcessEnv = process.env): boo
   return Boolean(env.RAVI_CONTEXT_KEY?.trim());
 }
 
-export function gatewayRequiredError(op: string, installedOperator = false): ContractError {
+/**
+ * Codex marks every command it runs inside a network-less sandbox. There the
+ * gateway socket exists but connect fails, and retrying never helps: only a
+ * literal Ravi CLI call approved out of the sandbox reaches it.
+ */
+const SANDBOX_CONNECT_ERRORS = new Set(["ECONNREFUSED", "EACCES", "EPERM"]);
+
+export function isProviderSandboxBlockingGateway(env: NodeJS.ProcessEnv = process.env): boolean {
+  const failure = getLastHostGatewayFailure();
+  if (env.CODEX_SANDBOX_NETWORK_DISABLED !== "1" || !failure) return false;
+  // Only a connect the sandbox refuses outright. A timeout is a busy daemon and
+  // keeps the transient retry path; a missing socket is a stopped daemon.
+  return failure.reason === "refused" || (failure.reason === "error" && SANDBOX_CONNECT_ERRORS.has(failure.code ?? ""));
+}
+
+function sandboxEscalationAction(): string {
+  const bin = resolveCanonicalRaviCliPath();
+  const fallback = bin && isAbsolute(bin) ? ` (if a bare ravi is refused, use its absolute path: ${bin})` : "";
+  return `Nothing was run. Ask once to run the same literal ravi command with escalated permissions, outside the sandbox${fallback}; the daemon still checks it against your access. If that escalation is refused, report the block and do not repeat the command.`;
+}
+
+export function gatewayRequiredError(
+  op: string,
+  installedOperator = false,
+  env: NodeJS.ProcessEnv = process.env,
+): ContractError {
+  const failure = getLastHostGatewayFailure();
+  if (isProviderSandboxBlockingGateway(env)) {
+    const message =
+      "The provider sandbox blocked this command from reaching the Ravi gateway; retrying inside the sandbox will not help. Ask once to run the same literal ravi command with escalated permissions; if that is refused, report the block and do not repeat it.";
+    return new ContractError(op, "GATEWAY_REQUIRED", message, 1, {
+      ...errorDiagnostic(message, { operation: op }),
+      ...{
+        retryable: false,
+        transient: false,
+        suggestedAction: sandboxEscalationAction(),
+      },
+    });
+  }
+  let detail = "";
+  if (failure) {
+    const what =
+      failure.reason === "missing"
+        ? `socket ausente: ${failure.socketPath}`
+        : failure.reason === "refused"
+          ? `socket presente, conexão recusada: ${failure.socketPath}; daemon parado ou reiniciando`
+          : `socket presente, falha ao conectar${failure.code ? ` ${failure.code}` : ""}: ${failure.socketPath}`;
+    const timing =
+      failure.attempts !== undefined && failure.reason !== "missing"
+        ? `; ${failure.attempts} tentativa(s) em ${failure.elapsedMs ?? 0} ms${failure.attemptMs?.length ? ` (cada uma: ${failure.attemptMs.join(", ")} ms)` : ""}`
+        : "";
+    detail = ` (${what}${timing})`;
+  }
   const message = installedOperator
-    ? "This command requires the installed Ravi gateway, and none is reachable."
-    : "Commands running with RAVI_CONTEXT_KEY must go through the Ravi gateway, and none is reachable.";
+    ? `This command requires the installed Ravi gateway, and none is reachable${detail}.`
+    : `Commands running with RAVI_CONTEXT_KEY must go through the Ravi gateway, and none is reachable${detail}.`;
   return new ContractError(op, "GATEWAY_REQUIRED", message, 1, {
     ...errorDiagnostic(message, { operation: op }),
     ...{
       retryable: true,
-      suggestedAction: `Start the Ravi daemon so its host CLI gateway socket is available, or set ${REMOTE_GATEWAY_URL_ENV}`,
+      transient: true,
+      suggestedAction: `Retry the command; nothing was run. Operator: start the Ravi daemon so its host CLI gateway socket is available, or set ${REMOTE_GATEWAY_URL_ENV}`,
+    },
+  });
+}
+
+/**
+ * The gateway request threw. That covers a refused connect, but also a
+ * response timeout, an abort or a reset after the request was sent, when the
+ * daemon may already have run the command. The catch cannot tell them apart,
+ * so the outcome is unknown: transient, but never "nothing was run", and a
+ * command that changes state is checked before it is repeated.
+ */
+export function gatewayTransportFailureError(op: string, caughtError: unknown): ContractError {
+  return new ContractError(op, "SERVER_UNAVAILABLE", "Remote gateway request failed.", 1, {
+    ...errorDiagnostic(caughtError, { operation: op }),
+    ...{
+      retryable: true,
+      transient: true,
+      mayHaveRun: true,
+      suggestedAction:
+        "The command may have run. Retry only a read-only command; for one that changes state, check the state first.",
     },
   });
 }
@@ -603,6 +722,28 @@ const THREAD_COMMAND_COPY: Readonly<Record<string, { message: string; suggestedA
     suggestedAction: "Retry after the parent session receives the pending return",
   },
 };
+/**
+ * The same code means different things per command: `thread-send` refuses new work for a closed or idle
+ * thread (src/sessions/thread-reuse.ts), while `close-thread --return` on an already closed thread
+ * reports a return that was not delivered. Each gets its own copy, chosen by operation first.
+ */
+const THREAD_SEND_REUSE_COPY: Readonly<Record<string, { message: string; suggestedAction: string }>> = {
+  THREAD_CLOSED: {
+    message: "The thread is closed: it finished its work. New work goes to a new thread.",
+    suggestedAction:
+      'Start a new thread that carries it as context: ravi sessions create-thread "<request>" --from <thread>. Only if the message continues the same objective, send it again with --continue.',
+  },
+  THREAD_STALE: {
+    message: "The thread has had no activity for days. New work goes to a new thread.",
+    suggestedAction:
+      'Start a new thread that carries it as context: ravi sessions create-thread "<request>" --from <thread>. Only if the message continues the same objective, send it again with --continue.',
+  },
+};
+const CLOSE_THREAD_RETURN_UNDELIVERED_COPY = {
+  message: "The thread was already closed; this return was not delivered to the parent session.",
+  suggestedAction:
+    'Send it with ravi sessions report --session <thread session> "<result>", or ask the parent session to relay it.',
+};
 const TASK_DISPATCH_COPY: Readonly<Record<string, { message: string; suggestedAction: string }>> = {
   TASK_SESSION_THREAD_IDENTITY_CONFLICT: {
     message:
@@ -653,6 +794,8 @@ const DECISION_COMMAND_COPY: Readonly<Record<string, { message: string; suggeste
 };
 
 function threadCommandCatalogCopy(op: string, code: string): { message: string; suggestedAction: string } | undefined {
+  if (op === "sessions thread-send" && Object.hasOwn(THREAD_SEND_REUSE_COPY, code)) return THREAD_SEND_REUSE_COPY[code];
+  if (op === "sessions close-thread" && code === "THREAD_CLOSED") return CLOSE_THREAD_RETURN_UNDELIVERED_COPY;
   const table = SESSIONS_THREAD_OPS.has(op)
     ? THREAD_COMMAND_COPY
     : TASK_DISPATCH_OPS.has(op)

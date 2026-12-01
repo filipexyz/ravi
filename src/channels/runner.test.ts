@@ -14,6 +14,7 @@ import * as outboundStream from "./outbound-stream.js";
 import * as runnerHealth from "./health.js";
 import * as backend from "./backend.js";
 import * as backendEgress from "./backend-egress.js";
+import * as controlResponder from "./control.js";
 import * as inboundActions from "./inbound-actions.js";
 import { ChannelOutboundConsumer } from "./outbound-consumer.js";
 import { ChannelPresenceConsumer } from "./presence-consumer.js";
@@ -32,17 +33,20 @@ import {
   RUNNER_STATE_REFUSAL_PAUSE_MS,
   runChannelRunnerFromEnv,
   collectNativeRuntimeDeliveries,
+  createBuiltInNativeChannelDriverRegistry,
   pruneChannelOutboundPublishOutbox,
   pruneChannelOutboundReceiptLedger,
   resolveChannelRunnerLogLevel,
   runChannelOutboundLedgerMaintenance,
   slackAdapterHealth,
   startChannelRunnerBackendEgressResponder,
+  startChannelRunnerControlResponder,
   startChannelRunnerInboundActionResponder,
   startChannelOutboundReceiptPruner,
 } from "./runner.js";
 import type { ChannelBackendEgressResponder, ChannelBackendEgressResponderConnection } from "./backend-egress.js";
 import type { ChannelOutputSink } from "./backend.js";
+import type { NativeChannelControlResponder, NativeChannelControlResponderConnection } from "./control.js";
 import type {
   NativeInboundChannelActionResponder,
   NativeInboundChannelActionResponderConnection,
@@ -533,6 +537,16 @@ describe("channel runner native delivery registry", () => {
     });
   });
 
+  it("starts the control responder with the runner connection even when no runtime declares controls", () => {
+    const connection = {} as NativeChannelControlResponderConnection;
+    const responder = { stop: mock(async () => {}) } satisfies NativeChannelControlResponder;
+    const startResponder = mock(() => responder);
+
+    expect(startChannelRunnerControlResponder({ connection, routes: [], startResponder })).toBe(responder);
+    expect(startResponder).toHaveBeenCalledTimes(1);
+    expect(startResponder).toHaveBeenCalledWith({ connection, routes: [] });
+  });
+
   it("registers one cross-process backend egress responder with the runner connection", () => {
     const connection = {} as ChannelBackendEgressResponderConnection;
     const responder = {
@@ -728,6 +742,9 @@ describe("channel runner drain", () => {
       const startInbound = spyOn(inboundActions, "startNativeInboundChannelActionResponder").mockReturnValue({
         stop: async () => {},
       });
+      const startControl = spyOn(controlResponder, "startNativeChannelControlResponder").mockReturnValue({
+        stop: async () => {},
+      });
       const spies = [
         stopNative,
         startOutbound,
@@ -736,6 +753,7 @@ describe("channel runner drain", () => {
         startBackend,
         startEgress,
         startInbound,
+        startControl,
         spyOn(runtimeState, "assertRuntimeStateReady").mockImplementation(() => {}),
         spyOn(natsConnection, "connectNats").mockImplementation(async () => {
           await waitAt("connect");
@@ -783,7 +801,15 @@ describe("channel runner drain", () => {
         finishCleanup();
         await draining;
         expect((runner as unknown as { running: boolean }).running).toBe(false);
-        for (const start of [startOutbound, startPublish, startPresence, startBackend, startEgress, startInbound]) {
+        for (const start of [
+          startOutbound,
+          startPublish,
+          startPresence,
+          startBackend,
+          startEgress,
+          startInbound,
+          startControl,
+        ]) {
           expect(start).not.toHaveBeenCalled();
         }
       } finally {
@@ -869,7 +895,11 @@ describe("channel runner release drift", () => {
 
   /** Starts a runner with every component stubbed, so only the wiring into the reconcile loop is exercised. */
   async function startStubbedRunner(options: ConstructorParameters<typeof ChannelRunner>[0]) {
+    const startControl = spyOn(controlResponder, "startNativeChannelControlResponder").mockReturnValue({
+      stop: async () => {},
+    });
     const spies = [
+      startControl,
       spyOn(ChannelOutboundConsumer.prototype, "start").mockImplementation(() => {}),
       spyOn(ChannelOutboundPublishReconciler.prototype, "start").mockImplementation(() => {}),
       spyOn(ChannelPresenceConsumer.prototype, "start").mockImplementation(() => {}),
@@ -900,12 +930,39 @@ describe("channel runner release drift", () => {
     ).outboundPublishReconciler;
     return {
       runner,
+      startControl,
       reconciler: reconciler.options,
       restore: () => {
         for (const spy of spies) spy.mockRestore();
       },
     };
   }
+
+  it("starts one control responder with the native manager's routes once it is up", async () => {
+    const route = {
+      channel: "example-channel-a",
+      handler: { supports: () => true, handle: async () => ({}) as never },
+    };
+    const routes = spyOn(nativeDrivers.NativeChannelDriverManager.prototype, "controlRoutes").mockReturnValue([route]);
+    const { startControl, restore } = await startStubbedRunner({});
+    try {
+      expect(startControl).toHaveBeenCalledTimes(1);
+      expect(startControl.mock.calls[0]?.[0]).toMatchObject({ routes: [route] });
+    } finally {
+      restore();
+      routes.mockRestore();
+    }
+  });
+
+  it("connects to NATS as the channels role, so a locked bus lets it publish channel input", async () => {
+    const { restore } = await startStubbedRunner({});
+    try {
+      const connect = natsConnection.connectNats as unknown as { mock: { calls: unknown[][] } };
+      expect(connect.mock.calls.at(-1)?.[1]).toMatchObject({ explicit: true, role: "channels" });
+    } finally {
+      restore();
+    }
+  });
 
   it("feeds the outbound reconcile loop's refusals to the release guard and reports the drift once", async () => {
     const drifts: unknown[] = [];
@@ -1069,5 +1126,22 @@ describe("channels runner refused by the state guard", () => {
     );
     expect(await pauseAfterRunnerStateRefusal(new Error("boom"), { pm_id: "3" }, wait)).toBe(false);
     expect(waits).toEqual([]);
+  });
+});
+
+describe("channel runner built-in native drivers", () => {
+  it("registers Slack and the inert WhatsApp driver, and starts nothing for WhatsApp without a configured channel", async () => {
+    const registry = createBuiltInNativeChannelDriverRegistry({});
+
+    expect(registry.get("slack")?.descriptor.driverId).toBe("ravi.slack");
+    const whatsappDescriptor = registry.get("whatsapp")?.descriptor;
+    expect(whatsappDescriptor).toMatchObject({ driverId: "ravi.whatsapp", provider: "whatsapp" });
+    expect(whatsappDescriptor?.capabilities).toEqual(expect.arrayContaining(["text_delivery", "presence"]));
+
+    const manager = new nativeDrivers.NativeChannelDriverManager({ channels: {}, registry });
+    await manager.start();
+    expect(manager.health()).toEqual([]);
+    expect(manager.deliveries()).toEqual([]);
+    await manager.stop();
   });
 });

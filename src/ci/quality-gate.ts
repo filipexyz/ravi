@@ -23,12 +23,60 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   "src/channels/": [
+    // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
+    "src/channels/whatsapp/semantics/inbound-guards.test.ts",
+    // The inbound ledger of the WhatsApp semantics layer: who the sender is and which actor the message records.
+    "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
+    // The media of an inbound WhatsApp message: save, transcribe, describe in the prompt, recover the quoted media.
+    "src/channels/whatsapp/semantics/inbound-media.test.ts",
+    // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
+    "src/channels/whatsapp/semantics/inbound-edit.test.ts",
+    "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
+    // Where an inbound WhatsApp message goes: no route, subscription precedence, policy and scope gates, session commit.
+    "src/channels/whatsapp/semantics/inbound-route.test.ts",
+    // The text and context an inbound WhatsApp message becomes for the agent: envelope, quoted message, context, edit notice.
+    "src/channels/whatsapp/semantics/inbound-prompt.test.ts",
+    // The dispatch entry point of an inbound WhatsApp message: publish, pending, ignored and failed, with the transport ports.
+    "src/channels/whatsapp/semantics/inbound-dispatch.test.ts",
+    // The group context of an inbound WhatsApp message: name, members and the people mentioned.
+    "src/channels/whatsapp/semantics/group-context.test.ts",
+    "src/omni/mentions.test.ts",
+    // WhatsApp identity and id normalization, transport-neutral: golden captured from the Omni consumer.
+    "src/channels/whatsapp/semantics/identity.golden.test.ts",
     // Owner DM guard: no one else's DM lands in an agent's shared DM session, on the key the commit lands in.
     "src/channels/owner-dm-guard.test.ts",
     "src/channels/owner-dm-guard.routing.test.ts",
     // Grant requests: the Slack adapter (reach approvers, private card, click handled by the core).
     "src/channels/slack/grant-request-adapter.test.ts",
     "src/channels/whatsapp/grant-request-adapter.test.ts",
+    // WhatsApp sidecar protocol: the schema, its golden frames and the TypeScript mirror cannot drift apart.
+    "src/channels/whatsapp/protocol/transport.v1.test.ts",
+    "src/channels/whatsapp/protocol/sidecar-binary.test.ts",
+    // WhatsApp native driver and its transports: lifecycle, delivery, acks and the fake the CI runs on.
+    "src/channels/whatsapp/driver.test.ts",
+    // WhatsApp inbound: the ack contract, the shared dedup claim, the neutral layer wiring and the shadow sink.
+    "src/channels/whatsapp/inbound.test.ts",
+    // Handover from the reference path to the native channel: one owner per message, no restart, with the real router database.
+    "src/channels/whatsapp/handover.e2e.test.ts",
+    // LEGACY bridge from the native WhatsApp driver back to the Omni consumer (off by default), until the neutral dispatcher.
+    "src/channels/whatsapp/legacy-omni-bridge.test.ts",
+    // The native dispatcher: the neutral dispatch published through the channel backend, picked by the channel row.
+    "src/channels/whatsapp/neutral-dispatcher.test.ts",
+    // The media of a native direct message: the loader over the transport, and its parity with the Omni path's prompt.
+    "src/channels/whatsapp/inbound-media-loader.test.ts",
+    "src/channels/whatsapp/inbound-media-parity.test.ts",
+    "src/channels/whatsapp/chat-id.test.ts",
+    "src/channels/whatsapp/recent-outcomes.test.ts",
+    "src/channels/whatsapp/send-lanes.test.ts",
+    "src/channels/whatsapp/transport/sidecar.test.ts",
+    "src/channels/whatsapp/transport/fake.test.ts",
+    "src/channels/whatsapp/transport/framing.test.ts",
+    // Who delivers an account: the native channel mode (`active` or `shadow`) against the Omni reference path.
+    "src/channels/account-resolution.test.ts",
+    "src/channels/channel-mode.test.ts",
+    // Shadow comparison of a native channel against its reference path: observations, report, verdict and the mode gate.
+    "src/channels/shadow.test.ts",
+    "src/channels/whatsapp/shadow-sink.test.ts",
     "src/channels/grant-request-cross-channel.test.ts",
     // The Slack conversation authority of the Omie read executor (turn proof, membership, capabilities).
     "src/channels/slack/omie-conversation-authority.test.ts",
@@ -64,6 +112,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/client.test.ts",
     // Private credential modals: exact destination, replay receipts and payload isolation.
     "src/channels/slack/credential-intake.test.ts",
+    // Private MCP elicitation modals: the bound user, one view, one published answer, block mapping.
+    "src/channels/slack/mcp-elicitation.test.ts",
     // Broker-backed Slack credentials: action, authority and destructive mark reach the broker.
     "src/channels/slack/credentials.test.ts",
     // Slack `/ravi`: parser and event shape, the daemon handler and its authority, response handle limits.
@@ -84,6 +134,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/thread-turn-health.test.ts",
     // Thread → parent return rule: one follow-up per turn without a return, then an Inform; any provider.
     "src/channels/slack/thread-parent-return.test.ts",
+    // Stalled thread rule: an open thread with nothing running, queued or awaited is asked once, then the parent is told.
+    // Waiting thread rule: the wait is visible, has a deadline per kind and is rechecked; 3 rechecks without progress tell the parent.
+    "src/channels/slack/thread-stall.test.ts",
+    "src/channels/slack/thread-wait.test.ts",
     // Automation runs shown as Slack threads: the run's own launch at materialization, never the bootstrap.
     "src/channels/slack/automation-surface.test.ts",
     // Parent-owned thread runtime options: lifecycle authorization, validation and atomic configuration.
@@ -100,11 +154,39 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/thread-text.test.ts",
     // Native channel readiness: broker connection, backend prerequisites, queued-but-undeliverable warnings.
     "src/channels/native-readiness.test.ts",
+    // Operator control requests to the channel runner: routing, refusals, timeouts and the local-only CLI helper.
+    "src/channels/control.test.ts",
+    // Native WhatsApp pairing: the 0600 secret file, the pairing window state, the control actions, `ravi whatsapp pair`.
+    "src/channels/whatsapp/pairing-secret.test.ts",
+    "src/channels/whatsapp/control.test.ts",
+    "src/cli/commands/whatsapp-pair.test.ts",
     // Subscription x route's forced session, decided once for the Slack service and the Omni consumer.
     "src/channels/subscription-precedence.test.ts",
   ],
   "src/omni/": [
+    // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
+    "src/channels/whatsapp/semantics/inbound-guards.test.ts",
+    // The inbound ledger of the WhatsApp semantics layer: who the sender is and which actor the message records.
+    "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
+    // The media of an inbound WhatsApp message: save, transcribe, describe in the prompt, recover the quoted media.
+    "src/channels/whatsapp/semantics/inbound-media.test.ts",
+    // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
+    "src/channels/whatsapp/semantics/inbound-edit.test.ts",
+    "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
+    // Where an inbound WhatsApp message goes: no route, subscription precedence, policy and scope gates, session commit.
+    "src/channels/whatsapp/semantics/inbound-route.test.ts",
+    // The text and context an inbound WhatsApp message becomes for the agent: envelope, quoted message, context, edit notice.
+    "src/channels/whatsapp/semantics/inbound-prompt.test.ts",
+    // The dispatch entry point of an inbound WhatsApp message: publish, pending, ignored and failed, with the transport ports.
+    "src/channels/whatsapp/semantics/inbound-dispatch.test.ts",
+    // The group context of an inbound WhatsApp message: name, members and the people mentioned.
+    "src/channels/whatsapp/semantics/group-context.test.ts",
+    // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
+    "src/channels/whatsapp/semantics/identity.golden.test.ts",
     "src/omni/workspace-inspection.test.ts",
+    // The Omni consumer as the reference observer of the native shadow comparison: the observation and the single hook.
+    "src/omni/shadow-reference.test.ts",
+    "src/omni/consumer-shadow-reference.test.ts",
     "src/omni/consumer-context.test.ts",
     "src/omni/consumer-policy.test.ts",
     "src/omni/session-stream.test.ts",
@@ -114,6 +196,12 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/omni/mentions.test.ts",
     // Omni REST client: request timeouts and the live group members endpoint behind `group info`.
     "src/omni/client.test.ts",
+    // Inbound WhatsApp pipeline golden: pins what the consumer writes and publishes, for extractions out of consumer.ts.
+    "src/omni/consumer-golden.test.ts",
+    // Inbound dispatch golden: route, pending review, subscription precedence, gates, commands, edits and publication.
+    "src/omni/consumer-dispatch-golden.test.ts",
+    // Instance gating: disabled, ignored, unregistered, and accounts owned by their native channel.
+    "src/omni/consumer-unregistered.test.ts",
   ],
   "src/db.ts": ["src/db.test.ts", "src/db/journal-mode-retry.test.ts"],
   "src/db/schema-owner.ts": ["src/db/schema-owner.test.ts", "src/db/schema-lock.test.ts"],
@@ -121,9 +209,39 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/db/daemon-schema-owner.ts": ["src/db/schema-lock.test.ts", "src/cli/commands/daemon-schema-cutover.test.ts"],
   "src/db/runtime-state.ts": ["src/db/schema-owner.test.ts"],
   "src/db/state-boundary.ts": ["src/router/state-boundary.test.ts"],
+  // MCP registry, names, server secrets, the one authorization function and the gateway (spec mcp).
+  "src/mcp/": [
+    "src/mcp/names.test.ts",
+    "src/mcp/registry-db.test.ts",
+    "src/mcp/authorize.test.ts",
+    "src/mcp/secrets.test.ts",
+    "src/mcp/import.test.ts",
+    // Gateway core: connections, era verdicts, catalog, result caps, trace (fixtures on SDK 2.4.0).
+    "src/mcp/gateway.test.ts",
+    // Login, logout, stored OAuth/bearer credentials and the locked refresh (fake authorization server).
+    "src/mcp/oauth-provider.test.ts",
+    // Claude facade servers: per-turn build, listing, forwarding, hook wiring, watchdog rule and trace.
+    "src/mcp/claude-facade.test.ts",
+    // Elicitation: who is asked, where, field by field with a review, URL consent, legacy attribution.
+    "src/mcp/elicitation.test.ts",
+    // Raw dispatch (tasks, uploads, SSE, 401/429) and the one input_required loop both call paths share.
+    "src/mcp/raw-dispatch.test.ts",
+    "src/mcp/input-loop.test.ts",
+    // Background calls: detach, the follower (polls, 429, cancel, late input, restart) and delivery.
+    "src/mcp/call-follower.test.ts",
+    // The CLI pair (ravi mcp tools / call): the authorization matrix through the host gateway socket, Pi's dynamic tools.
+    "src/cli/commands/mcp-call.test.ts",
+    // Remote skills: pin without a file fetch, read with digest checks and the cache, the Library plugin and turn gate.
+    "src/mcp/skills.test.ts",
+    // File uploads: the files catalog, gate A and gate B, upload targets and the one retry (draft-shaped fixture).
+    "src/mcp/files.test.ts",
+    // The management commands (add, attach, set, show warnings and status) over the registry.
+    "src/cli/commands/mcp.test.ts",
+  ],
   "src/router/": [
     // session_asks: an open Ask lets the asked session answer the asker, and only answer.
     "src/sessions/ask-grants.test.ts",
+    "src/cli/commands/sessions-ask-answer.test.ts",
     // Daemon/consumer initialization exercises the router's journal/schema boundary.
     "src/db/schema-owner.test.ts",
     "src/db/journal-mode-retry.test.ts",
@@ -134,6 +252,11 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/router/chat-schema.test.ts",
     "src/router/sessions.test.ts",
     "src/router/resolver.test.ts",
+    // Rename reports which routes followed it; the config projection keeps each route's channel.
+    "src/router/sessions.rename.test.ts",
+    // Runtime override writes are configuration, not activity: updated_at stays (30/11 agents set --force incident).
+    "src/router/sessions.provider-state.test.ts",
+    "src/router/config.channel.test.ts",
     // Route-agent migration detaches inbound subscriptions so the next DM follows the new agent.
     "src/router/route-sticky-attach.test.ts",
     // Route CRUD persistence: pattern normalize, dmScope updates, soft-delete.
@@ -148,12 +271,16 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/router/router-db.link-requests.test.ts",
     // Trigger session migration: drops the legacy main|isolated CHECK, keeps rows and indexes.
     "src/router/router-db.trigger-session-check.test.ts",
+    // Channel handover stamp: `mode_since` moves only when the mode changes, and a revived row never inherits one.
+    "src/router/router-db.channel-mode-since.test.ts",
     // Open channel threads own their session name: missing child and key mismatch are told apart.
     "src/router/thread-identity.test.ts",
     // Crash-recovery storage covers both the router schema and its typed runtime DAO.
     "src/runtime/crash-recovery-store.test.ts",
     // Agent delete: live contexts revoked, Library listing not inherited by a same-id agent.
     "src/router/agent-delete.test.ts",
+    "src/router/agent-defaults-patch.test.ts",
+    "src/router/router-db.agent-write-audit.test.ts",
     "src/runtime/session-goals.test.ts",
     // Skill-grant store (dbUpsert/List/DeleteSkillGrant*) is exercised here.
     "src/cli/commands/skills.test.ts",
@@ -161,7 +288,11 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    "src/runtime/delivery-queue-pending-approval.test.ts",
     "src/runtime/agent-instructions.test.ts",
+    "src/runtime/delivery-queue.test.ts",
+    // A native background task cut off by a restart wakes its session once at boot.
+    "src/runtime/restart-background-tasks.test.ts",
     "src/runtime/ravi-rules.test.ts",
     // Person credentials: a relay made with one person's key is that person's turn, never the agent's.
     "src/runtime/person-credential.test.ts",
@@ -177,6 +308,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/restart-reason.test.ts",
     // Reset refusal must still settle its captured logical request under ownership fences.
     "src/runtime/host-event-loop.reset-failure.test.ts",
+    // Exhausted credential cooldown ends at the provider's real reset (event, header or notice), not 24 h later.
+    "src/runtime/credential-reset-time.test.ts",
     // Real host/generator retention, owner and cancellation fences under memory-only isolation.
     "src/runtime/direct-interrupted-retention.test.ts",
     "src/channels/backend.test.ts",
@@ -194,6 +327,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Atomic update: validate-before-write, probe pass/fail, full rollback.
     "src/runtime/session-runtime-update.test.ts",
     "src/runtime/context-registry.test.ts",
+    // Approval-only origin: never a command source; read only through approvalOrigin.
+    "src/runtime/context-source.test.ts",
+    // Context keys stored only as hashes: issuance, lookup, hash-as-key refusal, migration.
+    "src/runtime/context-key-hash.test.ts",
     "src/runtime/crash-recovery-store.test.ts",
     "src/runtime/observation-plane.test.ts",
     "src/runtime/runtime-request-context.test.ts",
@@ -204,6 +341,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/runtime-request-builder.context-key.test.ts",
     // A trigger fire through the real turn start: its session, where it answers, and what Bases decides.
     "src/runtime/runtime-request-builder.trigger-owner.test.ts",
+    "src/runtime/runtime-request-builder.handoff-freshness.test.ts",
     "src/runtime/runtime-session-continuity.test.ts",
     "src/runtime/runtime-selection.test.ts",
     // Agent default vs last-used runtime_provider rematerialize.
@@ -226,6 +364,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/skill-gate.test.ts",
     "src/runtime/claude-local-skills.test.ts",
     "src/runtime/claude-provider.test.ts",
+    // Codex's own MCP servers stay off: registered-only loading per runtime (spec mcp).
+    "src/runtime/codex-mcp-isolation.test.ts",
+    // Chat presentation of runtime tools, MCP tools as server and tool.
+    "src/runtime/tool-presentation.test.ts",
     "src/runtime/codex-provider.test.ts",
     "src/runtime/grok-provider.test.ts",
     "src/runtime/pi-provider.test.ts",
@@ -357,8 +499,12 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/approval/decision.test.ts",
     // A revoked context held in memory no longer authorizes host tools.
     "src/runtime/context-liveness.test.ts",
+    // A new message does not supersede a turn whose request waits for a click.
+    "src/runtime/delivery-queue-pending-approval.test.ts",
   ],
   "src/apps/": [
+    "src/apps/permissions.test.ts",
+    "src/apps/restricted-turn.test.ts",
     "src/apps/router.test.ts",
     "src/apps/youtube/client.test.ts",
     "src/apps/youtube/credential-authority.test.ts",

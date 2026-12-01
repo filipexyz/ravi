@@ -37,9 +37,9 @@ import {
   addVoiceDailyUsage,
   deleteVoiceAudioForCall,
   getVoiceCall,
-  getVoiceDailyUsage,
   getVoiceDevice,
   getVoiceProfile,
+  getVoiceProfileDailyUsage,
   getVoiceTurn,
   insertVoiceTurn,
   listVoiceCalls,
@@ -52,6 +52,7 @@ import {
 } from "./store.js";
 import {
   DEFAULT_VOICE_PROFILE_ID,
+  effectiveVoiceProfile,
   type VoiceAgentState,
   type VoiceCall,
   type VoiceEventType,
@@ -97,6 +98,7 @@ export interface VoiceDoorDeps {
   transcriptWaitMs?: number;
   sleep?: (ms: number) => Promise<void>;
   env?: NodeJS.ProcessEnv;
+  whenIdleMaxWaitMs?: number;
 }
 
 interface RunningTurn {
@@ -117,7 +119,14 @@ interface CallRuntime {
   sideband?: SidebandLike;
   providerSessionId?: string;
   lastLiveSeconds: number;
+  /** When the person started talking, from `calls activity`; unset while they are quiet. */
+  userSpeakingSince?: number;
+  /** `when_idle` speech waiting for the person to stop talking. */
+  idleWaiters: Array<() => void>;
 }
+
+/** `when_idle` never holds speech longer than this, even if the "stopped talking" signal never comes. */
+export const WHEN_IDLE_MAX_WAIT_MS = 20_000;
 
 export class VoiceDoorService {
   private readonly calls = new Map<string, CallRuntime>();
@@ -225,6 +234,9 @@ export class VoiceDoorService {
         // Always emitted (even when already listening) so players stop at once.
         updateVoiceCall(call.id, { agentState: "listening" }, this.now());
         await this.emitOpen(call.id, "agent.state", { state: "listening", reason: "silenced" }, this.sink);
+        return;
+      case "activity":
+        this.noteActivity(call.id, message.speaking === true);
         return;
       case "end":
         await this.endCall(call.id, message.reason || "ended");
@@ -558,12 +570,18 @@ export class VoiceDoorService {
   ): Promise<void> {
     if (!this.isOpen(call.id)) return;
     const runtime = this.runtime(call.id);
+    const hold: { deadline?: number } = {};
     // The live model is a third party: it gets the sanitized text, never the raw screen text.
     const liveContext = call.engine === "live" ? sanitizeForSpeech(fullText) : "";
     if (!spokenText || profile.delivery === "silent") {
       if (liveContext) runtime.sideband?.thinking(liveContext, running.delegationId ?? null);
       await this.setAgentState(call.id, "listening");
       return;
+    }
+    // `when_idle`: wait until the person stops talking. Live is exempt: the live model owns turn-taking.
+    if (profile.delivery === "when_idle" && call.engine !== "live") {
+      await this.waitUntilIdle(call.id, hold);
+      if (!this.isOpen(call.id)) return;
     }
     if (call.engine === "live") {
       runtime.sideband?.commentary(spokenText, running.delegationId ?? null);
@@ -596,6 +614,12 @@ export class VoiceDoorService {
       }
     }
     if (!this.isOpen(call.id)) return;
+    // The person may have started talking while the clip was synthesized: wait again before it can play.
+    if (profile.delivery === "when_idle") {
+      await this.waitUntilIdle(call.id, hold);
+      if (!this.isOpen(call.id)) return;
+      if (audio) await this.setAgentState(call.id, "speaking");
+    }
     await this.emitOpen(
       call.id,
       "agent.transcript",
@@ -772,6 +796,7 @@ export class VoiceDoorService {
     deleteVoiceAudioForCall(callId);
     await emitVoiceEvent(callId, "call.state", { state: "ended" }, this.sink);
     await emitVoiceEvent(callId, "call.ended", { reason, usage: ended?.usage ?? call.usage }, this.sink);
+    this.releaseIdleWaiters(this.calls.get(callId));
     this.calls.delete(callId);
   }
 
@@ -786,7 +811,9 @@ export class VoiceDoorService {
       estimatedCostUsd: round(call.usage.estimatedCostUsd + (delta.estimatedCostUsd ?? 0), 5),
     };
     updateVoiceCall(callId, { usage }, this.now());
+    // Meter the profile whose limits apply: a deleted profile falls back to the default one.
     addVoiceDailyUsage(
+      this.profileFor(call).id,
       delta.estimatedCostUsd ?? 0,
       (delta.engineSeconds ?? 0) + (delta.audioInSeconds ?? 0) + (delta.audioOutSeconds ?? 0),
       this.now(),
@@ -800,7 +827,7 @@ export class VoiceDoorService {
     if (!call || call.state === "ended") return;
     const profile = this.profileFor(call);
     const minutes = (this.now() - call.createdAt) / 60_000;
-    const daily = getVoiceDailyUsage(this.now());
+    const daily = getVoiceProfileDailyUsage(profile.id, this.now());
     const exceeded =
       minutes >= profile.maxCallMinutes
         ? "max_call_minutes"
@@ -899,14 +926,65 @@ export class VoiceDoorService {
   private runtime(callId: string): CallRuntime {
     let runtime = this.calls.get(callId);
     if (!runtime) {
-      runtime = { callId, queue: [], running: null, draining: false, lastLiveSeconds: 0 };
+      runtime = { callId, queue: [], running: null, draining: false, lastLiveSeconds: 0, idleWaiters: [] };
       this.calls.set(callId, runtime);
     }
     return runtime;
   }
 
+  /** The person started or stopped talking (`calls activity`). Stopping releases held `when_idle` speech. */
+  private noteActivity(callId: string, speaking: boolean): void {
+    const runtime = this.runtime(callId);
+    if (speaking) {
+      runtime.userSpeakingSince ??= this.now();
+      return;
+    }
+    runtime.userSpeakingSince = undefined;
+    this.releaseIdleWaiters(runtime);
+  }
+
+  private releaseIdleWaiters(runtime: CallRuntime | undefined): void {
+    if (!runtime) return;
+    const waiters = runtime.idleWaiters.splice(0);
+    for (const release of waiters) release();
+  }
+
+  /**
+   * Resolve once the person is quiet, the call ends, or the hold reaches its ceiling. The ceiling
+   * counts from when this reply starts waiting, so a person who talks for long is not talked over.
+   */
+  private async waitUntilIdle(callId: string, hold: { deadline?: number }): Promise<void> {
+    const runtime = this.runtime(callId);
+    if (runtime.userSpeakingSince === undefined) return;
+    // One ceiling per reply: a second wait (after synthesis) only gets what is left of the first.
+    hold.deadline ??= this.now() + (this.deps.whenIdleMaxWaitMs ?? WHEN_IDLE_MAX_WAIT_MS);
+    const remaining = hold.deadline - this.now();
+    if (remaining <= 0) return;
+    // Nothing plays while the reply is held: show the call as listening, not speaking.
+    await this.setAgentState(callId, "listening");
+    const speakingSince = runtime.userSpeakingSince;
+    const timedOut = await new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = (byCeiling: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        const index = runtime.idleWaiters.indexOf(release);
+        if (index >= 0) runtime.idleWaiters.splice(index, 1);
+        resolve(byCeiling);
+      };
+      const release = () => finish(false);
+      const timer = setTimeout(() => finish(true), remaining);
+      runtime.idleWaiters.push(release);
+    });
+    // A full ceiling with no "quiet" means the signal is stale (a lost or reordered "quiet"): drop it,
+    // so the next replies are not held again. A new "speaking" arms it again.
+    if (timedOut && runtime.userSpeakingSince === speakingSince) runtime.userSpeakingSince = undefined;
+  }
+
   private profileFor(call: VoiceCall): VoiceProfile {
-    return getVoiceProfile(call.profileId) ?? (getVoiceProfile(DEFAULT_VOICE_PROFILE_ID) as VoiceProfile);
+    const base = getVoiceProfile(call.profileId) ?? (getVoiceProfile(DEFAULT_VOICE_PROFILE_ID) as VoiceProfile);
+    return effectiveVoiceProfile(base, call.overrides);
   }
 }
 

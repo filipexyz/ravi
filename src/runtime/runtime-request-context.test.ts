@@ -51,6 +51,7 @@ import {
 import { pickRuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import {
   buildRuntimeRequestContext,
+  contactTurnAuthority,
   refreshRuntimeRequestContextForTurn,
   turnRunsBelowAgentExecution,
   startActiveRuntimeRequestContextLease,
@@ -1084,6 +1085,40 @@ describe("runtime request context authority", () => {
     expect(canWithCapabilities(runtimeContext.capabilities, "admin", "system", "*")).toBe(false);
   });
 
+  it("computes, for the authority parity report, the same turn capabilities a live turn of that contact gets", () => {
+    dbCreateAgent({ id: agent.id, cwd: agent.cwd });
+    dbUpdateAgent(agent.id, {
+      defaults: { runtimePermissions: { capabilities: ["execute:group:pages", "execute:group:sessions_trace"] } },
+    });
+    getOrCreateSession(sessionKey, agent.id, agent.cwd, { name: sessionName });
+    const contact = createContact({ phone: "5511977776666", name: "Ana", status: "allowed" });
+    const prompt = promptForContact(contact.id, "hello");
+    const { runtimeContext } = buildRuntimeRequestContext({
+      dbSessionKey: sessionKey,
+      sessionName,
+      sessionCwd: "/tmp/provider-agent",
+      agent,
+      prompt,
+      runtimeProviderId: "codex",
+      model: "gpt-5",
+      runtimeResolution,
+      resolvedSource: prompt.source,
+    });
+
+    const parity = contactTurnAuthority({
+      agentId: agent.id,
+      contactId: contact.id,
+      chatId: "chat_group_1",
+      channel: "whatsapp",
+      accountId: "main",
+    });
+    const keys = (capabilities: { permission: string; objectType: string; objectId: string }[]) =>
+      capabilities.map((entry) => `${entry.permission}:${entry.objectType}:${entry.objectId}`).sort();
+    expect(keys(parity.today)).toEqual(keys(runtimeContext.capabilities));
+    expect(canWithCapabilities(parity.ceiling, "execute", "group", "pages")).toBe(true);
+    expect(canWithCapabilities(parity.ceiling, "execute", "group", "cron")).toBe(false);
+  });
+
   it("materializes image authority from the agent identity instead of the contact tag", () => {
     dbCreateAgent({ id: agent.id, cwd: agent.cwd });
     dbCreateTagDefinition({
@@ -1336,6 +1371,116 @@ describe("runtime request context authority", () => {
     expect(runtimeContext.metadata?.actor).not.toHaveProperty("senderPhone");
     expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Read")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(true);
+  });
+
+  it("persists delegated approval routing on launch and rotation without changing the relay actor", () => {
+    dbCreateAgent({ id: agent.id, cwd: agent.cwd });
+    getOrCreateSession(sessionKey, agent.id, agent.cwd, { name: sessionName });
+    const source = { channel: "telegram", accountId: "bot", chatId: "origin", threadId: "topic" };
+    const prompt = { prompt: "work", _turnOrigin: buildSessionRelayTurnOrigin("execute", { agentId: "origin-agent" }) };
+    const options = {
+      dbSessionKey: sessionKey,
+      sessionName,
+      sessionCwd: agent.cwd,
+      agent,
+      prompt,
+      runtimeProviderId: "codex" as const,
+      model: "test",
+      runtimeResolution,
+      approvalSource: source,
+    };
+    const built = buildRuntimeRequestContext(options);
+    // Approval-only: the borrowed origin routes cards and never becomes this turn's source.
+    expect(dbGetContext(built.runtimeContext.contextId)?.source).toBeUndefined();
+    expect(dbGetContext(built.runtimeContext.contextId)?.metadata?.approvalSource).toEqual(source);
+    expect(built.runtimeContext.metadata?.actorPrincipal).toBe("agent:origin-agent");
+    const rotated = refreshRuntimeRequestContextForTurn({
+      ...options,
+      runtimeContext: built.runtimeContext,
+      toolContext: built.toolContext,
+      approvalSource: source, // captured launch value must not govern this turn
+      prompt: { ...prompt, _approvalSource: { ...source, chatId: "next-origin" } },
+    });
+    expect(dbGetContext(rotated.contextId)?.source).toBeUndefined();
+    expect(dbGetContext(rotated.contextId)?.metadata?.approvalSource).toMatchObject({ chatId: "next-origin" });
+    expect(rotated.metadata?.actorPrincipal).toBe("agent:origin-agent");
+    const plain = refreshRuntimeRequestContextForTurn({
+      ...options,
+      runtimeContext: rotated,
+      toolContext: built.toolContext,
+      prompt: { prompt: "local work" },
+      approvalSource: source, // even a retained launch hint must be cleared
+    });
+    expect(plain.source).toBeUndefined();
+    expect(plain.metadata?.approvalSource).toBeUndefined();
+    expect(plain.metadata?.approvalSourceOnly).toBeUndefined();
+  });
+
+  it("does not substitute a historical hint when the exact caller has no origin", () => {
+    dbCreateAgent({ id: agent.id, cwd: agent.cwd });
+    getOrCreateSession(sessionKey, agent.id, agent.cwd, { name: sessionName });
+    const caller = createRuntimeContext({ kind: "turn-runtime", agentId: agent.id, capabilities: [] });
+    const stale = { channel: "slack", accountId: "main", chatId: "previous-chat" };
+    const { runtimeContext } = buildRuntimeRequestContext({
+      dbSessionKey: sessionKey,
+      sessionName,
+      sessionCwd: agent.cwd,
+      agent,
+      prompt: {
+        prompt: "unsourced work",
+        _approvalSource: stale,
+        _turnOrigin: buildSessionRelayTurnOrigin("execute", { agentId: agent.id, contextId: caller.contextId }),
+      },
+      runtimeProviderId: "codex",
+      model: "test",
+      runtimeResolution,
+      approvalSource: stale,
+    });
+    expect(runtimeContext.source).toBeUndefined();
+    expect(runtimeContext.metadata?.approvalSource).toBeUndefined();
+  });
+
+  it("does not borrow the caller's chat when the relay marks that it must not", () => {
+    dbCreateAgent({ id: agent.id, cwd: agent.cwd });
+    getOrCreateSession(sessionKey, agent.id, agent.cwd, { name: sessionName });
+    const caller = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: agent.id,
+      capabilities: [],
+      metadata: {
+        approvalSourceOnly: true,
+        approvalSource: { channel: "slack", accountId: "main", chatId: "C_CALLER" },
+      },
+    });
+    const own = { channel: "whatsapp", accountId: "main", chatId: "5511999999999@s.whatsapp.net" };
+    const build = (borrowApprovalOrigin: boolean) =>
+      buildRuntimeRequestContext({
+        dbSessionKey: sessionKey,
+        sessionName,
+        sessionCwd: agent.cwd,
+        agent,
+        prompt: {
+          prompt: "[System] Answer",
+          source: own,
+          _turnOrigin: buildSessionRelayTurnOrigin(
+            "answer",
+            { agentId: agent.id, contextId: caller.contextId },
+            { borrowApprovalOrigin },
+          ),
+        },
+        runtimeProviderId: "codex",
+        model: "test",
+        runtimeResolution,
+        resolvedSource: own,
+      }).runtimeContext;
+
+    const borrowing = build(true);
+    expect(borrowing.metadata?.approvalSource).toMatchObject({ chatId: "C_CALLER" });
+
+    const ownOnly = build(false);
+    expect(ownOnly.source).toMatchObject({ chatId: own.chatId });
+    expect(ownOnly.metadata?.approvalSource).toBeUndefined();
+    expect(ownOnly.metadata?.approvalSourceOnly).toBeUndefined();
   });
 
   it("narrows a relay produced by a contact-overlay turn to that turn's capabilities", () => {
@@ -1772,6 +1917,49 @@ describe("runtime request context authority", () => {
     });
     expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Read")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "admin", "system", "*")).toBe(false);
+  });
+
+  it("runs background MCP call deliveries as the automation principal of the call, never as the chat's person", () => {
+    dbCreateAgent({ id: agent.id, cwd: agent.cwd });
+    getOrCreateSession(sessionKey, agent.id, agent.cwd, { name: sessionName });
+    const callId = "mc_01jd8x00000000000000000000";
+    const personSource = {
+      channel: "whatsapp",
+      accountId: "main",
+      chatId: "120363428243036323@g.us",
+      canonicalChatId: "chat_group_1",
+      actorType: "contact" as const,
+      contactId: "c_person",
+      rawSenderId: "5511999999999",
+    };
+    const build = (marker: RuntimeLaunchPrompt["_mcpCall"]) =>
+      buildRuntimeRequestContext({
+        dbSessionKey: sessionKey,
+        sessionName,
+        sessionCwd: "/tmp/provider-agent",
+        agent,
+        prompt: { prompt: "[System] Background MCP call", _mcpCall: marker },
+        runtimeProviderId: "codex",
+        model: "gpt-5",
+        runtimeResolution,
+        resolvedSource: personSource,
+      }).runtimeContext;
+
+    const delivery = build({ id: callId, server: "console", tool: "publish", status: "ok" });
+    expect(delivery.metadata).toMatchObject({
+      actorPrincipal: `automation:mcp-call:${callId}`,
+      actor: {
+        actorType: "automation",
+        automationId: `mcp-call:${callId}`,
+        identityProvenance: { source: "mcp-call", callId },
+      },
+    });
+    expect(JSON.stringify(delivery.metadata)).not.toContain("c_person");
+    expect(canWithCapabilities(delivery.capabilities, "admin", "system", "*")).toBe(false);
+
+    // A malformed id still runs as an automation, never as the person or the operator.
+    const forged = build({ id: "../operator", server: "console", tool: "publish", status: "ok" });
+    expect(forged.metadata).toMatchObject({ actorPrincipal: "automation:mcp-call:invalid" });
   });
 
   it("runs daemon restart resume prompts as automation principals with their delivery surface", () => {

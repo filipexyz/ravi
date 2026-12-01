@@ -51,3 +51,8 @@
   policies, intake mode, dmScope, enabled flag, defaults and default tags,
   keeps the agent when none is given, and creates a new instance with the
   schema defaults.
+- A `lid:<id>` route MUST match a LID DM that resolved to a phone (`src/router/resolver.test.ts` "matches a lid: route through phoneAliases", `src/omni/consumer-context.test.ts` "keeps a lid: route matching a LID DM whose sender resolved to a phone"); an alias MUST NOT outrank a higher-priority route on the primary identity.
+- `routes add --session <name>` on a DM pattern with a `main`-scoped agent and no `--dm-scope` MUST fail (`src/cli/commands/routes.test.ts` "refuses a forced session on a DM route"); `--dm-scope per-peer|main`, groups and threads MUST pass.
+- `renameSessionName` MUST return `routePatternsUpdated` for every route that followed the rename (`src/router/sessions.rename.test.ts`).
+- `renameSessionName` MUST NOT repoint a route whose resolved key is another session and MUST list it in `routePatternsSkipped` (`src/router/sessions.rename.test.ts`); `routes set agent|dmScope -` MUST refuse a forced session that would rename the main session (`src/cli/commands/routes.test.ts`).
+- A `lid:` route and its phone route that force the same per-peer session MUST move together on rename (`src/router/sessions.rename.test.ts`, contact-linked lid).

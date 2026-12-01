@@ -71,3 +71,13 @@ leaves the live state, Thread records included: its files are kept in
 clones make the snapshot nearly free on APFS, btrfs and XFS. On ext4 it is a
 full copy, so the space check refuses before anything stops instead of finding
 a full disk afterwards.
+
+PM2 starts a new process with the environment of whoever ran `pm2 start`, not
+the one the replaced process had. An update run over an SSH command (or from a
+detached worker that inherited it) has the PATH of a non-interactive shell,
+without the directory a bun install adds from `.bashrc`, and the recreated
+daemon and runner lost every global tool: on 30/11/2026 the NBA host stopped
+sending media after the 3.261130.3 update because `omni` was no longer on the
+daemon's PATH, although it worked from every login shell. Carrying the
+predecessor's PATH, appended after the caller's, keeps the successor able to
+run what the predecessor ran without changing what the caller already resolves.

@@ -80,6 +80,7 @@ import {
   recordRuntimeCredentialSuccess,
 } from "./credential-store.js";
 import type { RuntimeCredentialFailureSignal } from "./credential-types.js";
+import type { RuntimeProviderLimitRejection } from "./types.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
 import { createQueuedRuntimeUserMessage, withoutTriggerAuthority } from "./delivery-queue.js";
@@ -634,6 +635,7 @@ async function recordRuntimeCredentialTurnFailure(input: {
   model: string;
   error: string;
   rawEvent?: Record<string, unknown>;
+  providerLimit?: RuntimeProviderLimitRejection;
   effectState: RuntimeModelBrokerEffectState;
 }): Promise<
   | {
@@ -675,6 +677,8 @@ async function recordRuntimeCredentialTurnFailure(input: {
       rawError?.requestId,
       rawError?.request_id,
     ),
+    ...(input.providerLimit?.resetAt !== undefined ? { resetAt: input.providerLimit.resetAt } : {}),
+    ...(input.providerLimit?.limitType ? { limitType: input.providerLimit.limitType } : {}),
     source: "sdk-error",
   });
 
@@ -1715,6 +1719,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     streaming.currentTurnToolStarted = false;
     resetTurnToolContinuationLedger(turnToolContinuation);
     streaming.currentTurnInputMutated = false;
+    streaming.currentTurnProviderAcknowledged = false;
     streaming.internalAbortReason = input.reason;
     streaming.interrupted = true;
     streaming.done = true;
@@ -3365,6 +3370,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       if (streaming.done) {
         break;
       }
+      if (event.type !== "turn.interrupted") streaming.currentTurnProviderAcknowledged = true;
       if (event.type === "turn.complete") {
         const blockedComplete = resolveHostTurnCompleteAfterTools({
           provider: runtimeSession.provider,
@@ -4769,6 +4775,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               model,
               error: event.error,
               rawEvent: event.rawEvent,
+              ...(event.providerLimit ? { providerLimit: event.providerLimit } : {}),
               effectState: resolveModelBrokerEffectState(currentTurnReplaySafety),
             })
           : undefined;
@@ -5077,7 +5084,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           let logicalRequestContinues = false;
           try {
             if (mayContinueInterruptedRequest()) {
-              stashedCount = stashPendingRuntimeMessages(sessionName, streaming, stashedMessages, { crashRecovery });
+              stashedCount = stashPendingRuntimeMessages(sessionName, streaming, stashedMessages, {
+                crashRecovery,
+                keepSupersededTurnWithoutEffects: true,
+              });
               if (stashedCount > 0) {
                 // Selection, stash inspection and restart arming are synchronous.
                 // Successors alone do not continue the failed logical request.

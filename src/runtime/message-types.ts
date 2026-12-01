@@ -174,6 +174,14 @@ interface RuntimeTurnOriginEnvelope {
    * the new turn (to a contact overlay's capabilities), never widen it.
    */
   callerContextId?: string;
+  /**
+   * Whether the new turn may borrow the caller's origin for its approval cards.
+   * A relay that is not a delegation of the caller's conversation (an answer
+   * through an Ask) sets it to false: the caller context still narrows the turn,
+   * but its chat never becomes where this turn asks for approval or input.
+   * Absent means borrow.
+   */
+  borrowApprovalOrigin?: boolean;
 }
 
 export interface SessionRelayTurnOriginMetadata extends RuntimeTurnOriginEnvelope {
@@ -272,6 +280,12 @@ export interface PromptMessage {
   _sessionFollowupCadenceId?: string;
   /** Session followup run id when `_sessionFollowup` is true. */
   _sessionFollowupRunId?: string;
+  /**
+   * Delivery of a background MCP call's outcome (spec mcp, Background Calls
+   * And Tasks). The turn runs as the automation principal
+   * `automation:mcp-call:<id>`, never as the person who started the call.
+   */
+  _mcpCall?: { id: string; server: string; tool: string; status: string };
   /** Ravi thread metadata. Distinct from provider-native thread/topic IDs. */
   _thread?: ThreadHandoffPromptMetadata;
   /** Durable decision-answer admission; validated against the stored envelope. */
@@ -337,9 +351,11 @@ export interface PromptMessage {
    */
   _deferRuntimeStart?: boolean;
   /**
-   * Channel `!!` message: persisted as a normal user row but never starts,
-   * wakes, or interrupts a turn. The dispatcher holds it in memory and feeds it
-   * to the model ahead of the session's next real turn.
+   * Channel `!!` message, or a quote-reply that answers a question Ravi asked
+   * that person and still waits on (an MCP server's question): persisted as a
+   * normal user row but never starts, wakes, or interrupts a turn. The
+   * dispatcher holds it in memory and feeds it to the model ahead of the
+   * session's next real turn.
    */
   _skipTurn?: boolean;
   /**

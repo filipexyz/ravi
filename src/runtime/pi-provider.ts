@@ -1,4 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  providerUnavailableTerminalInput,
+  spawnProviderProcess,
+  RuntimeProviderUnavailableError,
+} from "./provider-unavailable.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -602,7 +607,7 @@ export function createPiRpcSubprocessTransport(options: CreatePiRpcSubprocessTra
       closed = false;
       intentionalClose = false;
       stdinWrites = Promise.resolve();
-      child = spawn(command, args, {
+      child = spawnProviderProcess("pi", command, args, {
         cwd: input.cwd,
         env: buildPiRpcSpawnEnv(input),
         stdio: ["pipe", "pipe", "pipe"],
@@ -958,6 +963,20 @@ async function* runPiTurns(
     return true;
   };
 
+  // The binary can disappear between turns. Recovery must not throw from the turn's
+  // cleanup: keep the session alive and let the next prompt re-run the start, which
+  // fails that turn with the typed error.
+  const restartTransportOrMarkUnavailable = async (): Promise<boolean> => {
+    try {
+      return await restartTransport();
+    } catch (error) {
+      if (!(error instanceof RuntimeProviderUnavailableError)) throw error;
+      log.warn("Pi runtime binary unavailable during recovery respawn", { reason: error.reason });
+      transportNeedsReplacement = true;
+      return false;
+    }
+  };
+
   // Codex-parity ensure: compare against the last *successful* spawn, rematerialize
   // hooks, and respawn when managed RAVI_* (including RAVI_CONTEXT_KEY) changed.
   const ensurePiRpcReady = async (): Promise<boolean> => {
@@ -1058,6 +1077,14 @@ async function* runPiTurns(
           if (transportNeedsReplacement && !options.canRestartTransport) return;
           continue;
         }
+        const unavailable = error instanceof RuntimeProviderUnavailableError ? error : null;
+        if (unavailable) {
+          // Missing or non-executable binary: one typed, final turn failure instead of a thrown error.
+          log.warn("Pi runtime binary unavailable", { reason: unavailable.reason, error });
+          const terminal = createRuntimeTerminalEventTracker().fail(providerUnavailableTerminalInput(unavailable));
+          if (terminal) yield terminal;
+          return;
+        }
         const firstStart = appliedManagedEnvSignature === undefined;
         if (!isPiPermissionBridgeError(error) && firstStart) {
           throw error;
@@ -1117,21 +1144,31 @@ async function* runPiTurns(
 
         let promptResponse: PiRpcResponse;
         try {
-          promptResponse = await sendPiPromptOrRecover(transport, prompt, abortSignal, restartTransport, state);
-        } catch (error) {
-          if (!isPiTransportDisconnectedError(error) || !(await restartTransport())) {
-            throw error;
+          try {
+            promptResponse = await sendPiPromptOrRecover(transport, prompt, abortSignal, restartTransport, state);
+          } catch (error) {
+            if (!isPiTransportDisconnectedError(error) || !(await restartTransport())) {
+              throw error;
+            }
+            state.ignoreStaleTerminals = false;
+            context.ignoreStaleTerminals = false;
+            context.lifecycleStarted = true;
+            promptResponse = await sendPiPromptOrRecover(
+              state.transport ?? transport,
+              prompt,
+              abortSignal,
+              restartTransport,
+              state,
+            );
           }
-          state.ignoreStaleTerminals = false;
-          context.ignoreStaleTerminals = false;
-          context.lifecycleStarted = true;
-          promptResponse = await sendPiPromptOrRecover(
-            state.transport ?? transport,
-            prompt,
-            abortSignal,
-            restartTransport,
-            state,
-          );
+        } catch (error) {
+          // A respawn during prompt handling can also find the binary gone.
+          const unavailable = error instanceof RuntimeProviderUnavailableError ? error : null;
+          if (!unavailable) throw error;
+          log.warn("Pi runtime binary unavailable", { reason: unavailable.reason, error });
+          const terminal = terminalTracker.fail(providerUnavailableTerminalInput(unavailable));
+          if (terminal) yield terminal;
+          return;
         }
         if (!promptResponse.success) {
           lastTerminalFailed = true;
@@ -1281,7 +1318,7 @@ async function* runPiTurns(
           const idle = await recoverPiAfterInterrupt(transport, state);
           state.ignoreStaleTerminals = true;
           context.ignoreStaleTerminals = true;
-          if (!idle && (await restartTransport())) {
+          if (!idle && (await restartTransportOrMarkUnavailable())) {
             state.ignoreStaleTerminals = false;
             context.ignoreStaleTerminals = false;
           }

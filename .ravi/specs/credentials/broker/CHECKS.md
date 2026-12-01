@@ -58,6 +58,37 @@ Tests MUST cover:
 - `src/channels/slack/credentials.ts` forwards `destructive` to the broker
   only when set.
 - The exception never applies to a provider other than `slack`.
+- A Slack file upload whose declared destination is the turn's own chat reads
+  without a card and is audited as `turn_origin_delivery` with
+  `approval_required = 1`, on a `system`, `cron`, `agent`, `unknown` and
+  `human` origin alike (the 28/11 incident was a `[System] Inform` turn;
+  mutants: skip the card for any destination; skip it always).
+- The same upload still asks for approval when the destination differs in
+  chat, account, channel or thread (both ways: the channel root of a threaded
+  turn, a thread of a root turn), when no destination is declared, when the
+  context has no origin of its own or only a borrowed one (`approvalSourceOnly`),
+  and when the action is destructive by name or by the caller's mark (mutants:
+  each comparison removed one at a time; raw `context.source`; no-destination
+  and no-origin answered yes; each destructive test removed).
+- A caller without `execute:slack:files.getUploadURLExternal` is denied before
+  any card even for a delivery into its own chat.
+- Only `slack` `files.getUploadURLExternal` may declare a destination:
+  `chat.postMessage` and `conversations.create` that declare the turn's own
+  chat still ask for approval, and the list is scoped to its provider (mutants:
+  action list removed from the broker; `chat.postMessage` added; provider
+  ignored).
+- A relay that carries its caller's origin only as `approvalSource` (no origin
+  of its own), or whose `source` is marked `approvalSourceOnly`, still asks
+  even when the destination equals that origin (mutant: the approval hint
+  counted as an origin).
+- Contract test: only `authorization.ts`, `broker.ts` and
+  `channels/slack/credentials.ts` name the destination plumbing, and only
+  `channels/slack/media.ts` passes a `destination` to
+  `resolveSlackCredentialConfigFromEnv` (mutant: a new file naming the
+  plumbing). A new caller fails it and is reviewed as a security decision.
+- `sendSlackMedia` declares `{ channel: "slack", accountId, chatId, threadId? }`
+  to the credential resolver, from the same `chatId`/`threadId` it completes
+  the upload into.
 - Agent, system and unknown turn origins never skip the card.
 - An approval refusal keeps `detail` only for fixed approval-service text;
   an arbitrary reason (exception text) is dropped.
@@ -246,3 +277,13 @@ built.
 - a 200-character cut never leaves a lone surrogate (N9; mutant: no surrogate check); a 181-character connection name goes up at 100 (mutant: identifiers uncapped).
 - the bounds come after the sync redactor: text at its limit that the redactor lengthens ("Bearer x" in `purpose` at 200 and `connection` at 100, and in every other text field), in the payload builder and end to end through the store and the outbox, still passes a copy of the Console `pageSchema`, and the payload stays a fixed point of `sanitizeSyncPayload` (B1 of the #971 review; mutants: the bounds before the redactor; no redactor in the builder).
 - every bounded string goes up cut to the Console limit and a value at the limit goes up as it is, checked against that copy of the Console `pageSchema`: item `id` 200, `provider` 100, `connection` 100, `secretRefAlias` 250, `label`, `owner` and `purpose` 200, each scope 100; audit `provider` 100, `connection` 100, `action`, `decision`, `resultStatus` and `errorCode` 200 (N1 of the #971 review; mutants: each bound removed, one at a time; each limit moved by one, both ways). The copy of the schema is refreshed whenever ravi-console `src/server/console/vault-inventory.ts` changes.
+
+- Relay a credential write from Slack and WhatsApp: a pending request must preserve the exact chat/thread and caller context.
+- Revoke/delete/expire that caller during delivery: inspect the raw request row, reject a late claim, finalize the delivered prompt, and prove no secret was read.
+- Let delivery complete after the caller or request-reply deadline: the gateway must still persist correlation and finalize terminal cards.
+- With no source or no delivery adapter, assert fixed safe diagnostics; caller invalidation must be `caller_invalid`.
+- Check schema readiness before any CLI/channel consumer; only daemon/isolated initialization adds approval linkage.
+- The `identity-link` link DM (`chat.postMessage`) inside a turn reads without
+  a card and is audited as `host_link_message`; a `slack-delivery` post in
+  the same turn still asks (`bun test src/credentials/broker-authorization.test.ts -t "link message"`;
+  mutants: exemption off; exemption for every host service).

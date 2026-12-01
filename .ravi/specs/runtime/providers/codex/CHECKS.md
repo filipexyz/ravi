@@ -39,6 +39,44 @@
 - A `turn/interrupt` that never answers, for a turn that already ended, does not signal the process running the next turn.
 - `publicRuntimeFailureDetail` turns tracing lines, Rust `::` paths, thread-store errors and Codex exit/connection diagnostics into the generic message, strips control characters and redacts UUIDs in what stays visible.
 
+## MCP Isolation
+
+- `bun test src/runtime/codex-mcp-isolation.test.ts src/runtime/codex-provider.test.ts`
+- Launch arguments from a fixture home `config.toml` and a trusted project
+  `.codex/config.toml` hold one `-c mcp_servers.<key>.enabled=false` per key
+  (a quoted bare key included) plus `-c features.apps=false`; no
+  `-c mcp_servers={}`. System and managed layers add their keys.
+- An untrusted project's keys are left out; with a git root, every trusted
+  folder from the root to the cwd adds its keys, a folder's own trust entry
+  wins over the root's, and without a git root an ancestor's trust is not
+  inherited.
+- A key `-c` cannot address (`"my.server"`), an unreadable file and a
+  malformed file each fail the start closed with "Ravi could not read", and
+  the app-server is never spawned for a malformed file.
+- The scan is tested through a parser that rejects every file (the reader
+  and `resolveCodexMcpIsolation` take the parser as a parameter), so it runs
+  on any Bun: which valid TOML Bun's own parser rejects changes between
+  releases. Valid TOML with offset and local date-times, local dates and
+  local times is read either way: a file without servers works, and servers in
+  headers, dotted keys, quoted keys, an inline `mcp_servers = {...}` table,
+  `[mcp_servers]` subtables and `[[...]]` headers are all turned off; a
+  string over several lines that looks like a header is not a server; trust
+  from a scanned file is kept. A BOM is dropped. A bare value followed by a
+  tab (`x = 1<TAB># note`) is read, not refused. A line the scan cannot place
+  fails closed (`src/runtime/codex-mcp-isolation.test.ts`).
+- `mcpServerStatus/list` reporting a server that is not disabled aborts the
+  session with an error that names it and `ravi mcp import`, and no
+  `turn/start` is sent; an empty answer or all-disabled entries pass; an error
+  from the call aborts, naming Codex 0.172.0 and the update; a later page is
+  followed.
+- A simulated `item/mcpToolCall/*` event and an `item/started` item of type
+  `mcpToolCall` each fail the turn; the error carries no argument values.
+- A configured key added between turns respawns the app-server with the new
+  override.
+- The generated Bash hook matcher stays `^(Bash|shell)$`.
+- Live check (`mcp` RUNBOOK, done on Codex 0.172.0): the overrides and the
+  apps switch leave every configured server `disabled` in the status list.
+
 ## Automatic goals
 
 - `bun test src/runtime/codex-provider.test.ts --test-name-pattern "Codex automatic goal continuation"`
@@ -55,3 +93,9 @@ Protocol reference: https://learn.chatgpt.com/docs/app-server (thread goals and 
 - `bun test src/runtime/codex-provider.test.ts -t "held|sandbox"`
 - Assert a held turn sends `sandboxPolicy: {type: "readOnly"}` and an operator turn after it `dangerFullAccess`.
 - Assert the thread a held turn opens or resumes has `sandbox: "read-only"` and the restricted native switches, and the operator's next thread has the agent's own config.
+
+- `bun test src/apps/restricted-turn.test.ts`: fake native transport proves one-shot accept, retained read-only sandbox and denial of compound commands, other executables, file changes and generic permission requests.
+- `bun test src/runtime/codex-provider.test.ts`: held/unheld turn transitions and unchanged ordinary approval routing.
+- `bun test src/apps/restricted-turn.test.ts -t "Ravi CLI"`: a held turn's literal `<absolute ravi> <group> ...` call to the host executable is approved; the exact bare `ravi pages published --json` is approved only when the shell Codex will use resolves `ravi` to the host CLI, and refused when that shell resolves it elsewhere, to nothing or to a relative name; an installed app's alias (`ravi <app> <op>`, rewritten to `apps run`) is refused here; `apps`, compound commands, other executables, a turn without its own key, a non-held or bridge turn are refused; the fake Codex transport accepts the absolute and the bare `pages published` call and denies `ravi apps trust`.
+- `bun test src/cli/remote-gateway.test.ts -t "sandbox"`: inside `CODEX_SANDBOX_NETWORK_DISABLED=1` a refused socket is `GATEWAY_REQUIRED` with `transient: false`; outside the sandbox it stays transient; a missing socket is never blamed on the sandbox; only `refused` and `error` with `ECONNREFUSED`/`EACCES`/`EPERM` are, so a `timeout` or `ETIMEDOUT` stays transient; the suggested action names the absolute path and says not to repeat after a refused escalation.
+- [ ] A held turn of an agent with `runtimePermissions.contactSandbox: "agent"` opens in the agent's own sandbox. Every other held turn stays read-only, including an agent row that is missing or unreadable (`resolveCodexHeldBelowAgent`, codex-provider.test.ts). Setting it for another agent is refused as break-glass (break-glass-identity.test.ts).

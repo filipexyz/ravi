@@ -1,4 +1,4 @@
-import { expect, it } from "bun:test";
+import { afterEach, expect, it, setSystemTime } from "bun:test";
 import { followFingerprint, requireFollowRuntime } from "./follow-health.js";
 import type { Trigger } from "../triggers/types.js";
 
@@ -54,4 +54,38 @@ it.each([
 it("treats omitted debounce as disabled when verifying the loaded follow", () => {
   const desired = { id: "trg_burst", cooldownMs: 0, debounceMs: 0 };
   expect(followFingerprint({ ...desired, debounceMs: undefined })).toBe(followFingerprint(desired));
+});
+
+afterEach(() => setSystemTime());
+
+// #1122 (30/11): the follow was written, the runner took longer than 5 s to load it under load, publish
+// failed with FOLLOW_RUNTIME_UNAVAILABLE and the same command passed on a rerun. The wait now covers it.
+it("keeps waiting while a loaded runner is slow to pick up the new follow", async () => {
+  const trigger = { id: "trg_slow", enabled: true, topic: "ravi.watch.github.>", replySession: "p" } as Trigger;
+  const start = Date.now();
+  let probes = 0;
+  await requireFollowRuntime(trigger, async () => {
+    probes += 1;
+    setSystemTime(new Date(start + probes * 1_000)); // each probe stands for one second under load
+    return {
+      running: true,
+      producerRunning: true,
+      fingerprint: probes >= 8 ? followFingerprint(trigger) : null,
+    };
+  });
+  expect(probes).toBe(8);
+});
+
+it("still fails when the runner never loads the follow", async () => {
+  const trigger = { id: "trg_dead", enabled: true, topic: "ravi.watch.github.>", replySession: "p" } as Trigger;
+  const start = Date.now();
+  let probes = 0;
+  await expect(
+    requireFollowRuntime(trigger, async () => {
+      probes += 1;
+      setSystemTime(new Date(start + probes * 5_000));
+      return { running: true, producerRunning: true, fingerprint: null };
+    }),
+  ).rejects.toMatchObject({ code: "FOLLOW_RUNTIME_UNAVAILABLE", details: { retryable: true } });
+  expect(probes).toBeLessThanOrEqual(5);
 });

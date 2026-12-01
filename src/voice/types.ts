@@ -71,6 +71,8 @@ export interface VoiceCall {
   mode: VoiceMode;
   engine: VoiceMode;
   profileId: string;
+  /** Per-call changes to the profile, accepted at start within what the profile allows. */
+  overrides?: VoiceCallOverrides;
   state: VoiceCallState;
   agentState: VoiceAgentState;
   speaker: VoiceSpeaker;
@@ -88,6 +90,14 @@ export interface VoiceCall {
   endedAt?: number;
 }
 
+export const VOICE_STT_PROVIDERS = ["groq", "openai"] as const;
+
+/** Profile fields a caller may change for one call, when the profile lists them in `overridable`. */
+export const VOICE_OVERRIDE_FIELDS = ["voice", "language", "ttsModel", "liveVoice"] as const;
+export type VoiceOverrideField = (typeof VOICE_OVERRIDE_FIELDS)[number];
+export type VoiceCallOverrides = Partial<Pick<VoiceProfile, VoiceOverrideField>>;
+export type VoiceSttProvider = (typeof VOICE_STT_PROVIDERS)[number];
+
 export interface VoiceProfile {
   id: string;
   label: string;
@@ -99,6 +109,16 @@ export interface VoiceProfile {
   /** GPT-Live voice (fixed at session start). */
   liveVoice?: string;
   liveModel?: string;
+  /** Push transcription provider; unset picks Groq when its key is set, else OpenAI. */
+  sttProvider?: VoiceSttProvider;
+  /** Transcription model (push: the provider's Whisper model; hands-free: the worker's STT model). */
+  sttModel?: string;
+  /** Transcription language when it differs from `language`. */
+  sttLanguage?: string;
+  /** Fields a call may override at start; empty or unset: none (closed by default). */
+  overridable?: VoiceOverrideField[];
+  /** When set, a call's `voice` or `liveVoice` override must be one of these. */
+  allowedVoices?: string[];
   delivery: VoiceDeliveryClass;
   allowGuests: boolean;
   maxCallMinutes: number;
@@ -114,6 +134,8 @@ export interface VoiceDevice {
   contactId: string;
   /** Sessions this device may call; `*` means every session the contact may reach. */
   sessions: string[];
+  /** Voice profiles this device may start calls with; `*` (the default) means any. */
+  profiles?: string[];
   contextId: string;
   createdAt: number;
   expiresAt: number;
@@ -132,6 +154,19 @@ export interface VoiceTurn {
 }
 
 export const DEFAULT_VOICE_PROFILE_ID = "default";
+
+/** The profile a call actually runs with: its profile plus the overrides it was started with. */
+export function effectiveVoiceProfile(profile: VoiceProfile, overrides: VoiceCallOverrides | undefined): VoiceProfile {
+  if (!overrides) return profile;
+  const next: VoiceProfile = { ...profile };
+  for (const field of VOICE_OVERRIDE_FIELDS) {
+    const value = overrides[field];
+    if (typeof value === "string" && value) next[field] = value;
+  }
+  // A call that changes its language transcribes in it too, over the profile's own `sttLanguage`.
+  if (overrides.language) delete next.sttLanguage;
+  return next;
+}
 
 export const DEFAULT_VOICE_LIMITS = {
   maxCallMinutes: 30,

@@ -431,6 +431,83 @@ describe("identity chat schema", () => {
     expect(columns.map((c) => c.name)).toContain("decision_id");
   });
 
+  it("filters a provider-id lookup by writer, time and chat before the row limit", () => {
+    const dm = dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "D-owner", chatType: "dm" });
+    const decisionChat = dbUpsertChat({
+      channel: "slack",
+      instanceId: "i1",
+      platformChatId: "C1#t",
+      chatType: "thread",
+    });
+    const write = (chatId: string, contactId: string, providerTimestamp: number | null, raw: string) =>
+      dbUpsertChatMessage({
+        chatId,
+        channel: "slack",
+        instanceId: "i1",
+        providerMessageId: "1795720122.922989",
+        providerTimestamp,
+        rawChatId: raw,
+        actorType: "contact",
+        contactId,
+      }).message;
+    for (let i = 0; i < 25; i++) {
+      const group = dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: `G${i}`, chatType: "group" });
+      write(group.id, "owner", null, `G${i}`);
+    }
+    const since = 1_795_720_000_000;
+    const inThread = write(decisionChat.id, "owner", 1_795_720_122, "C1#t"); // seconds, after `since`
+    const other = dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "D-x", chatType: "dm" });
+    write(other.id, "someone", null, "D-x");
+    const old = write(dm.id, "owner", since - 1, "D-owner");
+    const filter = { contactId: "owner", since, chatId: decisionChat.id };
+    expect(dbListChatMessagesByProviderId("1795720122.922989", filter).map((m) => m.id)).toEqual([inThread.id]);
+    expect(old.id).toBeTruthy();
+  });
+
+  it("a provider-id lookup filtered by writer includes a thread of a DM, not a thread of a group (27/11)", () => {
+    dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "D-owner", chatType: "dm" });
+    dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "C-team", chatType: "group" });
+    const dmThread = dbUpsertChat({
+      channel: "slack",
+      instanceId: "i1",
+      platformChatId: "D-owner#1795807146.082739",
+      chatType: "thread",
+    });
+    const groupThread = dbUpsertChat({
+      channel: "slack",
+      instanceId: "i1",
+      platformChatId: "C-team#1795807146.082739",
+      chatType: "thread",
+    });
+    const write = (chatId: string, raw: string) =>
+      dbUpsertChatMessage({
+        chatId,
+        channel: "slack",
+        instanceId: "i1",
+        providerMessageId: "1795807404.718439",
+        providerTimestamp: null,
+        rawChatId: raw,
+        actorType: "contact",
+        contactId: "owner",
+      }).message;
+    const orphanDmThread = dbUpsertChat({
+      channel: "slack",
+      instanceId: "i1",
+      platformChatId: "D-unseen#1795807146.082739",
+      chatType: "thread",
+      metadata: { parentChatType: "dm" },
+    });
+    const inDmThread = write(dmThread.id, "D-owner#1795807146.082739");
+    const inOrphanDmThread = write(orphanDmThread.id, "D-unseen#1795807146.082739");
+    write(groupThread.id, "C-team#1795807146.082739");
+    const filter = { contactId: "owner", since: 0, chatId: null };
+    expect(
+      dbListChatMessagesByProviderId("1795807404.718439", filter)
+        .map((m) => m.id)
+        .sort(),
+    ).toEqual([inDmThread.id, inOrphanDmThread.id].sort());
+  });
+
   it("ensures one durable chat per actor and agent across retries and restarts", () => {
     const first = dbEnsureActorAgentChat({
       actorId: "actor-1",

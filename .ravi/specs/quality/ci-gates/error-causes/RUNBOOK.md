@@ -12,7 +12,7 @@ status: active
 
 Run `bun scripts/error-cause-scan.ts` for the blocking check. The command reads source and Git objects only; it does not import Ravi runtime code or access its databases.
 
-After correcting a masking site, run `bun scripts/error-cause-scan.ts --update` and review the shrinking baseline plus generated inventory. When an exception intentionally has no diagnostic consequence, write an adjacent `// no-cause: <specific explanation>` that names the fallback/cleanup behavior. Generic TODO, ignored, expected and legacy labels are not accepted reasons.
+After correcting a masking site, run `bun scripts/error-cause-scan.ts --update` and review the shrinking baseline. Every run writes the inventory to `design/error-cause-inventory.md` (git-ignored, not committed); in CI, download the `error-cause-inventory` artifact of the run. When an exception intentionally has no diagnostic consequence, write an adjacent `// no-cause: <specific explanation>` that names the fallback/cleanup behavior. Generic TODO, ignored, expected and legacy labels are not accepted reasons.
 
 `--bootstrap` creates the initial baseline only when neither baseline file exists, always from the hardcoded initial commit. It is not a reset or refresh command. Do not change the original ceiling to make a new violation pass.
 

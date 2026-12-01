@@ -117,28 +117,131 @@ export function inspectExecutionPlane(input: InspectExecutionPlaneInput = {}): E
   };
 }
 
-export async function probeUnixSocket(socketPath: string, timeoutMs = 250): Promise<boolean> {
-  if (!socketPath || !existsSync(socketPath)) return false;
+/**
+ * Why a unix socket did not answer. `missing` is definite (no socket file);
+ * `timeout` is NOT proof the daemon is gone: a daemon whose event loop stalls
+ * for a moment simply has not accepted yet.
+ */
+export type UnixSocketProbeFailure = "missing" | "refused" | "timeout" | "error";
+
+export type UnixSocketProbeResult =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: UnixSocketProbeFailure;
+      code?: string;
+      attempts?: number;
+      elapsedMs?: number;
+      attemptMs?: number[];
+    };
+
+export interface UnixSocketProbeOptions {
+  /** Per-attempt connect timeout. */
+  timeoutMs?: number;
+  /** Connect attempts before giving up (>= 1). */
+  attempts?: number;
+  /** Waits between attempts; the last entry repeats. */
+  backoffMs?: readonly number[];
+  /** Test seam: builds the socket used for each attempt. */
+  createSocket?: () => Socket;
+  /** Test seam: file existence check (defaults to `existsSync`). */
+  exists?: (path: string) => boolean;
+}
+
+const PROBE_ATTEMPT_TIMEOUT_MS = 500;
+const PROBE_ATTEMPTS = 3;
+const PROBE_BACKOFF_MS = [100, 200] as const;
+
+function probeUnixSocketOnce(
+  socketPath: string,
+  timeoutMs: number,
+  createSocket: () => Socket,
+  exists: (path: string) => boolean,
+): Promise<UnixSocketProbeResult> {
   return new Promise((resolve) => {
     let settled = false;
-    const socket = new Socket();
-    const finish = (ok: boolean) => {
+    const socket = createSocket();
+    const finish = (result: UnixSocketProbeResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       socket.removeAllListeners();
+      // A late error after destroy() must not crash the process.
+      socket.on("error", () => {});
       socket.destroy();
-      resolve(ok);
+      resolve(result);
     };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    socket.once("error", () => finish(false));
-    socket.once("connect", () => finish(true));
+    const timer = setTimeout(() => finish({ ok: false, reason: "timeout" }), timeoutMs);
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      const code = error.code;
+      // Linux answers a non-blocking connect on a unix socket whose listen queue
+      // is full with EAGAIN: the daemon is alive and loaded, which is the same
+      // situation as a connect that did not complete in time.
+      // Some runtimes report a full listen queue as ENOENT even though the path
+      // is still there: only a path that is gone now is a missing socket.
+      const reason: UnixSocketProbeFailure =
+        code === "ECONNREFUSED"
+          ? "refused"
+          : code === "ENOENT"
+            ? exists(socketPath)
+              ? "timeout"
+              : "missing"
+            : code === "EAGAIN" || code === "EWOULDBLOCK"
+              ? "timeout"
+              : "error";
+      finish({ ok: false, reason, ...(code ? { code } : {}) });
+    });
+    socket.once("connect", () => finish({ ok: true }));
     try {
       socket.connect({ path: socketPath });
-    } catch {
-      finish(false);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      finish({ ok: false, reason: "error", ...(code ? { code } : {}) });
     }
   });
+}
+
+/**
+ * Probe a unix socket with retries. One short attempt misreads a daemon that is
+ * momentarily busy as "not running", and callers that carry a runtime context
+ * key fail closed on that answer. A missing socket file is definite and is not
+ * retried; everything else is retried with backoff.
+ */
+export async function probeUnixSocketDetailed(
+  socketPath: string,
+  options: UnixSocketProbeOptions = {},
+): Promise<UnixSocketProbeResult> {
+  if (!socketPath || !existsSync(socketPath)) return { ok: false, reason: "missing" };
+  const timeoutMs = options.timeoutMs ?? PROBE_ATTEMPT_TIMEOUT_MS;
+  const attempts = Math.max(1, options.attempts ?? PROBE_ATTEMPTS);
+  const backoff = options.backoffMs ?? PROBE_BACKOFF_MS;
+  let last: UnixSocketProbeResult = { ok: false, reason: "error" };
+  const startedAt = Date.now();
+  const attemptMs: number[] = [];
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const attemptStartedAt = Date.now();
+    last = await probeUnixSocketOnce(
+      socketPath,
+      timeoutMs,
+      options.createSocket ?? (() => new Socket()),
+      options.exists ?? existsSync,
+    );
+    attemptMs.push(Date.now() - attemptStartedAt);
+    if (last.ok) return last;
+    // Attempts and elapsed time let a later report separate "the daemon never
+    // accepted" from "this process was too busy to notice the connect".
+    last = { ...last, attempts: attempt + 1, elapsedMs: Date.now() - startedAt, attemptMs: [...attemptMs] };
+    if (last.reason === "missing") return last;
+    if (attempt < attempts - 1 && backoff.length > 0) {
+      const wait = backoff[Math.min(attempt, backoff.length - 1)] ?? 0;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+  return last;
+}
+
+export async function probeUnixSocket(socketPath: string, timeoutMs = PROBE_ATTEMPT_TIMEOUT_MS): Promise<boolean> {
+  return (await probeUnixSocketDetailed(socketPath, { timeoutMs })).ok;
 }
 
 function resolvePlane(input: {

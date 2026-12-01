@@ -4401,6 +4401,9 @@ describe("Slack Socket Mode foreign bot intake", () => {
     const source = published[0]!.payload.source as MessageTarget;
     expect(source.threadId).toBe(ts);
     expect(dbGetChat(source.canonicalChatId!)).toMatchObject({ platformChatId: `C123#${ts}`, chatType: "thread" });
+    // The thread chat records its parent's kind, so a DM thread is known as one even without the DM row.
+    expect(dbGetChat(source.canonicalChatId!)?.metadata?.parentChatType).not.toBe("dm");
+    expect(dbGetChat(source.canonicalChatId!)?.metadata?.parentChatType).toBeTruthy();
     expect(getSessionByName(published[0]!.sessionName)?.sessionKey).toContain(`:thread:${ts}`);
     expect(
       dbFindChatMessage({ channel: "slack", instanceId: UUID, chatId: source.canonicalChatId!, providerMessageId: ts }),
@@ -6284,6 +6287,48 @@ describe("Slack sensitive modal ingress ordering", () => {
     expect(JSON.stringify(acks)).not.toContain(secret);
     expect(JSON.stringify(acks)).not.toContain(responseUrl);
   });
+
+  it("consumes an MCP elicitation envelope before the generic interaction pipeline", async () => {
+    const published: unknown[] = [];
+    const envelope: SlackSocketEnvelope = {
+      type: "interactive",
+      envelope_id: "mcp-elicitation-boundary",
+      payload: {
+        type: "block_actions",
+        team: { id: "TTEST" },
+        user: { id: "UTEST1" },
+        channel: { id: "CTEST1" },
+        trigger_id: "trigger-1",
+        actions: [{ action_id: "ravi_mcp_elicit:open", value: "sme_unknown" }],
+      },
+    };
+    const viewsOpen = mock(async () => ({ ok: true, view: { id: "VTEST1" } }));
+    const postEphemeral = mock(async () => ({ ok: true, messageId: "1.1" }));
+    const service = new SlackSocketModeService({
+      accountId: "slack-mcp-boundary",
+      appToken: "xapp-fixture",
+      botToken: "xoxb-fixture",
+      webClient: { viewsOpen, postEphemeral } as unknown as SlackWebApiClient,
+      publishInteraction: async (...args) => {
+        published.push(args);
+      },
+      getRouterConfig: () => {
+        throw new Error("An MCP elicitation envelope must not enter routing");
+      },
+      // No such request exists, so the modal is refused: the routing is what this asserts.
+      mcpElicitationDependencies: { getRequest: () => null, now: () => 1 },
+    });
+    const acks: unknown[] = [];
+    expect(
+      await service.handleEnvelope(envelope, (id, payload) => {
+        acks.push({ id, payload });
+      }),
+    ).toBe("processed");
+    expect(published).toEqual([]);
+    expect(viewsOpen).not.toHaveBeenCalled();
+    expect(acks).toEqual([{ id: "mcp-elicitation-boundary", payload: undefined }]);
+    expect(postEphemeral).toHaveBeenCalledTimes(1);
+  });
 });
 
 async function normalizeContentEnvelope(envelope: SlackSocketEnvelope): Promise<SlackNormalizedMessage | null> {
@@ -7273,5 +7318,160 @@ describe("Slack slash commands (/ravi)", () => {
     await service.handleEnvelope(commandEnvelope("env-cmd-stamp"), slowAck);
 
     expect(published[0]?.payload.receivedAt).toBe(1_800_000_000_000);
+  });
+});
+
+describe("Responder on a decision card", () => {
+  let decisionState: string | null = null;
+  beforeEach(async () => {
+    decisionState = await createIsolatedRaviState("ravi-socket-decision-");
+  });
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(decisionState);
+    decisionState = null;
+  });
+
+  function decisionService(opened: unknown[], published: unknown[]) {
+    return new SlackSocketModeService({
+      accountId: "slack-decision-answer",
+      appToken: "xapp-fixture",
+      botToken: "xoxb-fixture",
+      webClient: {
+        viewsOpen: async (input: unknown) => {
+          opened.push(input);
+          return { ok: true, view: { id: "V-opened" } };
+        },
+      } as unknown as SlackWebApiClient,
+      publishInteraction: async (...args) => {
+        published.push(args);
+      },
+      publishPrompt: async (...args) => {
+        published.push(args);
+      },
+      getRouterConfig: () => {
+        throw new Error("A decision form must not enter routing");
+      },
+    });
+  }
+
+  it("handles Responder in the runner and publishes nothing; a card that is not a real decision opens no form", async () => {
+    const opened: unknown[] = [];
+    const published: unknown[] = [];
+    const acks: string[] = [];
+    const result = await decisionService(opened, published).handleEnvelope(
+      {
+        type: "interactive",
+        envelope_id: "env-decision-open",
+        payload: {
+          type: "block_actions",
+          trigger_id: "trigger-decision",
+          user: { id: "UOWNER" },
+          channel: { id: "C123" },
+          container: { type: "message", channel_id: "C123", message_ts: "1713000000.000100" },
+          message: { ts: "1713000000.000100" },
+          actions: [{ type: "button", action_id: "ravi_decision_answer", value: "dec_abc123:2" }],
+        },
+      },
+      (id) => {
+        acks.push(id);
+      },
+    );
+    expect(result).toBe("processed");
+    expect(acks).toEqual(["env-decision-open"]);
+    expect(published).toEqual([]);
+    const view = (opened[0] as { triggerId: string; view: Record<string, unknown> }).view;
+    expect((opened[0] as { triggerId: string }).triggerId).toBe("trigger-decision");
+    // No such decision here: an explanation, never the answer form.
+    expect(view.callback_id).toBeUndefined();
+    expect(view.submit).toBeUndefined();
+  });
+
+  it("keeps an empty answer's form open with an error and publishes nothing", async () => {
+    const published: unknown[] = [];
+    const acks: Array<{ id: string; payload?: Record<string, unknown> }> = [];
+    await decisionService([], published).handleEnvelope(
+      {
+        type: "interactive",
+        envelope_id: "env-decision-empty",
+        payload: {
+          type: "view_submission",
+          user: { id: "UOWNER" },
+          view: {
+            id: "V-opened",
+            callback_id: "ravi_decision_answer_submit",
+            private_metadata: '{"d":"dec_abc123","r":2,"c":"C123","t":"1713000000.000100"}',
+            state: { values: { ravi_decision_answer_text: { answer: { value: "  " } } } },
+          },
+        },
+      },
+      (id, payload) => {
+        acks.push({ id, payload });
+      },
+    );
+    expect(published).toEqual([]);
+    expect(acks).toEqual([
+      {
+        id: "env-decision-empty",
+        payload: { response_action: "errors", errors: { ravi_decision_answer_text: "Escreva a resposta." } },
+      },
+    ]);
+  });
+
+  it("never publishes another form's private metadata", async () => {
+    const published: unknown[] = [];
+    await decisionService([], published).handleEnvelope(
+      {
+        type: "interactive",
+        envelope_id: "env-other-form",
+        payload: {
+          type: "view_submission",
+          user: { id: "UOWNER" },
+          view: {
+            id: "V-other",
+            callback_id: "some_other_form",
+            private_metadata: "secret-pointer",
+            state: { values: {} },
+          },
+        },
+      },
+      () => {},
+    );
+    const payload = (published[0] as [string, Record<string, unknown>])[1];
+    expect(payload.viewCallbackId).toBe("some_other_form");
+    expect("viewPrivateMetadata" in payload).toBe(false);
+    expect(JSON.stringify(payload)).not.toContain("secret-pointer");
+  });
+
+  it("publishes a well-formed submission with its pointer for the daemon to check", async () => {
+    const opened: unknown[] = [];
+    const published: unknown[] = [];
+    await decisionService(opened, published).handleEnvelope(
+      {
+        type: "interactive",
+        envelope_id: "env-decision-submit",
+        payload: {
+          type: "view_submission",
+          user: { id: "UOWNER" },
+          view: {
+            id: "V-opened",
+            callback_id: "ravi_decision_answer_submit",
+            private_metadata: '{"d":"dec_abc123","r":2,"c":"C123","t":"1713000000.000100"}',
+            state: { values: { ravi_decision_answer_text: { answer: { value: "sonnet" } } } },
+          },
+        },
+      },
+      () => {},
+    );
+    expect(opened).toEqual([]);
+    expect(published[0]).toEqual([
+      "ravi.inbound.interaction",
+      expect.objectContaining({
+        interactionType: "view_submission",
+        userId: "UOWNER",
+        viewId: "V-opened",
+        viewCallbackId: "ravi_decision_answer_submit",
+        viewPrivateMetadata: '{"d":"dec_abc123","r":2,"c":"C123","t":"1713000000.000100"}',
+      }),
+    ]);
   });
 });

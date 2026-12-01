@@ -1,3 +1,4 @@
+import { approvalOrigin, runtimeCommandSource } from "../runtime/context-source.js";
 import { randomUUID } from "node:crypto";
 import { authorizeBridgeAction } from "../bridge/native.js";
 import { nats as runtimeNats } from "../nats.js";
@@ -20,6 +21,7 @@ import { buildAuditContextProvenance } from "../permissions/audit-provenance.js"
 import { buildAuthorizationGuidance, formatCanonicalCapability } from "../permissions/authorization-guidance.js";
 import {
   dbGetChat,
+  dbGetContext,
   dbUpdateContextCapabilities,
   type ContextCapability,
   type ContextRecord,
@@ -44,6 +46,7 @@ import {
   buildSlackPermissionGrantMessage,
 } from "./slack-blocks.js";
 import {
+  APPROVAL_CALLER_INVALID_REASON,
   attachApprovalRequestMessageId,
   claimApprovalDecision,
   createApprovalRequest,
@@ -54,11 +57,14 @@ import {
   recordApprovalDeliveries,
   recordApprovalGrantOutcome,
   setApprovalCardScope,
+  type ApprovalCardRequestType,
   type ApprovalDeliveryKind,
   type ApprovalRequestRecord,
-  type ApprovalRequestType,
 } from "./store.js";
 import { DEFAULT_APPROVAL_DELIVERY_TIMEOUT_MS, DEFAULT_APPROVAL_TIMEOUT_MS } from "./timeouts.js";
+import { resolveVerifiedSenderOwner } from "./grantor.js";
+import { targetIsPersonDirectChat } from "./direct-chat-target.js";
+import { getContactById } from "../contacts.js";
 
 const log = logger.child("approval:service");
 export { DEFAULT_APPROVAL_TIMEOUT_MS };
@@ -84,6 +90,14 @@ export interface ApprovalServiceDependencies {
   finalizeSlackApproval: (input: ApprovalFinalizeSlackInput) => Promise<void>;
   /** Answers one Slack click privately through its `response_url`. */
   respondSlackInteraction: (input: ApprovalRespondSlackInput) => Promise<void>;
+  /**
+   * Channels whose `ravi.inbound.pollVote` events name each voter, so a poll
+   * vote can be tied to one person. Only there does `requestPersonAnswer`
+   * send a native poll; elsewhere the options go as text and are answered by
+   * quote-reply. No inbound source in Ravi publishes poll votes today, so the
+   * default lists none.
+   */
+  attributedPollVoteChannels: ReadonlySet<string>;
 }
 
 const defaultApprovalServiceDependencies: ApprovalServiceDependencies = {
@@ -102,6 +116,7 @@ const defaultApprovalServiceDependencies: ApprovalServiceDependencies = {
   respondSlackInteraction: async (input) => {
     await respondToSlackInteraction(input);
   },
+  attributedPollVoteChannels: new Set<string>(),
 };
 
 let approvalServiceDependencies = defaultApprovalServiceDependencies;
@@ -149,9 +164,10 @@ export interface ApprovalTarget {
 }
 
 export interface CascadingApprovalOptions {
+  callerContextId?: string;
   resolvedSource?: ApprovalTarget;
   approvalSource?: ApprovalTarget;
-  type: ApprovalRequestType;
+  type: ApprovalCardRequestType;
   sessionName: string;
   agentId: string;
   text: string;
@@ -184,8 +200,9 @@ export interface ContextAuthorizationResult {
 }
 
 export interface RequestApprovalOptions {
+  callerContextId?: string;
   timeoutMs?: number;
-  type?: ApprovalRequestType;
+  type?: ApprovalCardRequestType;
   sessionName?: string;
   agentId?: string;
   permission?: string;
@@ -207,8 +224,15 @@ export async function requestApproval(
   text: string,
   options?: RequestApprovalOptions,
 ): Promise<{ approved: boolean; reason?: string; messageId?: string }> {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
   const now = approvalServiceDependencies.now();
+  const caller = options?.callerContextId ? dbGetContext(options.callerContextId) : undefined;
+  if (options?.callerContextId && (!caller || !isRuntimeContextLive(caller))) {
+    return { approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid };
+  }
+  const timeoutMs = Math.min(
+    options?.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS,
+    caller?.expiresAt ? Math.max(0, caller.expiresAt - now) : Infinity,
+  );
   const requestId = randomUUID();
   const type = options?.type ?? "permission";
   const slack = isSlackChannel(source.channel);
@@ -281,7 +305,7 @@ export async function requestApproval(
   const deliveryText =
     slackDelivery?.text ?? buildReactionApprovalText(type, text, options?.agentId, options?.delegated === true);
 
-  createApprovalRequest({
+  const created = createApprovalRequest({
     id: requestId,
     type,
     channel: source.channel,
@@ -291,6 +315,7 @@ export async function requestApproval(
     threadId: source.threadId,
     sessionName: options?.sessionName,
     agentId: options?.agentId,
+    callerContextId: options?.callerContextId,
     permission: options?.permission,
     objectType: options?.objectType,
     objectId: options?.objectId,
@@ -298,6 +323,8 @@ export async function requestApproval(
     createdAt: now,
     expiresAt: now + timeoutMs,
   });
+
+  if (created.status === "expired") return { approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid };
 
   let sendResult: ApprovalDeliveryReply;
   try {
@@ -317,9 +344,16 @@ export async function requestApproval(
       Math.min(timeoutMs, DEFAULT_APPROVAL_DELIVERY_TIMEOUT_MS),
     );
   } catch (err) {
+    const current = getApprovalRequest(requestId);
     expireApprovalRequest(requestId, approvalServiceDependencies.now());
     log.warn("Failed to send approval request", { error: err });
-    return { approved: false, reason: err instanceof Error ? err.message : String(err) };
+    return {
+      approved: false,
+      reason:
+        current?.reason === APPROVAL_REFUSAL_REASON.callerInvalid
+          ? APPROVAL_REFUSAL_REASON.callerInvalid
+          : APPROVAL_REFUSAL_REASON.sendFailed,
+    };
   }
 
   const deliveries = parseApprovalDeliveries(sendResult.deliveries, approvalServiceDependencies.now());
@@ -345,7 +379,10 @@ export async function requestApproval(
     channel: source.channel,
     privateCards: deliveries.length,
   });
-  const result = await waitForApprovalResponse(requestId, timeoutMs);
+  const result = await waitForApprovalResponse(
+    requestId,
+    Math.max(0, now + timeoutMs - approvalServiceDependencies.now()),
+  );
   return { ...result, messageId };
 }
 
@@ -426,10 +463,12 @@ async function waitForExistingApproval(
  * drift from the allowlist.
  */
 export const APPROVAL_REFUSAL_REASON = {
-  sendFailed: "Falha ao enviar mensagem de aprovação.",
+  sendFailed:
+    "Não foi possível entregar o pedido de aprovação no canal de origem. Verifique a disponibilidade do canal e do adaptador de aprovação.",
   correlationFailed: "Falha ao correlacionar pedido de aprovação.",
   timeout: "Timeout — nenhuma resposta em 5 minutos.",
-  noSource: "No approval source available.",
+  noSource: "Não há chat de origem para pedir aprovação.",
+  callerInvalid: APPROVAL_CALLER_INVALID_REASON,
   grantNotRecorded: "The permission grant result could not be recorded.",
   grantNotApplied: "The permission grant could not be applied.",
 } as const;
@@ -444,13 +483,13 @@ const FIXED_APPROVAL_REFUSAL_REASONS: ReadonlySet<string> = new Set(Object.value
 /** True when `reason` is fixed text this service wrote for this request. */
 export function isFixedApprovalRefusalReason(
   reason: string,
-  type: ApprovalRequestType,
+  type: ApprovalCardRequestType,
   options?: RequestApprovalOptions,
 ): boolean {
   return FIXED_APPROVAL_REFUSAL_REASONS.has(reason) || reason === buildNoSlackGrantorReason(type, options);
 }
 
-function buildNoSlackGrantorReason(type: ApprovalRequestType, options: RequestApprovalOptions | undefined): string {
+function buildNoSlackGrantorReason(type: ApprovalCardRequestType, options: RequestApprovalOptions | undefined): string {
   const asked =
     options?.permission && options.objectType && options.objectId
       ? formatCanonicalCapability({
@@ -501,11 +540,395 @@ export async function requestPollAnswer(
   return waitForPollAnswer(sendResult.messageId, timeoutMs);
 }
 
+/**
+ * Channels whose quote-replies reach the daemon as `ravi.inbound.reply` with
+ * the quoted message id and the platform's sender id (the Omni channels).
+ * Slack is not one: its person-bound questions use a private modal.
+ */
+export const PERSON_ANSWER_REPLY_CHANNELS: ReadonlySet<string> = new Set(["whatsapp", "telegram", "discord"]);
+
+const MAX_PERSON_ANSWER_OPTIONS = 12;
+/** The longest choice label `requestPersonAnswer` sends; a longer one is `invalid_request`. */
+export const MAX_PERSON_ANSWER_OPTION_LENGTH = 100;
+/** The longest question `requestPersonAnswer` sends; a longer one is `invalid_request`. */
+export const MAX_PERSON_ANSWER_QUESTION_LENGTH = 4_000;
+
+export type PersonAnswerKind = "poll" | "reply";
+
+export interface PersonAnswerRequest {
+  /** The person's own direct chat (see `resolvePersonDirectChatTarget`). */
+  readonly target: ApprovalTarget;
+  /** The only person whose answer counts. */
+  readonly expectedActor: { readonly contactId: string };
+  /** `poll`: pick one of `options`. `reply`: free text by quote-reply. */
+  readonly kind: PersonAnswerKind;
+  /** The question, as the person reads it. */
+  readonly text: string;
+  /** The choices of a `poll`: 2 to 12 distinct labels. */
+  readonly options?: readonly string[];
+  readonly timeoutMs?: number;
+  /**
+   * The caller stopped waiting: the question closes at once (`timeout`, reason
+   * `aborted`), so a reply that comes later is an ordinary message.
+   */
+  readonly signal?: AbortSignal;
+}
+
+export type PersonAnswerValue =
+  | { readonly kind: "choice"; readonly label: string }
+  | { readonly kind: "text"; readonly text: string };
+
+export type PersonAnswerSendFailure = "invalid_request" | "unsupported_channel" | "delivery_failed" | "no_message_id";
+export type PersonAnswerWrongActor = "actor_not_found" | "actor_not_allowed" | "target_not_actor_dm";
+
+export type PersonAnswerResult =
+  | {
+      readonly status: "answered";
+      readonly messageId: string;
+      readonly contactId: string;
+      readonly answer: PersonAnswerValue;
+      /** Answers from anyone else, ignored before this one. */
+      readonly ignoredAnswers: number;
+    }
+  | {
+      readonly status: "timeout";
+      readonly messageId: string;
+      /**
+       * `listener_failed`: the inbound stream ended in an error, so no answer could arrive.
+       * `aborted`: the caller stopped waiting (`signal`).
+       */
+      readonly reason: "expired" | "listener_failed" | "aborted";
+      readonly ignoredAnswers: number;
+    }
+  | { readonly status: "send_failed"; readonly reason: PersonAnswerSendFailure }
+  | { readonly status: "wrong_actor"; readonly reason: PersonAnswerWrongActor };
+
+interface OpenPersonQuestion {
+  readonly messageId: string;
+  readonly target: ApprovalTarget;
+  readonly contactId: string;
+}
+
+/**
+ * The questions `requestPersonAnswer` sent and still waits on. In this process
+ * only: the daemon asks, and its inbound consumer reads this before it turns a
+ * quote-reply into a prompt. An entry lives exactly as long as its wait. A set
+ * of entries, not a map by message id: an id is unique per chat on some
+ * platforms, not per account.
+ */
+const openPersonQuestions = new Set<OpenPersonQuestion>();
+
+/**
+ * Whether a `ravi.inbound.reply` event can be about a person-bound question at all: those are asked
+ * only in a direct chat without a thread, and a message id is not unique across chats on every
+ * platform. The consumer marks a reply written in a group or in a thread; an event without the marks
+ * is read as a direct chat.
+ */
+function replyIsInDirectChat(data: Record<string, unknown>): boolean {
+  return data.isGroup !== true && !stringField(data, "threadId");
+}
+
+/** Whether a `ravi.inbound.reply` event comes from the person asked, through the account they were asked on. */
+function replyIsFromPerson(target: ApprovalTarget, contactId: string, data: Record<string, unknown>): boolean {
+  const eventAccountId = stringField(data, "accountId");
+  return (
+    (!eventAccountId || eventAccountId === target.accountId) &&
+    senderIsPerson(target, contactId, senderForms(data.senderId, data.senderJid), stringField(data, "instanceId"))
+  );
+}
+
+/**
+ * Whether a quote-reply, as the inbound consumer announces it on
+ * `ravi.inbound.reply`, is the answer to a question `requestPersonAnswer`
+ * still waits on: it quotes that question, has text, was written in a direct
+ * chat, and comes from the person asked through the account they were asked on. This is the waiter's own test,
+ * so the consumer records the message without a turn exactly when the waiter
+ * takes it as the answer. Anyone else's reply, and a reply to a question that
+ * was answered or timed out, is an ordinary message. Never throws: a reply
+ * that cannot be judged is an ordinary message too.
+ */
+export function answersOpenPersonQuestion(reply: Record<string, unknown>): boolean {
+  if (openPersonQuestions.size === 0) return false;
+  const targetMessageId = stringField(reply, "targetMessageId");
+  if (!targetMessageId || !stringField(reply, "text") || !replyIsInDirectChat(reply)) return false;
+  try {
+    for (const open of openPersonQuestions) {
+      if (open.messageId === targetMessageId && replyIsFromPerson(open.target, open.contactId, reply)) return true;
+    }
+  } catch (error) {
+    // The waiter judges the reply on its own; here an unreadable sender only means an ordinary message.
+    log.warn("Could not tell whether a reply answers an open person-bound question", {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+  }
+  return false;
+}
+
+/**
+ * Ask one person one question in their direct chat and wait for their answer.
+ *
+ * Person-bound: only a quote-reply (or, on a channel listed in
+ * `attributedPollVoteChannels`, a poll vote) whose platform sender resolves to
+ * `expectedActor` answers it; anyone else's answer is ignored and counted. The
+ * target must be that person's own direct chat, checked before anything is
+ * sent (`wrong_actor` otherwise). A failure to send is `send_failed`, never an
+ * answer. Nothing here logs the question or the answer. While it waits, the
+ * question is open for `answersOpenPersonQuestion`.
+ */
+export async function requestPersonAnswer(request: PersonAnswerRequest): Promise<PersonAnswerResult> {
+  const timeoutMs = request.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
+  const target = request.target;
+  const channel = target?.channel?.trim().toLowerCase() ?? "";
+  const contactId = request.expectedActor?.contactId?.trim() ?? "";
+  const question = typeof request.text === "string" ? request.text.trim() : "";
+  const options = normalizePersonAnswerOptions(request);
+  if (
+    !question ||
+    question.length > MAX_PERSON_ANSWER_QUESTION_LENGTH ||
+    !target?.accountId?.trim() ||
+    !target.chatId?.trim() ||
+    !contactId ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs <= 0 ||
+    options === null
+  ) {
+    return { status: "send_failed", reason: "invalid_request" };
+  }
+
+  const contact = getContactById(contactId);
+  if (!contact?.id) return { status: "wrong_actor", reason: "actor_not_found" };
+  if (contact.id !== contactId) return { status: "wrong_actor", reason: "actor_not_found" };
+  if (contact.status === "blocked") return { status: "wrong_actor", reason: "actor_not_allowed" };
+  if (!PERSON_ANSWER_REPLY_CHANNELS.has(channel)) return { status: "send_failed", reason: "unsupported_channel" };
+  if (target.threadId || !targetIsPersonDirectChat({ ...target, channel }, contactId)) {
+    return { status: "wrong_actor", reason: "target_not_actor_dm" };
+  }
+
+  const nativePoll =
+    request.kind === "poll" &&
+    approvalServiceDependencies.attributedPollVoteChannels.has(channel) &&
+    options.length > 0;
+  const payload: Record<string, unknown> = {
+    channel,
+    accountId: target.accountId,
+    to: target.chatId,
+    ...(nativePoll
+      ? { poll: { name: question, values: [...options], selectableCount: 1 } }
+      : { text: buildPersonQuestionText(question, request.kind === "poll" ? options : []) }),
+  };
+
+  let sendResult: { messageId?: unknown };
+  try {
+    sendResult = await approvalServiceDependencies.requestReply<{ messageId?: unknown }>(
+      "ravi.outbound.deliver",
+      payload,
+      Math.min(timeoutMs, DEFAULT_APPROVAL_DELIVERY_TIMEOUT_MS),
+    );
+  } catch (error) {
+    log.warn("Failed to send a person-bound question", {
+      channel,
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+    return { status: "send_failed", reason: "delivery_failed" };
+  }
+  const messageId = typeof sendResult?.messageId === "string" ? sendResult.messageId.trim() : "";
+  if (!messageId) {
+    log.warn("Person-bound question returned without messageId", { channel });
+    return { status: "send_failed", reason: "no_message_id" };
+  }
+
+  log.info("Person-bound question sent, waiting for that person", {
+    messageId,
+    channel,
+    kind: request.kind,
+    nativePoll,
+  });
+  const open: OpenPersonQuestion = { messageId, target: { ...target, channel }, contactId };
+  openPersonQuestions.add(open);
+  try {
+    return await waitForPersonAnswer({
+      messageId,
+      target: open.target,
+      contactId,
+      options: request.kind === "poll" ? options : [],
+      nativePoll,
+      timeoutMs,
+      ...(request.signal ? { signal: request.signal } : {}),
+    });
+  } finally {
+    openPersonQuestions.delete(open);
+  }
+}
+
+function normalizePersonAnswerOptions(request: PersonAnswerRequest): string[] | null {
+  if (request.kind === "reply") return request.options === undefined || request.options.length === 0 ? [] : null;
+  if (request.kind !== "poll" || !Array.isArray(request.options)) return null;
+  const labels: string[] = [];
+  for (const option of request.options) {
+    const label = typeof option === "string" ? option.replace(/\s+/g, " ").trim() : "";
+    if (!label || label.length > MAX_PERSON_ANSWER_OPTION_LENGTH) return null;
+    if (labels.some((existing) => existing.toLowerCase() === label.toLowerCase())) return null;
+    labels.push(label);
+  }
+  return labels.length >= 2 && labels.length <= MAX_PERSON_ANSWER_OPTIONS ? labels : null;
+}
+
+function buildPersonQuestionText(question: string, options: readonly string[]): string {
+  if (options.length === 0) {
+    return `${question}\n\n_Responda citando esta mensagem._`;
+  }
+  const lines = options.map((label, index) => `${index + 1}. ${label}`);
+  return `${question}\n\n${lines.join("\n")}\n\n_Responda citando esta mensagem, com o número ou o texto da opção._`;
+}
+
+/**
+ * The option a quoted reply names: its exact label (any case), or else its
+ * number. A label is read first, so with options "5", "10" and "1" the reply
+ * "1" names the option "1", never the first one.
+ */
+function matchPersonAnswerOption(text: string, options: readonly string[]): string | null {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  const lowered = normalized.toLowerCase();
+  const exact = options.find((label) => label.toLowerCase() === lowered);
+  if (exact !== undefined) return exact;
+  if (/^\d{1,2}$/.test(normalized)) {
+    const index = Number.parseInt(normalized, 10) - 1;
+    return options[index] ?? null;
+  }
+  return null;
+}
+
+/** A platform sender as the inbound consumer gives it: bare id, plus the namespaced LID form. */
+function senderForms(senderId: unknown, rawJid: unknown): { senderId: string; senderAliases: string[] } | null {
+  const raw = typeof rawJid === "string" ? rawJid.trim() : "";
+  const lid = /^(\d+)@lid$/i.exec(raw);
+  const bare = typeof senderId === "string" && senderId.trim() ? senderId.trim() : raw.replace(/@.*$/, "");
+  if (!bare) return null;
+  return { senderId: bare, senderAliases: lid ? [`lid:${lid[1]}`] : [] };
+}
+
+function senderIsPerson(
+  target: ApprovalTarget,
+  contactId: string,
+  forms: { senderId: string; senderAliases: string[] } | null,
+  eventInstanceId: string | undefined,
+): boolean {
+  if (!forms) return false;
+  const owner = resolveVerifiedSenderOwner({
+    channel: target.channel,
+    senderId: forms.senderId,
+    ...(forms.senderAliases.length ? { senderAliases: forms.senderAliases } : {}),
+    instanceId: eventInstanceId ?? target.instanceId ?? target.accountId,
+    accountId: target.accountId,
+  });
+  return owner?.ownerType === "contact" && owner.ownerId === contactId;
+}
+
+async function waitForPersonAnswer(input: {
+  messageId: string;
+  target: ApprovalTarget;
+  contactId: string;
+  options: readonly string[];
+  nativePoll: boolean;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<PersonAnswerResult> {
+  const { messageId, target, contactId, options, nativePoll, timeoutMs, signal } = input;
+  const stream = nativePoll
+    ? approvalServiceDependencies.nats.subscribe("ravi.inbound.reply", "ravi.inbound.pollVote")
+    : approvalServiceDependencies.nats.subscribe("ravi.inbound.reply");
+  let ignoredAnswers = 0;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const onAbort = () => finish({ status: "timeout", messageId, reason: "aborted", ignoredAnswers });
+    const finish = (result: PersonAnswerResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      stream.return?.(undefined);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      log.warn("Person-bound question timed out", { messageId, ignoredAnswers });
+      finish({ status: "timeout", messageId, reason: "expired", ignoredAnswers });
+    }, timeoutMs);
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const answered = (answer: PersonAnswerValue) =>
+      finish({ status: "answered", messageId, contactId, answer, ignoredAnswers });
+
+    (async () => {
+      try {
+        for await (const event of stream) {
+          if (settled) return;
+          const data = (event.data ?? {}) as Record<string, unknown>;
+          if (event.topic === "ravi.inbound.reply") {
+            if (stringField(data, "targetMessageId") !== messageId) continue;
+            // Another chat's message that happens to carry the same id is not about this question.
+            if (!replyIsInDirectChat(data)) continue;
+            if (!replyIsFromPerson(target, contactId, data)) {
+              ignoredAnswers += 1;
+              log.info("Ignoring an answer from someone else", { messageId });
+              continue;
+            }
+            const text = typeof data.text === "string" ? data.text.trim() : "";
+            if (!text) continue;
+            const label = options.length > 0 ? matchPersonAnswerOption(text, options) : null;
+            answered(label ? { kind: "choice", label } : { kind: "text", text });
+            return;
+          }
+
+          if (!nativePoll || event.topic !== "ravi.inbound.pollVote") continue;
+          if (stringField(data, "pollMessageId") !== messageId) continue;
+          const votes = Array.isArray(data.votes) ? data.votes : [];
+          const chosen = new Set<string>();
+          let othersVoted = false;
+          for (const vote of votes) {
+            if (!vote || typeof vote !== "object") continue;
+            const name = typeof (vote as { name?: unknown }).name === "string" ? (vote as { name: string }).name : "";
+            const voters = (vote as { voters?: unknown }).voters;
+            if (!Array.isArray(voters)) continue;
+            for (const voter of voters) {
+              const forms = senderForms(undefined, voter);
+              if (senderIsPerson(target, contactId, forms, undefined)) {
+                const label = options.find((option) => option === name.trim());
+                if (label) chosen.add(label);
+              } else if (forms) {
+                othersVoted = true;
+              }
+            }
+          }
+          if (chosen.size === 1) {
+            answered({ kind: "choice", label: [...chosen][0] as string });
+            return;
+          }
+          if (othersVoted && chosen.size === 0) {
+            ignoredAnswers += 1;
+            log.info("Ignoring a poll vote from someone else", { messageId });
+          }
+        }
+      } catch (error) {
+        log.warn("Person-bound answer listener failed", {
+          messageId,
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+        finish({ status: "timeout", messageId, reason: "listener_failed", ignoredAnswers });
+      }
+    })();
+  });
+}
+
 export async function requestCascadingApproval(
   opts: CascadingApprovalOptions,
 ): Promise<{ approved: boolean; reason?: string; isDelegated: boolean }> {
   const targetSource = opts.resolvedSource ?? opts.approvalSource;
-  if (!targetSource) {
+  if (!targetSource?.channel || !targetSource.chatId) {
     if (opts.autoApproveWithoutSource !== false) {
       log.info(`${opts.type} auto-approved (no source available)`, { sessionName: opts.sessionName });
       return { approved: true, isDelegated: false };
@@ -532,6 +955,7 @@ export async function requestCascadingApproval(
 
   const result = await requestApproval(targetSource, opts.text, {
     timeoutMs: opts.timeoutMs,
+    callerContextId: opts.callerContextId,
     type: opts.type,
     sessionName: opts.sessionName,
     agentId: opts.agentId,
@@ -584,8 +1008,8 @@ export async function authorizeRuntimeContext(opts: ContextAuthorizationOptions)
     return denyRuntimeContext(opts, reason, "runtime_actor_unresolved");
   }
 
-  const resolvedSource = toApprovalTarget(context.source);
-  const approvalSource = resolvedSource ? undefined : getApprovalSourceFromMetadata(context);
+  const resolvedSource = toApprovalTarget(runtimeCommandSource(context));
+  const approvalSource = resolvedSource ? undefined : toApprovalTarget(approvalOrigin(context));
 
   // An approval that is not routed privately to grantors is posted into the turn's own
   // conversation. In a direct chat the only person there is the one who asked: when that
@@ -608,6 +1032,8 @@ export async function authorizeRuntimeContext(opts: ContextAuthorizationOptions)
   const result = await requestCascadingApproval({
     resolvedSource,
     approvalSource,
+    // The card is bound to this turn: revoking or expiring the caller cancels it.
+    callerContextId: context.contextId,
     type: "permission",
     sessionName: context.sessionName ?? context.contextId,
     agentId: context.agentId ?? "unknown",
@@ -696,7 +1122,7 @@ function buildRuntimePermissionGrant(
   context: ContextRecord,
   capability: { permission: string; objectType: string; objectId: string },
 ): PermissionGrantMetadata | null {
-  const source = context.source;
+  const source = runtimeCommandSource(context);
   if (!source || !isSlackChannel(source.channel)) return null;
   const instanceId = source.instanceId ?? source.accountId;
   try {
@@ -868,7 +1294,7 @@ function permissionDeniedAuditType(objectType: string): string {
 }
 
 function buildReactionApprovalText(
-  type: ApprovalRequestType,
+  type: ApprovalCardRequestType,
   text: string,
   agentId: string | undefined,
   delegated: boolean,
@@ -926,12 +1352,24 @@ async function waitForApprovalResponse(
     const finish = (result: { approved: boolean; reason?: string }) => {
       if (settled) return;
       clearTimeout(timer);
+      clearInterval(callerTimer);
       cleanup();
       resolve(result);
     };
 
+    const checkCaller = () => {
+      if (settled) return true;
+      const current = getApprovalRequest(requestId);
+      if (current?.status !== "expired" || current.reason !== APPROVAL_REFUSAL_REASON.callerInvalid) return false;
+      void finalizeApprovalMessage(current, "expired").catch((error) => {
+        log.warn("Failed to finalize approval after caller ended", { requestId, error });
+      });
+      finish({ approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid });
+      return true;
+    };
+    const callerTimer = getApprovalRequest(requestId)?.callerContextId ? setInterval(checkCaller, 100) : undefined;
     const timer = setTimeout(() => {
-      if (settled) return;
+      if (checkCaller()) return;
       const now = approvalServiceDependencies.now();
       const expired = expireApprovalRequest(requestId, now);
       if (expired) {
@@ -943,9 +1381,11 @@ async function waitForApprovalResponse(
       finish({ approved: false, reason: APPROVAL_REFUSAL_REASON.timeout });
     }, timeoutMs);
 
+    if (checkCaller()) return;
     (async () => {
       try {
         for await (const event of stream) {
+          if (checkCaller()) return;
           const evaluation = evaluateApprovalInboundEvent(
             { topic: event.topic, data: event.data as Record<string, unknown> },
             approvalServiceDependencies.now(),
@@ -1179,7 +1619,17 @@ async function finalizeApprovalMessage(
   clicker?: { readonly actorId?: string; readonly responseUrlId?: string },
   detail?: string,
 ): Promise<void> {
-  if (!isSlackChannel(request.channel) || !request.messageId) return;
+  if (!request.messageId) return;
+  if (!isSlackChannel(request.channel)) {
+    if (request.callerContextId && outcome === "expired") {
+      await approvalServiceDependencies.requestReply(
+        "ravi.outbound.approval.finalize",
+        { requestId: request.id, messageId: request.messageId },
+        DEFAULT_APPROVAL_DELIVERY_TIMEOUT_MS,
+      );
+    }
+    return;
+  }
   const message = buildSlackApprovalFinalMessage({
     type: request.type,
     outcome,
@@ -1239,7 +1689,7 @@ export async function finalizeStoredSlackApprovalDelivery(input: {
   messageId: string;
 }): Promise<void> {
   const request = getApprovalRequest(input.requestId);
-  if (!request || !isSlackChannel(request.channel) || request.status === "pending") {
+  if (!request || request.type === "elicitation" || !isSlackChannel(request.channel) || request.status === "pending") {
     throw new Error("Slack approval is not ready for finalization.");
   }
   const outcome = request.status === "expired" ? "expired" : request.decision;
@@ -1346,27 +1796,6 @@ function toApprovalTarget(source: ContextRecord["source"]): ApprovalTarget | und
     accountId: source.accountId,
     chatId: source.chatId,
     ...(source.threadId ? { threadId: source.threadId } : {}),
-  };
-}
-
-function getApprovalSourceFromMetadata(context: ContextRecord): ApprovalTarget | undefined {
-  const approvalSource = context.metadata?.approvalSource;
-  if (!approvalSource || typeof approvalSource !== "object") return undefined;
-  const candidate = approvalSource as Record<string, unknown>;
-  if (
-    typeof candidate.channel !== "string" ||
-    typeof candidate.accountId !== "string" ||
-    typeof candidate.chatId !== "string"
-  ) {
-    return undefined;
-  }
-
-  return {
-    channel: candidate.channel,
-    accountId: candidate.accountId,
-    chatId: candidate.chatId,
-    ...(typeof candidate.threadId === "string" ? { threadId: candidate.threadId } : {}),
-    ...(typeof candidate.instanceId === "string" ? { instanceId: candidate.instanceId } : {}),
   };
 }
 

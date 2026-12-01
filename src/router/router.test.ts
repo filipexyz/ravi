@@ -10,6 +10,8 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import { createReadWatchdog } from "../db/read-watchdog.js";
 import {
   dbCreateAgent,
+  dbListActiveContactSessions,
+  dbUpsertSessionParticipant,
   trackReadIterator,
   dbCreateChatReadingList,
   dbCreateContext,
@@ -25,7 +27,12 @@ import {
   dbListChannels,
   dbListContexts,
   dbPruneContexts,
+  dbGetShadowVerdict,
+  dbListShadowObservations,
+  dbPruneShadowObservations,
   dbPruneStaleRows,
+  dbRecordShadowObservation,
+  dbSaveShadowVerdict,
   dbSetSetting,
   dbUpdateAgent,
   dbUpdateChannel,
@@ -555,6 +562,72 @@ describe("router context queries", () => {
     expect(dbGetChannel("ravi-rbbt-slack")?.provider).toBe("slack");
   });
 
+  it("stores a channel mode, keeps it when an upsert omits it, and starts a new row in the provider's default", () => {
+    // A provider the reference path also delivers starts in shadow: a row created by mistake takes nothing over.
+    const created = dbUpsertChannel({ name: "wa-mode", provider: "whatsapp" });
+    expect(created.mode).toBe("shadow");
+    expect(dbUpsertChannel({ name: "slack-mode", provider: "slack" }).mode).toBe("active");
+    expect(dbUpsertChannel({ name: "slack-shadow", provider: "slack", mode: "shadow" }).mode).toBe("shadow");
+
+    expect(dbUpdateChannel("wa-mode", { mode: "active" }).mode).toBe("active");
+    // A live row keeps a mode that is not the provider's default when an upsert names none.
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", credentialConnection: "file:y" }).mode).toBe(
+      "active",
+    );
+    expect(dbUpdateChannel("wa-mode", { mode: "shadow" }).mode).toBe("shadow");
+    // A plain `channels create` names no mode and must not flip a shadow row back to active.
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", credentialConnection: "file:x" }).mode).toBe(
+      "shadow",
+    );
+    expect(dbUpdateChannel("wa-mode", { enabled: false }).mode).toBe("shadow");
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", mode: "active" }).mode).toBe("active");
+
+    // Recreating a deleted row starts over: it does not inherit the mode the row had when it was deleted.
+    expect(dbDeleteChannel("wa-mode")).toBe(true);
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp" }).mode).toBe("shadow");
+    expect(dbDeleteChannel("wa-mode")).toBe(true);
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", mode: "active" }).mode).toBe("active");
+    dbDeleteChannel("slack-mode");
+    expect(dbUpsertChannel({ name: "slack-mode", provider: "slack" }).mode).toBe("active");
+
+    expect(dbUpsertChannel({ name: "new-shadow", provider: "whatsapp", mode: "shadow" }).mode).toBe("shadow");
+    expect(dbListChannels().find((channel) => channel.name === "new-shadow")?.mode).toBe("shadow");
+    expect(() => dbUpsertChannel({ name: "bad-mode", provider: "whatsapp", mode: "paused" as never })).toThrow();
+    expect(() => dbUpdateChannel("wa-mode", { mode: "paused" as never })).toThrow();
+    expect(dbGetChannel("bad-mode")).toBeNull();
+  });
+
+  it("adds the mode column to a channels table that predates it, and old rows read as active", () => {
+    const db = getDb();
+    db.exec(`
+      DROP TABLE channels;
+      CREATE TABLE channels (
+        name         TEXT PRIMARY KEY,
+        provider     TEXT NOT NULL,
+        enabled      INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+        credential_connection TEXT,
+        defaults     TEXT,
+        created_at   INTEGER NOT NULL,
+        updated_at   INTEGER NOT NULL,
+        deleted_at   INTEGER
+      );
+      INSERT INTO channels (name, provider, enabled, credential_connection, created_at, updated_at)
+      VALUES ('old-slack', 'slack', 1, 'old-slack-secret', 1, 1);
+    `);
+
+    closeRouterDb();
+    const reopened = getDb();
+
+    const columns = reopened.prepare("PRAGMA table_info(channels)").all() as Array<{
+      name: string;
+      dflt_value: string;
+    }>;
+    expect(columns.find((column) => column.name === "mode")?.dflt_value).toBe("'active'");
+    expect(dbGetChannel("old-slack")).toMatchObject({ provider: "slack", mode: "active" });
+    expect(dbUpdateChannel("old-slack", { mode: "shadow" }).mode).toBe("shadow");
+    expect(() => reopened.exec("UPDATE channels SET mode = 'paused' WHERE name = 'old-slack'")).toThrow();
+  });
+
   it("backfills legacy Slack instances into channel configs without overwriting explicit channels", () => {
     dbUpsertInstance({ name: "legacy-slack", channel: "slack" });
     dbUpsertInstance({
@@ -631,6 +704,93 @@ describe("router context queries", () => {
       },
     );
     expect(missing).toEqual(["slack-b", "slack-c", "slack-bad"]);
+  });
+});
+
+describe("mcp registry schema", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-router-mcp-schema-test-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("creates the MCP tables, refuses rows outside their grammar and cascades attachments", () => {
+    const db = getDb();
+    const now = Date.now();
+    const insert = db.prepare(
+      "INSERT INTO mcp_servers (name, transport, url_display, command, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    insert.run("github", "http", "https://mcp.example.com/mcp", null, now, now);
+    // A transport row must carry exactly its own target, and enums are checked.
+    expect(() => insert.run("both", "http", "https://h.example", "cmd", now, now)).toThrow();
+    expect(() => insert.run("none", "stdio", null, null, now, now)).toThrow();
+    expect(() => insert.run("odd", "websocket", "wss://h.example", null, now, now)).toThrow();
+    // url_secret defaults to 0 and holds only 0 or 1.
+    expect(db.prepare("SELECT url_secret FROM mcp_servers WHERE name = 'github'").get()).toEqual({ url_secret: 0 });
+    expect(() => db.prepare("UPDATE mcp_servers SET url_secret = 2 WHERE name = 'github'").run()).toThrow();
+
+    db.prepare("INSERT INTO mcp_agent_servers (agent_id, server, created_at) VALUES ('main', 'github', ?)").run(now);
+    const attachment = db.prepare("SELECT audience, uploads FROM mcp_agent_servers").get() as {
+      audience: string;
+      uploads: number;
+    };
+    expect(attachment).toEqual({ audience: "operator", uploads: 0 });
+    expect(() =>
+      db.prepare("INSERT INTO mcp_agent_servers (agent_id, server, created_at) VALUES ('main', 'missing', ?)").run(now),
+    ).toThrow();
+
+    db.prepare("DELETE FROM mcp_servers WHERE name = 'github'").run();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM mcp_agent_servers").get()).toEqual({ n: 0 });
+  });
+
+  it("creates the background MCP call table with its state and outcome grammar, outliving its server", () => {
+    const db = getDb();
+    const now = Date.now();
+    const insert = db.prepare(
+      `INSERT INTO mcp_calls
+        (id, server, tool, agent_id, session_name, surface, detach_reason, state, expires_at, created_at, updated_at)
+        VALUES (?, 'console', 'publish', 'main', 'main-session', 'cli', 'task', ?, ?, ?, ?)`,
+    );
+    insert.run("mc_1", "task", now + 1_000, now, now);
+    expect(
+      db.prepare("SELECT state, outcome, origin_json, input_rounds, delivery_attempts FROM mcp_calls").get(),
+    ).toEqual({ state: "task", outcome: null, origin_json: "{}", input_rounds: 0, delivery_attempts: 0 });
+    // No foreign key: a call of an unregistered server keeps its row (its result is discarded, not lost).
+    expect(db.prepare("SELECT COUNT(*) AS n FROM mcp_servers WHERE name = 'console'").get()).toEqual({ n: 0 });
+    expect(() => insert.run("mc_2", "maybe", now + 1_000, now, now)).toThrow();
+    expect(() => db.prepare("UPDATE mcp_calls SET outcome = 'unknown'").run()).toThrow();
+    expect(() => db.prepare("UPDATE mcp_calls SET detach_reason = 'other'").run()).toThrow();
+    db.prepare("UPDATE mcp_calls SET state = 'delivered', outcome = 'lost'").run();
+    expect(db.prepare("SELECT state, outcome FROM mcp_calls").get()).toEqual({ state: "delivered", outcome: "lost" });
+
+    db.prepare(
+      "INSERT INTO mcp_server_rate_limits (server, limited_at, limited_until, method) VALUES ('console', ?, ?, 'tasks')",
+    ).run(now, now + 30_000);
+    expect(db.prepare("SELECT method FROM mcp_server_rate_limits").get()).toEqual({ method: "tasks" });
+  });
+
+  it("creates the elicitation request table with its own status and mode grammar", () => {
+    const db = getDb();
+    const now = Date.now();
+    const insert = db.prepare(
+      `INSERT INTO mcp_elicitation_requests
+        (id, account_id, chat_id, user_id, contact_id, server, tool, mode, request_json, created_at, expires_at)
+        VALUES (?, 'ws', 'C0ABC123', 'U0OWNER1', 'c_owner', 'console', 'write_row', ?, '{"fields":[]}', ?, ?)`,
+    );
+    insert.run("sme_1", "form", now, now + 1_000);
+    expect(db.prepare("SELECT status, view_id, settled_at FROM mcp_elicitation_requests").get()).toEqual({
+      status: "open",
+      view_id: null,
+      settled_at: null,
+    });
+    // Only the two modes and the six states this flow uses.
+    expect(() => insert.run("sme_2", "sampling", now, now + 1_000)).toThrow();
+    expect(() => db.prepare("UPDATE mcp_elicitation_requests SET status = 'maybe'").run()).toThrow();
+    db.prepare("UPDATE mcp_elicitation_requests SET status = 'answered', settled_at = ?").run(now + 1);
+    expect(db.prepare("SELECT status FROM mcp_elicitation_requests").get()).toEqual({ status: "answered" });
   });
 });
 
@@ -1029,5 +1189,118 @@ describe("agent defaults capability writer keeps the break-glass rule", () => {
       ).toBe(true);
     });
     expect(JSON.stringify(dbGetAgent("writer-victim")?.defaults ?? {})).not.toContain("admin");
+  });
+});
+
+describe("active contacts per session (authority parity report)", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-router-active-contacts-test-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("lists contacts seen since a time, with each session's agent; agents and old activity are left out", () => {
+    const now = Date.now();
+    dbCreateAgent({ id: "agent-a", cwd: "/tmp/ravi-agent-a" });
+    dbCreateAgent({ id: "agent-b", cwd: "/tmp/ravi-agent-b" });
+    getOrCreateSession("agent:agent-a:main", "agent-a", "/tmp/ravi-agent-a", { name: "agent-a-main" });
+    getOrCreateSession("agent:agent-b:main", "agent-b", "/tmp/ravi-agent-b", { name: "agent-b-main" });
+    dbUpsertSessionParticipant({
+      sessionKey: "agent:agent-a:main",
+      ownerType: "contact",
+      ownerId: "c-1",
+      seenAt: now - DAY,
+    });
+    dbUpsertSessionParticipant({
+      sessionKey: "agent:agent-b:main",
+      ownerType: "contact",
+      ownerId: "c-1",
+      seenAt: now - 2 * DAY,
+    });
+    dbUpsertSessionParticipant({
+      sessionKey: "agent:agent-a:main",
+      ownerType: "contact",
+      ownerId: "c-old",
+      seenAt: now - 40 * DAY,
+    });
+    dbUpsertSessionParticipant({
+      sessionKey: "agent:agent-a:main",
+      ownerType: "agent",
+      ownerId: "agent-b",
+      seenAt: now - DAY,
+    });
+
+    expect(dbListActiveContactSessions(now - 30 * DAY)).toEqual([
+      { contactId: "c-1", sessionKey: "agent:agent-a:main", agentId: "agent-a", lastSeenAt: now - DAY },
+      { contactId: "c-1", sessionKey: "agent:agent-b:main", agentId: "agent-b", lastSeenAt: now - 2 * DAY },
+    ]);
+  });
+});
+
+describe("channel shadow tables", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-router-shadow-tables-test-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  const observation = (
+    source: "native" | "reference",
+    messageKey: string,
+    observedAt: number,
+    fingerprintJson = "{}",
+  ) => ({
+    account: "luis",
+    source,
+    messageKey,
+    fingerprintJson,
+    observedAt,
+  });
+
+  it("keeps the first observation of a source and message key; the other source and other keys are distinct", () => {
+    expect(dbRecordShadowObservation(observation("native", "luis:55:a", 100, '{"v":1}'))).toBe(true);
+    expect(dbRecordShadowObservation(observation("native", "luis:55:a", 200, '{"v":2}'))).toBe(false);
+    expect(dbRecordShadowObservation(observation("reference", "luis:55:a", 150))).toBe(true);
+    expect(dbRecordShadowObservation(observation("native", "luis:55:b", 120))).toBe(true);
+
+    const rows = dbListShadowObservations("luis", 0);
+    expect(rows.map((r) => [r.source, r.messageKey, r.observedAt])).toEqual([
+      ["native", "luis:55:a", 100],
+      ["native", "luis:55:b", 120],
+      ["reference", "luis:55:a", 150],
+    ]);
+    expect(rows[0]?.fingerprintJson).toBe('{"v":1}');
+  });
+
+  it("lists one account since a time, and prunes only what is older than the cutoff", () => {
+    dbRecordShadowObservation(observation("native", "luis:55:old", 100));
+    dbRecordShadowObservation(observation("native", "luis:55:new", 300));
+    dbRecordShadowObservation({ ...observation("native", "other:55:x", 300), account: "other" });
+
+    expect(dbListShadowObservations("luis", 200).map((r) => r.messageKey)).toEqual(["luis:55:new"]);
+    expect(dbPruneShadowObservations(200)).toBe(1);
+    expect(dbListShadowObservations("luis", 0).map((r) => r.messageKey)).toEqual(["luis:55:new"]);
+    expect(dbListShadowObservations("other", 0)).toHaveLength(1);
+  });
+
+  it("keeps one verdict per account and the last write wins", () => {
+    expect(dbGetShadowVerdict("luis")).toBeNull();
+    dbSaveShadowVerdict({ account: "luis", passed: false, reportJson: '{"n":1}', generatedAt: 10 });
+    dbSaveShadowVerdict({ account: "luis", passed: true, reportJson: '{"n":2}', generatedAt: 20 });
+    dbSaveShadowVerdict({ account: "other", passed: false, reportJson: "{}", generatedAt: 5 });
+
+    expect(dbGetShadowVerdict("luis")).toEqual({
+      account: "luis",
+      passed: true,
+      reportJson: '{"n":2}',
+      generatedAt: 20,
+    });
+    expect(dbGetShadowVerdict("other")?.passed).toBe(false);
   });
 });
