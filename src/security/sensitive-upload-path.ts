@@ -114,6 +114,7 @@ export function sensitiveUploadReason(
     const stat = statSync(real);
     if (stat.isFile() && stat.nlink > 1) return "hard_link";
   } catch {
+    // no-cause: the answer is a fixed refusal reason; a stat failure on a path that just resolved means the file cannot be sent, and its text would only echo the path.
     return "unresolvable";
   }
   return null;
