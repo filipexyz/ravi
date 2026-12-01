@@ -457,7 +457,23 @@ async function deliverReaction(
 }
 
 /** Lets the queued tag-rule microtask run before the snapshot. */
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = async () => {
+  // The typing heartbeat starts without being awaited and the tag-rule job is a microtask, so both can finish after
+  // the handler returns, and later on a loaded machine. Every dispatched prompt is followed by one typing emit: wait
+  // for them, then until the emits stop arriving.
+  const typingEmits = () => natsEmitCalls.filter(([topic]) => topic === "ravi.presence.typing").length;
+  for (let attempt = 0; attempt < 300 && typingEmits() < promptCalls.length; attempt++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  let stable = 0;
+  let seen = -1;
+  for (let attempt = 0; attempt < 200 && stable < 3; attempt++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    const count = natsEmitCalls.length + tagRuleCalls.length;
+    stable = count === seen ? stable + 1 : 0;
+    seen = count;
+  }
+};
 
 /** Raw payload of a quote reply: the provider puts the quoted message in `contextInfo`. */
 const quotedReplyPayload = (quotedId: string, quotedMessage: Record<string, unknown>) => ({
@@ -1722,6 +1738,21 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "group mention of a contact the payload does not name takes the name from the contact book",
+    payload: {
+      externalId: "m-n15",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "@5511947879044 sem nome no payload" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [{ jid: "5511947879044@s.whatsapp.net" }],
+      },
+    },
+  },
+  {
     name: "group mention of someone with no known name stays numeric",
     payload: {
       externalId: "m-n3",
@@ -2007,12 +2038,14 @@ describe("OmniConsumer inbound pipeline golden", () => {
       await settle();
 
       const actual = snapshot();
+      // The heartbeat timers (20 s) outlive the scenario; left running they emit into the snapshot of a later one.
+      await consumer["typingPresence"].stopAll();
       if (writeMode) {
         goldenStore[scenario.name] = actual;
         return;
       }
       expect(actual, scenario.name).toEqual(expectedGolden[scenario.name] as never);
-    });
+    }, 30_000);
   }
 
   afterAll(() => {
