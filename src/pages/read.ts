@@ -217,6 +217,16 @@ export function resolvePageReader(deps: PageReadDeps = {}): PageReader {
     return { kind: "public_only" };
   }
   if (result.ok) return { kind: "operator" };
+  // A turn an agent runs for a person who asked (a Slack thread, a task): the
+  // classifier refuses it as someone else's relay but names who asked. When
+  // that person is the owner of this login, the read still goes out as that
+  // person, with their own `ravi link`, never as the operator's login: the
+  // access decision stays with Console, and a thread no person asked into has
+  // no requester and stays public-only.
+  const asked = result.delegatedRequester?.speaker;
+  if (asked?.kind === "owner" && asked.contactId?.trim()) {
+    return { kind: "person", contactId: asked.contactId.trim() };
+  }
   let decision: ReturnType<typeof accessActorFromTurn>;
   try {
     decision = accessActorFromTurn(result);

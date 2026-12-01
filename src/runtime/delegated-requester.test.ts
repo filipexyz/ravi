@@ -12,6 +12,7 @@ import { closeSlackThreadLifecycle, registerInboundSlackThread } from "../channe
 import { runWithContext } from "../cli/context.js";
 import { blockContact, createContact } from "../contacts.js";
 import { resolveConnectorTurn, resolveCronOwnerPrincipalForCurrentTurn } from "../link/connector-turn.js";
+import { resolvePageReader } from "../pages/read.js";
 import { dbCreateAgent, dbGetContext, getDb, type ContextRecord } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { prepareTaskDispatch } from "../tasks/dispatch-admission.js";
@@ -191,6 +192,55 @@ function dispatchedTaskTurn(creator: ContextRecord | null) {
   const payload = prepareTaskDispatch(task, assignment, "Do the task");
   return { task, turn: turnIn(payload, workerAgent, sessionName) };
 }
+
+/** Page reads classify a turn with the same connector rule, then pick who reads. */
+function pageReaderFor(turn: Turn) {
+  return resolvePageReader({
+    readCredentials: () => null,
+    turn: {
+      env: {},
+      runtimeContext: { present: true, record: turn },
+      activeUserId: "operator-user",
+      activeOrgId: "test-org",
+      ownerName: "Operator",
+    },
+  });
+}
+
+/** Marks the person who asked as the owner of this login (their linked Console user). */
+function linkRequesterToOwner(contextId: string) {
+  const row = getDb().prepare("SELECT metadata_json FROM contexts WHERE context_id = ?").get(contextId) as {
+    metadata_json: string;
+  };
+  const metadata = { ...JSON.parse(row.metadata_json), consoleUserId: "operator-user", consoleOrgId: "test-org" };
+  getDb()
+    .prepare("UPDATE contexts SET metadata_json = ? WHERE context_id = ?")
+    .run(JSON.stringify(metadata), contextId);
+}
+
+describe("Page reads in a thread the person asked for", () => {
+  it("reads a private Page for the owner who asked, with the owner's own access, not public-only", () => {
+    const { turn, contact, first } = askedThread();
+    linkRequesterToOwner(turn.contextId);
+    const later = handToThread(turnCausedBy(first, "inform"), "execute");
+    expect(accessFor(later)).toMatchObject({ kind: "operator" });
+    expect(pageReaderFor(later)).toEqual({ kind: "person", contactId: contact.id });
+  });
+
+  it("reads for a member who asked as that person", () => {
+    const { contact, first } = askedThread();
+    const later = handToThread(turnCausedBy(first, "inform"), "execute");
+    expect(pageReaderFor(later)).toEqual({ kind: "person", contactId: contact.id });
+  });
+
+  it("keeps public-only a thread no person ever asked into", () => {
+    registerThread();
+    const { turn } = humanTurn();
+    const robot = handToThread(turnCausedBy(turn, "inform"), "session.bootstrap");
+    const later = handToThread(turnCausedBy(robot, "inform"), "execute");
+    expect(pageReaderFor(later)).toEqual({ kind: "public_only" });
+  });
+});
 
 describe("Slack thread turns keep the person who asked for the thread", () => {
   it.each(["inform", "answer", "session.return"] as const)(
