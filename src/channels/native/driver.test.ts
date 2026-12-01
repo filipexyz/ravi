@@ -27,6 +27,7 @@ import {
   type NativeChannelDriverDescriptor,
   type NativeChannelDriverHost,
   type NativeChannelDriverModuleConfig,
+  type NativeChannelDriverRuntime,
   type NativeInboundChannelActionRequest,
   type NativeChannelRuntimeDescriptor,
 } from "./driver.js";
@@ -211,6 +212,17 @@ function inboundActionDriver(
   };
 }
 
+function controlDriver(controls: unknown): NativeChannelDriver {
+  const base = fullDriver();
+  return {
+    descriptor: base.descriptor,
+    async createRuntime(context) {
+      const runtime = await base.createRuntime(context);
+      return { ...runtime, ...(controls === undefined ? {} : { controls }) } as NativeChannelDriverRuntime;
+    },
+  };
+}
+
 describe("native channel driver contract", () => {
   it("parses the generated module, driver, and runtime descriptors", async () => {
     const moduleConfig = await generatedFixture<NativeChannelDriverModuleConfig>("module-config.json");
@@ -339,6 +351,35 @@ describe("native channel driver contract", () => {
     );
     expect(result.failures).toEqual([{ provider: "example", reason: "incompatible_abi" }]);
     expect(registry.get("example")).toBeUndefined();
+  });
+
+  it("hands the channel row's mode to the runtime, and nothing when the row has none", async () => {
+    const contexts: Array<{ name: string; mode?: string }> = [];
+    const registry = new NativeChannelDriverRegistry();
+    const base = fullDriver();
+    registry.register({
+      ...base,
+      async createRuntime(context) {
+        contexts.push(context.channel as { name: string; mode?: string });
+        return base.createRuntime(context);
+      },
+    });
+    const manager = new NativeChannelDriverManager({
+      channels: {
+        "example-shadow": { ...channel(), name: "example-shadow", mode: "shadow" } as ChannelConfig,
+        "example-plain": { ...channel(), name: "example-plain" },
+      },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+
+    await manager.start();
+
+    expect(Object.fromEntries(contexts.map((context) => [context.name, context.mode]))).toEqual({
+      "example-shadow": "shadow",
+      "example-plain": undefined,
+    });
+    await manager.stop();
   });
 
   it("does not derive or import a module for an unregistered provider", async () => {
@@ -620,6 +661,53 @@ describe("native channel driver contract", () => {
         status: "failed",
         reason: testCase.reason,
       });
+    }
+  });
+
+  it("exposes control routes keyed by channel instance only for runtimes that declare controls", async () => {
+    const withControls = new NativeChannelDriverRegistry();
+    withControls.register(controlDriver({ supports: () => true, handle: async () => ({}) }));
+    const managerWith = new NativeChannelDriverManager({
+      channels: { "example-channel-a": channel() },
+      registry: withControls,
+      createHostLease: () => hostLease(),
+    });
+    await managerWith.start();
+    expect(managerWith.controlRoutes().map((route) => route.channel)).toEqual(["example-channel-a"]);
+    expect(managerWith.health()[0]).toMatchObject({ status: "connected" });
+    await managerWith.stop();
+
+    const without = new NativeChannelDriverRegistry();
+    without.register(controlDriver(undefined));
+    const managerWithout = new NativeChannelDriverManager({
+      channels: { "example-channel-a": channel() },
+      registry: without,
+      createHostLease: () => hostLease(),
+    });
+    await managerWithout.start();
+    expect(managerWithout.controlRoutes()).toEqual([]);
+    expect(managerWithout.health()[0]).toMatchObject({ status: "connected" });
+    await managerWithout.stop();
+  });
+
+  it("fails closed on a malformed controls surface", async () => {
+    for (const controls of [
+      null,
+      "nope",
+      { supports: () => true },
+      { handle: async () => ({}) },
+      { supports: 1, handle: 2 },
+    ]) {
+      const registry = new NativeChannelDriverRegistry();
+      registry.register(controlDriver(controls));
+      const manager = new NativeChannelDriverManager({
+        channels: { "example-channel-a": channel() },
+        registry,
+        createHostLease: () => hostLease(),
+      });
+      await manager.start();
+      expect(manager.controlRoutes()).toEqual([]);
+      expect(manager.health()[0]).toMatchObject({ status: "failed", reason: "runtime_surface_mismatch" });
     }
   });
 

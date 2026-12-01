@@ -57,8 +57,17 @@ const defaultTimers: SendLaneTimers = {
   now: () => Date.now(),
 };
 
+export interface ChatSendRunOptions {
+  /**
+   * Whether a spent hold blocks the chat for this request (default true). Only a request that comes back with the same
+   * key can lift the block, so a send nobody redelivers (a command's answer, whose key is new every time) must opt out.
+   */
+  readonly blockOnSpentHold?: boolean;
+}
+
 interface Entry {
   readonly key: string;
+  readonly blocksChat: boolean;
   readonly attempt: () => Promise<unknown>;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: unknown) => void;
@@ -116,12 +125,18 @@ export class ChatSendLanes {
    * redelivers it. `attempt` is called again, in place, while the sidecar answers `rate_limited` and the hold lasts; any
    * other failure ends this request only. A chat blocked by an earlier request refuses every other key, unsent.
    */
-  run<T>(chat: string, key: string, attempt: () => Promise<T>): Promise<T> {
+  run<T>(chat: string, key: string, attempt: () => Promise<T>, options: ChatSendRunOptions = {}): Promise<T> {
     if (this.closed) return Promise.reject(stoppedError());
     const block = this.activeBlock(chat);
     if (block && block.key !== key) return Promise.reject(blockedError());
     return new Promise<T>((resolve, reject) => {
-      const entry: Entry = { key, attempt, resolve: resolve as (value: unknown) => void, reject };
+      const entry: Entry = {
+        key,
+        blocksChat: options.blockOnSpentHold !== false,
+        attempt,
+        resolve: resolve as (value: unknown) => void,
+        reject,
+      };
       const existing = this.lanes.get(chat);
       if (existing) {
         existing.queue.push(entry);
@@ -184,7 +199,7 @@ export class ChatSendLanes {
         }
         if (held + delay > this.maxHoldMs) {
           // The hold is spent: nothing else for this chat may overtake this request when the consumer redelivers it.
-          this.blocks.set(chat, { key: entry.key, expiresAt: this.now() + this.blockTtlMs });
+          if (entry.blocksChat) this.blocks.set(chat, { key: entry.key, expiresAt: this.now() + this.blockTtlMs });
           entry.reject(error);
           return error;
         }

@@ -27,7 +27,12 @@ import {
   dbListChannels,
   dbListContexts,
   dbPruneContexts,
+  dbGetShadowVerdict,
+  dbListShadowObservations,
+  dbPruneShadowObservations,
   dbPruneStaleRows,
+  dbRecordShadowObservation,
+  dbSaveShadowVerdict,
   dbSetSetting,
   dbUpdateAgent,
   dbUpdateChannel,
@@ -557,6 +562,72 @@ describe("router context queries", () => {
     expect(dbGetChannel("ravi-rbbt-slack")?.provider).toBe("slack");
   });
 
+  it("stores a channel mode, keeps it when an upsert omits it, and starts a new row in the provider's default", () => {
+    // A provider the reference path also delivers starts in shadow: a row created by mistake takes nothing over.
+    const created = dbUpsertChannel({ name: "wa-mode", provider: "whatsapp" });
+    expect(created.mode).toBe("shadow");
+    expect(dbUpsertChannel({ name: "slack-mode", provider: "slack" }).mode).toBe("active");
+    expect(dbUpsertChannel({ name: "slack-shadow", provider: "slack", mode: "shadow" }).mode).toBe("shadow");
+
+    expect(dbUpdateChannel("wa-mode", { mode: "active" }).mode).toBe("active");
+    // A live row keeps a mode that is not the provider's default when an upsert names none.
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", credentialConnection: "file:y" }).mode).toBe(
+      "active",
+    );
+    expect(dbUpdateChannel("wa-mode", { mode: "shadow" }).mode).toBe("shadow");
+    // A plain `channels create` names no mode and must not flip a shadow row back to active.
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", credentialConnection: "file:x" }).mode).toBe(
+      "shadow",
+    );
+    expect(dbUpdateChannel("wa-mode", { enabled: false }).mode).toBe("shadow");
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", mode: "active" }).mode).toBe("active");
+
+    // Recreating a deleted row starts over: it does not inherit the mode the row had when it was deleted.
+    expect(dbDeleteChannel("wa-mode")).toBe(true);
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp" }).mode).toBe("shadow");
+    expect(dbDeleteChannel("wa-mode")).toBe(true);
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", mode: "active" }).mode).toBe("active");
+    dbDeleteChannel("slack-mode");
+    expect(dbUpsertChannel({ name: "slack-mode", provider: "slack" }).mode).toBe("active");
+
+    expect(dbUpsertChannel({ name: "new-shadow", provider: "whatsapp", mode: "shadow" }).mode).toBe("shadow");
+    expect(dbListChannels().find((channel) => channel.name === "new-shadow")?.mode).toBe("shadow");
+    expect(() => dbUpsertChannel({ name: "bad-mode", provider: "whatsapp", mode: "paused" as never })).toThrow();
+    expect(() => dbUpdateChannel("wa-mode", { mode: "paused" as never })).toThrow();
+    expect(dbGetChannel("bad-mode")).toBeNull();
+  });
+
+  it("adds the mode column to a channels table that predates it, and old rows read as active", () => {
+    const db = getDb();
+    db.exec(`
+      DROP TABLE channels;
+      CREATE TABLE channels (
+        name         TEXT PRIMARY KEY,
+        provider     TEXT NOT NULL,
+        enabled      INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+        credential_connection TEXT,
+        defaults     TEXT,
+        created_at   INTEGER NOT NULL,
+        updated_at   INTEGER NOT NULL,
+        deleted_at   INTEGER
+      );
+      INSERT INTO channels (name, provider, enabled, credential_connection, created_at, updated_at)
+      VALUES ('old-slack', 'slack', 1, 'old-slack-secret', 1, 1);
+    `);
+
+    closeRouterDb();
+    const reopened = getDb();
+
+    const columns = reopened.prepare("PRAGMA table_info(channels)").all() as Array<{
+      name: string;
+      dflt_value: string;
+    }>;
+    expect(columns.find((column) => column.name === "mode")?.dflt_value).toBe("'active'");
+    expect(dbGetChannel("old-slack")).toMatchObject({ provider: "slack", mode: "active" });
+    expect(dbUpdateChannel("old-slack", { mode: "shadow" }).mode).toBe("shadow");
+    expect(() => reopened.exec("UPDATE channels SET mode = 'paused' WHERE name = 'old-slack'")).toThrow();
+  });
+
   it("backfills legacy Slack instances into channel configs without overwriting explicit channels", () => {
     dbUpsertInstance({ name: "legacy-slack", channel: "slack" });
     dbUpsertInstance({
@@ -1079,5 +1150,70 @@ describe("active contacts per session (authority parity report)", () => {
       { contactId: "c-1", sessionKey: "agent:agent-a:main", agentId: "agent-a", lastSeenAt: now - DAY },
       { contactId: "c-1", sessionKey: "agent:agent-b:main", agentId: "agent-b", lastSeenAt: now - 2 * DAY },
     ]);
+  });
+});
+
+describe("channel shadow tables", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-router-shadow-tables-test-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  const observation = (
+    source: "native" | "reference",
+    messageKey: string,
+    observedAt: number,
+    fingerprintJson = "{}",
+  ) => ({
+    account: "luis",
+    source,
+    messageKey,
+    fingerprintJson,
+    observedAt,
+  });
+
+  it("keeps the first observation of a source and message key; the other source and other keys are distinct", () => {
+    expect(dbRecordShadowObservation(observation("native", "luis:55:a", 100, '{"v":1}'))).toBe(true);
+    expect(dbRecordShadowObservation(observation("native", "luis:55:a", 200, '{"v":2}'))).toBe(false);
+    expect(dbRecordShadowObservation(observation("reference", "luis:55:a", 150))).toBe(true);
+    expect(dbRecordShadowObservation(observation("native", "luis:55:b", 120))).toBe(true);
+
+    const rows = dbListShadowObservations("luis", 0);
+    expect(rows.map((r) => [r.source, r.messageKey, r.observedAt])).toEqual([
+      ["native", "luis:55:a", 100],
+      ["native", "luis:55:b", 120],
+      ["reference", "luis:55:a", 150],
+    ]);
+    expect(rows[0]?.fingerprintJson).toBe('{"v":1}');
+  });
+
+  it("lists one account since a time, and prunes only what is older than the cutoff", () => {
+    dbRecordShadowObservation(observation("native", "luis:55:old", 100));
+    dbRecordShadowObservation(observation("native", "luis:55:new", 300));
+    dbRecordShadowObservation({ ...observation("native", "other:55:x", 300), account: "other" });
+
+    expect(dbListShadowObservations("luis", 200).map((r) => r.messageKey)).toEqual(["luis:55:new"]);
+    expect(dbPruneShadowObservations(200)).toBe(1);
+    expect(dbListShadowObservations("luis", 0).map((r) => r.messageKey)).toEqual(["luis:55:new"]);
+    expect(dbListShadowObservations("other", 0)).toHaveLength(1);
+  });
+
+  it("keeps one verdict per account and the last write wins", () => {
+    expect(dbGetShadowVerdict("luis")).toBeNull();
+    dbSaveShadowVerdict({ account: "luis", passed: false, reportJson: '{"n":1}', generatedAt: 10 });
+    dbSaveShadowVerdict({ account: "luis", passed: true, reportJson: '{"n":2}', generatedAt: 20 });
+    dbSaveShadowVerdict({ account: "other", passed: false, reportJson: "{}", generatedAt: 5 });
+
+    expect(dbGetShadowVerdict("luis")).toEqual({
+      account: "luis",
+      passed: true,
+      reportJson: '{"n":2}',
+      generatedAt: 20,
+    });
+    expect(dbGetShadowVerdict("other")?.passed).toBe(false);
   });
 });
