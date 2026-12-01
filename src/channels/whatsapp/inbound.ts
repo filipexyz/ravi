@@ -5,6 +5,7 @@ import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
 import { handleLinkingDirectMessage, isLinkingDirectMessage } from "../../identity-link/link-dm-flow.js";
 import { nats } from "../../nats.js";
 import { logger } from "../../utils/logger.js";
+import { isBroadcastJid } from "../../utils/phone.js";
 import {
   buildSourceActor,
   recordInboundLedger,
@@ -127,10 +128,20 @@ export interface WhatsAppInboundDispatchInput {
  * reach the backend.
  */
 export interface WhatsAppInboundDispatcher {
+  /**
+   * `false` while no real dispatcher is wired: the handler then answers `retry("dispatch_unavailable")` before it writes
+   * anything. Absent means available.
+   */
+  isAvailable?(): boolean;
+  /**
+   * `input.dedupKey` is the idempotency key of the message for the backend: a dispatcher that reaches the backend must use
+   * it as the receipt key, so a redelivery after a restart (the in-memory claim is gone) opens no second turn.
+   */
   dispatch(input: WhatsAppInboundDispatchInput): Promise<WhatsAppAckOutcome>;
 }
 
 export const unavailableInboundDispatcher: WhatsAppInboundDispatcher = {
+  isAvailable: () => false,
   dispatch: async () => retryEvent("dispatch_unavailable"),
 };
 
@@ -217,7 +228,7 @@ export interface WhatsAppInboundHandlerOptions {
   readonly instance: string;
   /** The account the routes and sessions use. Defaults to the instance name. */
   readonly accountId?: string;
-  /** Read at each event, so a change of `channels.mode` applies without restarting the driver. Defaults to `active`. */
+  /** Read at each event from the driver's snapshot of the channel row (a change of `channels.mode` applies when the runtime restarts). Defaults to `active`. */
   readonly mode?: () => WhatsAppInboundMode;
   readonly dispatcher?: WhatsAppInboundDispatcher;
   readonly shadowSink?: WhatsAppShadowSink;
@@ -226,6 +237,8 @@ export interface WhatsAppInboundHandlerOptions {
   readonly guardEffects?: WhatsAppInboundGuardEffects;
   /** Sends a text to a chat (a guard's private answer). `idempotencyKey` makes a redelivery answer once. */
   readonly sendReply?: (chatJid: string, text: string, idempotencyKey: string) => Promise<unknown>;
+  /** Marks the accepted message as read on WhatsApp. Best effort: a failure never changes the ack. */
+  readonly markRead?: (target: { chat: string; messageId: string }) => Promise<unknown>;
   readonly now?: () => number;
 }
 
@@ -239,15 +252,20 @@ const IN_FLIGHT_TTL_MS = 120_000;
 const DONE_TTL_MS = 6 * 60 * 60_000;
 const MAX_CLAIMS = 20_000;
 
-type ClaimResult = "claimed" | "in_flight" | "done";
+type ClaimResult = { readonly result: "claimed"; readonly token: number } | { readonly result: "in_flight" | "done" };
 
 /**
  * In-memory claims of the dedup key. A duplicate of a message that finished is `accepted` (it already reached the
  * backend); a duplicate of one still in flight is `retry` (never acknowledge a stanza whose first attempt may still fail).
- * Across a restart the memory is gone and the backend's idempotent receipt (`idempotencyKey`) is the durable guard.
+ * Across a restart the memory is gone and the backend's idempotent receipt (`idempotencyKey`, the dispatcher's
+ * `dedupKey`) is the durable guard.
+ *
+ * A claim has an owner: `claim` returns a token, and only the attempt that holds the current token may complete or
+ * release it. An attempt that outlived its lease cannot delete or overwrite the claim of the redelivery that replaced it.
  */
 class InboundClaims {
-  private readonly entries = new Map<string, { state: "in_flight" | "done"; at: number }>();
+  private readonly entries = new Map<string, { state: "in_flight" | "done"; at: number; token: number }>();
+  private nextToken = 1;
   constructor(private readonly now: () => number) {}
 
   claim(key: string): ClaimResult {
@@ -255,19 +273,21 @@ class InboundClaims {
     const existing = this.entries.get(key);
     if (existing) {
       const ttl = existing.state === "done" ? DONE_TTL_MS : IN_FLIGHT_TTL_MS;
-      if (now - existing.at <= ttl) return existing.state === "done" ? "done" : "in_flight";
+      if (now - existing.at <= ttl) return { result: existing.state === "done" ? "done" : "in_flight" };
     }
-    this.entries.set(key, { state: "in_flight", at: now });
+    const token = this.nextToken++;
+    this.entries.set(key, { state: "in_flight", at: now, token });
     this.prune(now);
-    return "claimed";
+    return { result: "claimed", token };
   }
 
-  complete(key: string): void {
-    this.entries.set(key, { state: "done", at: this.now() });
+  complete(key: string, token: number): void {
+    const entry = this.entries.get(key);
+    if (entry?.token === token) this.entries.set(key, { state: "done", at: this.now(), token });
   }
 
-  release(key: string): void {
-    this.entries.delete(key);
+  release(key: string, token: number): void {
+    if (this.entries.get(key)?.token === token) this.entries.delete(key);
   }
 
   private prune(now: number): void {
@@ -343,6 +363,26 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
   const shadowSink = options.shadowSink ?? new InMemoryShadowSink();
   const effects: Required<WhatsAppInboundGuardEffects> = { ...defaultGuardEffects, ...options.guardEffects };
 
+  /**
+   * The read receipt is an effect of entry, not of the ack: it runs after the message was accepted in `active` mode, never
+   * waits for the transport, and a failure only reaches the debug log with a stable reason. It does not go through the
+   * chat send lane (`markRead` is not an ordered operation) and shadow never reaches it (the Omni path answers there).
+   */
+  const readReceiptFailed = (error: unknown): void =>
+    log.debug("WhatsApp read receipt failed", {
+      instance,
+      reason: "mark_read_failed",
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+  const markAccepted = (target: { chat: string; messageId: string }): void => {
+    if (!options.markRead) return;
+    try {
+      options.markRead(target).catch((error: unknown) => readReceiptFailed(error));
+    } catch (error) {
+      readReceiptFailed(error);
+    }
+  };
+
   return async (event: WhatsAppTransportEvent) => {
     if (event.name !== "message") {
       // reaction, edit, revoke and undecryptable arrive with the next slices. Until the neutral layer has their blocks they
@@ -360,6 +400,9 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
     }
     const message = parsed.data;
     if (message.isGroup || message.chat.endsWith("@g.us")) return retryEvent("group_not_supported");
+    // Status and broadcast lists are not conversations; the sidecar skips them and so does the Omni consumer. Defence in
+    // depth: nothing is written and nothing is dispatched for them.
+    if (isBroadcastJid(message.chat)) return acceptEvent();
 
     const chatJid = message.chat;
     const from = message.sender.jid;
@@ -393,182 +436,198 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
       });
     }
 
-    const provenance: InboundProvenance = {
-      source: WHATSAPP_NATIVE_INBOUND_SOURCE,
-      eventId: event.eventId,
-      subject: "whatsapp.native",
-      channelType: WHATSAPP_INBOUND_CHANNEL,
-      ingestMode: message.ingestMode,
-    };
-    const providerSelfEcho = message.isFromMe;
-    const intake = options.intake?.() ?? { mode: "off" as ContactIntakeMode, defaultTags: null };
-    const { canonicalChat, senderPlatformIdentity, senderContact } = deps.resolveInboundChat({
-      channel: WHATSAPP_INBOUND_CHANNEL,
-      instanceId: instance,
-      accountId,
-      chatJid,
-      isGroup: false,
-      isNonDmChannel: false,
-      from,
-      externalId: message.messageId,
-      rawPayload,
-      senderPhone,
-      resolvedSenderPhone,
-      normalizedSenderId,
-      providerSelfEcho,
-      msgTs: message.timestamp,
-      provenance,
-      intakeMode: intake.mode,
-      defaultContactTags: intake.defaultTags,
-    });
-    const source = buildSourceActor({
-      canonicalChatId: canonicalChat.id,
-      providerSelfEcho,
-      senderPlatformIdentity,
-      senderContact,
-      senderPhone,
-      normalizedSenderId,
-      instanceId: instance,
-      accountId,
-      provenance,
-    });
-    const actor = resolveEffectiveActor({
-      effectiveActorMetadata: source.sourceActorMetadata,
-      actorType: source.actorType,
-      actorAgentId: source.actorAgentId,
-      senderContact,
-      senderPlatformIdentity,
-      senderPhone,
-      normalizedSenderId,
-    });
-    deps.recordInboundLedger({
-      canonicalChatId: canonicalChat.id,
-      channel: WHATSAPP_INBOUND_CHANNEL,
-      instanceId: instance,
-      accountId,
-      chatJid,
-      isGroup: false,
-      from,
-      externalId: message.messageId,
-      content,
-      replyToId: message.quotedId,
-      editInfo: null,
-      editOriginalMessageMessageId: null,
-      rawPayload,
-      resolvedSenderPhone,
-      actor: {
-        actorType: actor.actorType,
-        actorAgentId: actor.actorAgentId,
-        contactId: actor.contactId,
-        platformIdentityId: actor.platformIdentityId,
-        rawSenderId: actor.rawSenderId,
-        normalizedSenderId: actor.normalizedSenderId,
-      },
-      msgTs: message.timestamp,
-      provenance,
-    });
+    // With no dispatcher wired the slice stays inert: nothing is written to the ledger or the chat tables before the
+    // answer. (Shadow above is the only mode that records without a dispatcher.)
+    if (dispatcher.isAvailable && !dispatcher.isAvailable()) return retryEvent("dispatch_unavailable");
 
-    // History sync feeds the durable ledger and never replays a prompt.
-    if (message.ingestMode === "history_sync") return acceptEvent();
+    // One attempt per message: claim before any write, so a duplicate does no ledger work. History sync only feeds the
+    // ledger and never replays a prompt, so it takes no claim.
+    const claim = dedupKey && message.ingestMode !== "history_sync" ? claims.claim(dedupKey) : undefined;
+    if (claim?.result === "done") return acceptEvent();
+    if (claim?.result === "in_flight") return retryEvent("in_flight");
 
-    if (dedupKey) {
-      const claim = claims.claim(dedupKey);
-      if (claim === "done") return acceptEvent();
-      if (claim === "in_flight") return retryEvent("in_flight");
-    }
     let outcome: WhatsAppAckOutcome | undefined;
     try {
-      outcome = await runGuardsAndDispatch();
+      outcome = await runActive();
     } finally {
-      if (dedupKey) {
-        if (outcome?.status === "accepted") claims.complete(dedupKey);
-        else claims.release(dedupKey);
+      if (dedupKey && claim?.result === "claimed") {
+        if (outcome?.status === "accepted") claims.complete(dedupKey, claim.token);
+        else claims.release(dedupKey, claim.token);
       }
+    }
+    if (outcome?.status === "accepted" && !message.isFromMe && message.ingestMode !== "history_sync") {
+      markAccepted({ chat: chatJid, messageId: message.messageId });
     }
     return outcome;
 
-    async function runGuardsAndDispatch(): Promise<WhatsAppAckOutcome> {
-      const announcement = deps.grantQuoteReplyAnnouncement({
-        replyToId: message.quotedId,
-        text,
-        providerSelfEcho,
-        actorType: actor.actorType,
-        senderPhone,
+    async function runActive(): Promise<WhatsAppAckOutcome> {
+      const provenance: InboundProvenance = {
+        source: WHATSAPP_NATIVE_INBOUND_SOURCE,
+        eventId: event.eventId,
+        subject: "whatsapp.native",
+        channelType: WHATSAPP_INBOUND_CHANNEL,
+        ingestMode: message.ingestMode,
+      };
+      const providerSelfEcho = message.isFromMe;
+      const intake = options.intake?.() ?? { mode: "off" as ContactIntakeMode, defaultTags: null };
+      const { canonicalChat, senderPlatformIdentity, senderContact } = deps.resolveInboundChat({
+        channel: WHATSAPP_INBOUND_CHANNEL,
+        instanceId: instance,
+        accountId,
+        chatJid,
+        isGroup: false,
+        isNonDmChannel: false,
         from,
-        instanceId: instance,
-        accountId,
-      });
-      if (announcement) {
-        // The announcement is best effort: its failure is logged and never holds the message.
-        Promise.resolve(deps.emitQuoteReply(announcement)).catch((error: unknown) => {
-          log.warn("Quote reply announcement failed", {
-            instance,
-            error: error instanceof Error ? error.name : "unknown",
-          });
-        });
-      }
-
-      const linkingDm = linkingDirectMessage({
-        channel: WHATSAPP_INBOUND_CHANNEL,
-        isGroup: false,
-        threadId: undefined,
-        isEdit: false,
-        actorType: actor.actorType,
-        contactId: actor.contactId,
-        accountId,
-        chatJid,
-        routePattern: routePhone,
-        platformUserId: actor.rawSenderId,
-        platformIdentityId: actor.platformIdentityId,
-        rawPayload,
-      });
-      if (linkingDm && (await effects.answerLinkingDm(linkingDm))) return acceptEvent();
-
-      const cloudChatInput = cloudChatInterceptInput({
-        channel: WHATSAPP_INBOUND_CHANNEL,
-        accountId,
-        instanceId: instance,
-        chatJid,
-        isGroup: false,
-        isEdit: false,
-        actorType: actor.actorType,
-        contactId: actor.contactId,
-        text,
-        replyToId: message.quotedId,
-      });
-      if (
-        cloudChatInput &&
-        (await effects.interceptCloudChat(cloudChatInput, async (reply) => {
-          if (!options.sendReply) throw new Error("whatsapp_inbound_reply_unavailable");
-          return options.sendReply(chatJid, reply, `inbound-reply:${instance}:${message.messageId}`);
-        }))
-      ) {
-        return acceptEvent();
-      }
-
-      return dispatcher.dispatch({
-        instance,
-        accountId,
-        chatJid,
-        canonicalChatId: canonicalChat.id,
         externalId: message.messageId,
-        dedupKey,
-        from,
+        rawPayload,
         senderPhone,
         resolvedSenderPhone,
-        routePhone,
-        ...(routePhoneAliases ? { routePhoneAliases } : {}),
-        ...(message.pushName ? { pushName: message.pushName } : {}),
-        text,
-        content,
-        ...(message.body.type === "media" ? { mediaRef: message.body.mediaRef } : {}),
-        replyToId: message.quotedId,
+        normalizedSenderId,
+        providerSelfEcho,
         msgTs: message.timestamp,
-        actor,
-        rawPayload,
         provenance,
-        announcedQuoteReply: announcement !== null,
+        intakeMode: intake.mode,
+        defaultContactTags: intake.defaultTags,
       });
+      const source = buildSourceActor({
+        canonicalChatId: canonicalChat.id,
+        providerSelfEcho,
+        senderPlatformIdentity,
+        senderContact,
+        senderPhone,
+        normalizedSenderId,
+        instanceId: instance,
+        accountId,
+        provenance,
+      });
+      const actor = resolveEffectiveActor({
+        effectiveActorMetadata: source.sourceActorMetadata,
+        actorType: source.actorType,
+        actorAgentId: source.actorAgentId,
+        senderContact,
+        senderPlatformIdentity,
+        senderPhone,
+        normalizedSenderId,
+      });
+      deps.recordInboundLedger({
+        canonicalChatId: canonicalChat.id,
+        channel: WHATSAPP_INBOUND_CHANNEL,
+        instanceId: instance,
+        accountId,
+        chatJid,
+        isGroup: false,
+        from,
+        externalId: message.messageId,
+        content,
+        replyToId: message.quotedId,
+        editInfo: null,
+        editOriginalMessageMessageId: null,
+        rawPayload,
+        resolvedSenderPhone,
+        actor: {
+          actorType: actor.actorType,
+          actorAgentId: actor.actorAgentId,
+          contactId: actor.contactId,
+          platformIdentityId: actor.platformIdentityId,
+          rawSenderId: actor.rawSenderId,
+          normalizedSenderId: actor.normalizedSenderId,
+        },
+        msgTs: message.timestamp,
+        provenance,
+      });
+
+      // History sync feeds the durable ledger and never replays a prompt.
+      if (message.ingestMode === "history_sync") return acceptEvent();
+
+      return runGuardsAndDispatch();
+
+      async function runGuardsAndDispatch(): Promise<WhatsAppAckOutcome> {
+        const announcement = deps.grantQuoteReplyAnnouncement({
+          replyToId: message.quotedId,
+          text,
+          providerSelfEcho,
+          actorType: actor.actorType,
+          senderPhone,
+          from,
+          instanceId: instance,
+          accountId,
+        });
+        if (announcement) {
+          // The announcement is best effort: its failure is logged and never holds the message.
+          const announcementFailed = (error: unknown): void =>
+            log.warn("Quote reply announcement failed", {
+              instance,
+              error: error instanceof Error ? error.name : "unknown",
+            });
+          try {
+            Promise.resolve(deps.emitQuoteReply(announcement)).catch((error: unknown) => announcementFailed(error));
+          } catch (error) {
+            announcementFailed(error);
+          }
+        }
+
+        const linkingDm = linkingDirectMessage({
+          channel: WHATSAPP_INBOUND_CHANNEL,
+          isGroup: false,
+          threadId: undefined,
+          isEdit: false,
+          actorType: actor.actorType,
+          contactId: actor.contactId,
+          accountId,
+          chatJid,
+          routePattern: routePhone,
+          platformUserId: actor.rawSenderId,
+          platformIdentityId: actor.platformIdentityId,
+          rawPayload,
+        });
+        if (linkingDm && (await effects.answerLinkingDm(linkingDm))) return acceptEvent();
+
+        const cloudChatInput = cloudChatInterceptInput({
+          channel: WHATSAPP_INBOUND_CHANNEL,
+          accountId,
+          instanceId: instance,
+          chatJid,
+          isGroup: false,
+          isEdit: false,
+          actorType: actor.actorType,
+          contactId: actor.contactId,
+          text,
+          replyToId: message.quotedId,
+        });
+        if (
+          cloudChatInput &&
+          (await effects.interceptCloudChat(cloudChatInput, async (reply) => {
+            if (!options.sendReply) throw new Error("whatsapp_inbound_reply_unavailable");
+            return options.sendReply(chatJid, reply, `inbound-reply:${instance}:${chatJid}:${message.messageId}`);
+          }))
+        ) {
+          return acceptEvent();
+        }
+
+        return dispatcher.dispatch({
+          instance,
+          accountId,
+          chatJid,
+          canonicalChatId: canonicalChat.id,
+          externalId: message.messageId,
+          dedupKey,
+          from,
+          senderPhone,
+          resolvedSenderPhone,
+          routePhone,
+          ...(routePhoneAliases ? { routePhoneAliases } : {}),
+          ...(message.pushName ? { pushName: message.pushName } : {}),
+          text,
+          content,
+          ...(message.body.type === "media" ? { mediaRef: message.body.mediaRef } : {}),
+          replyToId: message.quotedId,
+          msgTs: message.timestamp,
+          actor,
+          rawPayload,
+          provenance,
+          announcedQuoteReply: announcement !== null,
+        });
+      }
     }
   };
 }
