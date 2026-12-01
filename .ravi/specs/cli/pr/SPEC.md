@@ -134,6 +134,20 @@ a success claim.
   instruction this code exists to deliver is lost on the real path.
   The ref write MUST rethrow `RUNTIME_CONTEXT_INACTIVE` like `PERMISSION_DENIED`,
   without reading the ref back or journaling "ref confirmed".
+- `pr publish --execute` MUST stay in the turn that launched it. The Bash
+  detach (`src/jobs/detach.ts`, `TURN_BOUND_COMMAND_PATTERNS`) MUST NOT wrap it
+  into a job, and the job hook MUST turn provider `run_in_background` off and
+  raise the tool `timeout` to at least 600 s. A detached publish lets the tool
+  return while it still runs on the turn's context; the runtime then releases
+  the queued message (`after_tool`) and interrupts the turn, or the turn ends,
+  and the next write fails with `RUNTIME_CONTEXT_INACTIVE` where no one reads it
+  (#1124, 30/11: two publishes died in the `follow` phase in the same second as
+  `tool_barrier_released`). In the foreground the tool stays running until
+  publish exits, so the queue waits and the result returns as tool output.
+- The follow check waits up to `FOLLOW_LOAD_WAIT_MS` (20 s) for the runner to
+  load the follow it just wrote. Five seconds was not enough under load (#1122:
+  `FOLLOW_RUNTIME_UNAVAILABLE`, passed on rerun). A runtime that never loads it
+  still fails, retryable.
 - Object upload is not transactional. A failed upload can leave unreachable
   objects; do not delete them or roll back someone else's ref. Rerun the same
   command, preferably with `--expect-sha`, observing actual remote state.
