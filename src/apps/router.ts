@@ -100,7 +100,12 @@ export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviA
     assertCanUseApp(options.appId);
     const app = getAppManifest(options.appId, options);
     if (!app.valid) {
-      throw new RaviAppRefusalError("APP_MANIFEST_INVALID", `App manifest is invalid: ${app.errors.join("; ")}`);
+      // The validation errors can name host paths and an app store's free-text quarantine reason, and the manifest was
+      // REJECTED, so none of it crosses to the caller: the operator reads it with `ravi apps check` (spec apps/router).
+      throw new RaviAppRefusalError(
+        "APP_MANIFEST_INVALID",
+        `App manifest is invalid. Run \`ravi apps check ${options.appId}\` for the details.`,
+      );
     }
     if (!app.manifest) {
       throw new RaviAppRefusalError("APP_MANIFEST_INVALID", `App manifest is missing for ${app.id}`);

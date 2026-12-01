@@ -105,7 +105,7 @@ export function enforceRaviAppRunResult(result: RaviAppRunResult, asJson: boolea
   }
 
   // Refusals before any process starts (spec apps/router, "Refusals Before Start"): the code is stable and the cause is
-  // Ravi's own text built from identifiers the manifest validation accepted, so it crosses as the diagnostic.
+  // Ravi's own text built from identifiers the caller sent or validation accepted (never a rejected manifest's error text), so it crosses as the diagnostic.
   if (isRaviAppRefusalCode(result.errorCode)) {
     const refusal = RAVI_APP_REFUSALS[result.errorCode];
     contractFail("apps run", result.errorCode, refusal.headline, {

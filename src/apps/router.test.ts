@@ -1741,6 +1741,30 @@ process.exit(3);`,
     expect(unexpectedRaised.stdout.join("\n")).not.toContain("UNEXPECTED_SECRET_SENTINEL_8f3a");
   });
 
+  // A manifest the validation REJECTED: its error text can carry host paths and free text, so the caller gets fixed text
+  // that points to `ravi apps check`, never the errors (review of #1058, B1).
+  it("refuses a rejected manifest without forwarding its validation errors", async () => {
+    const root = makeRepo();
+    const leaky = "/Users/leaky-operator/.ravi/apps/secret-dir";
+    writeManifest(root, "rejected-app", {
+      ...manifest("rejected-app"),
+      sandbox: { [leaky]: true },
+    });
+
+    const refused = await runWithContext(appToolContext([appCapability("use", "rejected-app")]), () =>
+      runAppOperation({ appId: "rejected-app", operation: "list", json: true }),
+    );
+    expect(refused).toMatchObject({ ok: false, status: "failed", errorCode: "APP_MANIFEST_INVALID" });
+    expect(JSON.stringify(refused)).not.toContain("leaky-operator");
+
+    const raised = raiseContractFailure(refused, true);
+    const envelope = raised.error.envelope().error;
+    expect(envelope.code).toBe("APP_MANIFEST_INVALID");
+    expect(envelope.cause).toContain("ravi apps check rejected-app");
+    expect(JSON.stringify(raised.error.envelope())).not.toContain("leaky-operator");
+    expect(raised.stdout.join("\n")).not.toContain("leaky-operator");
+  });
+
   it("does not expose the provider operation as a direct app operation", async () => {
     const root = makeRepo();
     writeManifest(root, "khal-tasks", providerManifest(root, "khal-tasks"));

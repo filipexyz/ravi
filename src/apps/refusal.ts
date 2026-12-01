@@ -5,8 +5,9 @@
  * `APP_OPERATION_FAILED` with the fixed text "Ravi app operation failed.". The caller (the CLI, the gateway, the agent)
  * could not tell an unknown operation from a broken manifest from a reserved operation, and the cause was dropped.
  *
- * What these errors carry is Ravi's own text, built from identifiers the manifest validation already accepted. It is
- * never an app's own output, so it can travel to the public envelope as the cause.
+ * What these errors carry is Ravi's own text, built from identifiers the caller sent or the manifest validation accepted.
+ * A manifest validation REJECTED never has its error text forwarded (it can carry host paths): the cause points to
+ * `ravi apps check`. It is never an app's own output, so it can travel to the public envelope as the cause.
  */
 
 export const RAVI_APP_REFUSAL_CODES = [

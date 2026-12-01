@@ -277,8 +277,8 @@ agent with nothing to act on, even when the app wrote a structured error.
 
 ## Refusals Before Start
 
-The router refuses some runs before any app process, credential, or permission
-provider exists: an operation the app does not declare, an app manifest that is
+The router refuses some runs before any app process exists (a few manifest
+checks run after the permission provider was evaluated): an operation the app does not declare, an app manifest that is
 invalid or that lacks a declared permission on a mutating operation, an operation
 reserved for the permission provider, and an interface or builtin handler the
 router does not support. Each refusal is a `RaviAppRefusalError` with a stable code:
@@ -290,8 +290,11 @@ router does not support. Each refusal is a `RaviAppRefusalError` with a stable c
 | `APP_OPERATION_RESERVED` | the operation is reserved for permission-provider decisions |
 
 - The code, Ravi's own headline for it, and Ravi's own next step cross to the
-  caller. The cause (the error text, built from identifiers the manifest
-  validation already accepted) travels as the envelope's `cause`. None of it is
+  caller. The cause (the error text, built from identifiers the caller sent or the
+  manifest validation accepted) travels as the envelope's `cause`. For
+  `APP_MANIFEST_INVALID` caused by a rejected manifest the cause is fixed text
+  that points to `ravi apps check <app-id>`: the validation errors can carry host
+  paths and a store's free-text quarantine reason, so they stay with the operator. None of it is
   an app's own output, so it carries no `appReported` and no `appExitCode`.
 - A refusal MUST NOT fold into `APP_OPERATION_FAILED`. That code means the app
   ran, or Ravi failed unexpectedly, and its fixed text hid why a run was refused
