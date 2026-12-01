@@ -30635,13 +30635,15 @@ public struct SessionsThreadConfigureReturn: Codable, Sendable {
 public struct SessionsThreadSendOptions: Codable, Sendable {
   public var barrier: String?
   public var continue_: Bool?
+  public var idempotencyKey: String?
   public var immediate: Bool?
   public var session: String?
   public var steer: Bool?
 
-  public init(barrier: String? = nil, continue_: Bool? = nil, immediate: Bool? = nil, session: String? = nil, steer: Bool? = nil) {
+  public init(barrier: String? = nil, continue_: Bool? = nil, idempotencyKey: String? = nil, immediate: Bool? = nil, session: String? = nil, steer: Bool? = nil) {
     self.barrier = barrier
     self.continue_ = continue_
+    self.idempotencyKey = idempotencyKey
     self.immediate = immediate
     self.session = session
     self.steer = steer
@@ -30650,6 +30652,7 @@ public struct SessionsThreadSendOptions: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case barrier = "barrier"
     case continue_ = "continue"
+    case idempotencyKey = "idempotencyKey"
     case immediate = "immediate"
     case session = "session"
     case steer = "steer"
@@ -30661,6 +30664,9 @@ public struct SessionsThreadSendOptions: Codable, Sendable {
     }
     if let value = self.continue_ {
       body["continue"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.immediate {
       body["immediate"] = try RaviJSON.fromEncodable(value)
@@ -30680,17 +30686,19 @@ public struct SessionsThreadSendReturn: Codable, Sendable {
   public var delivery: RaviJSON?
   public var messageId: String
   public var openDecisionWaits: [RaviJSON]?
+  public var receipt: RaviJSON?
   public var reopened: Bool
   public var requestId: String
   public var status: String
   public var thread: RaviJSON
 
-  public init(actionId: String, continued: Bool? = nil, delivery: RaviJSON? = nil, messageId: String, openDecisionWaits: [RaviJSON]? = nil, reopened: Bool, requestId: String, status: String, thread: RaviJSON) {
+  public init(actionId: String, continued: Bool? = nil, delivery: RaviJSON? = nil, messageId: String, openDecisionWaits: [RaviJSON]? = nil, receipt: RaviJSON? = nil, reopened: Bool, requestId: String, status: String, thread: RaviJSON) {
     self.actionId = actionId
     self.continued = continued
     self.delivery = delivery
     self.messageId = messageId
     self.openDecisionWaits = openDecisionWaits
+    self.receipt = receipt
     self.reopened = reopened
     self.requestId = requestId
     self.status = status
@@ -30703,6 +30711,7 @@ public struct SessionsThreadSendReturn: Codable, Sendable {
     case delivery = "delivery"
     case messageId = "messageId"
     case openDecisionWaits = "openDecisionWaits"
+    case receipt = "receipt"
     case reopened = "reopened"
     case requestId = "requestId"
     case status = "status"
