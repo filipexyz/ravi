@@ -231,6 +231,11 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
       return acceptEvent();
     }
 
+    // Decision on the review's N1: a sentinel is observed silently and handled above, so it never reaches the channel
+    // backend; an active delivery without the target its turn opens on is held. The neutral builder would turn a missing
+    // source into `{}`, and the backend must never receive an empty one.
+    if (!result.source) return retryEvent("source_unavailable");
+
     const agentId = this.deps.sessionAgentId(result.session.key);
     if (!agentId) return retryEvent("session_unavailable");
     let ingress: ChannelIngressResult;

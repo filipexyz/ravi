@@ -297,6 +297,24 @@ describe("native dispatcher: the ack answers what really happened", () => {
     expect(await refusing.dispatcher.dispatch(input())).toEqual({ status: "retry", reason: "ingress_not_found" });
   });
 
+  it("never hands the backend an empty source: an active delivery without one is held, a sentinel never reaches it", async () => {
+    const noSource = harness(publishResult({ source: null }));
+    expect(await noSource.dispatcher.dispatch(input())).toEqual({ status: "retry", reason: "source_unavailable" });
+    expect(noSource.accepts).toHaveLength(0);
+
+    const sentinel = harness(publishResult({ delivery: "sentinel", source: null }));
+    expect(await sentinel.dispatcher.dispatch(input())).toEqual({ status: "accepted" });
+    expect(sentinel.accepts).toHaveLength(0);
+    expect(sentinel.sentinel).toHaveLength(1);
+  });
+
+  it("hands the backend the target the turn opens on, copied as is", async () => {
+    const h = harness(publishResult());
+    await h.dispatcher.dispatch(input());
+    const resolved = ResolvedChannelIngressRequestSchema.parse(h.accepts[0]);
+    expect(resolved.prompt.source).toEqual({ channel: "whatsapp", accountId: "main", chatId: CHAT });
+  });
+
   it("holds the message when the session of the route cannot be found", async () => {
     const h = harness(publishResult(), { sessionAgentId: () => undefined });
     expect(await h.dispatcher.dispatch(input())).toEqual({ status: "retry", reason: "session_unavailable" });
