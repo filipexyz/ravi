@@ -6527,6 +6527,8 @@ export type ChannelsBackendRuntimeReadbackReturn = {
 /** Input shape for `channels.create`. */
 export type ChannelsCreateInput = {
   credentialConnection?: string;
+  execute?: boolean;
+  force?: boolean;
   mode?: string;
   name: string;
   provider?: string;
@@ -6542,6 +6544,7 @@ export type ChannelsCreateReturn = {
     deletedAt?: number;
     enabled?: boolean;
     mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6566,6 +6569,7 @@ export type ChannelsListReturn = {
     deletedAt?: number;
     enabled?: boolean;
     mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6577,6 +6581,7 @@ export type ChannelsListReturn = {
     deletedAt?: number;
     enabled?: boolean;
     mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6759,6 +6764,8 @@ export type ChannelsRestartReturn = {
 
 /** Input shape for `channels.set`. */
 export type ChannelsSetInput = {
+  execute?: boolean;
+  force?: boolean;
   key: string;
   name: string;
   value: string;
@@ -6774,6 +6781,7 @@ export type ChannelsSetReturn = {
     deletedAt?: number;
     enabled?: boolean;
     mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6836,6 +6844,7 @@ export type ChannelsShowReturn = {
   deletedAt?: number;
   enabled?: boolean;
   mode?: "active" | "shadow";
+  modeSince?: number;
   name: string;
   provider: string;
   updatedAt: number;

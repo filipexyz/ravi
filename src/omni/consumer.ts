@@ -16,7 +16,7 @@ import {
   type LinkingDirectMessage,
 } from "../identity-link/link-dm-flow.js";
 import { interceptCloudChatMessage } from "../cloud-agents/chat-routing.js";
-import { isNativeOnlyProvider, nativeOwnsAccount } from "../channels/account-resolution.js";
+import { isNativeOnlyProvider, nativeOwnsMessage } from "../channels/account-resolution.js";
 import { isIgnoredOmniInstanceId } from "../router/omni-ignore.js";
 import { observeShadowReference } from "./shadow-reference.js";
 
@@ -648,13 +648,15 @@ export class OmniConsumer {
       return;
     }
     // A registered account whose native channel row is `active` is delivered by the native driver: this path only
-    // discards it. (`omni.ignoreInstanceIds` cannot do this: it is read only for an unmapped instance, above.)
+    // discards the messages the native channel owns, decided by the message's own instant against the instant the mode
+    // last changed (`nativeOwnsMessage`), the same rule the native driver applies, so a message has one owner across the
+    // switch. (`omni.ignoreInstanceIds` cannot do this: it is read only for an unmapped instance, above.)
     // The native driver's LEGACY bridge hands its own messages back through this path (until the neutral dispatcher exists),
     // flagged `metadata.nativeBridge === true`: those are not discarded. Any other event of the account still is.
     if (
       event.metadata?.nativeBridge !== true &&
       !isNativeOnlyProvider(channelType) &&
-      nativeOwnsAccount(routerConfig, channelType, effectiveAccountId)
+      nativeOwnsMessage(routerConfig, channelType, effectiveAccountId, msgTs)
     ) {
       log.debug("Ignoring omni event: account owned by its native channel", {
         instanceId,

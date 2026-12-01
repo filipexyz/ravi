@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "255cdb178e6da33e"
+    "version": "c348b3242c3e311b"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -37648,6 +37648,14 @@
                     "description": "Credential Manager connection id",
                     "type": "string"
                   },
+                  "execute": {
+                    "description": "Apply a --force switch (without it --force only previews)",
+                    "type": "boolean"
+                  },
+                  "force": {
+                    "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+                    "type": "boolean"
+                  },
                   "mode": {
                     "description": "active (the native channel owns the account) or shadow (it observes, the reference path delivers). Default: shadow, except for a provider with no other path (slack), which is active",
                     "type": "string"
@@ -37710,6 +37718,9 @@
                             "shadow"
                           ],
                           "type": "string"
+                        },
+                        "modeSince": {
+                          "type": "number"
                         },
                         "name": {
                           "type": "string"
@@ -37839,6 +37850,9 @@
                             ],
                             "type": "string"
                           },
+                          "modeSince": {
+                            "type": "number"
+                          },
                           "name": {
                             "type": "string"
                           },
@@ -37890,6 +37904,9 @@
                               "shadow"
                             ],
                             "type": "string"
+                          },
+                          "modeSince": {
+                            "type": "number"
                           },
                           "name": {
                             "type": "string"
@@ -39020,6 +39037,14 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "execute": {
+                    "description": "Apply a --force switch (without it --force only previews)",
+                    "type": "boolean"
+                  },
+                  "force": {
+                    "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+                    "type": "boolean"
+                  },
                   "key": {
                     "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
                     "type": "string"
@@ -39084,6 +39109,9 @@
                             "shadow"
                           ],
                           "type": "string"
+                        },
+                        "modeSince": {
+                          "type": "number"
                         },
                         "name": {
                           "type": "string"
@@ -39418,6 +39446,9 @@
                         "shadow"
                       ],
                       "type": "string"
+                    },
+                    "modeSince": {
+                      "type": "number"
                     },
                     "name": {
                       "type": "string"

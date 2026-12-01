@@ -6838,15 +6838,23 @@ class ChannelsBackendRuntimeReadbackReturn {
 ChannelsBackendRuntimeReadbackReturn channelsBackendRuntimeReadbackReturnFromJson(Object? json) => ChannelsBackendRuntimeReadbackReturn.fromJsonValue(json);
 
 class ChannelsCreateOptions {
-  const ChannelsCreateOptions({this.credentialConnection, this.mode, this.provider});
+  const ChannelsCreateOptions({this.credentialConnection, this.execute, this.force, this.mode, this.provider});
 
   final String? credentialConnection;
+  final bool? execute;
+  final bool? force;
   final String? mode;
   final String? provider;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (credentialConnection != null) {
       into["credentialConnection"] = RaviJson.from(credentialConnection);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (force != null) {
+      into["force"] = RaviJson.from(force);
     }
     if (mode != null) {
       into["mode"] = RaviJson.from(mode);
@@ -6997,6 +7005,22 @@ class ChannelsRestartReturn {
 
 ChannelsRestartReturn channelsRestartReturnFromJson(Object? json) => ChannelsRestartReturn.fromJsonValue(json);
 
+class ChannelsSetOptions {
+  const ChannelsSetOptions({this.execute, this.force});
+
+  final bool? execute;
+  final bool? force;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (force != null) {
+      into["force"] = RaviJson.from(force);
+    }
+  }
+}
+
 class ChannelsSetReturn {
   const ChannelsSetReturn({required this.changedCount, required this.channel, required this.status});
 
@@ -7060,7 +7084,7 @@ class ChannelsShadowReportReturn {
 ChannelsShadowReportReturn channelsShadowReportReturnFromJson(Object? json) => ChannelsShadowReportReturn.fromJsonValue(json);
 
 class ChannelsShowReturn {
-  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, this.mode, required this.name, required this.provider, required this.updatedAt});
+  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, this.mode, this.modeSince, required this.name, required this.provider, required this.updatedAt});
 
   final double createdAt;
   final String? credentialConnection;
@@ -7068,6 +7092,7 @@ class ChannelsShowReturn {
   final double? deletedAt;
   final bool? enabled;
   final String? mode;
+  final double? modeSince;
   final String name;
   final String provider;
   final double updatedAt;
@@ -7080,6 +7105,7 @@ class ChannelsShowReturn {
       deletedAt: json["deletedAt"] == null ? null : raviJsonAsDouble(json["deletedAt"]),
       enabled: json["enabled"] == null ? null : raviJsonAsBool(json["enabled"]),
       mode: json["mode"] == null ? null : raviJsonAsString(json["mode"]),
+      modeSince: json["modeSince"] == null ? null : raviJsonAsDouble(json["modeSince"]),
       name: raviJsonAsString(json["name"]),
       provider: raviJsonAsString(json["provider"]),
       updatedAt: raviJsonAsDouble(json["updatedAt"]),

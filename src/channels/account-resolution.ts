@@ -115,6 +115,51 @@ export function nativeOwnsAccount(
 }
 
 /**
+ * Who owns ONE inbound message: the same pure rule for the reference path (Omni) and the native driver, so across a
+ * switch to `active` every message has exactly one owner (no loss, no double answer) and nothing is shared between the
+ * two processes.
+ *
+ * The native channel owns a message when its row is `active` and the message was sent at or after the instant the mode
+ * last changed (`modeSince`). A row without the stamp predates it ("since always"); a message without a trustworthy
+ * instant counts as "now". Before the switch the message is the reference path's, after it the native channel's; the
+ * native side only records an observation for the earlier ones (shadow).
+ */
+export function channelOwnsMessageAt(
+  channel: ChannelConfig,
+  messageAtMs: number | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!isActiveChannelMode(channel)) return false;
+  if (isNativeOnlyProvider(channel.provider)) return true;
+  const since = channel.modeSince;
+  if (typeof since !== "number") return true;
+  const at = typeof messageAtMs === "number" && Number.isFinite(messageAtMs) && messageAtMs > 0 ? messageAtMs : nowMs;
+  return at >= since;
+}
+
+/**
+ * `nativeOwnsAccount` for one inbound message (see `channelOwnsMessageAt`). Entry only: delivery still decides by
+ * account (`nativeOwnsAccount`), because after the switch everything leaves through the native channel, which is paired
+ * on the same number.
+ */
+export function nativeOwnsMessage(
+  config: OutboundAccountConfig,
+  provider: string,
+  accountId: string | undefined,
+  messageAtMs: number | undefined,
+  nowMs = Date.now(),
+): boolean {
+  const account = accountId?.trim() ?? "";
+  if (!account) return nativeOwnsAccount(config, provider, accountId);
+  const channel = findNativeChannelAccount(config.channels, account, {
+    provider,
+    aliases: nativeAccountAliases(config, account),
+    activeOnly: true,
+  });
+  return channel !== undefined && channelOwnsMessageAt(channel, messageAtMs, nowMs);
+}
+
+/**
  * The enabled native row of this provider that names the account (or its alias) and is in `shadow`, or undefined.
  * The reference path keeps delivering such an account; it only records what it saw for the shadow comparison.
  * `active` rows (and every row of a native-only provider, which is always active) are `nativeOwnsAccount`'s.

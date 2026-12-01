@@ -39,6 +39,7 @@ mock.module("../context.js", () => ({
 const {
   buildChannelsLiveStatusJson,
   ChannelsCommands,
+  channelConfigReturnSchema,
   classifyChannelRunnerHealth,
   validateChannelRunnerRuntimeTarget,
 } = await import("./channels.js");
@@ -345,6 +346,48 @@ describe("channels config commands", () => {
     });
   });
 
+  it("declares the mode_since stamp in the return contract of show, so the gateway does not strip or reject it", () => {
+    const commands = new ChannelsCommands();
+    commands.create("ravi-wa", "whatsapp", undefined, true, "shadow");
+
+    const stamped = commands.show("ravi-wa", true);
+    expect(typeof stamped.modeSince).toBe("number");
+    expect(channelConfigReturnSchema.safeParse(stamped).success).toBe(true);
+    // The stamp moves with the mode and the handover reads it, so the contract has to carry it through `set` too.
+    dbSaveShadowVerdict({ account: "ravi-wa", passed: true, reportJson: "{}", generatedAt: 1 });
+    const switched = commands.set("ravi-wa", "mode", "active", true).channel;
+    expect(channelConfigReturnSchema.safeParse(switched).success).toBe(true);
+    expect(switched.modeSince).toBeGreaterThanOrEqual(stamped.modeSince as number);
+  });
+
+  it("forces a switch to active without a verdict only with --force and --execute, and says so", () => {
+    const commands = new ChannelsCommands();
+    commands.create("ravi-wa-force", "whatsapp", undefined, true, "shadow");
+
+    // Without --execute the force only previews: nothing is written.
+    expect(() => commands.set("ravi-wa-force", "mode", "active", true, true)).toThrow("Dry-run");
+    expect(dbGetChannel("ravi-wa-force")?.mode).toBe("shadow");
+    // Without --force the gate still refuses, even with --execute.
+    expect(() => commands.set("ravi-wa-force", "mode", "active", true, false, true)).toThrow("no shadow report yet");
+    expect(dbGetChannel("ravi-wa-force")?.mode).toBe("shadow");
+
+    const forced = commands.set("ravi-wa-force", "mode", "active", true, true, true);
+    expect(forced).toMatchObject({ status: "updated", forced: true });
+    expect(forced.channel.mode).toBe("active");
+
+    // Creating a row straight to active is gated the same way.
+    expect(() => commands.create("ravi-wa-new", "whatsapp", undefined, true, "active")).toThrow("no shadow report yet");
+    expect(dbGetChannel("ravi-wa-new")).toBeNull();
+    const created = commands.create("ravi-wa-new", "whatsapp", undefined, true, "active", true, true);
+    expect(created).toMatchObject({ status: "created", forced: true });
+    expect(dbGetChannel("ravi-wa-new")?.mode).toBe("active");
+
+    // A normal, passing switch is not marked as forced.
+    commands.create("ravi-wa-ok", "whatsapp", undefined, true, "shadow");
+    dbSaveShadowVerdict({ account: "ravi-wa-ok", passed: true, reportJson: "{}", generatedAt: 1 });
+    expect(commands.set("ravi-wa-ok", "mode", "active", true)).not.toHaveProperty("forced");
+  });
+
   it("creates a channel in shadow mode, switches its mode, and shows the mode", () => {
     const commands = new ChannelsCommands();
 
@@ -357,7 +400,7 @@ describe("channels config commands", () => {
     expect(commands.create("ravi-wa", "whatsapp", undefined, true).channel.mode).toBe("shadow");
 
     // shadow -> active is gated by the last shadow verdict: none, or one that did not pass, refuses it.
-    expect(() => commands.set("ravi-wa", "mode", "active", true)).toThrow("no shadow verdict yet");
+    expect(() => commands.set("ravi-wa", "mode", "active", true)).toThrow("no shadow report yet");
     dbSaveShadowVerdict({ account: "ravi-wa", passed: false, reportJson: "{}", generatedAt: 1 });
     expect(() => commands.set("ravi-wa", "mode", "active", true)).toThrow("did not pass");
     expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
@@ -385,7 +428,7 @@ describe("channels config commands", () => {
 
     // Operator opt-in still works once the shadow verdict passed, and a deleted row recreated without --mode does not inherit the old mode.
     expect(() => commands.create("ravi-wa-bare", "whatsapp", undefined, true, "active")).toThrow(
-      "no shadow verdict yet",
+      "no shadow report yet",
     );
     dbSaveShadowVerdict({ account: "ravi-wa-bare", passed: true, reportJson: "{}", generatedAt: 1 });
     expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true, "active").channel.mode).toBe("active");

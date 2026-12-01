@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { ShadowObservationRecord } from "../router/router-db.js";
 import { dbGetChannel, dbListShadowObservations, dbUpsertChannel } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { assertModeTransitionAllowed } from "./channel-mode.js";
+import { assertModeTransitionAllowed, registerShadowVerdictLookup } from "./channel-mode.js";
 import {
   SHADOW_RETENTION_MS,
   type ShadowFingerprint,
@@ -19,6 +19,7 @@ import {
   saveShadowVerdict,
   shadowHmacKey,
   shadowMessageKey,
+  shadowVerdictForModeGate,
 } from "./shadow.js";
 
 const NOW = 10_000_000;
@@ -326,13 +327,17 @@ describe("shadow store, key and verdict", () => {
 
 describe("mode active needs a passing shadow verdict", () => {
   let stateDir: string | null = null;
+  let previousLookup: ReturnType<typeof registerShadowVerdictLookup>;
 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-shadow-mode-");
     mkdirSync(join(stateDir, "channels"), { recursive: true });
+    // `ravi channels` registers this adapter when it loads; the gate reads the verdict only through it.
+    previousLookup = registerShadowVerdictLookup(shadowVerdictForModeGate);
   });
 
   afterEach(async () => {
+    registerShadowVerdictLookup(previousLookup);
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
   });
@@ -347,21 +352,23 @@ describe("mode active needs a passing shadow verdict", () => {
     const row = dbUpsertChannel({ name: "luis", provider: "whatsapp", mode: "shadow" });
     const move = () => assertModeTransitionAllowed({ name: "luis", current: dbGetChannel("luis")!, to: "active" });
     expect(row.mode).toBe("shadow");
-    expect(move).toThrow("has no shadow verdict yet");
+    expect(move).toThrow("no shadow report yet");
     saveShadowVerdict(computeShadowReport("luis", passingRecords(5), { now: NOW }));
     expect(move).toThrow("did not pass");
     saveShadowVerdict(passing());
     expect(move).not.toThrow();
   });
 
-  it("does not gate the way back, a row that is already active, a new row, a native-only provider or an operator override", () => {
+  it("does not gate the way back, a row that is already active, a native-only provider or an operator override; a new active row is gated", () => {
     dbUpsertChannel({ name: "luis", provider: "whatsapp", mode: "shadow" });
     const shadowRow = dbGetChannel("luis")!;
     expect(() => assertModeTransitionAllowed({ name: "luis", current: shadowRow, to: "shadow" })).not.toThrow();
     expect(() =>
       assertModeTransitionAllowed({ name: "luis", current: { ...shadowRow, mode: "active" }, to: "active" }),
     ).not.toThrow();
-    expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "active" })).not.toThrow();
+    expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "active" })).toThrow(
+      "no shadow report yet",
+    );
     expect(() =>
       assertModeTransitionAllowed({
         name: "team",
@@ -371,6 +378,9 @@ describe("mode active needs a passing shadow verdict", () => {
     ).not.toThrow();
     expect(() =>
       assertModeTransitionAllowed({ name: "luis", current: shadowRow, to: "active" }, { force: true }),
+    ).not.toThrow();
+    expect(() =>
+      assertModeTransitionAllowed({ name: "luis", current: null, to: "active" }, { force: true }),
     ).not.toThrow();
   });
 });

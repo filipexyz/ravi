@@ -35497,6 +35497,14 @@ export const ChannelsCreateInputSchema = {
       "description": "Credential Manager connection id",
       "type": "string"
     },
+    "execute": {
+      "description": "Apply a --force switch (without it --force only previews)",
+      "type": "boolean"
+    },
+    "force": {
+      "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+      "type": "boolean"
+    },
     "mode": {
       "description": "active (the native channel owns the account) or shadow (it observes, the reference path delivers). Default: shadow, except for a provider with no other path (slack), which is active",
       "type": "string"
@@ -35590,6 +35598,9 @@ export const ChannelsCreateReturnSchema = {
             "shadow"
           ],
           "type": "string"
+        },
+        "modeSince": {
+          "type": "number"
         },
         "name": {
           "type": "string"
@@ -35718,6 +35729,9 @@ export const ChannelsListReturnSchema = {
             ],
             "type": "string"
           },
+          "modeSince": {
+            "type": "number"
+          },
           "name": {
             "type": "string"
           },
@@ -35769,6 +35783,9 @@ export const ChannelsListReturnSchema = {
               "shadow"
             ],
             "type": "string"
+          },
+          "modeSince": {
+            "type": "number"
           },
           "name": {
             "type": "string"
@@ -36840,6 +36857,14 @@ export const ChannelsRestartReturnSchema = {
 export const ChannelsSetInputSchema = {
   "additionalProperties": false,
   "properties": {
+    "execute": {
+      "description": "Apply a --force switch (without it --force only previews)",
+      "type": "boolean"
+    },
+    "force": {
+      "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+      "type": "boolean"
+    },
     "key": {
       "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
       "type": "string"
@@ -36935,6 +36960,9 @@ export const ChannelsSetReturnSchema = {
             "shadow"
           ],
           "type": "string"
+        },
+        "modeSince": {
+          "type": "number"
         },
         "name": {
           "type": "string"
@@ -37230,6 +37258,9 @@ export const ChannelsShowReturnSchema = {
         "shadow"
       ],
       "type": "string"
+    },
+    "modeSince": {
+      "type": "number"
     },
     "name": {
       "type": "string"

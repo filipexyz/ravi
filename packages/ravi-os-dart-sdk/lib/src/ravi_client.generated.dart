@@ -1888,11 +1888,12 @@ class ChannelsNamespace {
     );
   }
 
-  Future<ChannelsSetReturn> set_(String name, String key, String value) async {
+  Future<ChannelsSetReturn> set_(String name, String key, String value, [ChannelsSetOptions options = const ChannelsSetOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["name"] = RaviJson.from(name);
     requestBody["key"] = RaviJson.from(key);
     requestBody["value"] = RaviJson.from(value);
+    options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["channels"],
       command: "set",

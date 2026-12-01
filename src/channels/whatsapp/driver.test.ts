@@ -748,6 +748,102 @@ describe("whatsapp inbound wiring", () => {
   });
 });
 
+describe("whatsapp inbound handover by message instant", () => {
+  async function handoverRuntime(rowRef: { current: ChannelConfig | null }, now = () => 5_000) {
+    const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
+    const dispatched: string[] = [];
+    const recorded: string[] = [];
+    const driver = createWhatsAppNativeChannelDriver({
+      createTransport: () => fake,
+      readChannel: () => rowRef.current,
+      now,
+      inbound: {
+        dispatcher: {
+          dispatch: async (input) => {
+            dispatched.push(input.externalId);
+            return { status: "accepted" };
+          },
+        },
+        shadowSink: { record: (observation) => void recorded.push(observation.messageId) },
+        deps: {
+          resolveInboundChat: (() => ({
+            canonicalChat: { id: "chat_1" },
+            senderPlatformIdentity: null,
+            senderContact: null,
+          })) as never,
+          recordInboundLedger: (() => {}) as never,
+        },
+        guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+      },
+    });
+    const runtime = (await driver.createRuntime({
+      channel: { name: "main", provider: "whatsapp", mode: "shadow" } as never,
+      host: lease.host,
+    })) as NativeChannelDriverRuntime;
+    await runtime.start();
+    const send = (messageId: string, timestamp: number) =>
+      fake.emit("message", {
+        chat: CHAT,
+        messageId,
+        timestamp,
+        sender: { jid: CHAT },
+        isGroup: false,
+        isFromMe: false,
+        addressingMode: "pn",
+        ingestMode: "realtime",
+        body: { type: "text", text: "oi" },
+      });
+    return { runtime, send, dispatched, recorded };
+  }
+
+  it("applies a change of mode to the next message without restarting the runtime", async () => {
+    const row = { current: { ...channel(), mode: "shadow", modeSince: 1_000 } as ChannelConfig | null };
+    const { runtime, send, dispatched, recorded } = await handoverRuntime(row);
+
+    expect(await send("M1", 3_000)).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["M1"]);
+    expect(dispatched).toEqual([]);
+
+    // `ravi channels set main mode active`: only the stored row changes; the runtime keeps running.
+    row.current = { ...channel(), mode: "active", modeSince: 4_000 };
+
+    expect(await send("M2", 3_999)).toEqual({ status: "accepted" });
+    expect(await send("M3", 4_000)).toEqual({ status: "accepted" });
+    expect(await send("M4", 4_500)).toEqual({ status: "accepted" });
+    // Sent before the switch: still the reference path's (recorded only). At or after it: the native channel's.
+    expect(recorded).toEqual(["M1", "M2"]);
+    expect(dispatched).toEqual(["M3", "M4"]);
+
+    // The way back: new messages are the reference path's again, even a late redelivery of one the native took.
+    row.current = { ...channel(), mode: "shadow", modeSince: 6_000 };
+    expect(await send("M5", 6_500)).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["M1", "M2", "M5"]);
+    expect(dispatched).toEqual(["M3", "M4"]);
+    await runtime.stop();
+  });
+
+  it("decides a redelivered or history message by its own instant, not by when it arrives", async () => {
+    const row = { current: { ...channel(), mode: "active", modeSince: 10_000 } as ChannelConfig | null };
+    const { runtime, send, dispatched, recorded } = await handoverRuntime(row, () => 99_000);
+
+    expect(await send("OLD", 9_999)).toEqual({ status: "accepted" });
+    expect(await send("NEW", 10_000)).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["OLD"]);
+    expect(dispatched).toEqual(["NEW"]);
+    await runtime.stop();
+  });
+
+  it("falls back to the row the runtime started with when the stored row is missing or unreadable", async () => {
+    const row = { current: null as ChannelConfig | null };
+    const { runtime, send, dispatched, recorded } = await handoverRuntime(row);
+    // Started as `shadow`: record only.
+    expect(await send("M1", 7_000)).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["M1"]);
+    expect(dispatched).toEqual([]);
+    await runtime.stop();
+  });
+});
+
 describe("whatsappNativeRuntimeHealth", () => {
   const base: WhatsAppTransportSnapshot = { phase: "running", connection: "connected", restartCount: 2 };
 
