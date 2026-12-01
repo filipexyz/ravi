@@ -286,7 +286,7 @@ describe("gateway drain", () => {
             else internals.schedulePostDeliveryPresenceRenewal(session, target, "test-renew");
           });
           expect(gateway.drainStatus()).toMatchObject({ accepted: 1, completed: 1, pending: 0 });
-          expect(scheduledDelay).toBe(timerKind === "interrupted-stop" ? 15_000 : 1_000);
+          expect(scheduledDelay).toBe(timerKind === "interrupted-stop" ? 15_000 : 100);
           internals.runtimeActivitySequences.set(session, 2);
           if (!fire) throw new Error("Presence timer was not scheduled");
           fire();

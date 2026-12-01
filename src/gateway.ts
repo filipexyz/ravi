@@ -85,7 +85,12 @@ import { SessionResponseQueue } from "./gateway-response-order.js";
 
 const log = logger.child("gateway");
 const PRESENCE_RENEW_THROTTLE_MS = 4_000;
-const POST_DELIVERY_RENEW_DELAY_MS = 1_000;
+/**
+ * Waits before each post-delivery renewal attempt. The platform clears the indicator when a message is posted:
+ * the first attempt re-asserts it right away, the second (1 s after the delivery) covers a clear that landed
+ * after the first.
+ */
+const POST_DELIVERY_RENEW_DELAYS_MS = [100, 900] as const;
 const INTERRUPTED_PRESENCE_GRACE_MS = 15_000;
 /**
  * How long a queued prompt keeps its indicator after the earlier turn ended without the runtime
@@ -431,6 +436,7 @@ export class Gateway {
   private nativePresenceTurns = new Map<string, NativePresenceTurnState>();
   private terminalPresenceStopped = new Set<string>();
   private postDeliveryRenewals = new Map<string, ReturnType<typeof setTimeout>>();
+  private presenceTransitions = new Map<string, { active: boolean; at: number }>();
   private interruptedPresenceStops = new Map<string, ReturnType<typeof setTimeout>>();
   private slackThreadReconciliationTimer?: ReturnType<typeof setInterval>;
   /** The reconciliation run in flight; a timer tick that finds one joins it instead of overlapping. */
@@ -587,6 +593,7 @@ export class Gateway {
     try {
       await this.emitEvent(subjectForChannelPresence(target.channel), payload);
       if (sessionName) {
+        this.logPresenceTransition(sessionName, active, metadata.reason);
         this.rememberNativePresenceTarget(sessionName, target, active);
         await this.emitPresenceDiagnostic(sessionName, {
           active,
@@ -607,6 +614,21 @@ export class Gateway {
       }
       throw error;
     }
+  }
+
+  /**
+   * One line per indicator transition (cleared, or set again after a clear, with the gap between them), not per
+   * renewal: it measures how long the person saw no indicator without flooding the log.
+   */
+  private logPresenceTransition(sessionName: string, active: boolean, reason: string): void {
+    const now = Date.now();
+    const previous = this.presenceTransitions.get(sessionName);
+    if (!active && previous?.active !== false) {
+      log.info("Presence indicator cleared", { sessionName, reason });
+    } else if (active && previous?.active === false) {
+      log.info("Presence indicator set after a clear", { sessionName, reason, gapMs: now - previous.at });
+    }
+    if (active !== previous?.active) this.presenceTransitions.set(sessionName, { active, at: now });
   }
 
   private async emitPresenceDiagnostic(
@@ -1150,21 +1172,35 @@ export class Gateway {
     if (!this.activeRuntimeSessions.has(sessionName)) return;
     if (this.terminalRuntimeSessions.has(sessionName)) return;
     this.clearPostDeliveryRenewal(sessionName);
-    const scheduledAfterActivity = this.runtimeActivitySequences.get(sessionName) ?? 0;
+    this.armPostDeliveryPresenceRenewal(sessionName, target, reason, resolveTargetAtFire, 0);
+  }
+
+  private armPostDeliveryPresenceRenewal(
+    sessionName: string,
+    target: PresenceTarget,
+    reason: string,
+    resolveTargetAtFire: (() => PresenceTarget | undefined) | undefined,
+    attempt: number,
+  ): void {
+    const delay = POST_DELIVERY_RENEW_DELAYS_MS[attempt];
+    if (delay === undefined) return;
     const timer = setTimeout(() => {
       this.postDeliveryRenewals.delete(sessionName);
       if (!this.running || !this.activeRuntimeSessions.has(sessionName)) return;
       if (this.terminalRuntimeSessions.has(sessionName)) return;
-      if ((this.runtimeActivitySequences.get(sessionName) ?? 0) <= scheduledAfterActivity) return;
+      // No runtime event is needed to renew: the platform clears the indicator when the message is posted, and a
+      // quiet stretch of work (a long tool, the model thinking) sends no event for seconds (2026-12-01: ~6 s gap
+      // on the main session). The checks above and the terminal check keep a finished turn from lighting it again.
       const renewTarget = resolveTargetAtFire ? resolveTargetAtFire() : target;
       if (!renewTarget) return;
+      this.armPostDeliveryPresenceRenewal(sessionName, target, reason, resolveTargetAtFire, attempt + 1);
       this.workDrain
         .runContinuation("presence-post-delivery-renew", () => this.forceRenewTyping(sessionName, renewTarget, reason))
         .catch((error) => {
           this.workDrain.recordFailure("presence-post-delivery-renew");
           log.debug("Post-delivery presence renewal failed", { sessionName, error });
         });
-    }, POST_DELIVERY_RENEW_DELAY_MS);
+    }, delay);
     timer.unref?.();
     this.postDeliveryRenewals.set(sessionName, timer);
   }
