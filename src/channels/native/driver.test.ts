@@ -170,6 +170,32 @@ function fullDriver(
   };
 }
 
+function mediaDriver(options: { declare?: boolean; surface?: boolean } = {}): NativeChannelDriver {
+  const base = fullDriver();
+  const declare = options.declare ?? true;
+  const withMedia = (capabilities: readonly NativeChannelDriverCapability[]) =>
+    declare ? [...capabilities, "media_delivery" as const] : [...capabilities];
+  return {
+    descriptor: { ...base.descriptor, capabilities: withMedia(base.descriptor.capabilities) },
+    async createRuntime(context) {
+      const runtime = await base.createRuntime(context);
+      return {
+        ...runtime,
+        descriptor: { ...runtime.descriptor, capabilities: withMedia(runtime.descriptor.capabilities) },
+        ...(options.surface === false
+          ? {}
+          : {
+              media: {
+                channelId: "example",
+                supports: mock(() => true),
+                deliverMedia: mock(async () => ({ provider: "example" })),
+              },
+            }),
+      };
+    },
+  };
+}
+
 function inboundActionDriver(
   options: { includeHandler?: boolean; supports?: boolean; driverActions?: string[]; runtimeActions?: string[] } = {},
 ): NativeChannelDriver {
@@ -620,6 +646,41 @@ describe("native channel driver contract", () => {
         status: "failed",
         reason: testCase.reason,
       });
+    }
+  });
+
+  it("exposes a media delivery surface only when the driver declares media_delivery", async () => {
+    const registry = new NativeChannelDriverRegistry();
+    registry.register(mediaDriver());
+    const manager = new NativeChannelDriverManager({
+      channels: { "example-channel-a": channel() },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+
+    await manager.start();
+
+    expect(manager.mediaDeliveries()).toHaveLength(1);
+    expect(manager.health()[0]).toMatchObject({ status: "connected" });
+    await manager.stop();
+  });
+
+  it("fails closed when media_delivery is declared without its surface, or the surface without the declaration", async () => {
+    const cases: Array<NativeChannelDriver> = [mediaDriver({ surface: false }), mediaDriver({ declare: false })];
+
+    for (const driver of cases) {
+      const registry = new NativeChannelDriverRegistry();
+      registry.register(driver);
+      const manager = new NativeChannelDriverManager({
+        channels: { "example-channel-a": channel() },
+        registry,
+        createHostLease: () => hostLease(),
+      });
+
+      await manager.start();
+
+      expect(manager.mediaDeliveries()).toEqual([]);
+      expect(manager.health()[0]).toMatchObject({ status: "failed", reason: "runtime_surface_mismatch" });
     }
   });
 

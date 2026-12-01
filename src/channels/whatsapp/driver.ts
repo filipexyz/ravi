@@ -15,12 +15,15 @@ import {
 import type {
   NativeChatActionDelivery,
   NativeChatActionDeliveryResult,
+  NativeMediaDelivery,
   NativePresenceDelivery,
   NativeTextDelivery,
 } from "../native/types.js";
 import { toTransportChatJid } from "./chat-id.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { RecentOutcomes } from "./recent-outcomes.js";
+import { checkMediaFile, mimeTypeFor, transportKindFor, type WhatsAppMediaDeliveryOptions } from "./media-delivery.js";
+import type { WhatsAppSendGate } from "./send-gate.js";
 import { ChatSendLanes, type ChatSendLanesOptions } from "./send-lanes.js";
 import {
   retryEvent,
@@ -52,6 +55,10 @@ export interface WhatsAppNativeChannelDriverOptions {
   readonly stateDir?: string;
   /** How a chat is held while the sidecar answers `rate_limited`. Tests inject timers; production uses the defaults. */
   readonly sendLanes?: ChatSendLanesOptions;
+  /** The single point before a text or media send where a send limit may refuse with `send_limited`. None by default. */
+  readonly sendGate?: WhatsAppSendGate;
+  /** Size limits and the file check of the media delivery. */
+  readonly media?: WhatsAppMediaDeliveryOptions;
 }
 
 /**
@@ -72,7 +79,7 @@ export function createWhatsAppNativeChannelDriver(
     schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
     driverId: WHATSAPP_NATIVE_DRIVER_ID,
     provider: WHATSAPP_NATIVE_PROVIDER,
-    capabilities: ["text_delivery", "chat_actions", "presence"],
+    capabilities: ["text_delivery", "chat_actions", "media_delivery", "presence"],
   });
 
   return {
@@ -96,8 +103,9 @@ export function createWhatsAppNativeChannelDriver(
       const lanes = new ChatSendLanes(options.sendLanes);
       return {
         descriptor: runtimeDescriptor,
-        delivery: createWhatsAppTextDelivery(instance, transport, lanes),
+        delivery: createWhatsAppTextDelivery(instance, transport, lanes, options.sendGate),
         actions: createWhatsAppChatActionDelivery(instance, transport, lanes),
+        media: createWhatsAppMediaDelivery(instance, transport, lanes, options.media, options.sendGate),
         presence: createWhatsAppPresenceDelivery(instance, transport),
         start: () => transport.start(),
         async stop() {
@@ -133,6 +141,7 @@ export function createWhatsAppTextDelivery(
   instance: string,
   transport: WhatsAppTransport,
   lanes: ChatSendLanes = new ChatSendLanes(),
+  gate?: WhatsAppSendGate,
 ): NativeTextDelivery {
   return {
     channelId: WHATSAPP_NATIVE_PROVIDER,
@@ -145,7 +154,10 @@ export function createWhatsAppTextDelivery(
       // sidecar sends a `clientId` once per sidecar process (memory of about an hour): a retry after a timeout or a
       // `rate_limited` does not send twice, but a sidecar restart forgets it, so across a restart delivery is at least
       // once. The chat lane keeps per-chat order while the sidecar answers `rate_limited` (see `send-lanes.ts`).
-      const sent = await lanes.run(to, clientId, () => transport.sendText({ to, text: request.text, clientId }));
+      const sent = await lanes.run(to, clientId, async () => {
+        if (gate) await gate({ chat: to, kind: "text", key: clientId });
+        return transport.sendText({ to, text: request.text, clientId });
+      });
       return {
         provider: WHATSAPP_NATIVE_PROVIDER,
         platformMessageId: sent.messageId,
@@ -215,6 +227,50 @@ export function createWhatsAppChatActionDelivery(
       const result = await lanes.run(chat, key, operation);
       outcomes.set(key, result);
       return result;
+    },
+  };
+}
+
+/**
+ * Media goes through the same lane as text and actions, after the same gate, so a picture and the text around it keep
+ * the order the agent wrote them in. The file is checked before it is queued (absolute path, a regular file, within the
+ * size for its kind); the sidecar reads it from disk by path and never gets the bytes through the host. A failure is
+ * typed and final for a bad file, retryable for the transport. A `clientId` makes a redelivery idempotent while the
+ * sidecar process lives; across a restart delivery is at least once, as for text.
+ */
+export function createWhatsAppMediaDelivery(
+  instance: string,
+  transport: WhatsAppTransport,
+  lanes: ChatSendLanes = new ChatSendLanes(),
+  options: WhatsAppMediaDeliveryOptions = {},
+  gate?: WhatsAppSendGate,
+): NativeMediaDelivery {
+  return {
+    channelId: WHATSAPP_NATIVE_PROVIDER,
+    supports: (target) => supportsTarget(target, instance),
+    async deliverMedia(request) {
+      // Validate before the first await so concurrent calls reach the transport in call order.
+      const to = toTransportChatJid(request.target.chatId);
+      const clientId = clientIdForIdempotencyKey(request.idempotencyKey);
+      const sent = await lanes.run(to, clientId, async () => {
+        // The file is checked inside the lane, so the wait on the disk never lets a later message of the chat overtake.
+        const file = await checkMediaFile(request.type, request.filePath, request.filename, options);
+        if (gate) await gate({ chat: to, kind: "media", key: clientId });
+        return transport.sendMedia({
+          to,
+          kind: transportKindFor(request.type, request.voiceNote),
+          path: file.path,
+          mimeType: mimeTypeFor(request.mimeType, file.fileName),
+          ...(request.caption ? { caption: request.caption } : {}),
+          fileName: file.fileName,
+          clientId,
+        });
+      });
+      return {
+        provider: WHATSAPP_NATIVE_PROVIDER,
+        platformMessageId: sent.messageId,
+        providerTimestamp: sent.timestamp,
+      };
     },
   };
 }

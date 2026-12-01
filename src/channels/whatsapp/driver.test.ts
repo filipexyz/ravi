@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ChannelConfig } from "../../router/router-db.js";
 import type { ChannelChatActionContent } from "../chat-actions.js";
 import type { MessageTarget } from "../../runtime/message-types.js";
@@ -14,9 +17,11 @@ import type { NativeChannelDriverHostLease } from "../native/host.js";
 import {
   clientIdForIdempotencyKey,
   createWhatsAppNativeChannelDriver,
+  type WhatsAppNativeChannelDriverOptions,
   whatsappNativeRuntimeHealth,
   WHATSAPP_NATIVE_DRIVER_ID,
 } from "./driver.js";
+import { sendLimitedError, type WhatsAppSendGate } from "./send-gate.js";
 import type { ChatSendLanesOptions, SendLaneTimers } from "./send-lanes.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
 import { rejectEventByPolicy, WhatsAppTransportError, type WhatsAppTransportSnapshot } from "./transport/port.js";
@@ -52,10 +57,12 @@ async function runtimeFor(
   fake = new FakeWhatsAppTransport({ now: () => 2_000 }),
   name = "main",
   sendLanes?: ChatSendLanesOptions,
+  extra: Partial<WhatsAppNativeChannelDriverOptions> = {},
 ) {
   const driver = createWhatsAppNativeChannelDriver({
     createTransport: () => fake,
     ...(sendLanes ? { sendLanes } : {}),
+    ...extra,
   });
   const runtime = await driver.createRuntime({
     channel: { name, provider: "whatsapp" },
@@ -114,7 +121,7 @@ function sendTexts(fake: FakeWhatsAppTransport): string[] {
 }
 
 describe("whatsapp native channel driver", () => {
-  it("declares text delivery, chat actions and presence, and no inbound until 1a-ii", () => {
+  it("declares text delivery, chat actions, media delivery and presence, and no inbound until 1a-ii", () => {
     const driver = createWhatsAppNativeChannelDriver({ createTransport: () => new FakeWhatsAppTransport() });
 
     expect(driver.descriptor).toEqual({
@@ -122,7 +129,7 @@ describe("whatsapp native channel driver", () => {
       schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
       driverId: WHATSAPP_NATIVE_DRIVER_ID,
       provider: "whatsapp",
-      capabilities: ["text_delivery", "chat_actions", "presence"],
+      capabilities: ["text_delivery", "chat_actions", "media_delivery", "presence"],
     });
   });
 
@@ -145,6 +152,7 @@ describe("whatsapp native channel driver", () => {
     expect(manager.deliveries()).toHaveLength(1);
     expect(manager.presenceDeliveries()).toHaveLength(1);
     expect(manager.actionDeliveries()).toHaveLength(1);
+    expect(manager.mediaDeliveries()).toHaveLength(1);
 
     await manager.stop();
     expect(fake.snapshot().phase).toBe("stopped");
@@ -766,6 +774,337 @@ describe("whatsapp chat actions", () => {
     expect(error).toMatchObject({ code: "invalid_target", retryable: false });
     expect(String(error.message)).not.toContain("C0CMY3ACT99");
     expect(fake.calls).toHaveLength(0);
+  });
+});
+
+const FILE = "/srv/ravi/out/relatorio.pdf";
+const okFile = async () => ({ size: 1_000, isFile: true });
+
+describe("whatsapp media delivery", () => {
+  const send = (
+    runtime: NativeChannelDriverRuntime,
+    idempotencyKey: string,
+    overrides: Partial<Parameters<NonNullable<NativeChannelDriverRuntime["media"]>["deliverMedia"]>[0]> = {},
+  ) =>
+    runtime.media!.deliverMedia({
+      sessionName: "s",
+      idempotencyKey,
+      target: target(),
+      type: "document",
+      filePath: FILE,
+      ...overrides,
+    });
+  const mediaOf = (fake: FakeWhatsAppTransport) => fake.calls.filter((call) => call.op === "sendMedia");
+
+  it("supports only WhatsApp targets of its own instance", async () => {
+    const { runtime } = await runtimeFor();
+
+    expect(runtime.media!.supports(target())).toBe(true);
+    expect(runtime.media!.supports(target(CHAT, "other"))).toBe(false);
+    expect(runtime.media!.supports({ ...target(), channel: "slack" })).toBe(false);
+  });
+
+  it("sends the file to the normalized chat with its caption, name, type and the idempotency key as clientId", async () => {
+    const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile: okFile } });
+    await runtime.start();
+
+    const result = await send(runtime, "m-1", {
+      target: target("5511900000001:12@s.whatsapp.net"),
+      type: "image",
+      filePath: "/srv/ravi/out/foto.png",
+      filename: "foto-do-pedido.png",
+      caption: "segue",
+    });
+
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]!.args).toEqual({
+      to: CHAT,
+      kind: "image",
+      path: "/srv/ravi/out/foto.png",
+      mimeType: "image/png",
+      caption: "segue",
+      fileName: "foto-do-pedido.png",
+      clientId: "m-1",
+    });
+    expect(result).toEqual({
+      provider: "whatsapp",
+      platformMessageId: fake.sent[0]!.result.messageId,
+      providerTimestamp: fake.sent[0]!.result.timestamp,
+    });
+  });
+
+  it("sends a voice note as a voice and any other audio as audio", async () => {
+    const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile: okFile } });
+    await runtime.start();
+
+    await send(runtime, "m-1", { type: "audio", filePath: "/srv/a/nota.ogg", voiceNote: true });
+    await send(runtime, "m-2", { type: "audio", filePath: "/srv/a/musica.mp3" });
+
+    expect(fake.sent.map((entry) => (entry.args as { kind: string }).kind)).toEqual(["voice", "audio"]);
+  });
+
+  it("takes the type from the file name when none is given, and keeps one that is", async () => {
+    const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile: okFile } });
+    await runtime.start();
+
+    await send(runtime, "m-1", { filePath: "/srv/a/x.PDF" });
+    await send(runtime, "m-2", { filePath: "/srv/a/x.unknown" });
+    await send(runtime, "m-3", { filePath: "/srv/a/x.unknown", mimeType: "application/x-custom" });
+
+    expect(fake.sent.map((entry) => (entry.args as { mimeType: string }).mimeType)).toEqual([
+      "application/pdf",
+      "application/octet-stream",
+      "application/x-custom",
+    ]);
+  });
+
+  it("delivers a repeated job once: the same idempotency key is the same clientId", async () => {
+    const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile: okFile } });
+    await runtime.start();
+
+    const first = await send(runtime, "m-1");
+    const second = await send(runtime, "m-1");
+
+    expect(second).toEqual(first);
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it("refuses a file that cannot be sent, for good and without the transport or the path in the error", async () => {
+    const tooBig = 16 * 1024 * 1024 + 1;
+    const cases: Array<
+      [string, Record<string, unknown>, string, (path: string) => Promise<{ size: number; isFile: boolean }>]
+    > = [
+      ["relative path", { filePath: "relatorio.pdf" }, "invalid_media", okFile],
+      ["missing file", {}, "media_not_found", async () => Promise.reject(new Error("ENOENT " + FILE))],
+      ["not a regular file", {}, "invalid_media", async () => ({ size: 10, isFile: false })],
+      ["empty file", {}, "invalid_media", async () => ({ size: 0, isFile: true })],
+      [
+        "image over its limit",
+        { type: "image", filePath: "/srv/a/foto.png" },
+        "media_too_large",
+        async () => ({ size: tooBig, isFile: true }),
+      ],
+    ];
+    for (const [label, overrides, code, statFile] of cases) {
+      const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile } });
+      await runtime.start();
+
+      const error = await send(runtime, "m-1", overrides).catch((e) => e);
+
+      expect({ label, code: error.code, retryable: error.retryable }).toEqual({ label, code, retryable: false });
+      expect(String(error.message)).not.toContain("/srv/");
+      expect(mediaOf(fake)).toHaveLength(0);
+    }
+  });
+
+  it("allows a document up to its own, larger limit, and takes a custom limit", async () => {
+    const mib = 1024 * 1024;
+    const big = { media: { statFile: async () => ({ size: 50 * mib, isFile: true }) } };
+    const { runtime, fake } = await runtimeFor(undefined, "main", undefined, big);
+    await runtime.start();
+    await send(runtime, "m-1");
+    expect(fake.sent).toHaveLength(1);
+
+    const small = { media: { statFile: okFile, maxBytes: { document: 500 } } };
+    const other = await runtimeFor(undefined, "main", undefined, small);
+    await other.runtime.start();
+    await expect(send(other.runtime, "m-2")).rejects.toMatchObject({ code: "media_too_large" });
+  });
+
+  it("checks a real file on disk by default", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-wa-media-"));
+    try {
+      const file = join(dir, "nota.txt");
+      writeFileSync(file, "ola");
+      const { runtime, fake } = await runtimeFor();
+      await runtime.start();
+
+      await send(runtime, "m-1", { filePath: file });
+      await expect(send(runtime, "m-2", { filePath: join(dir, "nao-existe.txt") })).rejects.toMatchObject({
+        code: "media_not_found",
+      });
+      await expect(send(runtime, "m-3", { filePath: dir })).rejects.toMatchObject({ code: "invalid_media" });
+
+      expect(fake.sent).toHaveLength(1);
+      expect((fake.sent[0]!.args as { mimeType: string }).mimeType).toBe("text/plain");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never has a media and a text of one chat in flight together, and the wait on the disk does not let the text overtake", async () => {
+    let releaseStat: () => void = () => {};
+    const slowStat = () =>
+      new Promise<{ size: number; isFile: boolean }>((resolve) => {
+        releaseStat = () => resolve({ size: 10, isFile: true });
+      });
+    const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile: slowStat } });
+    await runtime.start();
+
+    const media = send(runtime, "m-1");
+    const text = runtime.delivery!.deliverText({
+      sessionName: "s",
+      idempotencyKey: "t-1",
+      target: target(),
+      text: "depois",
+    });
+    await settle();
+    expect(fake.calls).toHaveLength(0);
+
+    releaseStat();
+    await Promise.all([media, text]);
+
+    expect(fake.calls.map((call) => call.op)).toEqual(["sendMedia", "sendText"]);
+  });
+
+  it("holds a refused media in the lane: the text behind it waits and the order is kept", async () => {
+    const timers = new ManualTimers();
+    const { runtime, fake } = await runtimeFor(undefined, "main", { timers }, { media: { statFile: okFile } });
+    await runtime.start();
+    fake.failNext("sendMedia", new WhatsAppTransportError("rate_limited", "full", true));
+
+    const media = send(runtime, "m-1");
+    const text = runtime.delivery!.deliverText({
+      sessionName: "s",
+      idempotencyKey: "t-1",
+      target: target(),
+      text: "B",
+    });
+    await settle();
+    expect(fake.calls.map((call) => call.op)).toEqual(["sendMedia"]);
+
+    await timers.advance(250);
+    await Promise.all([media, text]);
+
+    expect(fake.calls.map((call) => call.op)).toEqual(["sendMedia", "sendMedia", "sendText"]);
+  });
+
+  it("blocks the chat for the next text when a media's hold is spent", async () => {
+    const timers = new ManualTimers();
+    const lanes: ChatSendLanesOptions = { timers, initialDelayMs: 100, maxDelayMs: 100, maxHoldMs: 250 };
+    const { runtime, fake } = await runtimeFor(undefined, "main", lanes, { media: { statFile: okFile } });
+    await runtime.start();
+    fake.failNext("sendMedia", new WhatsAppTransportError("rate_limited", "full", true), 3);
+
+    const media = send(runtime, "m-1").catch((e) => e);
+    await settle();
+    await timers.advance(250);
+    expect(await media).toMatchObject({ code: "rate_limited" });
+
+    const text = runtime.delivery!.deliverText({
+      sessionName: "s",
+      idempotencyKey: "t-1",
+      target: target(),
+      text: "B",
+    });
+    await expect(text).rejects.toMatchObject({ code: "chat_blocked", retryable: true });
+    await send(runtime, "m-1");
+    await runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: "t-1", target: target(), text: "B" });
+
+    expect(fake.sent.map((entry) => entry.op)).toEqual(["sendMedia", "sendText"]);
+  });
+});
+
+describe("whatsapp send gate", () => {
+  const admissions: Array<{ chat: string; kind: string; key: string }> = [];
+  const recordingGate: WhatsAppSendGate = (send) => {
+    admissions.push({ ...send });
+  };
+  const deliverText = (runtime: NativeChannelDriverRuntime, text: string, chat = CHAT) =>
+    runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: `k-${text}`, target: target(chat), text });
+  const deliverMedia = (runtime: NativeChannelDriverRuntime, key: string) =>
+    runtime.media!.deliverMedia({
+      sessionName: "s",
+      idempotencyKey: key,
+      target: target(),
+      type: "document",
+      filePath: FILE,
+    });
+
+  it("asks the gate once per send, right before the transport call, for text and for media", async () => {
+    admissions.length = 0;
+    const { runtime, fake } = await runtimeFor(undefined, "main", undefined, {
+      sendGate: (send) => {
+        recordingGate(send);
+        expect(fake.calls).toHaveLength(admissions.length - 1);
+      },
+      media: { statFile: okFile },
+    });
+    await runtime.start();
+
+    await deliverText(runtime, "A");
+    await deliverMedia(runtime, "m-1");
+
+    expect(admissions).toEqual([
+      { chat: CHAT, kind: "text", key: "k-A" },
+      { chat: CHAT, kind: "media", key: "m-1" },
+    ]);
+  });
+
+  it("holds a send the gate refuses with send_limited, sends the same clientId after it lets go, and keeps the order", async () => {
+    const timers = new ManualTimers();
+    let refusals = 1;
+    const { runtime, fake } = await runtimeFor(
+      undefined,
+      "main",
+      { timers },
+      {
+        sendGate: () => {
+          if (refusals-- > 0) throw sendLimitedError("20 per minute");
+        },
+      },
+    );
+    await runtime.start();
+
+    const a = deliverText(runtime, "A");
+    const b = deliverText(runtime, "B");
+    const c = deliverText(runtime, "C", OTHER_CHAT);
+    await settle();
+    // A is refused by the gate and held; B waits behind it; the transport saw nothing of A. The gate runs again for C.
+    expect(fake.calls.map((call) => (call.args as { text: string }).text)).toEqual(["C"]);
+
+    await timers.advance(250);
+    await Promise.all([a, b, c]);
+
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["C", "A", "B"]);
+  });
+
+  it("blocks the chat when the gate keeps refusing past the hold, like a rate_limited", async () => {
+    const timers = new ManualTimers();
+    let open = false;
+    const lanes: ChatSendLanesOptions = { timers, initialDelayMs: 100, maxDelayMs: 100, maxHoldMs: 250 };
+    const { runtime, fake } = await runtimeFor(undefined, "main", lanes, {
+      sendGate: () => {
+        if (!open) throw sendLimitedError("limit");
+      },
+    });
+    await runtime.start();
+
+    const a = deliverText(runtime, "A").catch((e) => e);
+    await settle();
+    await timers.advance(250);
+    expect(await a).toMatchObject({ code: "send_limited", retryable: true });
+    await expect(deliverText(runtime, "B")).rejects.toMatchObject({ code: "chat_blocked" });
+
+    open = true;
+    await deliverText(runtime, "A");
+    await deliverText(runtime, "B");
+
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["A", "B"]);
+  });
+
+  it("does not ask the gate for a send that never gets to the lane, and a failing file never spends an admission", async () => {
+    admissions.length = 0;
+    const { runtime } = await runtimeFor(undefined, "main", undefined, {
+      sendGate: recordingGate,
+      media: { statFile: async () => Promise.reject(new Error("gone")) },
+    });
+    await runtime.start();
+
+    await expect(deliverText(runtime, "A", "C0CMY3ACT99")).rejects.toMatchObject({ code: "invalid_target" });
+    await expect(deliverMedia(runtime, "m-1")).rejects.toMatchObject({ code: "media_not_found" });
+
+    expect(admissions).toEqual([]);
   });
 });
 
