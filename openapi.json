@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "66f05cd5c9f02614"
+    "version": "528005e04f26e807"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -122378,6 +122378,213 @@
         ]
       }
     },
+    "/api/v1/security/audit": {
+      "post": {
+        "operationId": "security.audit",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "checks": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "findings": {
+                            "type": "number"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "note": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "pass",
+                              "finding",
+                              "skip"
+                            ],
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "title",
+                          "status",
+                          "findings",
+                          "note"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "findings": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "check": {
+                            "type": "string"
+                          },
+                          "evidence": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "value": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "label",
+                                "value"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "fix": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "severity": {
+                            "enum": [
+                              "high",
+                              "medium",
+                              "low",
+                              "info"
+                            ],
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "check",
+                          "severity",
+                          "title",
+                          "evidence",
+                          "fix"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "generatedAt": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "stateDir": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "checks": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "finding": {
+                              "type": "number"
+                            },
+                            "pass": {
+                              "type": "number"
+                            },
+                            "skip": {
+                              "type": "number"
+                            },
+                            "total": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "total",
+                            "pass",
+                            "finding",
+                            "skip"
+                          ],
+                          "type": "object"
+                        },
+                        "high": {
+                          "type": "number"
+                        },
+                        "info": {
+                          "type": "number"
+                        },
+                        "low": {
+                          "type": "number"
+                        },
+                        "medium": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "high",
+                        "medium",
+                        "low",
+                        "info",
+                        "checks"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "generatedAt",
+                    "ok",
+                    "stateDir",
+                    "summary",
+                    "findings",
+                    "checks"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Read-only audit of sensitive-data risks: .env and broker secret files, secrets in plain text, what agent shells can read, egress, HTTP bind, break-glass grants. Never prints a secret value.",
+        "tags": [
+          "security"
+        ]
+      }
+    },
     "/api/v1/self/chat": {
       "post": {
         "operationId": "self.chat",
@@ -177990,6 +178197,10 @@
     },
     {
       "name": "sdk"
+    },
+    {
+      "description": "Read-only security posture of this Ravi install",
+      "name": "security"
     },
     {
       "description": "Read the current Ravi agent/session/chat context",

@@ -29162,6 +29162,33 @@ public struct SdkSwiftGenerateReturn: Codable, Sendable {
   }
 }
 
+public struct SecurityAuditReturn: Codable, Sendable {
+  public var checks: [RaviJSON]
+  public var findings: [RaviJSON]
+  public var generatedAt: String
+  public var ok: Bool
+  public var stateDir: String
+  public var summary: RaviJSON
+
+  public init(checks: [RaviJSON], findings: [RaviJSON], generatedAt: String, ok: Bool, stateDir: String, summary: RaviJSON) {
+    self.checks = checks
+    self.findings = findings
+    self.generatedAt = generatedAt
+    self.ok = ok
+    self.stateDir = stateDir
+    self.summary = summary
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case checks = "checks"
+    case findings = "findings"
+    case generatedAt = "generatedAt"
+    case ok = "ok"
+    case stateDir = "stateDir"
+    case summary = "summary"
+  }
+}
+
 public struct SelfChatOptions: Codable, Sendable {
   public var depth: String?
 

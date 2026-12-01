@@ -108890,6 +108890,189 @@ class RaviSchemas {
 }
 ''';
 
+  static const securityAuditInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {},
+  "type": "object"
+}
+''';
+
+  static const securityAuditReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "findings": {
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "finding",
+              "skip"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status",
+          "findings",
+          "note"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "findings": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "fix": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "high",
+              "medium",
+              "low",
+              "info"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "check",
+          "severity",
+          "title",
+          "evidence",
+          "fix"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "generatedAt": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "stateDir": {
+      "type": "string"
+    },
+    "summary": {
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "additionalProperties": false,
+          "properties": {
+            "finding": {
+              "type": "number"
+            },
+            "pass": {
+              "type": "number"
+            },
+            "skip": {
+              "type": "number"
+            },
+            "total": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "total",
+            "pass",
+            "finding",
+            "skip"
+          ],
+          "type": "object"
+        },
+        "high": {
+          "type": "number"
+        },
+        "info": {
+          "type": "number"
+        },
+        "low": {
+          "type": "number"
+        },
+        "medium": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "high",
+        "medium",
+        "low",
+        "info",
+        "checks"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "generatedAt",
+    "ok",
+    "stateDir",
+    "summary",
+    "findings",
+    "checks"
+  ],
+  "type": "object"
+}
+''';
+
   static const selfChatInputSchema = r'''
 {
   "additionalProperties": false,

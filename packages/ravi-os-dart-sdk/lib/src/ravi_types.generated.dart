@@ -24879,6 +24879,34 @@ class SdkSwiftGenerateReturn {
 
 SdkSwiftGenerateReturn sdkSwiftGenerateReturnFromJson(Object? json) => SdkSwiftGenerateReturn.fromJsonValue(json);
 
+class SecurityAuditReturn {
+  const SecurityAuditReturn({required this.checks, required this.findings, required this.generatedAt, required this.ok, required this.stateDir, required this.summary});
+
+  final List<RaviJson> checks;
+  final List<RaviJson> findings;
+  final String generatedAt;
+  final bool ok;
+  final String stateDir;
+  final RaviJson summary;
+
+  factory SecurityAuditReturn.fromJson(Map<String, Object?> json) {
+    return SecurityAuditReturn(
+      checks: raviJsonAsList(json["checks"], RaviJson.from),
+      findings: raviJsonAsList(json["findings"], RaviJson.from),
+      generatedAt: raviJsonAsString(json["generatedAt"]),
+      ok: raviJsonAsBool(json["ok"]),
+      stateDir: raviJsonAsString(json["stateDir"]),
+      summary: RaviJson.from(json["summary"]),
+    );
+  }
+
+  static SecurityAuditReturn fromJsonValue(Object? json) {
+    return SecurityAuditReturn.fromJson(raviJsonObject(json, "SecurityAuditReturn"));
+  }
+}
+
+SecurityAuditReturn securityAuditReturnFromJson(Object? json) => SecurityAuditReturn.fromJsonValue(json);
+
 class SelfChatOptions {
   const SelfChatOptions({this.depth});
 
