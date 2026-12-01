@@ -283,6 +283,19 @@ describe("ravi whatsapp link: who may ask", () => {
         throw new Error("no context");
       }),
     ).toThrow("could not tell who asked");
+    // The cause of an unclassifiable turn travels with the refusal (error-cause ratchet), never into its message.
+    const unclassified = (() => {
+      try {
+        authorizeLinkFromTurn({}, () => {
+          throw new Error("no context");
+        });
+      } catch (error) {
+        return error as LinkRefusal;
+      }
+      throw new Error("expected a refusal");
+    })();
+    expect((unclassified.cause as Error).message).toBe("no context");
+    expect(unclassified.message).not.toContain("no context");
   });
 });
 

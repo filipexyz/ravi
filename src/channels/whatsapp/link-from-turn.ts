@@ -94,8 +94,9 @@ export class LinkRefusal extends Error {
     message: string,
     readonly suggestedAction?: string,
     readonly usage = false,
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, cause === undefined ? undefined : { cause });
     this.name = "LinkRefusal";
   }
 }

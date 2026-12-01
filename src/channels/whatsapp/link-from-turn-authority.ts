@@ -27,11 +27,13 @@ export function authorizeLinkFromTurn(
   let result: ConnectorTurnResult;
   try {
     result = resolve(deps);
-  } catch {
+  } catch (cause) {
     throw new LinkRefusal(
       "LINK_NOT_OPERATOR",
       "Ravi could not tell who asked in this turn, so no pairing window was opened.",
       "Ask the operator to request it in their own chat with the agent.",
+      false,
+      cause,
     );
   }
   const authority = ownerTurn(result);
