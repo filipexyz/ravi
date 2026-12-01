@@ -8,21 +8,52 @@ import {
 import type { NativeChannelControlResult } from "../channels/native/driver.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { ContractError, CONTRACT_EXIT_ERROR } from "./agent-contract.js";
-import { cliOnlyCommandError, REMOTE_GATEWAY_URL_ENV, requiresRemoteGateway } from "./remote-gateway.js";
+import { cliOnlyCommandError, REMOTE_GATEWAY_URL_ENV } from "./remote-gateway.js";
 import { getContext } from "./context.js";
+
+/** Environment markers a runtime turn carries; their names (never their values) explain a refusal. */
+const RUNTIME_ENV_MARKERS = ["RAVI_CONTEXT_KEY", "RAVI_SESSION_KEY", "RAVI_SESSION_NAME", "RAVI_AGENT_ID"] as const;
+
+/**
+ * What makes this process a runtime invocation: a tool or gateway call in process, a session or context identity the
+ * daemon set in process, or a runtime marker in the environment. The generic context every local command runs in (the registry wraps each handler) is NOT one: treating
+ * it as a turn refused `ravi whatsapp pair` in the operator's own terminal.
+ */
+function runtimeInvocationMarker(env: NodeJS.ProcessEnv): string | null {
+  const store = getContext({ localOnly: true });
+  if (store?.transport === "tool" || store?.transport === "gateway") return `transport:${store.transport}`;
+  // A runtime identity in process (a session or context the daemon set) is a turn; the operator's own default
+  // credential and the empty context of a local command are not.
+  const carriesRuntimeIdentity = Boolean(store?.contextId || store?.sessionKey || store?.sessionName || store?.agentId);
+  if (carriesRuntimeIdentity && store?.contextOrigin !== "default-credential") return "transport:in-process";
+  for (const name of RUNTIME_ENV_MARKERS) if (env[name]?.trim()) return name;
+  return null;
+}
+
+function runtimeInvocationRefusal(op: string, marker: string): ContractError {
+  if (marker.startsWith("transport:")) return cliOnlyCommandError(op);
+  const message = `${marker} is set in this process, so Ravi treats it as an agent turn, and channel control is the host terminal's to make.`;
+  return new ContractError(op, "CLI_ONLY_COMMAND", message, 2, {
+    ...errorDiagnostic(message, { operation: op }),
+    retryable: false,
+    suggestedAction: `From an agent turn this cannot run (to pair WhatsApp from a turn: ravi whatsapp link). If this is the operator's own terminal, ${marker} leaked into it: unset ${marker} in that terminal and run the command again.`,
+  });
+}
 
 /**
  * Operator-only: a control request pairs, logs out or administers a channel account, so it is the host terminal's
- * to make. The caller is the operator exactly when nothing in the process says otherwise: a runtime turn
- * (`RAVI_CONTEXT_KEY`, or the in-process context store) and a remote gateway session are refused here, before anything touches the bus. The runner never trusts the actor field on the wire as proof.
+ * to make. A runtime turn (a tool or gateway call, or a runtime marker in the environment) and a remote gateway
+ * session are refused here, before anything touches the bus. The runner never trusts the actor field on the wire as
+ * proof.
  */
 export function assertLocalOperator(op: string, env: NodeJS.ProcessEnv = process.env): void {
-  if (requiresRemoteGateway(env) || getContext({ localOnly: true })) throw cliOnlyCommandError(op);
+  const marker = runtimeInvocationMarker(env);
+  if (marker) throw runtimeInvocationRefusal(op, marker);
   if (env[REMOTE_GATEWAY_URL_ENV]?.trim()) {
     throw new ContractError(
       op,
       "CLI_ONLY_COMMAND",
-      `Channel control talks to the runner on this machine and cannot run through ${REMOTE_GATEWAY_URL_ENV}.`,
+      `${REMOTE_GATEWAY_URL_ENV} is set in this process: channel control talks to the runner on this machine and cannot run through a remote gateway.`,
       2,
       {
         ...errorDiagnostic(`${REMOTE_GATEWAY_URL_ENV} is set`, { operation: op }),
