@@ -164,6 +164,36 @@ describe("sessions create-thread through the gateway, with the real handler", ()
     expect(returnContractViolationCount()).toBe(violations);
   });
 
+  it("prints the receipt in text mode, with the caller's key and never the outbox key", async () => {
+    const lines: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    let keyed: Awaited<ReturnType<typeof createThread>>;
+    let unkeyed: Awaited<ReturnType<typeof createThread>>;
+    let keyedOutput: string;
+    let unkeyedOutput: string;
+    try {
+      keyed = await createThread({ message: "Investigate the branch", idempotencyKey: "fix-origin" });
+      keyedOutput = lines.join("\n");
+      lines.length = 0;
+      unkeyed = await createThread({ message: "Review the other branch" });
+      unkeyedOutput = lines.join("\n");
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(keyedOutput).toContain("Receipt: queued");
+    expect(keyedOutput).toContain(keyed.body.requestId);
+    expect(keyedOutput).toContain("--idempotency-key fix-origin");
+    // The key of the outbox job is not what --idempotency-key takes: printing it would make a repeat create a thread.
+    expect(keyedOutput).not.toContain(keyed.body.idempotencyKey);
+    expect(unkeyedOutput).toContain("Receipt: queued");
+    expect(unkeyedOutput).toContain(unkeyed.body.requestId);
+    expect(unkeyedOutput).toContain("within 2 minutes");
+    expect(unkeyedOutput).not.toContain(unkeyed.body.idempotencyKey);
+  });
+
   it("refuses a key that already created another thread with the typed code, and creates nothing", async () => {
     await createThread({ message: "Investigate the branch", idempotencyKey: "fix-origin" });
 

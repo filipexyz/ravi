@@ -870,8 +870,19 @@ function driverFailureReason(
 }
 
 /** Non-secret code narrowing a failure reason, when the error carries one. */
+const STABLE_DETAIL_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * A stable code, never a message: credential broker codes, and the `startupDetail` an error offers on purpose. A code that
+ * is not lowercase snake_case is dropped, so a message cannot slip through this door.
+ */
 function driverFailureDetail(error: unknown): string | undefined {
-  return isCredentialBrokerError(error) ? error.code : undefined;
+  if (isCredentialBrokerError(error)) return error.code;
+  if (typeof error === "object" && error !== null && "startupDetail" in error) {
+    const detail = (error as { startupDetail: unknown }).startupDetail;
+    if (typeof detail === "string" && STABLE_DETAIL_CODE.test(detail)) return detail;
+  }
+  return undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

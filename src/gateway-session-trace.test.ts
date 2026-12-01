@@ -704,12 +704,13 @@ describe("Gateway session trace instrumentation", () => {
 
     expect(renewActiveTarget).not.toHaveBeenCalled();
     await handleRuntimePresence(gateway, sessionName, { type: "tool.started", _source: target });
-    await wait(1_050);
-    expect(renewActiveTarget).toHaveBeenCalledTimes(1);
+    // Two attempts after the delivery: ~100 ms and ~1 s.
+    await wait(1_500);
+    expect(renewActiveTarget).toHaveBeenCalledTimes(2);
     expect(sendTyping).not.toHaveBeenCalled();
   });
 
-  it("does not renew presence from delivery alone after the response is sent", async () => {
+  it("renews presence from the delivery alone while the turn is still in flight", async () => {
     const { sessionName } = seedSession();
     const send = mock(async () => ({ messageId: "outbound-1" }));
     const renewActiveTarget = mock(async () => true);
@@ -722,9 +723,10 @@ describe("Gateway session trace instrumentation", () => {
     sendTyping.mockClear();
     await handleResponse(gateway, sessionName, makeResponse({ target }));
 
-    await wait(1_050);
-    expect(renewActiveTarget).not.toHaveBeenCalled();
-    expect(sendTyping).not.toHaveBeenCalledWith(expect.any(String), expect.any(String), true);
+    // The platform clears the indicator when the message is posted, and quiet work sends no runtime event
+    // (2026-12-01: ~6 s with no indicator), so the delivery itself re-asserts it while the turn is in flight.
+    await wait(1_500);
+    expect(renewActiveTarget).toHaveBeenCalled();
   });
 
   it("forces delayed presence renewal from the response target when runtime activity continues cross-daemon", async () => {
@@ -801,7 +803,7 @@ describe("Gateway session trace instrumentation", () => {
     expect(sendTyping).not.toHaveBeenCalledWith(expect.any(String), expect.any(String), true);
   });
 
-  it("does not renew native Slack presence from delivery alone while the turn is active", async () => {
+  it("renews native Slack presence from delivery alone while the turn is active", async () => {
     const { sessionName } = seedSession();
     const target = makeSlackTarget();
     const gateway = makeGateway(
@@ -820,8 +822,8 @@ describe("Gateway session trace instrumentation", () => {
       target,
     });
 
-    await wait(1_050);
-    expect(emitted).not.toContainEqual([
+    await wait(1_500);
+    expect(emitted).toContainEqual([
       "ravi.channel.presence.slack",
       expect.objectContaining({
         sessionName,
@@ -1447,7 +1449,7 @@ describe("Gateway session trace instrumentation", () => {
     // Runtime activity continues after the card (a long reasoning step emits a status event).
     await handleRuntimePresence(gateway, sessionName, { type: "status", status: "thinking", _source: target });
     emitted.length = 0;
-    // POST_DELIVERY_RENEW_DELAY_MS is 1 s; wait with a wide margin so load does not make it flaky.
+    // The post-delivery renewal runs at 100 ms and 1 s; wait with a wide margin so load does not make it flaky.
     await wait(2_000);
 
     expect(emitted).toContainEqual([
