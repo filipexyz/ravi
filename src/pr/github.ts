@@ -24,6 +24,7 @@ export function parseGithubErrorBody(text: string): GithubErrorBody {
   try {
     value = JSON.parse(text);
   } catch {
+    // no-cause: A body that is not JSON carries no GitHub message to keep; the HTTP status still travels.
     return NO_BODY;
   }
   if (!value || typeof value !== "object") return NO_BODY;

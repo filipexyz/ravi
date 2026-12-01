@@ -285,9 +285,13 @@ describe("verified Git Data API publication", () => {
     const path = process.env.PATH;
     process.env.PATH = `${bin}:${path}`;
     try {
-      const error = await githubClient()("repos/o/r/git/blobs", "POST", { content: "eA==", encoding: "base64" }).catch(
-        (caught) => caught,
-      );
+      let error: GithubError | undefined;
+      try {
+        await githubClient()("repos/o/r/git/blobs", "POST", { content: "eA==", encoding: "base64" });
+      } catch (caught) {
+        error = caught as GithubError;
+      }
+      if (!error) throw new Error("the stand-in gh answered 422; the client must throw");
       expect(error).toBeInstanceOf(GithubError);
       expect(error.status).toBe(422);
       expect(error.secretDetected).toBe(true);
