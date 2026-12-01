@@ -35855,6 +35855,9 @@ class RaviSchemas {
           ],
           "type": "string"
         },
+        "modeSince": {
+          "type": "number"
+        },
         "name": {
           "type": "string"
         },
@@ -35984,6 +35987,9 @@ class RaviSchemas {
             ],
             "type": "string"
           },
+          "modeSince": {
+            "type": "number"
+          },
           "name": {
             "type": "string"
           },
@@ -36035,6 +36041,9 @@ class RaviSchemas {
               "shadow"
             ],
             "type": "string"
+          },
+          "modeSince": {
+            "type": "number"
           },
           "name": {
             "type": "string"
@@ -37208,6 +37217,9 @@ class RaviSchemas {
           ],
           "type": "string"
         },
+        "modeSince": {
+          "type": "number"
+        },
         "name": {
           "type": "string"
         },
@@ -37323,6 +37335,9 @@ class RaviSchemas {
         "shadow"
       ],
       "type": "string"
+    },
+    "modeSince": {
+      "type": "number"
     },
     "name": {
       "type": "string"

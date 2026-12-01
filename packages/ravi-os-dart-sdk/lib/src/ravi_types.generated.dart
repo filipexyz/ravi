@@ -7020,7 +7020,7 @@ class ChannelsSetReturn {
 ChannelsSetReturn channelsSetReturnFromJson(Object? json) => ChannelsSetReturn.fromJsonValue(json);
 
 class ChannelsShowReturn {
-  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, this.mode, required this.name, required this.provider, required this.updatedAt});
+  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, this.mode, this.modeSince, required this.name, required this.provider, required this.updatedAt});
 
   final double createdAt;
   final String? credentialConnection;
@@ -7028,6 +7028,7 @@ class ChannelsShowReturn {
   final double? deletedAt;
   final bool? enabled;
   final String? mode;
+  final double? modeSince;
   final String name;
   final String provider;
   final double updatedAt;
@@ -7040,6 +7041,7 @@ class ChannelsShowReturn {
       deletedAt: json["deletedAt"] == null ? null : raviJsonAsDouble(json["deletedAt"]),
       enabled: json["enabled"] == null ? null : raviJsonAsBool(json["enabled"]),
       mode: json["mode"] == null ? null : raviJsonAsString(json["mode"]),
+      modeSince: json["modeSince"] == null ? null : raviJsonAsDouble(json["modeSince"]),
       name: raviJsonAsString(json["name"]),
       provider: raviJsonAsString(json["provider"]),
       updatedAt: raviJsonAsDouble(json["updatedAt"]),

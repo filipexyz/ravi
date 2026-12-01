@@ -8492,17 +8492,19 @@ public struct ChannelsShowReturn: Codable, Sendable {
   public var deletedAt: Double?
   public var enabled: Bool?
   public var mode: String?
+  public var modeSince: Double?
   public var name: String
   public var provider: String
   public var updatedAt: Double
 
-  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, mode: String? = nil, name: String, provider: String, updatedAt: Double) {
+  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, mode: String? = nil, modeSince: Double? = nil, name: String, provider: String, updatedAt: Double) {
     self.createdAt = createdAt
     self.credentialConnection = credentialConnection
     self.defaults = defaults
     self.deletedAt = deletedAt
     self.enabled = enabled
     self.mode = mode
+    self.modeSince = modeSince
     self.name = name
     self.provider = provider
     self.updatedAt = updatedAt
@@ -8515,6 +8517,7 @@ public struct ChannelsShowReturn: Codable, Sendable {
     case deletedAt = "deletedAt"
     case enabled = "enabled"
     case mode = "mode"
+    case modeSince = "modeSince"
     case name = "name"
     case provider = "provider"
     case updatedAt = "updatedAt"

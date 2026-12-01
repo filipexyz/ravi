@@ -56,6 +56,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/driver.test.ts",
     // WhatsApp inbound: the ack contract, the shared dedup claim, the neutral layer wiring and the shadow sink.
     "src/channels/whatsapp/inbound.test.ts",
+    // Handover from the reference path to the native channel: one owner per message, no restart, with the real router database.
+    "src/channels/whatsapp/handover.e2e.test.ts",
     // LEGACY bridge from the native WhatsApp driver back to the Omni consumer (off by default), until the neutral dispatcher.
     "src/channels/whatsapp/legacy-omni-bridge.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
@@ -144,6 +146,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/native-readiness.test.ts",
     // Operator control requests to the channel runner: routing, refusals, timeouts and the local-only CLI helper.
     "src/channels/control.test.ts",
+    // Native WhatsApp pairing: the 0600 secret file, the pairing window state, the control actions, `ravi whatsapp pair`.
+    "src/channels/whatsapp/pairing-secret.test.ts",
+    "src/channels/whatsapp/control.test.ts",
+    "src/cli/commands/whatsapp-pair.test.ts",
     // Subscription x route's forced session, decided once for the Slack service and the Omni consumer.
     "src/channels/subscription-precedence.test.ts",
   ],
@@ -252,6 +258,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/router/router-db.link-requests.test.ts",
     // Trigger session migration: drops the legacy main|isolated CHECK, keeps rows and indexes.
     "src/router/router-db.trigger-session-check.test.ts",
+    // Channel handover stamp: `mode_since` moves only when the mode changes, and a revived row never inherits one.
+    "src/router/router-db.channel-mode-since.test.ts",
     // Open channel threads own their session name: missing child and key mismatch are told apart.
     "src/router/thread-identity.test.ts",
     // Crash-recovery storage covers both the router schema and its typed runtime DAO.

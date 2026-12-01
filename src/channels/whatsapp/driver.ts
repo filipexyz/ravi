@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { MessageTarget } from "../../runtime/message-types.js";
+import { dbGetChannel, type ChannelConfig } from "../../router/router-db.js";
+import { logger } from "../../utils/logger.js";
 import { getRaviStateDir } from "../../utils/paths.js";
+import { channelOwnsMessageAt } from "../account-resolution.js";
 import {
   NATIVE_CHANNEL_DRIVER_PROTOCOL,
   NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
@@ -14,6 +17,9 @@ import {
 } from "../native/driver.js";
 import type { NativePresenceDelivery, NativeTextDelivery } from "../native/types.js";
 import { toTransportChatJid } from "./chat-id.js";
+import { createWhatsAppControlHandler } from "./control.js";
+import { WhatsAppPairingSession } from "./pairing.js";
+import { clearAllPairingSecrets } from "./pairing-secret.js";
 import {
   isLegacyOmniBridgeEnabled,
   LegacyOmniBridgeDispatcher,
@@ -32,6 +38,8 @@ import {
   type WhatsAppShadowSink,
   unavailableInboundDispatcher,
 } from "./inbound.js";
+
+const log = logger.child("channels:whatsapp:driver");
 
 export const WHATSAPP_NATIVE_PROVIDER = "whatsapp" as const;
 export const WHATSAPP_NATIVE_DRIVER_ID = "ravi.whatsapp" as const;
@@ -66,6 +74,14 @@ export interface WhatsAppNativeChannelDriverOptions {
     readonly deps?: Partial<WhatsAppInboundDeps>;
     readonly guardEffects?: WhatsAppInboundGuardEffects;
   };
+  /**
+   * The stored row of the channel, read at EVERY inbound message so a change of `mode` applies without restarting the
+   * runner (the switch is decided per message by `channelOwnsMessageAt`). Production reads the router database; tests
+   * inject it. A missing row falls back to the row the runtime was created with.
+   */
+  readonly readChannel?: (name: string) => ChannelConfig | null | undefined;
+  /** Clock for a message without a trustworthy instant. Tests inject it. */
+  readonly now?: () => number;
 }
 
 /**
@@ -111,7 +127,14 @@ export function createWhatsAppNativeChannelDriver(
       const unregisterInbound = transport.onEvent(
         createWhatsAppInboundHandler({
           instance,
-          mode: () => readChannelMode(context.channel),
+          mode: (messageAtMs) =>
+            inboundModeForMessage({
+              instance,
+              startRow: context.channel,
+              messageAtMs,
+              readChannel: options.readChannel ?? dbGetChannel,
+              now: options.now ?? Date.now,
+            }),
           dispatcher: options.inbound?.dispatcher ?? legacyBridgeDispatcherFor(context.channel, legacyBridge),
           ...(options.inbound?.shadowSink ? { shadowSink: options.inbound.shadowSink } : {}),
           ...(options.inbound?.deps ? { deps: options.inbound.deps } : {}),
@@ -123,13 +146,20 @@ export function createWhatsAppNativeChannelDriver(
             ),
         }),
       );
+      // A pairing left by a dead runner is a credential that opens nothing: every instance's `pairing/` goes at boot.
+      const stateDir = options.stateDir ?? getRaviStateDir(env);
+      sweepStalePairingSecrets(stateDir);
+      const pairing = new WhatsAppPairingSession({ instance, stateDir, transport });
+      pairing.attach();
       return {
         descriptor: runtimeDescriptor,
+        controls: createWhatsAppControlHandler({ transport, pairing }),
         delivery: createWhatsAppTextDelivery(instance, transport, lanes),
         presence: createWhatsAppPresenceDelivery(instance, transport),
         start: () => transport.start(),
         async stop() {
           unregisterInbound();
+          pairing.dispose();
           lanes.close();
           await transport.stop();
         },
@@ -137,6 +167,31 @@ export function createWhatsAppNativeChannelDriver(
       };
     },
   };
+}
+
+/**
+ * The mode the inbound handler applies to ONE message: `active` (dispatch it) only when the native channel owns that
+ * message (`channelOwnsMessageAt`: row `active` and the message sent at or after the instant the mode last changed),
+ * otherwise `shadow` (record only; the reference path answers). The row is read now, not at start.
+ */
+export function inboundModeForMessage(input: {
+  readonly instance: string;
+  readonly startRow: object;
+  readonly messageAtMs: number | undefined;
+  readonly readChannel: (name: string) => ChannelConfig | null | undefined;
+  readonly now: () => number;
+}): WhatsAppInboundMode {
+  let row: ChannelConfig | null | undefined;
+  try {
+    row = input.readChannel(input.instance);
+  } catch {
+    // no-cause: a failed read keeps the row the runtime started with; the next message reads again.
+    row = undefined;
+  }
+  const channel = row ?? (input.startRow as ChannelConfig);
+  // A channel without `mode` (a row that predates the column) or with another value is `active`.
+  const normalized: ChannelConfig = { ...channel, mode: channel.mode === "shadow" ? "shadow" : "active" };
+  return channelOwnsMessageAt(normalized, input.messageAtMs, input.now()) ? "active" : "shadow";
 }
 
 /**
@@ -152,12 +207,20 @@ function legacyBridgeDispatcherFor(channel: object, bridge: LegacyOmniBridgeDisp
   };
 }
 
-/**
- * `channels.mode` as the runner passed it when the runtime started (a change applies when the runtime restarts); a channel
- * without it, or with another value, is `active`.
- */
-function readChannelMode(channel: object): WhatsAppInboundMode {
-  return (channel as { mode?: unknown }).mode === "shadow" ? "shadow" : "active";
+const sweptStateDirs = new Set<string>();
+
+/** Once per process and state dir: a runtime restarted later must not wipe another instance's open pairing window. */
+function sweepStalePairingSecrets(stateDir: string): void {
+  if (sweptStateDirs.has(stateDir)) return;
+  sweptStateDirs.add(stateDir);
+  try {
+    clearAllPairingSecrets(stateDir);
+  } catch (error) {
+    // A sweep that fails leaves the files for the next boot; each window also removes its own secret when it ends.
+    log.warn("Could not sweep stale WhatsApp pairing secrets", {
+      error: error instanceof Error ? error.name : "unknown",
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

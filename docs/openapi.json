@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "75490598df6cadb3"
+    "version": "dcb65753be9c77e5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -37711,6 +37711,9 @@
                           ],
                           "type": "string"
                         },
+                        "modeSince": {
+                          "type": "number"
+                        },
                         "name": {
                           "type": "string"
                         },
@@ -37839,6 +37842,9 @@
                             ],
                             "type": "string"
                           },
+                          "modeSince": {
+                            "type": "number"
+                          },
                           "name": {
                             "type": "string"
                           },
@@ -37890,6 +37896,9 @@
                               "shadow"
                             ],
                             "type": "string"
+                          },
+                          "modeSince": {
+                            "type": "number"
                           },
                           "name": {
                             "type": "string"
@@ -39085,6 +39094,9 @@
                           ],
                           "type": "string"
                         },
+                        "modeSince": {
+                          "type": "number"
+                        },
                         "name": {
                           "type": "string"
                         },
@@ -39199,6 +39211,9 @@
                         "shadow"
                       ],
                       "type": "string"
+                    },
+                    "modeSince": {
+                      "type": "number"
                     },
                     "name": {
                       "type": "string"
@@ -177353,6 +177368,7 @@
       "name": "watch"
     },
     {
+      "description": "Native WhatsApp channel",
       "name": "whatsapp"
     },
     {

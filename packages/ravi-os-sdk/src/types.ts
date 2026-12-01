@@ -6542,6 +6542,7 @@ export type ChannelsCreateReturn = {
     deletedAt?: number;
     enabled?: boolean;
     mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6566,6 +6567,7 @@ export type ChannelsListReturn = {
     deletedAt?: number;
     enabled?: boolean;
     mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6577,6 +6579,7 @@ export type ChannelsListReturn = {
     deletedAt?: number;
     enabled?: boolean;
     mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6774,6 +6777,7 @@ export type ChannelsSetReturn = {
     deletedAt?: number;
     enabled?: boolean;
     mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6794,6 +6798,7 @@ export type ChannelsShowReturn = {
   deletedAt?: number;
   enabled?: boolean;
   mode?: "active" | "shadow";
+  modeSince?: number;
   name: string;
   provider: string;
   updatedAt: number;
