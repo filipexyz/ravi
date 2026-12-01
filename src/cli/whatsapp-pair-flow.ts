@@ -66,7 +66,6 @@ export async function runWhatsAppPair(
       "CHANNEL_NOT_FOUND",
       `There is no channel named '${input.account}'.`,
       "Create the WhatsApp channel first (`ravi channels --help`), then pair it.",
-      CONTRACT_EXIT_USAGE,
     );
   }
   if (channel.provider !== "whatsapp") {

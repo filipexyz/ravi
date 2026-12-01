@@ -107,7 +107,10 @@ describe("ravi whatsapp pair", () => {
       [{ provider: "whatsapp", enabled: false }, "CHANNEL_DISABLED"],
     ] as const) {
       const { deps, requests } = harness({ channel });
-      expect((await failure(runWhatsAppPair({ account: "main" }, deps))).code).toBe(code);
+      const error = await failure(runWhatsAppPair({ account: "main" }, deps));
+      expect(error.code).toBe(code);
+      // A missing channel is an operational error (1), not a usage error (2).
+      if (code === "CHANNEL_NOT_FOUND") expect(error.exitCode).toBe(1);
       expect(requests).toEqual([]);
     }
   });
