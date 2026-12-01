@@ -353,6 +353,35 @@ describe("native channel driver contract", () => {
     expect(registry.get("example")).toBeUndefined();
   });
 
+  it("hands the channel row's mode to the runtime, and nothing when the row has none", async () => {
+    const contexts: Array<{ name: string; mode?: string }> = [];
+    const registry = new NativeChannelDriverRegistry();
+    const base = fullDriver();
+    registry.register({
+      ...base,
+      async createRuntime(context) {
+        contexts.push(context.channel as { name: string; mode?: string });
+        return base.createRuntime(context);
+      },
+    });
+    const manager = new NativeChannelDriverManager({
+      channels: {
+        "example-shadow": { ...channel(), name: "example-shadow", mode: "shadow" } as ChannelConfig,
+        "example-plain": { ...channel(), name: "example-plain" },
+      },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+
+    await manager.start();
+
+    expect(Object.fromEntries(contexts.map((context) => [context.name, context.mode]))).toEqual({
+      "example-shadow": "shadow",
+      "example-plain": undefined,
+    });
+    await manager.stop();
+  });
+
   it("does not derive or import a module for an unregistered provider", async () => {
     const registry = new NativeChannelDriverRegistry();
     const lease = hostLease();
