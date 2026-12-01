@@ -11,7 +11,7 @@
  */
 
 import { buildMentionedContactPromptContexts } from "../../../contacts.js";
-import { resolveGroupMembers } from "./group-labels.js";
+import { type ContactNameLookup, resolveGroupMembers } from "./group-labels.js";
 import { extractInboundMentionTargets } from "./mentions.js";
 
 export interface InboundGroupContextInput {
@@ -34,13 +34,26 @@ export interface InboundGroupContext {
   mentionedContactsContext: ReturnType<typeof buildMentionedContactPromptContexts>;
 }
 
+export interface InboundGroupContextDeps {
+  /** Contact book names for the payload members; defaults to the real contact book. */
+  names?: ContactNameLookup;
+  /** Builds the CRM context of the people mentioned; defaults to the real contact book. */
+  mentionedContactContexts?: typeof buildMentionedContactPromptContexts;
+}
+
 /** The transport's group metadata wins; the payload is the fallback. A dm has no group context. */
-export function buildInboundGroupContext(input: InboundGroupContextInput): InboundGroupContext {
+export function buildInboundGroupContext(
+  input: InboundGroupContextInput,
+  deps: InboundGroupContextDeps = {},
+): InboundGroupContext {
   const { isGroup, rawPayload } = input;
+  // Resolved at call time, like a direct import: tests replace the contacts module export.
+  const mentionedContactContexts =
+    deps.mentionedContactContexts ?? ((mentionInput) => buildMentionedContactPromptContexts(mentionInput));
   const groupName = input.transportName ?? input.rawGroupName;
-  const groupMembers = input.transportMembers ?? (isGroup ? resolveGroupMembers(rawPayload) : undefined);
+  const groupMembers = input.transportMembers ?? (isGroup ? resolveGroupMembers(rawPayload, deps.names) : undefined);
   const mentionedContactsContext = isGroup
-    ? buildMentionedContactPromptContexts({
+    ? mentionedContactContexts({
         channel: input.channel,
         instanceId: input.instanceId,
         mentions: extractInboundMentionTargets(rawPayload),
