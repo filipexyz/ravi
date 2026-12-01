@@ -50,6 +50,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/protocol/sidecar-binary.test.ts",
     // WhatsApp native driver and its transports: lifecycle, delivery, acks and the fake the CI runs on.
     "src/channels/whatsapp/driver.test.ts",
+    // WhatsApp inbound: the ack contract, the shared dedup claim, the neutral layer wiring and the shadow sink.
+    "src/channels/whatsapp/inbound.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
     "src/channels/whatsapp/transport/sidecar.test.ts",
     "src/channels/whatsapp/transport/fake.test.ts",
@@ -129,6 +131,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/thread-text.test.ts",
     // Native channel readiness: broker connection, backend prerequisites, queued-but-undeliverable warnings.
     "src/channels/native-readiness.test.ts",
+    // Operator control requests to the channel runner: routing, refusals, timeouts and the local-only CLI helper.
+    "src/channels/control.test.ts",
     // Subscription x route's forced session, decided once for the Slack service and the Omni consumer.
     "src/channels/subscription-precedence.test.ts",
   ],
