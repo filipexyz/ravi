@@ -10,6 +10,7 @@ import { configStore } from "../config-store.js";
 import type { ChannelConfig } from "../router/router-db.js";
 import type { RouterConfig } from "../router/types.js";
 import { canonicalChannelId } from "./capabilities.js";
+import { isNativeOnlyProvider } from "./native-only.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -76,16 +77,7 @@ export function findNativeChannelAccount(
   });
 }
 
-/**
- * Providers the reference path (Omni) does not deliver: the native channel is their only path, so there is no mode to
- * choose and they never leave it, with or without a `channels` row. Every other provider is delivered by Omni until a
- * native row for the account is `active` (`nativeOwnsAccount`).
- */
-const NATIVE_ONLY_PROVIDERS = new Set(["slack"]);
-
-export function isNativeOnlyProvider(provider: string | undefined): boolean {
-  return NATIVE_ONLY_PROVIDERS.has(canonicalChannelId(provider));
-}
+export { isNativeOnlyProvider };
 
 /** A row without `mode` predates the column and behaves as `active`; a native-only provider has no other mode. */
 function isActiveChannelMode(channel: ChannelConfig): boolean {

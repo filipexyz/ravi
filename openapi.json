@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "68a2433791f82df6"
+    "version": "90a79e6e39edc68c"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -37649,7 +37649,7 @@
                     "type": "string"
                   },
                   "mode": {
-                    "description": "active (the native channel owns the account, default) or shadow (it observes, the reference path delivers)",
+                    "description": "active (the native channel owns the account) or shadow (it observes, the reference path delivers). Default: shadow, except for a provider with no other path (slack), which is active",
                     "type": "string"
                   },
                   "name": {
@@ -173596,6 +173596,7 @@
       "name": "watch"
     },
     {
+      "description": "Native WhatsApp channel",
       "name": "whatsapp"
     },
     {

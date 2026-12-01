@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ChannelConfig } from "../../router/router-db.js";
 import type { MessageTarget } from "../../runtime/message-types.js";
 import {
@@ -17,6 +20,7 @@ import {
   WHATSAPP_NATIVE_DRIVER_ID,
 } from "./driver.js";
 import type { ChatSendLanesOptions, SendLaneTimers } from "./send-lanes.js";
+import { pairingDirFor, pairingSecretPathFor, writePairingSecret } from "./pairing-secret.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
 import { rejectEventByPolicy, WhatsAppTransportError, type WhatsAppTransportSnapshot } from "./transport/port.js";
 
@@ -788,5 +792,53 @@ describe("whatsappNativeRuntimeHealth", () => {
     const health = whatsappNativeRuntimeHealth({ ...base, connectedAt: 10, lastEventAt: 20 });
 
     expect(health).toMatchObject({ connectedAt: 10, lastPongAt: 20 });
+  });
+});
+
+describe("pairing controls on the runtime (B2)", () => {
+  it("exposes the pairing actions, sweeps stale secrets once per process and removes an open one on stop", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "ravi-wa-driver-pairing-"));
+    try {
+      writePairingSecret(stateDir, "main", "STALE-ONE");
+      writePairingSecret(stateDir, "other", "STALE-TWO");
+      const first = new FakeWhatsAppTransport({ now: () => 2_000, initialConnection: "disconnected" });
+      const driver = createWhatsAppNativeChannelDriver({ createTransport: () => first, stateDir });
+      const runtime = (await driver.createRuntime({
+        channel: { name: "main", provider: "whatsapp" },
+        host: lease.host,
+      })) as NativeChannelDriverRuntime;
+
+      expect(existsSync(pairingDirFor(stateDir, "main"))).toBe(false);
+      expect(existsSync(pairingDirFor(stateDir, "other"))).toBe(false);
+      expect(runtime.controls?.supports("whatsapp.pair.start")).toBe(true);
+      expect(runtime.controls?.supports("whatsapp.logout")).toBe(true);
+      expect(runtime.controls?.supports("whatsapp.group.promote")).toBe(false);
+
+      await runtime.start();
+      const started = await runtime.controls?.handle({
+        protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+        schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+        requestId: "r1",
+        channel: "main",
+        action: "whatsapp.pair.start",
+        args: {},
+        actor: { kind: "operator", source: "local-cli" },
+        requestedAt: "2026-12-01T00:00:00.000Z",
+      });
+      expect(started?.ok).toBe(true);
+      await first.emit("pairing.qr", { code: "OPEN-WINDOW-SECRET", expiresAt: Date.now() + 60_000 });
+      expect(existsSync(pairingSecretPathFor(stateDir, "main"))).toBe(true);
+
+      // A second runtime in the same process must not sweep the first one's open window.
+      const second = new FakeWhatsAppTransport({ now: () => 2_000 });
+      const driver2 = createWhatsAppNativeChannelDriver({ createTransport: () => second, stateDir });
+      await driver2.createRuntime({ channel: { name: "other", provider: "whatsapp" }, host: lease.host });
+      expect(existsSync(pairingSecretPathFor(stateDir, "main"))).toBe(true);
+
+      await runtime.stop();
+      expect(existsSync(pairingDirFor(stateDir, "main"))).toBe(false);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 });
