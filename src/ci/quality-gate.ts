@@ -44,6 +44,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/driver.test.ts",
     // WhatsApp inbound: the ack contract, the shared dedup claim, the neutral layer wiring and the shadow sink.
     "src/channels/whatsapp/inbound.test.ts",
+    // LEGACY bridge from the native WhatsApp driver back to the Omni consumer (off by default), until the neutral dispatcher.
+    "src/channels/whatsapp/legacy-omni-bridge.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
     "src/channels/whatsapp/transport/sidecar.test.ts",
     "src/channels/whatsapp/transport/fake.test.ts",
