@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // ConnState mirrors the schema's connectionState.
@@ -152,6 +153,16 @@ type Transport interface {
 var phonePattern = regexp.MustCompile(`^[0-9]{6,20}$`)
 
 var jidPattern = regexp.MustCompile(`^[^@\s]+@[a-z.]+$`)
+
+// overChars reports whether s is longer than max characters. The schema's maxLength counts characters (code points),
+// not bytes: a skin-toned family emoji is 41 bytes and 11 characters, and the schema accepts it.
+func overChars(s string, max int) bool {
+	// A string of max characters is at most 4*max bytes: skip the count for anything that cannot be over.
+	if len(s) <= max {
+		return false
+	}
+	return utf8.RuneCountInString(s) > max
+}
 
 func validJID(s string) bool { return len(s) >= 3 && len(s) <= 160 && jidPattern.MatchString(s) }
 
