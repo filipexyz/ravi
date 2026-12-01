@@ -14,7 +14,8 @@
  * lixo por um tick.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
   dbDeleteTrigger,
   dbListTriggers,
@@ -75,8 +76,9 @@ export interface GhFollowMaintenanceDeps {
   removeWatch?: (id: string) => Promise<boolean>;
   ensureFollow?: typeof ensureGhWatchFollow;
   ensureWatches?: (repo: string) => Promise<unknown>;
-  resolvePrNumber?: (entry: PendingGhFollow) => number | null;
-  listPrStates?: (repo: string) => Map<number, string> | null;
+  resolvePrNumber?: (entry: PendingGhFollow) => number | null | Promise<number | null>;
+  /** States of the repo's PRs; must cover `followed` (the PRs a follow names), not only the recent ones. */
+  listPrStates?: (repo: string, followed: number[]) => Map<number, string> | null | Promise<Map<number, string> | null>;
   emitTriggersRefresh?: () => Promise<void>;
   now?: () => number;
 }
@@ -173,32 +175,95 @@ export function selectGhFollowMessageRepairs(triggers: Trigger[]): Array<{ trigg
   return repairs;
 }
 
-function defaultResolvePrNumber(entry: PendingGhFollow): number | null {
+const execFileAsync = promisify(execFile);
+
+/**
+ * Runs `gh` without blocking the daemon's event loop: the sweep runs every minute inside the daemon, and a
+ * synchronous `gh` that hangs on the network would freeze every session for its whole timeout.
+ */
+async function runGh(args: string[], options: { cwd?: string; timeout: number }): Promise<string> {
+  const { stdout } = await execFileAsync("gh", args, {
+    cwd: options.cwd,
+    encoding: "utf8",
+    timeout: options.timeout,
+  });
+  return String(stdout);
+}
+
+async function defaultResolvePrNumber(entry: PendingGhFollow): Promise<number | null> {
   if (!entry.cwd) return null;
   try {
-    const raw = execFileSync("gh", ["pr", "view", "--json", "number", "-q", ".number"], {
-      cwd: entry.cwd,
-      encoding: "utf8",
-      timeout: 8_000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const value = Number.parseInt(String(raw).trim(), 10);
+    const raw = await runGh(["pr", "view", "--json", "number", "-q", ".number"], { cwd: entry.cwd, timeout: 8_000 });
+    const value = Number.parseInt(raw.trim(), 10);
     return Number.isFinite(value) ? value : null;
   } catch {
     return null;
   }
 }
 
-function defaultListPrStates(repo: string): Map<number, string> | null {
+/**
+ * At most this many followed PRs outside the recent listing are looked up one by one per repo and tick. The
+ * sweep runs every minute, so the bound is the cost of one tick; the rotation below makes every followed PR
+ * read within a few ticks.
+ */
+export const GH_FOLLOW_DIRECT_LOOKUP_LIMIT = 8;
+
+/** Where the next tick's direct lookups start, per repo, so the PRs behind the limit are not starved. */
+const directLookupCursor = new Map<string, number>();
+
+/**
+ * States of every followed PR. The recent listing (`gh pr list --limit 100`) only covers the newest PRs: a
+ * follow of an older PR (a long review, a PR reopened weeks later) is outside it, its state stays unknown and
+ * the follow was kept forever, even after the merge. Each followed PR the listing missed is read directly,
+ * up to `limit` per tick, starting at `offset` in the sorted list of missed PRs and wrapping around; one
+ * that cannot be read stays unknown (and is kept).
+ */
+export async function resolveFollowedPrStates(
+  followed: readonly number[],
+  listRecent: () => Map<number, string> | null | Promise<Map<number, string> | null>,
+  readOne: (prNumber: number) => string | null | Promise<string | null>,
+  options: { limit?: number; offset?: number } = {},
+): Promise<Map<number, string> | null> {
+  const limit = options.limit ?? GH_FOLLOW_DIRECT_LOOKUP_LIMIT;
+  const recent = await listRecent();
+  const states = new Map(recent ?? []);
+  const missed = [...new Set(followed)].filter((prNumber) => !states.has(prNumber)).sort((a, b) => a - b);
+  const start = missed.length > 0 ? (options.offset ?? 0) % missed.length : 0;
+  const chosen = [...missed.slice(start), ...missed.slice(0, start)].slice(0, limit);
+  for (const prNumber of chosen) {
+    const state = await readOne(prNumber);
+    if (state) states.set(prNumber, state);
+  }
+  return recent === null && states.size === 0 ? null : states;
+}
+
+async function defaultListPrStates(repo: string, followed: number[]): Promise<Map<number, string> | null> {
+  const offset = directLookupCursor.get(repo) ?? 0;
+  directLookupCursor.set(repo, offset + GH_FOLLOW_DIRECT_LOOKUP_LIMIT);
+  return resolveFollowedPrStates(
+    followed,
+    () => defaultListRecentPrStates(repo),
+    (prNumber) => defaultReadPrState(repo, prNumber),
+    { offset },
+  );
+}
+
+async function defaultReadPrState(repo: string, prNumber: number): Promise<string | null> {
   try {
-    const raw = execFileSync(
-      "gh",
+    const raw = await runGh(["pr", "view", String(prNumber), "--repo", repo, "--json", "state"], { timeout: 15_000 });
+    const parsed = JSON.parse(raw) as { state?: unknown };
+    return typeof parsed.state === "string" ? parsed.state : null;
+  } catch {
+    // no-cause: An unreadable PR stays unknown and its follow is kept; the next tick reads it again.
+    return null;
+  }
+}
+
+async function defaultListRecentPrStates(repo: string): Promise<Map<number, string> | null> {
+  try {
+    const raw = await runGh(
       ["pr", "list", "--repo", repo, "--state", "all", "--limit", "100", "--json", "number,state"],
-      {
-        encoding: "utf8",
-        timeout: 15_000,
-        stdio: ["ignore", "pipe", "ignore"],
-      },
+      { timeout: 15_000 },
     );
     const parsed = JSON.parse(raw) as Array<{ number?: number; state?: string }>;
     const states = new Map<number, string>();
@@ -207,6 +272,7 @@ function defaultListPrStates(repo: string): Map<number, string> | null {
     }
     return states;
   } catch {
+    // no-cause: Without the listing every followed PR is read directly or stays unknown (kept).
     return null;
   }
 }
@@ -261,7 +327,7 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
   for (const entry of remaining) {
     let prNumber: number | null = null;
     try {
-      prNumber = resolvePrNumber(entry);
+      prNumber = await resolvePrNumber(entry);
     } catch (error) {
       log.warn("Could not resolve pending PR number", { repo: entry.repo, error });
       result.errors += 1;
@@ -300,7 +366,11 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
     const statesByRepo = new Map<string, Map<number, string>>();
     for (const repo of repos) {
       try {
-        const states = listPrStates(repo);
+        const followed = triggers
+          .map((trigger) => parseGhFollowTriggerName(trigger.name ?? ""))
+          .filter((parsed): parsed is { repo: string; prNumber: number } => parsed !== null && parsed.repo === repo)
+          .map((parsed) => parsed.prNumber);
+        const states = await listPrStates(repo, followed);
         if (states) statesByRepo.set(repo, states);
       } catch (error) {
         log.warn("Could not list PR states", { repo, error });

@@ -3417,7 +3417,7 @@ export const sessionRecapReturnSchema = z
 // Runtime model presets
 // ============================================================================
 
-const strictOffsetPaginationReturnSchema = z
+export const strictOffsetPaginationReturnSchema = z
   .object({
     limit: z.number(),
     offset: z.number(),
