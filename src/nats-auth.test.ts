@@ -64,9 +64,10 @@ describe("NATS role credentials", () => {
     for (const role of ["cli", "omni"] as const) {
       const locked = natsRolePermissions(role, "locked");
       expect(locked.publish.deny).toContain("ravi.inbound.>");
+      expect(locked.publish.deny).toContain("ravi.mcp.elicitation.>");
       expect(locked.publish.deny).toContain("$JS.API.STREAM.CREATE.>");
       expect(locked.publish.deny).toContain("$JS.API.STREAM.UPDATE.>");
-      expect(locked.subscribe.deny).toEqual(["ravi.inbound.>"]);
+      expect(locked.subscribe.deny).toEqual(["ravi.inbound.>", "ravi.mcp.elicitation.>"]);
     }
     expect(natsRolePermissions("channels", "locked").publish.deny).toBeUndefined();
     expect(natsRolePermissions("daemon", "locked").publish.deny).toBeUndefined();
@@ -79,7 +80,7 @@ describe("NATS role credentials", () => {
     expect(open).toContain('no_auth_user: "legacy"');
     expect(locked).not.toContain("no_auth_user");
     expect(locked).not.toContain('"legacy"');
-    expect(locked).toContain('deny: ["ravi.inbound.>"]');
+    expect(locked).toContain('deny: ["ravi.inbound.>", "ravi.mcp.elicitation.>"]');
   });
 });
 
@@ -256,6 +257,10 @@ describeWithServer("NATS role credentials against a real nats-server", () => {
       expect(await delivered(daemon, cli, "ravi.inbound.interaction")).toBe(false);
       expect(await delivered(daemon, cli, "ravi.inbound.command")).toBe(false);
       expect(await delivered(daemon, channels, "ravi.inbound.interaction")).toBe(true);
+      // A person's answer to an MCP server's question travels from the channels runner to the daemon.
+      expect(await delivered(daemon, cli, "ravi.mcp.elicitation.answer")).toBe(false);
+      expect(await delivered(daemon, channels, "ravi.mcp.elicitation.answer")).toBe(true);
+      expect(await delivered(daemon, cli, "ravi.mcp.catalog.changed")).toBe(true);
       expect(await delivered(daemon, cli, "ravi.events.test")).toBe(true);
       await expect(connect({ servers: server.url, reconnect: false, timeout: 1_000 })).rejects.toThrow();
       await expect(

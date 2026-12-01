@@ -89,7 +89,11 @@ instead of inventing local suggestions that would require extra remote calls.
    such a process classifies as that principal, and a session relay it sends
    (`ravi sessions send|ask`) is attributed to that automation, never to
    `automation:operator:local` or `agent:bootstrap`. A context key, when
-   present, wins over the marker.
+   present, wins over the marker. A registered stdio MCP server's child
+   carries `RAVI_AUTOMATION_PRINCIPAL=automation:mcp-server:<name>`, set after
+   its declared keys (spec `mcp`, Gateway). The readers do not name that
+   kind: a connector call in such a process is a runtime with no record
+   (`unknown`, blocked), never the terminal.
 3. The table below is normative. "Allowed" means: use the active session.
    "Blocked" means: throw a CloudAuthError that exits `3` before any remote
    call. It is the whole table for `connect`, `list`, `show`, `revoke` and

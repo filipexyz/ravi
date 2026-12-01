@@ -15,6 +15,9 @@
 /** A thread untouched for this long is stale: new messages go to a new thread unless continued on purpose. */
 export const THREAD_STALE_AFTER_MS = 72 * 60 * 60 * 1000;
 
+/** The stream collapses publishes with the same message id inside this window (SESSION_PROMPTS duplicate window). */
+export const THREAD_SEND_DEDUPE_WINDOW_SECONDS = 60;
+
 export type ThreadReuseRefusalCode = "THREAD_CLOSED" | "THREAD_STALE";
 
 export interface ThreadReuseInput {

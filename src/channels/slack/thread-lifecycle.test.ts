@@ -1475,6 +1475,53 @@ describe("Slack thread orchestration", () => {
     ).rejects.toThrow("Slack thread not found for this session: unknown-thread");
   });
 
+  it("makes a repeated thread-send safe: the same key or the same content collapses to one queued instruction", async () => {
+    const fixture = seedPendingCreation();
+    const { prompts, dependencies } = capture();
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    const parent = getSession("ravi-parent")!;
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    prompts.length = 0;
+    // Stand in for the stream: a message id it already holds acks as a duplicate, like JetStream inside its window.
+    const held = new Set<string>();
+    const dedupingDependencies = {
+      ...dependencies,
+      publishPrompt: mock(
+        async (sessionName: string, payload: Record<string, unknown>, options?: PublishSessionPromptOptions) => {
+          prompts.push({ sessionName, payload, options });
+          const id = options?.messageId ?? "";
+          options?.onAck?.({ duplicate: held.has(id) });
+          held.add(id);
+        },
+      ),
+    };
+    const send = (message: string, extra: { idempotencyKey?: string } = {}) =>
+      sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message, ...extra }, dedupingDependencies);
+
+    // No key: the content is the key, so retrying the identical command after a TIMEOUT cannot double it.
+    const first = await send("Rebase the stack on dev");
+    const retry = await send("Rebase the stack on dev");
+    expect(first).toMatchObject({ duplicate: false, deduplicatedBy: "content" });
+    expect(retry).toMatchObject({ duplicate: true, deduplicatedBy: "content" });
+    expect(retry.messageId).toBe(first.messageId);
+
+    // Another text is another instruction.
+    const other = await send("Rebase the stack on main");
+    expect(other.duplicate).toBe(false);
+    expect(other.messageId).not.toBe(first.messageId);
+
+    // An explicit key outlives a reworded message: the same key queues once, a new key queues again.
+    const keyed = await send("Run the gate", { idempotencyKey: "gate-1" });
+    const keyedRetry = await send("Run the gate again, reworded", { idempotencyKey: "gate-1" });
+    const keyedNew = await send("Run the gate", { idempotencyKey: "gate-2" });
+    expect(keyed).toMatchObject({ duplicate: false, deduplicatedBy: "key" });
+    expect(keyedRetry).toMatchObject({ duplicate: true, deduplicatedBy: "key", messageId: keyed.messageId });
+    expect(keyedNew).toMatchObject({ duplicate: false, deduplicatedBy: "key" });
+    expect(keyedNew.messageId).not.toBe(keyed.messageId);
+    // A blank key is no key: it falls back to the content.
+    expect((await send("Plain", { idempotencyKey: "  " })).deduplicatedBy).toBe("content");
+  });
+
   it("refuses a message to an open thread idle for 72 h unless the parent continues it", async () => {
     const fixture = seedPendingCreation();
     const { prompts, dependencies } = capture();
