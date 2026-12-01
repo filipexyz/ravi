@@ -23,6 +23,7 @@ import type {
 } from "./native/types.js";
 import {
   type ChannelOutboundConsumerOptions,
+  type ChannelOutboundJobDisposition,
   type PersistDeliveredMessageDependencies,
   persistDeliveredMedia,
   processChannelOutboundJobAndCleanUp as processChannelOutboundJobWithNats,
@@ -448,7 +449,7 @@ describe("the adapter's verdict on retrying, for every content type", () => {
   });
 
   it("media: invalid_media is final, send_limited and a transport error are retried, an untyped error is retried", async () => {
-    const outcomes: Array<[unknown, string]> = [
+    const outcomes: Array<[unknown, ChannelOutboundJobDisposition]> = [
       [typed(false, "invalid_media: not a file"), "ack"],
       [typed(true, "send_limited: wait"), "nak"],
       [typed(true, "transport_unavailable"), "nak"],
