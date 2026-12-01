@@ -28,24 +28,16 @@ const CONSUMER_LAG_WARN_MS = 10_000;
 const unregisteredCooldowns = new Map<string, number>();
 import { expandHome } from "../router/index.js";
 import { configStore } from "../config-store.js";
-import {
-  getContactName,
-  buildMentionedContactPromptContexts,
-  recordInbound,
-  upsertAgentPlatformIdentity,
-} from "../contacts.js";
+import { getContactName, recordInbound, upsertAgentPlatformIdentity } from "../contacts.js";
 import { dbGetMessageMeta } from "../router/router-db.js";
 import { resetSession } from "../router/sessions.js";
 import { recordPresenceTrace } from "../session-trace/channel-trace.js";
 import { recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
 import { logger } from "../utils/logger.js";
 import { isBroadcastJid } from "../utils/phone.js";
-import {
-  resolveGroupMembers,
-  resolveGroupName,
-  resolveMentionDisplayName,
-} from "../channels/whatsapp/semantics/group-labels.js";
+import { resolveGroupName, resolveMentionDisplayName } from "../channels/whatsapp/semantics/group-labels.js";
 import { resolveRoutePeer, resolveSenderPhone, stripJid } from "../channels/whatsapp/semantics/identity.js";
+import { buildInboundGroupContext } from "../channels/whatsapp/semantics/group-context.js";
 import {
   buildSourceActor,
   recordInboundLedger,
@@ -92,7 +84,7 @@ import {
 import type { AgentConfig } from "../router/types.js";
 import type { OmniSender } from "./sender.js";
 import { formatOmniGroupMembersForPrompt, resolveOmniGroupMetadata } from "./group-metadata-cache.js";
-import { extractInboundMentionTargets, normalizeInboundMentionText } from "./mentions.js";
+import { normalizeInboundMentionText } from "../channels/whatsapp/semantics/mentions.js";
 import { TypingPresenceHeartbeat, type TypingPresenceEvent } from "./typing-presence.js";
 import { fetchCachedOmniMedia, fetchOmniMedia } from "../utils/media.js";
 import { firstProviderTimestampMs, timestampLikeToMs } from "../utils/provider-timestamp.js";
@@ -978,15 +970,15 @@ export class OmniConsumer {
           fallbackName: rawGroupName,
         })
       : null;
-    const groupName = groupMetadata?.name ?? rawGroupName;
-    const groupMembers = formatGroupMembers(groupMetadata) ?? (isGroup ? resolveGroupMembers(rawPayload) : undefined);
-    const mentionedContactsContext = isGroup
-      ? buildMentionedContactPromptContexts({
-          channel: sessionChannel,
-          instanceId,
-          mentions: extractInboundMentionTargets(rawPayload),
-        })
-      : [];
+    const { groupName, groupMembers, mentionedContactsContext } = buildInboundGroupContext({
+      isGroup,
+      rawPayload,
+      channel: sessionChannel,
+      instanceId,
+      rawGroupName,
+      transportName: groupMetadata?.name,
+      transportMembers: formatGroupMembers(groupMetadata),
+    });
 
     // Process media (download from omni disk → agent attachments, transcribe audio)
     const agentCwd = expandHome(agent.cwd);
