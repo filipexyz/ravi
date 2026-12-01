@@ -9,7 +9,9 @@ import {
   writePendingGhFollows,
 } from "./gh-follow-pending.js";
 import {
+  GH_FOLLOW_DIRECT_LOOKUP_LIMIT,
   parseGhFollowTriggerName,
+  resolveFollowedPrStates,
   runGhFollowMaintenance as runMaintenanceRaw,
   selectGhFollowFilterRepairs,
   selectGhFollowMessageRepairs,
@@ -614,5 +616,70 @@ describe("gh follow maintenance", () => {
 
     expect(result.watchesEnsured).toBe(0);
     expect(result.errors).toBe(1);
+  });
+});
+
+describe("followed PRs outside the recent listing", () => {
+  // `gh pr list --limit 100` on 01/12 covered #1071..#1170 of filipexyz/ravi: the follow of #995 (merged at
+  // 12:52Z) was never in it, so its state stayed unknown and the follow (and the thread's CI wait) lived on.
+  const recent = () => new Map(Array.from({ length: 100 }, (_, i) => [1071 + i, "OPEN"] as [number, string]));
+
+  it("reads each followed PR the listing missed, so a merged old PR is known", () => {
+    const read: number[] = [];
+    const states = resolveFollowedPrStates([995, 1136], recent, (prNumber) => {
+      read.push(prNumber);
+      return prNumber === 995 ? "MERGED" : null;
+    });
+    expect(read).toEqual([995]);
+    expect(states?.get(995)).toBe("MERGED");
+    expect(states?.get(1136)).toBe("OPEN");
+  });
+
+  it("a PR that cannot be read stays unknown, and the lookups per tick are bounded", () => {
+    const read: number[] = [];
+    const followed = Array.from({ length: GH_FOLLOW_DIRECT_LOOKUP_LIMIT + 5 }, (_, i) => i + 1);
+    const states = resolveFollowedPrStates(
+      followed,
+      () => new Map(),
+      (prNumber) => {
+        read.push(prNumber);
+        return null;
+      },
+    );
+    expect(read).toHaveLength(GH_FOLLOW_DIRECT_LOOKUP_LIMIT);
+    expect(states?.size).toBe(0);
+    expect(
+      resolveFollowedPrStates(
+        [],
+        () => null,
+        () => null,
+      ),
+    ).toBeNull();
+  });
+
+  it("the sweep removes the follow of a merged PR outside the listing window", async () => {
+    const deleted: string[] = [];
+    const asked: Array<[string, number[]]> = [];
+    const result = await runMaintenance({
+      readPending: () => [],
+      listTriggers: () => [
+        trigger("gh-follow:filipexyz/ravi#995", "old"),
+        trigger("gh-follow:filipexyz/ravi#1136", "new"),
+      ],
+      listPrStates: (repo, followed) => {
+        asked.push([repo, followed]);
+        return resolveFollowedPrStates(followed, recent, (prNumber) => (prNumber === 995 ? "MERGED" : null));
+      },
+      listWatches: () => [],
+      ensureWatches: async () => undefined,
+      deleteTrigger: (id) => {
+        deleted.push(id);
+        return true;
+      },
+      emitTriggersRefresh: async () => undefined,
+    });
+    expect(asked).toEqual([["filipexyz/ravi", [995, 1136]]]);
+    expect(deleted).toEqual(["old"]);
+    expect(result.triggersRemoved).toBe(1);
   });
 });

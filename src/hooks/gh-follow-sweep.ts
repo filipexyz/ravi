@@ -76,7 +76,8 @@ export interface GhFollowMaintenanceDeps {
   ensureFollow?: typeof ensureGhWatchFollow;
   ensureWatches?: (repo: string) => Promise<unknown>;
   resolvePrNumber?: (entry: PendingGhFollow) => number | null;
-  listPrStates?: (repo: string) => Map<number, string> | null;
+  /** States of the repo's PRs; must cover `followed` (the PRs a follow names), not only the recent ones. */
+  listPrStates?: (repo: string, followed: number[]) => Map<number, string> | null;
   emitTriggersRefresh?: () => Promise<void>;
   now?: () => number;
 }
@@ -189,7 +190,54 @@ function defaultResolvePrNumber(entry: PendingGhFollow): number | null {
   }
 }
 
-function defaultListPrStates(repo: string): Map<number, string> | null {
+/** At most this many followed PRs outside the recent listing are looked up one by one per repo and tick. */
+export const GH_FOLLOW_DIRECT_LOOKUP_LIMIT = 25;
+
+/**
+ * States of every followed PR. The recent listing (`gh pr list --limit 100`) only covers the newest PRs: a
+ * follow of an older PR (a long review, a PR reopened weeks later) is outside it, its state stays unknown and
+ * the follow was kept forever, even after the merge. Each followed PR the listing missed is read directly,
+ * up to the limit per tick; one that cannot be read stays unknown (and is kept).
+ */
+export function resolveFollowedPrStates(
+  followed: readonly number[],
+  listRecent: () => Map<number, string> | null,
+  readOne: (prNumber: number) => string | null,
+  limit = GH_FOLLOW_DIRECT_LOOKUP_LIMIT,
+): Map<number, string> | null {
+  const recent = listRecent();
+  const states = new Map(recent ?? []);
+  const missing = [...new Set(followed)].filter((prNumber) => !states.has(prNumber)).slice(0, limit);
+  for (const prNumber of missing) {
+    const state = readOne(prNumber);
+    if (state) states.set(prNumber, state);
+  }
+  return recent === null && states.size === 0 ? null : states;
+}
+
+function defaultListPrStates(repo: string, followed: number[]): Map<number, string> | null {
+  return resolveFollowedPrStates(
+    followed,
+    () => defaultListRecentPrStates(repo),
+    (prNumber) => defaultReadPrState(repo, prNumber),
+  );
+}
+
+function defaultReadPrState(repo: string, prNumber: number): string | null {
+  try {
+    const raw = execFileSync("gh", ["pr", "view", String(prNumber), "--repo", repo, "--json", "state"], {
+      encoding: "utf8",
+      timeout: 15_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const parsed = JSON.parse(raw) as { state?: unknown };
+    return typeof parsed.state === "string" ? parsed.state : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultListRecentPrStates(repo: string): Map<number, string> | null {
   try {
     const raw = execFileSync(
       "gh",
@@ -300,7 +348,11 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
     const statesByRepo = new Map<string, Map<number, string>>();
     for (const repo of repos) {
       try {
-        const states = listPrStates(repo);
+        const followed = triggers
+          .map((trigger) => parseGhFollowTriggerName(trigger.name ?? ""))
+          .filter((parsed): parsed is { repo: string; prNumber: number } => parsed !== null && parsed.repo === repo)
+          .map((parsed) => parsed.prNumber);
+        const states = listPrStates(repo, followed);
         if (states) statesByRepo.set(repo, states);
       } catch (error) {
         log.warn("Could not list PR states", { repo, error });
