@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { explainCredentialPolicy, isDestructiveAction } from "../../credentials/broker.js";
+import { slackMutationApprovalTarget } from "./slack.js";
 
 /**
  * Every Slack action `ravi slack` sends to the credential broker, classified,
@@ -83,14 +84,16 @@ const ENTRY_POINTS = [
 /**
  * Each forwarding call and its arguments, as source text with whitespace
  * collapsed. A forwarder that starts passing anything else (a hard-coded
- * action, a dropped destructive mark) fails the test.
+ * action, a dropped destructive mark) fails the test. `target` only describes
+ * the write on the approval card (`slackMutationApprovalTarget`); the broker
+ * never decides from it.
  */
 const KNOWN_INTERNAL_CALLS: Record<string, string> = {
   "resolveSlackCredentialContext → resolveSlackCredentialConfigFromEnv":
-    'process.env | { action, ...(options.destructive ? { destructive: true } : {}), channel, channels, authority: { kind: "local-operator" }, }',
+    'process.env | { action, ...(options.destructive ? { destructive: true } : {}), ...(options.target ? { target: options.target } : {}), channel, channels, authority: { kind: "local-operator" }, }',
   "createSlackOpsContext → resolveSlackCredentialContext": "target | action | contract",
   "mutationCredentialContext → resolveSlackCredentialContext":
-    "target | input.action | contract | { ...(input.destructive ? { destructive: true } : {}), }",
+    "target | input.action | contract | { ...(input.destructive ? { destructive: true } : {}), ...(approvalTarget ? { target: approvalTarget } : {}), }",
   "mutationOpsContext → mutationCredentialContext": "input",
 };
 
@@ -390,5 +393,44 @@ describe("Slack actions sent to the credential broker", () => {
       .filter((call) => call.destructive !== undefined && call.destructive !== "true")
       .map((call) => [call.action, call.destructive]);
     expect(Object.fromEntries(conditional)).toEqual(CONDITIONAL_DESTRUCTIVE_MARKS);
+  });
+});
+
+describe("what a Slack write shows on the approval card", () => {
+  it("names the conversation, the message and the start of the new text for an edit", () => {
+    expect(
+      slackMutationApprovalTarget({
+        channel: "C0CMY3ACT99",
+        ts: "1796137630.316709",
+        file: "/tmp/x/b.json",
+        text: "Novo texto",
+      }),
+    ).toEqual({ where: "C0CMY3ACT99", item: "message 1796137630.316709", preview: "Novo texto" });
+  });
+
+  it("names the thread for a reply and keeps only a file's name, never its local path", () => {
+    expect(slackMutationApprovalTarget({ channel: "C1", threadTs: "17.1", text: "oi" })).toEqual({
+      where: "C1 (thread 17.1)",
+      preview: "oi",
+    });
+    const upload = slackMutationApprovalTarget({ channel: "C1", file: "/Users/someone/secret-dir/report.pdf" });
+    expect(upload).toEqual({ where: "C1", item: "file report.pdf" });
+    expect(JSON.stringify(upload)).not.toContain("secret-dir");
+  });
+
+  it("covers canvases, renames and invites, and returns nothing for an empty request", () => {
+    expect(slackMutationApprovalTarget({ canvasId: "F1", markdown: "# t" })).toEqual({
+      where: "canvas F1",
+      preview: "# t",
+    });
+    expect(slackMutationApprovalTarget({ channel: "C1", name: "novo-nome" })).toEqual({
+      where: "C1",
+      item: 'name "novo-nome"',
+    });
+    expect(slackMutationApprovalTarget({ channel: "C1", userIds: ["U1", "U2"] })).toEqual({
+      where: "C1",
+      item: "2 user(s)",
+    });
+    expect(slackMutationApprovalTarget({})).toBeUndefined();
   });
 });

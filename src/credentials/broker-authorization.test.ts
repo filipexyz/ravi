@@ -38,7 +38,7 @@ import { writeCredentialsFile } from "../runtime/credentials-store.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import * as backends from "./backends.js";
 import { actorHoldsCredentialAction, deliversToTurnOrigin, mayDeclareDeliveryDestination } from "./authorization.js";
-import { execCredentialBroker, resolveCredentialSecret } from "./broker.js";
+import { credentialApprovalText, execCredentialBroker, resolveCredentialSecret } from "./broker.js";
 import {
   closeCredentialsDb,
   getCredentialsDbPath,
@@ -665,6 +665,29 @@ describe("credential approval on the author's own turn", () => {
     expect(JSON.stringify(error)).not.toContain("fixture-only");
   });
 
+  it("shows the approver where the write lands, the item and the start of its content", async () => {
+    const approval = spyOn(approvalService, "requestCascadingApproval").mockResolvedValue({
+      approved: true,
+      isDelegated: false,
+    });
+    await asCaller(caller(), () =>
+      resolveCredentialSecret({
+        provider: "slack",
+        connection: "fixture",
+        action: "chat.postMessage",
+        target: { where: "C0FIXTURE", item: "message 1796137630.316709", preview: "Corrigido: o texto novo" },
+      }),
+    );
+    expect(approval).toHaveBeenCalledTimes(1);
+    expect(approval.mock.calls[0]![0].text).toBe(
+      [
+        "Approve credential action slack:fixture / chat.postMessage?",
+        "Where: C0FIXTURE",
+        "Item: message 1796137630.316709",
+        'Content: "Corrigido: o texto novo"',
+      ].join("\n"),
+    );
+  });
   it("reads conversation history without asking anyone", async () => {
     const approval = spyOn(approvalService, "requestCascadingApproval");
     setLiveCapabilities([
@@ -677,6 +700,42 @@ describe("credential approval on the author's own turn", () => {
     );
     expect(approval).not.toHaveBeenCalled();
     expect(audits().at(-1)).toMatchObject({ approval_required: 0, result_status: "secret_resolved" });
+  });
+});
+
+describe("credential approval card text", () => {
+  it("keeps the bare question when the caller declares no target", () => {
+    expect(credentialApprovalText({ provider: "slack", connection: "c", action: "chat.update" })).toBe(
+      "Approve credential action slack:c / chat.update?",
+    );
+  });
+
+  it("flattens, bounds and defuses target text so it cannot mention, link or add lines", () => {
+    const text = credentialApprovalText({
+      provider: "slack",
+      connection: "c",
+      action: "chat.postMessage",
+      target: { where: "C1\nApprove: yes", preview: `<!channel> hi <https://x|y> & ${"a".repeat(400)}` },
+    });
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toBe("Where: C1 Approve: yes");
+    expect(text).not.toContain("<");
+    expect(text).not.toContain(">");
+    expect(text).not.toContain("&");
+    expect(lines[2]!.length).toBeLessThanOrEqual('Content: ""'.length + 160);
+    expect(lines[2]!.endsWith('\u2026"')).toBe(true);
+  });
+
+  it("omits blank target fields", () => {
+    expect(
+      credentialApprovalText({
+        provider: "slack",
+        connection: "c",
+        action: "chat.update",
+        target: { where: "  ", item: "message 1.2", preview: "\n\t" },
+      }),
+    ).toBe("Approve credential action slack:c / chat.update?\nItem: message 1.2");
   });
 });
 

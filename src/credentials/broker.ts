@@ -15,6 +15,58 @@ import { CredentialBrokerError } from "./errors.js";
 import { getCredentialConnection, recordCredentialAuditEvent, type CredentialStoreOptions } from "./store.js";
 import type { CredentialConnectionRecord, CredentialPolicyExplanation, PublicCredentialConnection } from "./types.js";
 
+/**
+ * What a write touches, declared by the host code that performs it from the
+ * same values it sends to the provider. Shown on the approval card so the
+ * approver sees where it lands, which item it changes and what it writes.
+ * It never widens or narrows authorization; it only describes the request.
+ */
+export interface CredentialActionTarget {
+  /** Where the action lands: a conversation, a channel, a document. */
+  where?: string;
+  /** The item it changes: a message, a file, a canvas section. */
+  item?: string;
+  /** The beginning of the content it writes. */
+  preview?: string;
+}
+
+const TARGET_FIELD_MAX = 80;
+const TARGET_PREVIEW_MAX = 160;
+
+/** One line, bounded, with no markup a card renderer could turn into a mention or a link. */
+function targetField(value: string | undefined, max: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const flat = Array.from(value, (char) => {
+    const code = char.charCodeAt(0);
+    return code < 0x20 || code === 0x7f ? " " : char;
+  })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/&/g, "\uff06")
+    .replace(/</g, "\u2039")
+    .replace(/>/g, "\u203a");
+  if (!flat) return undefined;
+  return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
+}
+
+/** The approval card text: the action, then where it lands, what it changes and what it writes. */
+export function credentialApprovalText(input: {
+  provider: string;
+  connection: string;
+  action: string;
+  target?: CredentialActionTarget;
+}): string {
+  const lines = [`Approve credential action ${input.provider}:${input.connection} / ${input.action}?`];
+  const where = targetField(input.target?.where, TARGET_FIELD_MAX);
+  const item = targetField(input.target?.item, TARGET_FIELD_MAX);
+  const preview = targetField(input.target?.preview, TARGET_PREVIEW_MAX);
+  if (where) lines.push(`Where: ${where}`);
+  if (item) lines.push(`Item: ${item}`);
+  if (preview) lines.push(`Content: "${preview}"`);
+  return lines.join("\n");
+}
+
 export function explainCredentialPolicy(input: {
   provider: string;
   connection: string;
@@ -54,6 +106,8 @@ export async function resolveCredentialSecret(input: {
    * skipped (`turn_origin_delivery`): a text reply already reaches it.
    */
   destination?: CredentialDeliveryDestination;
+  /** What the write touches, shown on the approval card. Description only; never changes the decision. */
+  target?: CredentialActionTarget;
   /** Host-only additional guard, after approval and immediately before backend access. */
   beforeResolve?: () => Promise<void>;
   options?: CredentialStoreOptions;
@@ -131,7 +185,12 @@ export async function resolveCredentialSecret(input: {
         type: "permission",
         sessionName: context.sessionName ?? context.contextId,
         agentId: context.agentId!,
-        text: `Approve credential action ${connection.provider}:${connection.connection} / ${input.action}?`,
+        text: credentialApprovalText({
+          provider: connection.provider,
+          connection: connection.connection,
+          action: input.action,
+          ...(input.target ? { target: input.target } : {}),
+        }),
         autoApproveWithoutSource: false,
         eventData: {
           contextId: context.contextId,
