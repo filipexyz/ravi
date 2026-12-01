@@ -19,6 +19,7 @@ applies_to:
   - src/cli/commands/sessions.ts
   - src/cli/commands/sessions.test.ts
   - src/cli/commands/sessions-create-thread-receipt.test.ts
+  - src/cli/commands/sessions-create-thread-gateway.test.ts
 owners:
   - ravi-dev
 status: active
@@ -52,9 +53,14 @@ instruction is queued, and must be able to repeat the command without queueing i
 
 - `sessions create-thread` already accepts `--idempotency-key` and answers a repeat with the request that exists
   (`replayed`); its JSON result carries `requestId`, `status` and the key. The text output now prints a
-  `Receipt:` line too (`queued` or `duplicate`, the request id, the request status and the key) and the
-  command to follow it (`ravi sessions thread-send <requestId> "<instructions>"`), so a caller that lost the
-  JSON can still tell which thread it asked for and that repeating the command is safe.
+  `Receipt:` line too (`queued` or `duplicate`, the request id and the request status) and the command to
+  follow it (`ravi sessions thread-send <requestId> "<instructions>"`), so a caller that lost the JSON can
+  still tell which thread it asked for.
+- The receipt promises a safe repeat only with the `--idempotency-key` the caller passed, and prints that
+  key. Without one it states the repeat window (2 minutes, only while the request is queued,
+  root_delivered, starting or open) and says to pass a key to repeat later. It never prints the `idempotencyKey`
+  of the JSON payload: that is the key of the outbox job, and passed back as `--idempotency-key` it creates a
+  second thread.
 - A thread that is still being created has no session name yet; its request id is the handle until it opens.
 
 ## Not covered

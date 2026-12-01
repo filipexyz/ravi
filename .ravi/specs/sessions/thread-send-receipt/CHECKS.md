@@ -23,5 +23,9 @@ normative: false
 - SDK and both `openapi.json` files carry `--idempotency-key` and the `receipt` shape (`sdk:check`,
   `sdk:dart:check`, the OpenAPI gate).
 - `src/cli/commands/sessions-create-thread-receipt.test.ts`: the text receipt names the request id, the state
-  (`queued` or `duplicate`), the status, the key and the follow-up command, tells a pending publish apart and
-  prints no empty quotes without a title. Mutant killed: the state always `queued`.
+  (`queued` or `duplicate`), the status and the follow-up command; promises a safe repeat only with the caller's
+  `--idempotency-key` (and prints it), states the 2-minute window and its states without one, never prints an outbox
+  key, tells a pending publish apart and prints no empty quotes without a title. Mutant killed: the state always
+  `queued`.
+- `src/cli/commands/sessions-create-thread-gateway.test.ts`: the real handler prints the `Receipt:` in text mode,
+  with the caller's key and without the outbox key. Mutants killed: no print, and the outbox key passed as the caller key.
