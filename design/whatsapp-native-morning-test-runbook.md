@@ -79,8 +79,8 @@ ainda precisa provar está na seção 11.
    por conta própria. **Se faltar rota ou política:** "enviei e não veio resposta" é **configuração**, não defeito do
    nativo: olhe `ravi contacts pending` (e `-a luis`) e o log por `pending` (`ravi channels logs --lines 200`).
 7. **A sombra só compara com um Omni ATIVO na mesma conta e no mesmo número.** Estado em 01/12 ~06:45Z: o Omni `luis`
-   (whatsapp-baileys, 5511947879044) estava **ACTIVE: no**; o único Omni de WhatsApp ativo era o `main`
-   (5511921144703, o número do bot em produção, com clientes em grupos); `hana-zap` também inativo. Confira de novo pelo
+   (instância do número pessoal do Luís, whatsapp-baileys) estava **ACTIVE: no**; o único Omni de WhatsApp ativo era o
+   `main` (o número do bot em produção, com clientes em grupos); `hana-zap` também inativo. Confira de novo pelo
    CLI do Omni (`omni instances list`, coluna ACTIVE; é o `--help` do Omni que manda). Conta cuja instância Omni está
    inativa: o relatório mostra **0 mensagens casadas e só-nativas, NÃO PASSA, e isso é esperado, não defeito**. Os dois
    desfechos do teste estão na seção 4.4.
