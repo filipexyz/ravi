@@ -172,6 +172,20 @@ export function getChannelOutboundReceipt(idempotencyKey: string): ChannelOutbou
  * no pruning) or `retainIdentity` (no pruning, but takeover remains possible).
  * A fingerprint conflict returns before either flag can be promoted.
  */
+/** Latest delivered platform id recorded for a canonical message, from receipts still retained. */
+export function findChannelOutboundPlatformMessageIdByCanonicalMessageId(canonicalMessageId: string): string | null {
+  const id = canonicalMessageId.trim();
+  if (!id) return null;
+  const row = getDb()
+    .prepare(
+      `SELECT platform_message_id FROM channel_outbound_receipts
+       WHERE canonical_message_id = ? AND platform_message_id IS NOT NULL
+       ORDER BY updated_at DESC LIMIT 1`,
+    )
+    .get(id) as { platform_message_id: string | null } | undefined;
+  return row?.platform_message_id ?? null;
+}
+
 export function claimChannelOutboundReceipt(input: {
   idempotencyKey: string;
   requestFingerprint: string;

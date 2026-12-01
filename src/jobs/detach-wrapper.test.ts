@@ -185,6 +185,20 @@ describe("detach wrapper: detach path", () => {
     expect(finished.exitCode).toBe(9);
   }, 20_000);
 
+  it("hands the gateway a log and pid that pass its remote checks", async () => {
+    const scriptPath = scriptPathFor(300);
+    const result = runWrapper(scriptPath, "sleep 1; printf done", {
+      detachAfterMs: 300,
+      env: { RAVI_TEST_FAKE_CLI_REMOTE_CHECKS: "1" },
+    });
+
+    expect(result.stdout).toContain("[detached]");
+    const id = detachedJobId(result.stdout);
+    expect(id).toBeTruthy();
+    const finished = trackJob(await waitForJob(id!, (job) => job.status === "succeeded"));
+    expect(finished.exitCode).toBe(0);
+  }, 20_000);
+
   it("is honest when the job was not registered", async () => {
     const scriptPath = scriptPathFor(300);
     const result = runWrapper(scriptPath, "sleep 0.6; printf done", {
@@ -195,6 +209,9 @@ describe("detach wrapper: detach path", () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("[detached-untracked]");
     expect(result.stdout).toContain("o job não foi registrado");
+    // O motivo da recusa volta junto: sem ele o agente não distingue recusa de falha.
+    expect(result.stdout).toContain("motivo: fake-cli: register refused on purpose");
+    expect(result.stdout).toContain("Não repita o comando");
     // Não mentiu: não há linha de job para entregar um desfecho que não existe.
     expect(jobsForSession()).toEqual([]);
     await new Promise((resolve) => setTimeout(resolve, 1_000));
