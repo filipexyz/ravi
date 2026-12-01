@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { configStore } from "./config-store.js";
 import {
   getApprovalRequest,
@@ -1311,5 +1314,271 @@ describe("Gateway stored Slack approval finalization", () => {
     } finally {
       update.mockRestore();
     }
+  });
+});
+
+type MediaSendTestRequest = {
+  channel: string;
+  accountId: string;
+  chatId: string;
+  filePath: string;
+  mimetype: string;
+  type: "image" | "video" | "audio" | "document";
+  filename: string;
+  caption?: string;
+  voiceNote?: boolean;
+};
+
+async function handleMediaSend(gateway: unknown, data: MediaSendTestRequest): Promise<void> {
+  await (gateway as { handleMediaSendEvent(data: MediaSendTestRequest): Promise<void> }).handleMediaSendEvent(data);
+}
+
+describe("Gateway media producers route by the account's owner", () => {
+  const CHAT = "5511900000001@s.whatsapp.net";
+  const target = { channel: "whatsapp", accountId: "main", instanceId: OMNI_UUID, chatId: CHAT };
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function registerWhatsAppAccount(mode?: "active" | "shadow") {
+    dbUpsertInstance({ name: "main", instanceId: OMNI_UUID, channel: "whatsapp" });
+    if (mode) dbUpsertChannel({ name: "main", provider: "whatsapp", mode });
+    configStore.refresh();
+  }
+
+  /** A real file outside the Ravi state directory, like the runtime's generated media in the temporary directory. */
+  function generatedFile(name: string, bytes: string): string {
+    const dir = mkdtempSync(join(tmpdir(), "gateway-media-producers-"));
+    tempDirs.push(dir);
+    const path = join(dir, name);
+    writeFileSync(path, bytes);
+    return path;
+  }
+
+  function stagedFiles(): string[] {
+    const root = join(process.env.RAVI_STATE_DIR as string, "channels", "outbound-media");
+    return existsSync(root) ? readdirSync(root) : [];
+  }
+
+  function mediaResponse(filePath: string, extra: Record<string, unknown> = {}): ResponseMessage {
+    return {
+      _emitId: "emit-media-native",
+      response: "pronto",
+      content: [
+        {
+          type: "media",
+          media: {
+            type: "image",
+            filePath,
+            filename: "generated.png",
+            mimeType: "image/png",
+            source: "runtime.generated_media",
+            idempotencyKey: "runtime.generated_media:session:item:native",
+            ...extra,
+          },
+        },
+        { type: "text", text: "pronto" },
+      ],
+      target,
+    } as ResponseMessage;
+  }
+
+  it("response media for an active native account becomes a media job and never calls the Omni", async () => {
+    registerWhatsAppAccount("active");
+    const file = generatedFile("generated.png", "PNG-BYTES");
+    const { gateway, emitted, omniSendMedia } = await createGateway();
+
+    await handleResponse(gateway, "main-whatsapp-native-media", mediaResponse(file));
+
+    expect(omniSendMedia).not.toHaveBeenCalled();
+    const mediaJobs = publishedJobs.filter((job) => job.request.content.type === "media");
+    expect(mediaJobs).toHaveLength(1);
+    const content = mediaJobs[0]!.request.content;
+    if (content.type !== "media") throw new Error("not media");
+    expect(content.media).toMatchObject({ kind: "image", filename: "generated.png", mimeType: "image/png" });
+    expect(mediaJobs[0]!.request).toMatchObject({
+      channelId: "whatsapp",
+      accountId: "main",
+      targetChatId: CHAT,
+      idempotencyKey: "runtime.generated_media:session:item:native",
+    });
+    // The text part still goes through the same stream.
+    expect(publishedJobs.some((job) => job.request.content.type === "text")).toBe(true);
+    expect(emitted.find((entry) => entry[1].contentType === "media")?.[1]).toMatchObject({
+      status: "queued",
+      reason: "native_channel_outbound",
+    });
+  });
+
+  it("copies the generated file into the outbound area BEFORE deleting it", async () => {
+    registerWhatsAppAccount("active");
+    const file = generatedFile("generated.png", "PNG-BYTES-COPY");
+    const { gateway } = await createGateway();
+
+    await handleResponse(gateway, "main-whatsapp-native-media", mediaResponse(file));
+
+    // The runtime's original is gone, and the staged copy has the same bytes.
+    expect(existsSync(file)).toBe(false);
+    const staged = stagedFiles();
+    expect(staged).toHaveLength(1);
+    expect(
+      readFileSync(join(process.env.RAVI_STATE_DIR as string, "channels", "outbound-media", staged[0]!), "utf8"),
+    ).toBe("PNG-BYTES-COPY");
+  });
+
+  it("keeps a file the agent produced elsewhere (only runtime-generated media is deleted)", async () => {
+    registerWhatsAppAccount("active");
+    const file = generatedFile("mine.png", "MINE");
+    const { gateway } = await createGateway();
+
+    await handleResponse(
+      gateway,
+      "main-whatsapp-native-media",
+      mediaResponse(file, { source: "agent", idempotencyKey: "agent-media-key" }),
+    );
+
+    expect(existsSync(file)).toBe(true);
+    expect(publishedJobs.filter((job) => job.request.content.type === "media")).toHaveLength(1);
+  });
+
+  it("a redelivered response is one message: the second attempt publishes nothing and says duplicate", async () => {
+    registerWhatsAppAccount("active");
+    const file = generatedFile("generated.png", "PNG-BYTES");
+    const { gateway, emitted } = await createGateway();
+    const response = mediaResponse(file);
+
+    await handleResponse(gateway, "main-whatsapp-native-media", response);
+    emitted.length = 0;
+    await handleResponse(gateway, "main-whatsapp-native-media", response);
+
+    expect(publishedJobs.filter((job) => job.request.content.type === "media")).toHaveLength(1);
+    expect(emitted.find((entry) => entry[1].contentType === "media")?.[1]).toMatchObject({
+      status: "dropped",
+      reason: "duplicate_media",
+    });
+  });
+
+  it("warns on the delivery event that the caption of an audio response is ignored", async () => {
+    registerWhatsAppAccount("active");
+    const file = generatedFile("nota.ogg", "OGG");
+    const { gateway, emitted } = await createGateway();
+
+    await handleResponse(
+      gateway,
+      "main-whatsapp-native-media",
+      mediaResponse(file, {
+        type: "audio",
+        filename: "nota.ogg",
+        mimeType: "audio/ogg",
+        caption: "olha",
+        voiceNote: true,
+        idempotencyKey: "audio-key",
+      }),
+    );
+
+    const media = emitted.find((entry) => entry[1].contentType === "media")?.[1];
+    expect(media).toMatchObject({ status: "queued" });
+    expect(String(media?.warning)).toContain("caption");
+  });
+
+  it("refuses a file from the Ravi state directory: nothing published, a final failure is emitted", async () => {
+    registerWhatsAppAccount("active");
+    const dir = join(process.env.RAVI_STATE_DIR as string, "gateway-guard");
+    mkdirSync(dir, { recursive: true });
+    const secret = join(dir, "device.db");
+    writeFileSync(secret, "SECRET");
+    const { gateway, emitted } = await createGateway();
+
+    await handleResponse(gateway, "main-whatsapp-native-media", mediaResponse(secret));
+
+    expect(publishedJobs.filter((job) => job.request.content.type === "media")).toHaveLength(0);
+    expect(stagedFiles()).toHaveLength(0);
+    expect(emitted.find((entry) => entry[1].contentType === "media")?.[1]).toMatchObject({
+      status: "failed",
+      reason: "send_error",
+    });
+    expect(String(emitted.find((entry) => entry[1].contentType === "media")?.[1].error)).toContain("state directory");
+    // The refused file is not the runtime's to delete either.
+    expect(existsSync(secret)).toBe(true);
+  });
+
+  it("a shadow account keeps the response media on the Omni, with the same arguments as before", async () => {
+    registerWhatsAppAccount("shadow");
+    const file = generatedFile("generated.png", "PNG");
+    const { gateway, omniSendMedia } = await createGateway();
+
+    await handleResponse(gateway, "main-whatsapp-native-media", mediaResponse(file));
+
+    expect(publishedJobs.filter((job) => job.request.content.type === "media")).toHaveLength(0);
+    expect(omniSendMedia).toHaveBeenCalledWith(OMNI_UUID, CHAT, file, "image", "generated.png", undefined, undefined);
+  });
+
+  it("the ravi.media.send event is no longer discarded for an active native account", async () => {
+    registerWhatsAppAccount("active");
+    const file = generatedFile("foto.png", "PNG-EVENT");
+    const { gateway, omniSendMedia } = await createGateway();
+
+    await handleMediaSend(gateway, {
+      channel: "whatsapp",
+      accountId: "main",
+      chatId: CHAT,
+      filePath: file,
+      mimetype: "image/png",
+      type: "image",
+      filename: "foto.png",
+      caption: "segue",
+    });
+
+    expect(omniSendMedia).not.toHaveBeenCalled();
+    expect(publishedJobs).toHaveLength(1);
+    const content = publishedJobs[0]!.request.content;
+    if (content.type !== "media") throw new Error("not media");
+    expect(content.media).toMatchObject({ kind: "image", filename: "foto.png", caption: "segue" });
+    expect(publishedJobs[0]!.request).toMatchObject({ accountId: "main", targetChatId: CHAT });
+    // The event's file is the sender's: it is still there.
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it("the ravi.media.send event for a shadow account stays on the Omni", async () => {
+    registerWhatsAppAccount("shadow");
+    const file = generatedFile("foto.png", "PNG-EVENT");
+    const { gateway, omniSendMedia } = await createGateway();
+
+    await handleMediaSend(gateway, {
+      channel: "whatsapp",
+      accountId: "main",
+      chatId: CHAT,
+      filePath: file,
+      mimetype: "image/png",
+      type: "image",
+      filename: "foto.png",
+    });
+
+    expect(publishedJobs).toHaveLength(0);
+    expect(omniSendMedia).toHaveBeenCalledWith(OMNI_UUID, CHAT, file, "image", "foto.png", undefined, undefined);
+  });
+
+  it("the ravi.media.send event refuses a file from the state directory", async () => {
+    registerWhatsAppAccount("active");
+    const dir = join(process.env.RAVI_STATE_DIR as string, "gateway-guard-event");
+    mkdirSync(dir, { recursive: true });
+    const secret = join(dir, "credentials.json");
+    writeFileSync(secret, "{}");
+    const { gateway } = await createGateway();
+
+    await handleMediaSend(gateway, {
+      channel: "whatsapp",
+      accountId: "main",
+      chatId: CHAT,
+      filePath: secret,
+      mimetype: "application/json",
+      type: "document",
+      filename: "credentials.json",
+    });
+
+    expect(publishedJobs).toHaveLength(0);
+    expect(stagedFiles()).toHaveLength(0);
   });
 });
