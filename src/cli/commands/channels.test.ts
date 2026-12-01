@@ -17,7 +17,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { createChannelRunnerHealthSnapshot, type ChannelRunnerRuntimeStatus } from "../../channels/health.js";
 import { runnerReleaseGuardAdapter } from "../../channels/runner-release-status.js";
 import { writeRuntimeBootReceipt } from "../../runtime-process-identity.js";
-import { dbGetChannel } from "../../router/router-db.js";
+import { dbDeleteChannel, dbGetChannel } from "../../router/router-db.js";
 import { buildChannelsPm2StartArgs } from "../../daemon-stdin.js";
 import {
   cleanupIsolatedRaviState,
@@ -367,6 +367,20 @@ describe("channels config commands", () => {
     expect(() => commands.create("ravi-bad", "whatsapp", undefined, true, "paused")).toThrow('Invalid mode "paused"');
     expect(dbGetChannel("ravi-bad")).toBeNull();
     expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
+  });
+
+  it("creates a channel without --mode in the provider's default: shadow for whatsapp, active for slack", () => {
+    const commands = new ChannelsCommands();
+
+    // The mistake this guards: `channels create luis --provider whatsapp` with no --mode must not take the account
+    // away from the reference path.
+    expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true).channel.mode).toBe("shadow");
+    expect(commands.create("ravi-slack-bare", "slack", undefined, true).channel.mode).toBe("active");
+
+    // Operator opt-in still works, and a deleted row recreated without --mode does not inherit the old mode.
+    expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true, "active").channel.mode).toBe("active");
+    dbDeleteChannel("ravi-wa-bare");
+    expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true).channel.mode).toBe("shadow");
   });
 
   it("stores provider defaults on channel config", () => {
