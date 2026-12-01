@@ -240,6 +240,8 @@ export const ADMIN_ONLY_GROUPS: readonly string[] = [
   "sdk_openapi",
   "sdk_returns",
   "sdk_swift",
+  // Security posture: names which files hold secrets and who holds break-glass power.
+  "security",
   "service",
   // Saved capacity refusals: replays prompts into the daemon's runtime pool, operator-only like the daemon itself.
   "sessions_retained",

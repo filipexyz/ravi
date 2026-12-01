@@ -55,6 +55,7 @@ export const AGENT_CONTRACT_DOMAINS = [
   "routes",
   "rules",
   "runtime",
+  "security",
   "self",
   "sessions",
   "settings",

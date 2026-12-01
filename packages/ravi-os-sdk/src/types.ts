@@ -20655,6 +20655,46 @@ export type SdkSwiftGenerateReturn = {
   status: "written";
 };
 
+/** Input shape for `security.audit`. */
+export type SecurityAuditInput = Record<string, never>;
+
+/** Return shape for `security.audit`. */
+export type SecurityAuditReturn = {
+  checks: Array<{
+    findings: number;
+    id: string;
+    note: string | null;
+    status: "pass" | "finding" | "skip";
+    title: string;
+  }>;
+  findings: Array<{
+    check: string;
+    evidence: Array<{
+      label: string;
+      value: string;
+    }>;
+    fix: string;
+    id: string;
+    severity: "high" | "medium" | "low" | "info";
+    title: string;
+  }>;
+  generatedAt: string;
+  ok: boolean;
+  stateDir: string;
+  summary: {
+    checks: {
+      finding: number;
+      pass: number;
+      skip: number;
+      total: number;
+    };
+    high: number;
+    info: number;
+    low: number;
+    medium: number;
+  };
+};
+
 /** Input shape for `self.chat`. */
 export type SelfChatInput = {
   depth?: string;

@@ -66,6 +66,7 @@ class RaviClient {
   RulesNamespace get rules => RulesNamespace(_transport);
   RuntimeNamespace get runtime => RuntimeNamespace(_transport);
   SdkNamespace get sdk => SdkNamespace(_transport);
+  SecurityNamespace get security => SecurityNamespace(_transport);
   SelfNamespace get self => SelfNamespace(_transport);
   SessionsNamespace get sessions => SessionsNamespace(_transport);
   SettingsNamespace get settings => SettingsNamespace(_transport);
@@ -8312,6 +8313,22 @@ class SdkSwiftNamespace {
       command: "generate",
       body: requestBody,
       decode: sdkSwiftGenerateReturnFromJson,
+    );
+  }
+}
+
+class SecurityNamespace {
+  const SecurityNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<SecurityAuditReturn> audit() async {
+    final requestBody = <String, RaviJson>{};
+    return _transport.callJson(
+      groupSegments: const ["security"],
+      command: "audit",
+      body: requestBody,
+      decode: securityAuditReturnFromJson,
     );
   }
 }

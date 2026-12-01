@@ -231,6 +231,10 @@ public final class RaviClient {
     SdkNamespace(transport: transport)
   }
 
+  public var security: SecurityNamespace {
+    SecurityNamespace(transport: transport)
+  }
+
   public var self_: SelfNamespace {
     SelfNamespace(transport: transport)
   }
@@ -5913,6 +5917,19 @@ public struct SdkSwiftNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["sdk","swift"], command: "generate", body: requestBody, as: SdkSwiftGenerateReturn.self)
+  }
+}
+
+public struct SecurityNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func audit() async throws -> SecurityAuditReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["security"], command: "audit", body: requestBody, as: SecurityAuditReturn.self)
   }
 }
 
