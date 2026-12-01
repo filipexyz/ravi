@@ -1,5 +1,11 @@
 {
   "group text, participant LID resolved to a phone": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -316,6 +322,12 @@
     ]
   },
   "group text, participant LID without a resolved phone": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -582,6 +594,12 @@
     ]
   },
   "group text, participant phone with device suffix and member list": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -857,6 +875,12 @@
     ]
   },
   "group text with a mention of a participant": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -1135,6 +1159,12 @@
     ]
   },
   "dm by phone": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-5511999990001",
@@ -1396,6 +1426,12 @@
     ]
   },
   "dm by phone with device suffix": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-5511999990001",
@@ -1657,6 +1693,12 @@
     ]
   },
   "dm by LID resolved to a phone": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-5511999990001",
@@ -1993,6 +2035,12 @@
     ]
   },
   "dm by LID resolved through the message key alternative": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-5511999990001",
@@ -2331,6 +2379,12 @@
     ]
   },
   "dm by LID without a phone, intake pending": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-lid:100000000000002",
@@ -2666,6 +2720,12 @@
     ]
   },
   "dm known contact through the platform identity": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-5511999990001",
@@ -2974,6 +3034,12 @@
     ]
   },
   "dm image with a caption": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [["/media/m-i1.jpg", "http://omni.local", "test-key", null, "image/jpeg"]],
+      "save": [["<buffer 10>", "<state>/agent", "m-i1", "image/jpeg"]],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-5511999990001",
@@ -3237,6 +3303,12 @@
     ]
   },
   "dm voice note transcribed": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [["/media/m-v1.ogg", "http://omni.local", "test-key", 16777216, "audio/ogg"]],
+      "save": [["<buffer 10>", "<state>/agent", "m-v1", "audio/ogg"]],
+      "transcribe": [["<buffer 10>", "audio/ogg"]]
+    },
     "prompts": [
       [
         "dm-5511999990001",
@@ -3501,6 +3573,12 @@
     ]
   },
   "group quote reply": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -3788,6 +3866,12 @@
     ]
   },
   "group text from a known contact, no tag rules": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -4075,6 +4159,12 @@
     ]
   },
   "dm by LID resolved to a phone, intake pending": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-5511999990001",
@@ -4412,6 +4502,12 @@
     ]
   },
   "dm by phone, intake discovered": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-5511999990002",
@@ -4748,6 +4844,12 @@
     ]
   },
   "group text, intake pending, participant phone resolved": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -5064,6 +5166,12 @@
     ]
   },
   "dm echo of the linked number (fromMe), intake pending": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -5226,6 +5334,12 @@
     ]
   },
   "group echo of the linked number (message key fromMe)": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -5391,6 +5505,12 @@
     ]
   },
   "group text from a sender with an agent identity": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -5561,6 +5681,12 @@
     ]
   },
   "dm text from a sender with an agent identity": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -5729,6 +5855,12 @@
     ]
   },
   "edit of a known group message inherits the original author": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -6033,6 +6165,12 @@
     ]
   },
   "edit flagged on the raw payload in a dm inherits the original author": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dm-5511999990001",
@@ -6357,6 +6495,12 @@
     ]
   },
   "edit of an unknown message keeps the sender of the edit": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -6653,6 +6797,12 @@
     ]
   },
   "quote reply to a grant request prompt is announced before the route": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -6782,6 +6932,12 @@
     "channelTrace": []
   },
   "quote reply to an unknown delivery with no route is not announced": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -6899,6 +7055,12 @@
     "channelTrace": []
   },
   "quote reply to a grant request prompt from the linked number (echo) is not announced early": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -6991,6 +7153,12 @@
     "channelTrace": []
   },
   "quote reply to a grant request prompt from an agent is not announced early": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -7082,6 +7250,12 @@
     "channelTrace": []
   },
   "quote reply to a grant request prompt without text is not announced": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -7199,6 +7373,12 @@
     "channelTrace": []
   },
   "message that quotes nothing is not announced even when a prompt id exists": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -7316,6 +7496,12 @@
     "channelTrace": []
   },
   "echo of an edit by the linked number keeps the original author and does not announce the quote reply": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [
       {
@@ -7423,7 +7609,5875 @@
     "commitRoute": [],
     "channelTrace": []
   },
+  "dm audio (not a voice note) is saved and transcribed with the audio size cap": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [["/media/m-m1.mp3", "http://omni.local", "test-key", 16777216, "audio/mpeg"]],
+      "save": [["<buffer 14>", "<state>/agent", "m-m1", "audio/mpeg"]],
+      "transcribe": [["<buffer 14>", "audio/mpeg"]]
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m1 <envelope-time>] [Audio]\nTranscript:\naudio transcrito\nfile: /agent/attachments/m-m1.mp3",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m1",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m1",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m1",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m1",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m1",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "audio",
+        "content": {
+          "type": "audio",
+          "text": null,
+          "mediaUrl": "/media/m-m1.mp3",
+          "mimeType": "audio/mpeg",
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m1",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m1",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m1",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          },
+          "transcription": "audio transcrito",
+          "mediaPath": "/agent/attachments/m-m1.mp3",
+          "mediaType": "audio"
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m1",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m1",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m1",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m1",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "audio",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": null
+      }
+    ]
+  },
+  "dm voice note with an http media url reads the omni cache first": {
+    "media": {
+      "fetchCached": [
+        [
+          {
+            "instanceId": "instance-1",
+            "chatExternalId": "5511999990001@s.whatsapp.net",
+            "externalId": "m-m2"
+          },
+          "http://omni.local",
+          "test-key",
+          16777216,
+          "audio/ogg"
+        ]
+      ],
+      "fetch": [],
+      "save": [["<buffer 12>", "<state>/agent", "m-m2", "audio/ogg"]],
+      "transcribe": [["<buffer 12>", "audio/ogg"]]
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m2 <envelope-time>] [Audio]\nTranscript:\ndo cache\nfile: /agent/attachments/m-m2.ogg",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m2",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m2",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m2",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m2",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m2",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "voice",
+        "content": {
+          "type": "voice",
+          "text": null,
+          "mediaUrl": "http://omni.local/media/m-m2.ogg",
+          "mimeType": "audio/ogg",
+          "localPath": null,
+          "isVoiceNote": true,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m2",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m2",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m2",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          },
+          "transcription": "do cache",
+          "mediaPath": "/agent/attachments/m-m2.ogg",
+          "mediaType": "voice"
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m2",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m2",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m2",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m2",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "voice",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": null
+      }
+    ]
+  },
+  "dm image with an http media url falls back to the omni fetch when the cache misses": {
+    "media": {
+      "fetchCached": [
+        [
+          {
+            "instanceId": "instance-1",
+            "chatExternalId": "5511999990001@s.whatsapp.net",
+            "externalId": "m-m3"
+          },
+          "http://omni.local",
+          "test-key",
+          null,
+          "image/png"
+        ]
+      ],
+      "fetch": [["http://omni.local/media/m-m3.png", "http://omni.local", "test-key", null, "image/png"]],
+      "save": [["<buffer 13>", "<state>/agent", "m-m3", "image/png"]],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m3 <envelope-time>] [Image: /agent/attachments/m-m3.png]",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m3",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m3",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m3",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m3",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m3",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "image",
+        "content": {
+          "type": "image",
+          "text": null,
+          "mediaUrl": "http://omni.local/media/m-m3.png",
+          "mimeType": "image/png",
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m3",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m3",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m3",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          },
+          "mediaPath": "/agent/attachments/m-m3.png",
+          "mediaType": "image"
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m3",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m3",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m3",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m3",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "image",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": null
+      }
+    ]
+  },
+  "dm media that cannot be fetched is dropped": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [["/media/m-m4.jpg", "http://omni.local", "test-key", null, "image/jpeg"]],
+      "save": [],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m4 <envelope-time>] [Image]\nsem arquivo",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m4",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m4",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m4",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m4",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m4",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "image",
+        "content": {
+          "type": "image",
+          "text": "sem arquivo",
+          "mediaUrl": "/media/m-m4.jpg",
+          "mimeType": "image/jpeg",
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m4",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m4",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m4",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m4",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m4",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m4",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m4",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "image",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "sem arquivo"
+      }
+    ]
+  },
+  "dm audio whose attachment cannot be saved is still transcribed": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [["/media/m-m5.ogg", "http://omni.local", "test-key", 16777216, "audio/ogg"]],
+      "save": [["<buffer 10>", "<state>/agent", "m-m5", "audio/ogg"]],
+      "transcribe": [["<buffer 10>", "audio/ogg"]]
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m5 <envelope-time>] [Audio]\nTranscript:\nso a transcricao",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m5",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m5",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m5",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m5",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m5",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "voice",
+        "content": {
+          "type": "voice",
+          "text": null,
+          "mediaUrl": "/media/m-m5.ogg",
+          "mimeType": "audio/ogg",
+          "localPath": null,
+          "isVoiceNote": true,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m5",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m5",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m5",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          },
+          "transcription": "so a transcricao",
+          "mediaType": "voice"
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m5",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m5",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m5",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m5",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "voice",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": null
+      }
+    ]
+  },
+  "dm audio whose transcription fails keeps the saved file": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [["/media/m-m6.ogg", "http://omni.local", "test-key", 16777216, "audio/ogg"]],
+      "save": [["<buffer 10>", "<state>/agent", "m-m6", "audio/ogg"]],
+      "transcribe": [["<buffer 10>", "audio/ogg"]]
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m6 <envelope-time>] [Audio]\nfile: /agent/attachments/m-m6.ogg",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m6",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m6",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m6",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m6",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m6",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "voice",
+        "content": {
+          "type": "voice",
+          "text": null,
+          "mediaUrl": "/media/m-m6.ogg",
+          "mimeType": "audio/ogg",
+          "localPath": null,
+          "isVoiceNote": true,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m6",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m6",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m6",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          },
+          "mediaPath": "/agent/attachments/m-m6.ogg",
+          "mediaType": "voice"
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m6",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m6",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m6",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m6",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "voice",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": null
+      }
+    ]
+  },
+  "dm audio with neither a saved file nor a transcript is dropped": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [["/media/m-m7.ogg", "http://omni.local", "test-key", 16777216, "audio/ogg"]],
+      "save": [["<buffer 10>", "<state>/agent", "m-m7", "audio/ogg"]],
+      "transcribe": [["<buffer 10>", "audio/ogg"]]
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m7 <envelope-time>] [Audio]",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m7",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m7",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m7",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m7",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m7",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "voice",
+        "content": {
+          "type": "voice",
+          "text": null,
+          "mediaUrl": "/media/m-m7.ogg",
+          "mimeType": "audio/ogg",
+          "localPath": null,
+          "isVoiceNote": true,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m7",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m7",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m7",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m7",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m7",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m7",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m7",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "voice",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": null
+      }
+    ]
+  },
+  "dm image whose attachment cannot be saved is dropped": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [["/media/m-m8.jpg", "http://omni.local", "test-key", null, "image/jpeg"]],
+      "save": [["<buffer 10>", "<state>/agent", "m-m8", "image/jpeg"]],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m8 <envelope-time>] [Image]\nlegenda",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m8",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m8",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m8",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m8",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m8",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "image",
+        "content": {
+          "type": "image",
+          "text": "legenda",
+          "mediaUrl": "/media/m-m8.jpg",
+          "mimeType": "image/jpeg",
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m8",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m8",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m8",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m8",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m8",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m8",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m8",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "image",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "legenda"
+      }
+    ]
+  },
+  "dm video, document and sticker are saved without transcription": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [
+        ["/media/m-m9a.mp4", "http://omni.local", "test-key", null, "video/mp4"],
+        ["/media/m-m9b.pdf", "http://omni.local", "test-key", null, "application/pdf"],
+        ["/media/m-m9c.webp", "http://omni.local", "test-key", null, "application/octet-stream"]
+      ],
+      "save": [
+        ["<buffer 10>", "<state>/agent", "m-m9a", "video/mp4"],
+        ["<buffer 10>", "<state>/agent", "m-m9b", "application/pdf"],
+        ["<buffer 10>", "<state>/agent", "m-m9c", "application/octet-stream"]
+      ],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m9a <envelope-time>] [Video: /agent/attachments/m-m9a.bin]\num video",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m9a",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m9a",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m9a",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m9a",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ],
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m9b <envelope-time>] [Document: /agent/attachments/m-m9b.bin]",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m9b",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m9b",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m9b",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m9b",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ],
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m9c <envelope-time>] [Sticker: /agent/attachments/m-m9c.bin]",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m9c",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m9c",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m9c",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m9c",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m9a",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "video",
+        "content": {
+          "type": "video",
+          "text": "um video",
+          "mediaUrl": "/media/m-m9a.mp4",
+          "mimeType": "video/mp4",
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m9a",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      },
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m9b",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "document",
+        "content": {
+          "type": "document",
+          "text": null,
+          "mediaUrl": "/media/m-m9b.pdf",
+          "mimeType": "application/pdf",
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m9b",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      },
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m9c",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "sticker",
+        "content": {
+          "type": "sticker",
+          "text": null,
+          "mediaUrl": "/media/m-m9c.webp",
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m9c",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      },
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      },
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      },
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      },
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m9a",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m9a",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          },
+          "mediaPath": "/agent/attachments/m-m9a.bin",
+          "mediaType": "video"
+        }
+      ],
+      [
+        "m-m9b",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m9b",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          },
+          "mediaPath": "/agent/attachments/m-m9b.bin",
+          "mediaType": "document"
+        }
+      ],
+      [
+        "m-m9c",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m9c",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          },
+          "mediaPath": "/agent/attachments/m-m9c.bin",
+          "mediaType": "sticker"
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m9a",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      },
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m9b",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      },
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m9c",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ],
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ],
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      },
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+          "dmScope": "main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      },
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+          "dmScope": "main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m9a",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m9a",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m9a",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "video",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "um video"
+      },
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m9b",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m9b",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m9b",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "document",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": null
+      },
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m9c",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m9c",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m9c",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "sticker",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": null
+      }
+    ]
+  },
+  "dm text message that carries a media url does not fetch anything": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-m10 <envelope-time>] so texto",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-m10",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m10",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-m10",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-m10",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-m10",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "text",
+        "content": {
+          "type": "text",
+          "text": "so texto",
+          "mediaUrl": "/media/m-m10.jpg",
+          "mimeType": "image/jpeg",
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m10",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-m10",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m10",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-m10",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-m10",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-m10",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-m10",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "so texto"
+      }
+    ]
+  },
+  "dm reply to a transcribed voice note quotes the transcript and the saved file": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [["/media/m-q9.ogg", "http://omni.local", "test-key", 16777216, "audio/ogg"]],
+      "save": [["<buffer 10>", "<state>/agent", "m-q9", "audio/ogg"]],
+      "transcribe": [["<buffer 10>", "audio/ogg"]]
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-q9 <envelope-time>] [Audio]\nTranscript:\no que foi dito no audio\nfile: /agent/attachments/m-q9.ogg",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-q9",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q9",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-q9",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q9",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ],
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-q10 <envelope-time>]\n[Replying to 5511999990002 mid:m-q9]\n[Audio]\nTranscript:\no que foi dito no audio\nfile: /agent/attachments/m-q9.ogg\n[/Replying]\nsobre aquele audio",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-q10",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q10",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-q10",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q10",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-q9",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "voice",
+        "content": {
+          "type": "voice",
+          "text": null,
+          "mediaUrl": "/media/m-q9.ogg",
+          "mimeType": "audio/ogg",
+          "localPath": null,
+          "isVoiceNote": true,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q9",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      },
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-q10",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "text",
+        "content": {
+          "type": "text",
+          "text": "sobre aquele audio",
+          "mediaUrl": null,
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": "m-q9",
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q10",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice",
+            "message": {
+              "extendedTextMessage": {
+                "text": "resposta",
+                "contextInfo": {
+                  "stanzaId": "m-q9",
+                  "participant": "5511999990002@s.whatsapp.net",
+                  "quotedMessage": {
+                    "audioMessage": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      },
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      },
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-q9",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q9",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          },
+          "transcription": "o que foi dito no audio",
+          "mediaPath": "/agent/attachments/m-q9.ogg",
+          "mediaType": "voice"
+        }
+      ],
+      [
+        "m-q10",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q10",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q9",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      },
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q10",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ],
+      [
+        "ravi.inbound.reply",
+        {
+          "targetMessageId": "m-q9",
+          "text": "sobre aquele audio",
+          "senderId": "5511999990001",
+          "senderJid": "5511999990001@s.whatsapp.net",
+          "instanceId": "instance-1",
+          "accountId": "main"
+        }
+      ],
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      },
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+          "dmScope": "main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-q9",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q9",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-q9",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "voice",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": null
+      },
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-q10",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q10",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-q10",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "sobre aquele audio"
+      }
+    ]
+  },
+  "dm reply to an image takes the transcript and the file from the stored metadata": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-q12 <envelope-time>]\n[Replying to 5511999990002 mid:m-q11]\n[image] foto\nTranscript:\ntexto lido na imagem\nfile: /agent/attachments/m-q11.jpg\n[/Replying]\ne essa imagem?",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-q12",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q12",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-q12",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q12",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-q12",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "text",
+        "content": {
+          "type": "text",
+          "text": "e essa imagem?",
+          "mediaUrl": null,
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": "m-q11",
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q12",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice",
+            "message": {
+              "extendedTextMessage": {
+                "text": "resposta",
+                "contextInfo": {
+                  "stanzaId": "m-q11",
+                  "participant": "5511999990002@s.whatsapp.net",
+                  "quotedMessage": {
+                    "imageMessage": {
+                      "caption": "foto"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-q12",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q12",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q12",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.inbound.reply",
+        {
+          "targetMessageId": "m-q11",
+          "text": "e essa imagem?",
+          "senderId": "5511999990001",
+          "senderJid": "5511999990001@s.whatsapp.net",
+          "instanceId": "instance-1",
+          "accountId": "main"
+        }
+      ],
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-q12",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q12",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-q12",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "e essa imagem?"
+      }
+    ]
+  },
+  "dm reply takes the media type from the stored metadata when the quote has none": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-q14 <envelope-time>]\n[Replying to 5511999990002 mid:m-q13]\nveja\nfile: /agent/attachments/m-q13.mp4\n[/Replying]\no video",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-q14",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q14",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-q14",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q14",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-q14",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "text",
+        "content": {
+          "type": "text",
+          "text": "o video",
+          "mediaUrl": null,
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": "m-q13",
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q14",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice",
+            "message": {
+              "extendedTextMessage": {
+                "text": "resposta",
+                "contextInfo": {
+                  "stanzaId": "m-q13",
+                  "participant": "5511999990002@s.whatsapp.net",
+                  "quotedMessage": {
+                    "conversation": "veja"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-q14",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q14",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q14",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.inbound.reply",
+        {
+          "targetMessageId": "m-q13",
+          "text": "o video",
+          "senderId": "5511999990001",
+          "senderJid": "5511999990001@s.whatsapp.net",
+          "instanceId": "instance-1",
+          "accountId": "main"
+        }
+      ],
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-q14",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q14",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-q14",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "o video"
+      }
+    ]
+  },
+  "dm reply to a document finds the saved attachment by message id": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-q16 <envelope-time>]\n[Replying to 5511999990002 mid:m-q15]\n[document: contrato.pdf]\nfile: <state>/agent/attachments/1790000000000-m-q15.pdf\n[/Replying]\no documento",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-q16",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q16",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-q16",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q16",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-q16",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "text",
+        "content": {
+          "type": "text",
+          "text": "o documento",
+          "mediaUrl": null,
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": "m-q15",
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q16",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice",
+            "message": {
+              "extendedTextMessage": {
+                "text": "resposta",
+                "contextInfo": {
+                  "stanzaId": "m-q15",
+                  "participant": "5511999990002@s.whatsapp.net",
+                  "quotedMessage": {
+                    "documentMessage": {
+                      "fileName": "contrato.pdf"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-q16",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q16",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q16",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.inbound.reply",
+        {
+          "targetMessageId": "m-q15",
+          "text": "o documento",
+          "senderId": "5511999990001",
+          "senderJid": "5511999990001@s.whatsapp.net",
+          "instanceId": "instance-1",
+          "accountId": "main"
+        }
+      ],
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-q16",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q16",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-q16",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "o documento"
+      }
+    ]
+  },
+  "dm reply to a document whose id has unsafe characters finds the attachment by the sanitized id": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-q20 <envelope-time>]\n[Replying to 5511999990002 mid:m.q19:x]\n[document: outro.pdf]\nfile: <state>/agent/attachments/1790000000000-m_q19_x.pdf\n[/Replying]\no outro documento",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-q20",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q20",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-q20",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q20",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-q20",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "text",
+        "content": {
+          "type": "text",
+          "text": "o outro documento",
+          "mediaUrl": null,
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": "m.q19:x",
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q20",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice",
+            "message": {
+              "extendedTextMessage": {
+                "text": "resposta",
+                "contextInfo": {
+                  "stanzaId": "m.q19:x",
+                  "participant": "5511999990002@s.whatsapp.net",
+                  "quotedMessage": {
+                    "documentMessage": {
+                      "fileName": "outro.pdf"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-q20",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q20",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q20",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.inbound.reply",
+        {
+          "targetMessageId": "m.q19:x",
+          "text": "o outro documento",
+          "senderId": "5511999990001",
+          "senderJid": "5511999990001@s.whatsapp.net",
+          "instanceId": "instance-1",
+          "accountId": "main"
+        }
+      ],
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-q20",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q20",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-q20",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "o outro documento"
+      }
+    ]
+  },
+  "dm reply to media with no stored file leaves the file line out": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990001",
+        {
+          "prompt": "[WhatsApp +5511999990001 Alice mid:m-q18 <envelope-time>]\n[Replying to 5511999990002 mid:m-q17]\n[sticker]\n[/Replying]\na figurinha",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-q18",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q18",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net",
+            "messageId": "m-q18",
+            "senderId": "5511999990001",
+            "senderName": "Alice",
+            "senderPhone": "5511999990001",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "rawSenderId": "5511999990001",
+            "normalizedSenderId": "5511999990001",
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-q18",
+              "instanceId": "instance-1",
+              "accountId": "main"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-q18",
+        "rawChatId": "5511999990001@s.whatsapp.net",
+        "rawSenderId": "5511999990001",
+        "normalizedSenderId": "5511999990001",
+        "actorType": "contact",
+        "contactId": null,
+        "agentId": null,
+        "platformIdentityId": null,
+        "messageType": "text",
+        "content": {
+          "type": "text",
+          "text": "a figurinha",
+          "mediaUrl": null,
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": "m-q17",
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q18",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "from": "5511999990001@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Alice",
+            "message": {
+              "extendedTextMessage": {
+                "text": "resposta",
+                "contextInfo": {
+                  "stanzaId": "m-q17",
+                  "participant": "5511999990002@s.whatsapp.net",
+                  "quotedMessage": {
+                    "stickerMessage": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": null,
+        "contactId": null,
+        "agentId": null,
+        "rawPlatformUserId": "5511999990001",
+        "normalizedPlatformUserId": "5511999990001",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Alice",
+          "resolvedSenderId": "5511999990001"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-q18",
+        "5511999990001@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q18",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [],
+    "recordInbound": [],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990001@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-q18",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [],
+    "tagRules": [],
+    "natsEmits": [
+      [
+        "ravi.inbound.reply",
+        {
+          "targetMessageId": "m-q17",
+          "text": "a figurinha",
+          "senderId": "5511999990001",
+          "senderJid": "5511999990001@s.whatsapp.net",
+          "instanceId": "instance-1",
+          "accountId": "main"
+        }
+      ],
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990001",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990001@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990001@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990001",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990001@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-q18",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-q18",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-q18",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990001"
+        },
+        "preview": "a figurinha"
+      }
+    ]
+  },
+  "dm with default contact tags on the instance, intake pending": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990002",
+        {
+          "prompt": "[WhatsApp +5511999990002 Bruno mid:m-t1 <envelope-time>] contato novo com tag padrao",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990002@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-t1",
+            "actorType": "contact",
+            "contactId": "contact_auto",
+            "platformIdentityId": "pi_auto",
+            "rawSenderId": "5511999990002",
+            "normalizedSenderId": "5511999990002",
+            "identityConfidence": 1,
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-t1",
+              "instanceId": "instance-1",
+              "accountId": "main",
+              "platformIdentityId": "pi_auto",
+              "ownerType": "contact",
+              "ownerId": "contact_auto"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990002@s.whatsapp.net",
+            "messageId": "m-t1",
+            "senderId": "5511999990002",
+            "senderName": "Bruno",
+            "senderPhone": "5511999990002",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "contactId": "contact_auto",
+            "platformIdentityId": "pi_auto",
+            "rawSenderId": "5511999990002",
+            "normalizedSenderId": "5511999990002",
+            "identityConfidence": 1,
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-t1",
+              "instanceId": "instance-1",
+              "accountId": "main",
+              "platformIdentityId": "pi_auto",
+              "ownerType": "contact",
+              "ownerId": "contact_auto"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-t1",
+        "rawChatId": "5511999990002@s.whatsapp.net",
+        "rawSenderId": "5511999990002",
+        "normalizedSenderId": "5511999990002",
+        "actorType": "contact",
+        "contactId": "contact_auto",
+        "agentId": null,
+        "platformIdentityId": "pi_auto",
+        "messageType": "text",
+        "content": {
+          "type": "text",
+          "text": "contato novo com tag padrao",
+          "mediaUrl": null,
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-t1",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990002@s.whatsapp.net",
+          "from": "5511999990002@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Bruno"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": "pi_auto",
+        "contactId": "contact_auto",
+        "agentId": null,
+        "rawPlatformUserId": "5511999990002",
+        "normalizedPlatformUserId": "5511999990002",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Bruno",
+          "resolvedSenderId": "5511999990002"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990002",
+        "ownerType": "contact",
+        "ownerId": "contact_auto",
+        "platformIdentityId": "pi_auto",
+        "role": "human",
+        "metadata": {
+          "rawSenderId": "5511999990002",
+          "normalizedSenderId": "5511999990002",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-t1",
+        "5511999990002@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": "contact_auto",
+          "platformIdentityId": "pi_auto",
+          "rawSenderId": "5511999990002",
+          "normalizedSenderId": "5511999990002",
+          "identityConfidence": 1,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-t1",
+            "instanceId": "instance-1",
+            "accountId": "main",
+            "platformIdentityId": "pi_auto",
+            "ownerType": "contact",
+            "ownerId": "contact_auto"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformSenderId": "5511999990002@s.whatsapp.net",
+        "contactIdentity": "5511999990002",
+        "displayName": "Bruno",
+        "avatarUrl": null,
+        "profileData": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-t1",
+          "accountId": "main",
+          "rawSenderId": "5511999990002",
+          "resolvedSenderPhone": "5511999990002"
+        },
+        "chatId": "<chat-id>",
+        "chatType": "dm",
+        "sourceEventId": "evt-m-t1",
+        "providerMessageId": "m-t1",
+        "intakeMode": "pending",
+        "defaultTags": ["lead"],
+        "provenance": {
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniChannelType": "whatsapp-baileys",
+          "providerChatId": "5511999990002@s.whatsapp.net",
+          "providerSenderId": "5511999990002@s.whatsapp.net"
+        }
+      }
+    ],
+    "recordInbound": ["contact_auto"],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990002@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-t1",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990002@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [
+      {
+        "chatId": "<chat-id>",
+        "contactId": "contact_auto",
+        "platformChatId": "5511999990002@s.whatsapp.net",
+        "title": "Bruno",
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-t1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990002@s.whatsapp.net",
+          "senderId": "5511999990002@s.whatsapp.net"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "tagRules": [
+      {
+        "contactRef": "contact_auto",
+        "cause": {
+          "evaluation": "reactive",
+          "triggerType": "message.received"
+        },
+        "apply": true
+      }
+    ],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990002",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990002@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990002@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990002",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990002@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-t1",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": "contact_auto",
+          "actorAgentId": null,
+          "platformIdentityId": "pi_auto",
+          "rawSenderId": "5511999990002",
+          "normalizedSenderId": "5511999990002",
+          "identityConfidence": 1,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-t1",
+            "instanceId": "instance-1",
+            "accountId": "main",
+            "platformIdentityId": "pi_auto",
+            "ownerType": "contact",
+            "ownerId": "contact_auto"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-t1",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990002",
+          "resolvedSenderPhone": "5511999990002",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": "contact_auto",
+          "actorAgentId": null,
+          "platformIdentityId": "pi_auto",
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990002"
+        },
+        "preview": "contato novo com tag padrao"
+      }
+    ]
+  },
+  "dm with default contact tags on the instance, intake discovered": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
+    "prompts": [
+      [
+        "dm-5511999990002",
+        {
+          "prompt": "[WhatsApp +5511999990002 Bruno mid:m-t2 <envelope-time>] descoberto com tags",
+          "source": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990002@s.whatsapp.net",
+            "canonicalChatId": "<chat-id>",
+            "sourceMessageId": "m-t2",
+            "actorType": "contact",
+            "contactId": "contact_auto",
+            "platformIdentityId": "pi_auto",
+            "rawSenderId": "5511999990002",
+            "normalizedSenderId": "5511999990002",
+            "identityConfidence": 1,
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-t2",
+              "instanceId": "instance-1",
+              "accountId": "main",
+              "platformIdentityId": "pi_auto",
+              "ownerType": "contact",
+              "ownerId": "contact_auto"
+            }
+          },
+          "_humanUrgent": false,
+          "context": {
+            "channelId": "whatsapp-baileys",
+            "channelName": "WhatsApp",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990002@s.whatsapp.net",
+            "messageId": "m-t2",
+            "senderId": "5511999990002",
+            "senderName": "Bruno",
+            "senderPhone": "5511999990002",
+            "isGroup": false,
+            "canonicalChatId": "<chat-id>",
+            "actorType": "contact",
+            "contactId": "contact_auto",
+            "platformIdentityId": "pi_auto",
+            "rawSenderId": "5511999990002",
+            "normalizedSenderId": "5511999990002",
+            "identityConfidence": 1,
+            "identityProvenance": {
+              "source": "omni.message.received",
+              "eventId": "evt-m-t2",
+              "instanceId": "instance-1",
+              "accountId": "main",
+              "platformIdentityId": "pi_auto",
+              "ownerType": "contact",
+              "ownerId": "contact_auto"
+            },
+            "timestamp": 1790000000000
+          }
+        }
+      ]
+    ],
+    "chatMessages": [
+      {
+        "chatId": "<chat-id>",
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "providerMessageId": "m-t2",
+        "rawChatId": "5511999990002@s.whatsapp.net",
+        "rawSenderId": "5511999990002",
+        "normalizedSenderId": "5511999990002",
+        "actorType": "contact",
+        "contactId": "contact_auto",
+        "agentId": null,
+        "platformIdentityId": "pi_auto",
+        "messageType": "text",
+        "content": {
+          "type": "text",
+          "text": "descoberto com tags",
+          "mediaUrl": null,
+          "mimeType": null,
+          "localPath": null,
+          "isVoiceNote": null,
+          "replyToId": null,
+          "edit": null
+        },
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-t2",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "ingestMode": "realtime",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "chatId": "5511999990002@s.whatsapp.net",
+          "from": "5511999990002@s.whatsapp.net",
+          "rawPayload": {
+            "pushName": "Bruno"
+          }
+        },
+        "providerTimestamp": "<time>",
+        "ingestedAt": "<time>"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "chatId": "<chat-id>",
+        "platformIdentityId": "pi_auto",
+        "contactId": "contact_auto",
+        "agentId": null,
+        "rawPlatformUserId": "5511999990002",
+        "normalizedPlatformUserId": "5511999990002",
+        "role": "member",
+        "status": "active",
+        "source": "inbound_message",
+        "metadata": {
+          "displayName": "Bruno",
+          "resolvedSenderId": "5511999990002"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:dm:5511999990002",
+        "ownerType": "contact",
+        "ownerId": "contact_auto",
+        "platformIdentityId": "pi_auto",
+        "role": "human",
+        "metadata": {
+          "rawSenderId": "5511999990002",
+          "normalizedSenderId": "5511999990002",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "m-t2",
+        "5511999990002@s.whatsapp.net",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": "contact_auto",
+          "platformIdentityId": "pi_auto",
+          "rawSenderId": "5511999990002",
+          "normalizedSenderId": "5511999990002",
+          "identityConfidence": 1,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-t2",
+            "instanceId": "instance-1",
+            "accountId": "main",
+            "platformIdentityId": "pi_auto",
+            "ownerType": "contact",
+            "ownerId": "contact_auto"
+          }
+        }
+      ]
+    ],
+    "ensureContact": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformSenderId": "5511999990002@s.whatsapp.net",
+        "contactIdentity": "5511999990002",
+        "displayName": "Bruno",
+        "avatarUrl": null,
+        "profileData": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-t2",
+          "accountId": "main",
+          "rawSenderId": "5511999990002",
+          "resolvedSenderPhone": "5511999990002"
+        },
+        "chatId": "<chat-id>",
+        "chatType": "dm",
+        "sourceEventId": "evt-m-t2",
+        "providerMessageId": "m-t2",
+        "intakeMode": "discovered",
+        "defaultTags": ["lead", "whatsapp"],
+        "provenance": {
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniChannelType": "whatsapp-baileys",
+          "providerChatId": "5511999990002@s.whatsapp.net",
+          "providerSenderId": "5511999990002@s.whatsapp.net"
+        }
+      }
+    ],
+    "recordInbound": ["contact_auto"],
+    "chatUpserts": [
+      {
+        "channel": "whatsapp",
+        "instanceId": "instance-1",
+        "platformChatId": "5511999990002@s.whatsapp.net",
+        "chatType": "dm",
+        "title": null,
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-t2",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990002@s.whatsapp.net",
+          "threadId": null
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "chatCanonicalizations": [
+      {
+        "chatId": "<chat-id>",
+        "contactId": "contact_auto",
+        "platformChatId": "5511999990002@s.whatsapp.net",
+        "title": "Bruno",
+        "rawProvenance": {
+          "source": "omni.message.received",
+          "eventId": "evt-m-t2",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990002@s.whatsapp.net",
+          "senderId": "5511999990002@s.whatsapp.net"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "tagRules": [
+      {
+        "contactRef": "contact_auto",
+        "cause": {
+          "evaluation": "reactive",
+          "triggerType": "message.received"
+        },
+        "apply": true
+      }
+    ],
+    "natsEmits": [
+      [
+        "ravi.presence.typing",
+        {
+          "sessionName": "dm-5511999990002",
+          "active": true,
+          "status": "active",
+          "reason": "start",
+          "source": "omni.consumer.typing-heartbeat",
+          "target": {
+            "channel": "whatsapp-baileys",
+            "accountId": "main",
+            "instanceId": "instance-1",
+            "chatId": "5511999990002@s.whatsapp.net"
+          },
+          "transportTarget": {
+            "instanceId": "instance-1",
+            "to": "5511999990002@s.whatsapp.net"
+          },
+          "timestamp": 1790000000500
+        }
+      ]
+    ],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:main"
+        },
+        "params": {
+          "phone": "5511999990002",
+          "isGroup": false
+        }
+      }
+    ],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:main",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "5511999990002@s.whatsapp.net",
+          "threadId": null,
+          "messageId": "m-t2",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": "contact_auto",
+          "actorAgentId": null,
+          "platformIdentityId": "pi_auto",
+          "rawSenderId": "5511999990002",
+          "normalizedSenderId": "5511999990002",
+          "identityConfidence": 1,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-m-t2",
+            "instanceId": "instance-1",
+            "accountId": "main",
+            "platformIdentityId": "pi_auto",
+            "ownerType": "contact",
+            "ownerId": "contact_auto"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-m-t2",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": false,
+          "senderId": "5511999990002",
+          "resolvedSenderPhone": "5511999990002",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": "contact_auto",
+          "actorAgentId": null,
+          "platformIdentityId": "pi_auto",
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": null,
+          "routePhone": "5511999990002"
+        },
+        "preview": "descoberto com tags"
+      }
+    ]
+  },
   "reaction from a known contact in a known chat is persisted and emitted": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -7751,6 +13805,12 @@
     ]
   },
   "reaction in a chat the ledger never saw is emitted but not persisted": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [],
     "chatParticipants": [],
@@ -7775,6 +13835,12 @@
     "channelTrace": []
   },
   "reaction from an agent identity and a duplicate delivery": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [
       [
         "dev",
@@ -8081,6 +14147,12 @@
     ]
   },
   "reaction older than the daemon start and a reaction from an unknown instance": {
+    "media": {
+      "fetchCached": [],
+      "fetch": [],
+      "save": [],
+      "transcribe": []
+    },
     "prompts": [],
     "chatMessages": [],
     "chatParticipants": [],
