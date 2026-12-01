@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ShadowObservationRecord } from "../router/router-db.js";
 import { dbGetChannel, dbListShadowObservations, dbUpsertChannel } from "../router/router-db.js";
@@ -151,6 +151,24 @@ describe("shadow report verdict", () => {
     expect(report.onlyNative).toEqual(["luis:dm:native-only"]);
   });
 
+  it("a message only the native side saw a moment ago is pending, not listed: the reference may still be on its way", () => {
+    const records = [...passingRecords(60), record("native", "luis:dm:native-fresh", {}, NOW - 30_000)];
+    const report = computeShadowReport("luis", records, { now: NOW });
+    expect(report.counts).toMatchObject({ pending: 1, onlyNative: 0 });
+    expect(report.onlyNative).toEqual([]);
+  });
+
+  it("a DM from a LID sender is not a group with a LID participant", () => {
+    const records = passingRecords(60).filter((r) => !r.messageKey.includes("grp"));
+    records.push(
+      record("native", "luis:dm:lid", { senderLid: true }),
+      record("reference", "luis:dm:lid", { senderLid: true }),
+    );
+    const report = computeShadowReport("luis", records, { now: NOW });
+    expect(report.counts.groupsWithLid).toBe(0);
+    expect(report.verdict).toBe("NAO_PASSA");
+  });
+
   it("keeps history deliveries out of the comparison and counts them apart", () => {
     const records = [
       ...passingRecords(60),
@@ -210,7 +228,9 @@ describe("shadow store, key and verdict", () => {
     const path = join(stateDir!, "channels", "shadow-hmac.key");
     shadowHmacKey();
     resetShadowHmacKeyCache();
-    writeFileSync(path, Buffer.alloc(32, 7), { mode: 0o644 });
+    writeFileSync(path, Buffer.alloc(32, 7));
+    chmodSync(path, 0o644);
+    expect(statSync(path).mode & 0o777).toBe(0o644);
     shadowHmacKey();
     expect(statSync(path).mode & 0o777).toBe(0o600);
     resetShadowHmacKeyCache();

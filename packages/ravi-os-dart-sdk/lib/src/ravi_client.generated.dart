@@ -1901,6 +1901,18 @@ class ChannelsNamespace {
     );
   }
 
+  Future<ChannelsShadowReportReturn> shadowReport(String name, [ChannelsShadowReportOptions options = const ChannelsShadowReportOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["channels"],
+      command: "shadow-report",
+      body: requestBody,
+      decode: channelsShadowReportReturnFromJson,
+    );
+  }
+
   Future<ChannelsShowReturn> show(String name) async {
     final requestBody = <String, RaviJson>{};
     requestBody["name"] = RaviJson.from(name);

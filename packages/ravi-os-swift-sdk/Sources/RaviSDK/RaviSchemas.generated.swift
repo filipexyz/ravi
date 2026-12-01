@@ -37239,6 +37239,189 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let ChannelsShadowReportInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "minGroups": {
+        "description": "Groups with a LID participant required to pass (default 1; lower it only if groups are not supported yet)",
+        "type": "string"
+      },
+      "minMessages": {
+        "description": "Matched messages required to pass (default 50)",
+        "type": "string"
+      },
+      "name": {
+        "description": "Channel config name (the account being compared)",
+        "type": "string"
+      },
+      "since": {
+        "description": "Only compare observations from this far back, e.g. 2h or 7d (default: everything kept, 7d)",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let ChannelsShadowReportReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "report": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "counts": {
+            "additionalProperties": false,
+            "properties": {
+              "divergent": {
+                "type": "number"
+              },
+              "groupsWithLid": {
+                "type": "number"
+              },
+              "history": {
+                "type": "number"
+              },
+              "identical": {
+                "type": "number"
+              },
+              "matched": {
+                "type": "number"
+              },
+              "onlyNative": {
+                "type": "number"
+              },
+              "onlyReference": {
+                "type": "number"
+              },
+              "pending": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "matched",
+              "identical",
+              "divergent",
+              "onlyNative",
+              "onlyReference",
+              "pending",
+              "groupsWithLid",
+              "history"
+            ],
+            "type": "object"
+          },
+          "divergences": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "blocking": {
+                  "type": "boolean"
+                },
+                "fields": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "messageKey": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "messageKey",
+                "fields",
+                "blocking"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "generatedAt": {
+            "type": "number"
+          },
+          "onlyNative": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "onlyReference": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "thresholds": {
+            "additionalProperties": false,
+            "properties": {
+              "minGroups": {
+                "type": "number"
+              },
+              "minMessages": {
+                "type": "number"
+              },
+              "toleranceMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "minMessages",
+              "minGroups",
+              "toleranceMs"
+            ],
+            "type": "object"
+          },
+          "verdict": {
+            "enum": [
+              "PASSA",
+              "NAO_PASSA"
+            ],
+            "type": "string"
+          },
+          "windowStart": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "account",
+          "generatedAt",
+          "windowStart",
+          "verdict",
+          "reasons",
+          "thresholds",
+          "counts",
+          "divergences",
+          "onlyNative",
+          "onlyReference"
+        ],
+        "type": "object"
+      },
+      "status": {
+        "const": "ok",
+        "type": "string"
+      }
+    },
+    "required": [
+      "status",
+      "report"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let ChannelsShowInputSchema = #"""
   {
     "additionalProperties": false,

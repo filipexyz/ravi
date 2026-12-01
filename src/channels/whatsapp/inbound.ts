@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ContactIntakeMode } from "../../contacts.js";
 import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
 import { handleLinkingDirectMessage, isLinkingDirectMessage } from "../../identity-link/link-dm-flow.js";
 import { nats } from "../../nats.js";
+import { hashShadowText } from "../shadow.js";
 import { logger } from "../../utils/logger.js";
 import {
   buildSourceActor,
@@ -146,6 +146,11 @@ export interface WhatsAppShadowObservation {
   readonly senderLid?: string;
   readonly senderPn?: string;
   readonly routePhone: string;
+  /** The sender the neutral layer normalizes (resolved phone, or the raw id): what both paths compare. */
+  readonly normalizedSenderId: string;
+  readonly isGroup: boolean;
+  /** A history-sync delivery, not a live one. */
+  readonly history: boolean;
   readonly kind: "text" | "media" | "other";
   readonly mediaKind?: string;
   readonly mediaBytes?: number;
@@ -159,7 +164,7 @@ export interface WhatsAppShadowSink {
   record(observation: WhatsAppShadowObservation): void | Promise<void>;
 }
 
-/** The default shadow sink keeps the last observations in memory. The durable table and the report come with the shadow slice. */
+/** The in-memory sink is for tests; the driver records into the shared shadow store (`shadow-sink.ts`). */
 export class InMemoryShadowSink implements WhatsAppShadowSink {
   readonly observations: WhatsAppShadowObservation[] = [];
   constructor(private readonly limit = 500) {}
@@ -318,10 +323,6 @@ function contentOf(message: WhatsAppInboundMessage): InboundMessageContent {
   }
 }
 
-function hashText(text: string): string {
-  return createHash("sha256").update(text).digest("hex").slice(0, 16);
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The handler
 // ---------------------------------------------------------------------------------------------------------------------
@@ -381,7 +382,11 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
       return retryEvent("invalid_payload");
     }
     const message = parsed.data;
-    if (message.isGroup || message.chat.endsWith("@g.us")) return retryEvent("group_not_supported");
+    const mode = options.mode?.() ?? "active";
+    const isGroup = message.isGroup || message.chat.endsWith("@g.us");
+    // A group is only OBSERVED in `shadow` (the shadow report needs groups with a LID participant); `active` does not take
+    // groups yet, so they are held, never acknowledged.
+    if (isGroup && mode !== "shadow") return retryEvent("group_not_supported");
 
     const chatJid = message.chat;
     const from = message.sender.jid;
@@ -390,7 +395,7 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
     const resolvedSenderPhone = resolveSenderPhone(rawPayload, senderPhone);
     const normalizedSenderId = resolvedSenderPhone || senderPhone;
     const { routePhone, routePhoneAliases } = resolveRoutePeer({
-      isGroup: false,
+      isGroup,
       channel: WHATSAPP_INBOUND_CHANNEL,
       from,
       chatJid,
@@ -402,7 +407,7 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
     const content = contentOf(message);
     const text = message.body.type === "text" ? message.body.text : (content.text ?? undefined);
 
-    if ((options.mode?.() ?? "active") === "shadow") {
+    if (mode === "shadow") {
       return recordShadow({
         sink: shadowSink,
         instance,
@@ -410,6 +415,8 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
         message,
         dedupKey,
         routePhone,
+        normalizedSenderId,
+        isGroup,
         text,
         at: now(),
       });
@@ -605,31 +612,37 @@ async function recordShadow(input: {
   message: WhatsAppInboundMessage;
   dedupKey: string | undefined;
   routePhone: string;
+  normalizedSenderId: string;
+  isGroup: boolean;
   text: string | undefined;
   at: number;
 }): Promise<WhatsAppAckOutcome> {
   const { message } = input;
   const body = message.body;
-  const observation: WhatsAppShadowObservation = {
-    instance: input.instance,
-    accountId: input.accountId,
-    messageKey: input.dedupKey,
-    messageId: message.messageId,
-    chat: message.chat,
-    senderJid: message.sender.jid,
-    ...(message.sender.lid ? { senderLid: message.sender.lid } : {}),
-    ...(message.sender.pn ? { senderPn: message.sender.pn } : {}),
-    routePhone: input.routePhone,
-    kind: body.type === "text" ? "text" : body.type === "media" ? "media" : "other",
-    ...(body.type === "media"
-      ? { mediaKind: body.kind, ...(body.fileLength !== undefined ? { mediaBytes: body.fileLength } : {}) }
-      : {}),
-    ...(input.text ? { textHash: hashText(input.text) } : {}),
-    ...(message.quotedId ? { quotedId: message.quotedId } : {}),
-    fromMe: message.isFromMe,
-    at: input.at,
-  };
   try {
+    const observation: WhatsAppShadowObservation = {
+      instance: input.instance,
+      accountId: input.accountId,
+      messageKey: input.dedupKey,
+      messageId: message.messageId,
+      chat: message.chat,
+      senderJid: message.sender.jid,
+      ...(message.sender.lid ? { senderLid: message.sender.lid } : {}),
+      ...(message.sender.pn ? { senderPn: message.sender.pn } : {}),
+      routePhone: input.routePhone,
+      normalizedSenderId: input.normalizedSenderId,
+      isGroup: input.isGroup,
+      history: message.ingestMode === "history_sync",
+      kind: body.type === "text" ? "text" : body.type === "media" ? "media" : "other",
+      ...(body.type === "media"
+        ? { mediaKind: body.kind, ...(body.fileLength !== undefined ? { mediaBytes: body.fileLength } : {}) }
+        : {}),
+      // A keyed hash (HMAC with a key that stays on this machine): a plain hash of a short text is a dictionary lookup.
+      ...(input.text ? { textHash: hashShadowText(input.text) } : {}),
+      ...(message.quotedId ? { quotedId: message.quotedId } : {}),
+      fromMe: message.isFromMe,
+      at: input.at,
+    };
     await input.sink.record(observation);
   } catch (error) {
     log.warn("Shadow observation could not be recorded; the message will be retried", {

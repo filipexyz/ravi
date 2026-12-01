@@ -1514,6 +1514,13 @@ public struct ChannelsNamespace: Sendable {
     return try await transport.call(groupSegments: ["channels"], command: "set", body: requestBody, as: ChannelsSetReturn.self)
   }
 
+  public func shadowReport(_ name: String, _ options: ChannelsShadowReportOptions = .init()) async throws -> ChannelsShadowReportReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["channels"], command: "shadow-report", body: requestBody, as: ChannelsShadowReportReturn.self)
+  }
+
   public func show(_ name: String) async throws -> ChannelsShowReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["name"] = try RaviJSON.fromEncodable(name)

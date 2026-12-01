@@ -56,6 +56,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Who delivers an account: the native channel mode (`active` or `shadow`) against the Omni reference path.
     "src/channels/account-resolution.test.ts",
     "src/channels/channel-mode.test.ts",
+    // Shadow comparison of a native channel against its reference path: observations, report, verdict and the mode gate.
+    "src/channels/shadow.test.ts",
+    "src/channels/whatsapp/shadow-sink.test.ts",
     "src/channels/grant-request-cross-channel.test.ts",
     // The Slack conversation authority of the Omie read executor (turn proof, membership, capabilities).
     "src/channels/slack/omie-conversation-authority.test.ts",

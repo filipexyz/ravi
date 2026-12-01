@@ -6781,6 +6781,48 @@ export type ChannelsSetReturn = {
   status: string;
 };
 
+/** Input shape for `channels.shadow-report`. */
+export type ChannelsShadowReportInput = {
+  minGroups?: string;
+  minMessages?: string;
+  name: string;
+  since?: string;
+};
+
+/** Return shape for `channels.shadow-report`. */
+export type ChannelsShadowReportReturn = {
+  report: {
+    account: string;
+    counts: {
+      divergent: number;
+      groupsWithLid: number;
+      history: number;
+      identical: number;
+      matched: number;
+      onlyNative: number;
+      onlyReference: number;
+      pending: number;
+    };
+    divergences: Array<{
+      blocking: boolean;
+      fields: string[];
+      messageKey: string;
+    }>;
+    generatedAt: number;
+    onlyNative: string[];
+    onlyReference: string[];
+    reasons: string[];
+    thresholds: {
+      minGroups: number;
+      minMessages: number;
+      toleranceMs: number;
+    };
+    verdict: "PASSA" | "NAO_PASSA";
+    windowStart: number;
+  };
+  status: "ok";
+};
+
 /** Input shape for `channels.show`. */
 export type ChannelsShowInput = {
   name: string;

@@ -8485,6 +8485,51 @@ public struct ChannelsSetReturn: Codable, Sendable {
   }
 }
 
+public struct ChannelsShadowReportOptions: Codable, Sendable {
+  public var minGroups: String?
+  public var minMessages: String?
+  public var since: String?
+
+  public init(minGroups: String? = nil, minMessages: String? = nil, since: String? = nil) {
+    self.minGroups = minGroups
+    self.minMessages = minMessages
+    self.since = since
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case minGroups = "minGroups"
+    case minMessages = "minMessages"
+    case since = "since"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.minGroups {
+      body["minGroups"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.minMessages {
+      body["minMessages"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.since {
+      body["since"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ChannelsShadowReportReturn: Codable, Sendable {
+  public var report: RaviJSON
+  public var status: String
+
+  public init(report: RaviJSON, status: String) {
+    self.report = report
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case report = "report"
+    case status = "status"
+  }
+}
+
 public struct ChannelsShowReturn: Codable, Sendable {
   public var createdAt: Double
   public var credentialConnection: String?
