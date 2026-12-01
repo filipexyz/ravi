@@ -4,6 +4,7 @@ import {
   TRANSPORT_CONNECTION_STATES,
   TRANSPORT_PROTOCOL,
   TRANSPORT_PROTOCOL_VERSION,
+  transportSendMediaProblem,
   type TransportConnectionState,
   type TransportEvent,
   type TransportHostHello,
@@ -716,6 +717,9 @@ export class SidecarTransport implements WhatsAppTransport {
     return this.call("sendText", args);
   }
   sendMedia(args: SendMediaArgs): Promise<SentResult> {
+    // The codec refuses what the sidecar's validator refuses, without a round trip.
+    const problem = transportSendMediaProblem(args);
+    if (problem) return Promise.reject(new WhatsAppTransportError("invalid_args", problem, false));
     return this.call("sendMedia", args);
   }
   sendReaction(args: SendReactionArgs): Promise<SentResult> {

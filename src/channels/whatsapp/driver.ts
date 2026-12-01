@@ -40,7 +40,7 @@ import {
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { ensureWhatsappMediaDir, createInboundMediaLoader, whatsappMediaDir } from "./inbound-media-loader.js";
 import { RecentOutcomes } from "./recent-outcomes.js";
-import { checkMediaFile, mimeTypeFor, transportKindFor, type WhatsAppMediaDeliveryOptions } from "./media-delivery.js";
+import { checkMediaFile, sendMediaFieldsFor, type WhatsAppMediaDeliveryOptions } from "./media-delivery.js";
 import type { WhatsAppSendGate } from "./send-gate.js";
 import { ChatSendLanes, type ChatSendLanesOptions } from "./send-lanes.js";
 import { StoreShadowSink } from "./shadow-sink.js";
@@ -443,11 +443,8 @@ export function createWhatsAppMediaDelivery(
         if (gate) await gate({ chat: to, kind: "media", key: clientId });
         return transport.sendMedia({
           to,
-          kind: transportKindFor(request.type, request.voiceNote),
+          ...sendMediaFieldsFor(request, file.fileName),
           path: file.path,
-          mimeType: mimeTypeFor(request.mimeType, file.fileName),
-          ...(request.caption ? { caption: request.caption } : {}),
-          fileName: file.fileName,
           clientId,
         });
       });

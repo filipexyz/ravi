@@ -202,3 +202,43 @@ describe("FakeWhatsAppTransport events and acks", () => {
     expect(outcome).toEqual(retryEvent("no_handler"));
   });
 });
+
+describe("FakeWhatsAppTransport sendMedia refuses what the real sidecar refuses", () => {
+  const ok = { to: CHAT_A, path: "/srv/out/file", mimeType: "image/png" };
+
+  it("takes the arguments the sidecar accepts for each kind", async () => {
+    const fake = await started();
+
+    await fake.sendMedia({ ...ok, kind: "image", caption: "legenda" });
+    await fake.sendMedia({ ...ok, kind: "video", mimeType: "video/mp4", caption: "legenda" });
+    await fake.sendMedia({ ...ok, kind: "audio", mimeType: "audio/mpeg" });
+    await fake.sendMedia({ ...ok, kind: "voice", mimeType: "audio/ogg" });
+    await fake.sendMedia({ ...ok, kind: "sticker", mimeType: "image/webp" });
+    await fake.sendMedia({ ...ok, kind: "document", mimeType: "application/pdf", caption: "c", fileName: "a.pdf" });
+
+    expect(fake.sent).toHaveLength(6);
+  });
+
+  it.each([
+    ["a file name on an image", { kind: "image", fileName: "foto.png" }],
+    ["a file name on a video", { kind: "video", fileName: "clip.mp4" }],
+    ["a file name on an audio", { kind: "audio", fileName: "a.mp3" }],
+    ["a file name on a voice note", { kind: "voice", fileName: "a.ogg" }],
+    ["a caption on an audio", { kind: "audio", caption: "legenda" }],
+    ["a caption on a voice note", { kind: "voice", caption: "legenda" }],
+    ["a caption on a sticker", { kind: "sticker", caption: "legenda" }],
+    ["a relative path", { kind: "image", path: "foto.png" }],
+    ["a malformed mime type", { kind: "image", mimeType: "png" }],
+    ["an unknown kind", { kind: "gif" }],
+  ])("answers invalid_args, final and unsent, for %s", async (_name, overrides) => {
+    const fake = await started();
+
+    const error = await fake
+      .sendMedia({ ...ok, ...overrides } as Parameters<typeof fake.sendMedia>[0])
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(WhatsAppTransportError);
+    expect(error).toMatchObject({ code: "invalid_args", retryable: false });
+    expect(fake.sent).toHaveLength(0);
+  });
+});
