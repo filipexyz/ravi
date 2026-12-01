@@ -114015,6 +114015,10 @@ public enum RaviSchemas {
         "description": "The message continues this thread's own objective. Needed to send to a closed thread (it reopens) or one idle for 72 h; new work goes to a new thread (create-thread --from)",
         "type": "boolean"
       },
+      "idempotencyKey": {
+        "description": "Makes a repeated send safe: the same key for the same thread queues the instruction once (default: the message content, within 60 s)",
+        "type": "string"
+      },
       "immediate": {
         "description": "Interrupt the thread's active turn now instead of queueing behind it",
         "type": "boolean"
@@ -114103,6 +114107,51 @@ public enum RaviSchemas {
           "type": "object"
         },
         "type": "array"
+      },
+      "receipt": {
+        "additionalProperties": false,
+        "properties": {
+          "dedupeWindowSeconds": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+          },
+          "deduplicatedBy": {
+            "enum": [
+              "key",
+              "content"
+            ],
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "messageId": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "duplicate"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "messageId",
+          "deduplicatedBy",
+          "idempotencyKey",
+          "dedupeWindowSeconds"
+        ],
+        "type": "object"
       },
       "reopened": {
         "type": "boolean"
