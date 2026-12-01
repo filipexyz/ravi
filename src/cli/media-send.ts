@@ -7,6 +7,8 @@ import { getContext } from "./context.js";
 import { configStore } from "../config-store.js";
 import { sendSlackMedia, type SlackMediaSendInput, type SlackNativeMediaDelivery } from "../channels/slack/media.js";
 import { buildOmniCliAuthEnv, materializeOmniCliAuthConfig, resolveOmniConnection } from "../omni-config.js";
+import type { ChannelMediaKind } from "../channels/outbound-media-staging.js";
+import { STICKER_MIME_TYPE } from "../channels/outbound-sticker.js";
 import {
   type EnqueueNativeMediaDependencies,
   MEDIA_SEND_SESSION_NAME,
@@ -350,12 +352,47 @@ export async function sendMediaWithOmniCli(
   }
 }
 
-async function sendNativeMedia(input: {
+export interface NativeStickerSendInput {
+  filePath: string;
+  filename?: string;
+  target: { channel?: string; accountId: string; chatId: string; threadId?: string };
+}
+
+/**
+ * A sticker for an account a native channel owns, through the same route as `ravi media send`: the file is copied into
+ * the outbound media area, a `media` job of kind `sticker` is published and the command waits (up to the outcome
+ * timeout) for the runner to say `delivered` or `failed`. Returns `null` for an account that is not owned by a native
+ * channel (an Omni account, an unknown one, Slack): the caller keeps the event path it always had for those, with the
+ * same arguments, so nothing changes for them.
+ */
+export async function sendStickerThroughNativeChannel(
+  input: NativeStickerSendInput,
+  dependencies: MediaSendDependencies = {},
+) {
+  const route = (dependencies.routeMedia ?? routeOutboundMedia)(input.target.accountId, {
+    ...(input.target.channel ? { channel: input.target.channel } : {}),
+  });
+  if (route.kind !== "native" || route.provider === "slack") return null;
+  const absPath = resolve(input.filePath);
+  if (!existsSync(absPath)) throw new Error(`File not found: ${absPath}`);
+  return sendNativeMedia({
+    args: { filePath: absPath, target: input.target },
+    absPath,
+    filename: input.filename ?? basename(absPath),
+    mimeType: STICKER_MIME_TYPE,
+    type: "sticker",
+    route,
+    source: getContext()?.source,
+    dependencies,
+  });
+}
+
+async function sendNativeMedia<T extends ChannelMediaKind>(input: {
   args: Parameters<typeof sendMediaWithOmniCli>[0];
   absPath: string;
   filename: string;
   mimeType: string;
-  type: MediaType;
+  type: T;
   route: Extract<ReturnType<typeof routeOutboundMedia>, { kind: "native" }>;
   source: NonNullable<ReturnType<typeof getContext>>["source"];
   dependencies: MediaSendDependencies;
@@ -363,7 +400,7 @@ async function sendNativeMedia(input: {
   filePath: string;
   filename: string;
   mimeType: string;
-  type: MediaType;
+  type: T;
   target: ResolvedMediaSendTarget;
   delivery: MediaSendExecution;
 }> {
@@ -449,14 +486,14 @@ async function sendNativeMedia(input: {
   }
 }
 
-function finishNativeMediaSend(input: {
+function finishNativeMediaSend<T extends ChannelMediaKind>(input: {
   outcome: Awaited<ReturnType<ChannelOutboundOutcomeWatch["wait"]>>;
   base: Omit<NativeMediaDelivery, "status">;
   publishPending: boolean;
   absPath: string;
   filename: string;
   mimeType: string;
-  type: MediaType;
+  type: T;
   target: ResolvedMediaSendTarget;
 }) {
   const { outcome, base, publishPending, absPath, filename, mimeType, type, target } = input;

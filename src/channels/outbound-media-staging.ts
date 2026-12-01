@@ -41,7 +41,7 @@ export const OUTBOUND_MEDIA_DIR_NAME = "outbound-media" as const;
 export const OUTBOUND_MEDIA_MAX_AGE_MS = CHANNEL_OUTBOUND_MAX_AGE_MS + 24 * 60 * 60 * 1_000;
 
 /** The neutral kinds of file a media job carries; they match the response attachment vocabulary. */
-export type ChannelMediaKind = "image" | "video" | "audio" | "document";
+export type ChannelMediaKind = "image" | "video" | "audio" | "document" | "sticker";
 
 /** The `media` payload of a `CHANNEL_OUTBOUND` job. No channel name appears here: every adapter reads the same shape. */
 export interface ChannelMediaDescriptor {

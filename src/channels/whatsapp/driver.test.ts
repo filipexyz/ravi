@@ -945,6 +945,99 @@ describe("whatsapp media delivery", () => {
     ]);
   });
 
+  describe("stickers", () => {
+    const webpHead =
+      (bytes: Uint8Array = Buffer.from("RIFF\0\0\0\0WEBPVP8L")) =>
+      () =>
+        bytes;
+
+    it("sends a sticker to the transport as kind sticker: image/webp, no caption, no display name", async () => {
+      const { runtime, fake } = await runtimeFor(undefined, "main", undefined, {
+        media: { statFile: okFile, readHead: webpHead() },
+      });
+      await runtime.start();
+
+      await send(runtime, "s-1", {
+        type: "sticker",
+        filePath: "/srv/o/wave.webp",
+        filename: "wave.webp",
+        mimeType: "image/webp",
+        caption: "oi",
+      });
+
+      // The sidecar refuses a caption or a fileName on a sticker (invalid_args, final): neither is sent.
+      expect(fake.sent.map((entry) => entry.args)).toEqual([
+        { to: CHAT, kind: "sticker", path: "/srv/o/wave.webp", mimeType: "image/webp", clientId: "s-1" },
+      ]);
+    });
+
+    it("takes the WebP mime type from the file name, and refuses any other format for good", async () => {
+      const { runtime, fake } = await runtimeFor(undefined, "main", undefined, {
+        media: { statFile: okFile, readHead: webpHead() },
+      });
+      await runtime.start();
+
+      await send(runtime, "s-1", { type: "sticker", filePath: "/srv/o/wave.webp" });
+      const png = await send(runtime, "s-2", { type: "sticker", filePath: "/srv/o/wave.png" }).catch((e) => e);
+      const forced = await send(runtime, "s-3", {
+        type: "sticker",
+        filePath: "/srv/o/wave.webp",
+        mimeType: "image/png",
+      }).catch((e) => e);
+
+      expect(fake.sent).toHaveLength(1);
+      for (const error of [png, forced]) {
+        expect(error).toMatchObject({
+          code: "invalid_media",
+          retryable: false,
+          message: "the sticker must be a WebP image (convert it to WebP first)",
+        });
+      }
+    });
+
+    it("refuses a file whose BYTES are not WebP even when the name and the mime type say so", async () => {
+      const png = Buffer.from("\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+      const { runtime, fake } = await runtimeFor(undefined, "main", undefined, {
+        media: { statFile: okFile, readHead: webpHead(png) },
+      });
+      await runtime.start();
+
+      const error = await send(runtime, "s-1", {
+        type: "sticker",
+        filePath: "/srv/o/wave.webp",
+        mimeType: "image/webp",
+      }).catch((e) => e);
+
+      expect(error).toMatchObject({ code: "invalid_media", retryable: false });
+      expect(String(error.message)).not.toContain("/srv/");
+      expect(mediaOf(fake)).toHaveLength(0);
+    });
+
+    it("refuses a sticker over 1 MiB with the words the producer uses, and takes a custom limit", async () => {
+      const over = { size: 1024 * 1024 + 1, isFile: true };
+      const { runtime, fake } = await runtimeFor(undefined, "main", undefined, {
+        media: { statFile: async () => over, readHead: webpHead() },
+      });
+      await runtime.start();
+
+      const error = await send(runtime, "s-1", { type: "sticker", filePath: "/srv/o/wave.webp" }).catch((e) => e);
+
+      expect(error).toMatchObject({
+        code: "media_too_large",
+        retryable: false,
+        message: "the sticker is larger than 1048576 bytes",
+      });
+      expect(mediaOf(fake)).toHaveLength(0);
+
+      const custom = await runtimeFor(undefined, "main", undefined, {
+        media: { statFile: async () => over, readHead: webpHead(), maxBytes: { sticker: 2 * 1024 * 1024 } },
+      });
+      await custom.runtime.start();
+      await send(custom.runtime, "s-2", { type: "sticker", filePath: "/srv/o/wave.webp" });
+      expect(custom.fake.sent).toHaveLength(1);
+    });
+  });
+
   it("delivers a repeated job once: the same idempotency key is the same clientId", async () => {
     const { runtime, fake } = await runtimeFor(undefined, "main", undefined, { media: { statFile: okFile } });
     await runtime.start();
