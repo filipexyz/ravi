@@ -174,7 +174,6 @@ export function stageOutboundMedia(input: StageOutboundMediaInput): StagedOutbou
     }
     closeSync(targetFd);
     targetFd = undefined;
-    chmodSync(temporaryPath, 0o600);
 
     const sha256 = hash.digest("hex");
     const stagedRef = `${sha256}-${random}`;

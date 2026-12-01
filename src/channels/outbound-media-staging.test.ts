@@ -66,6 +66,17 @@ describe("outbound media staging: copy", () => {
     expect(readdirSync(root)).toEqual([staged.stagedRef]);
   });
 
+  it("creates the file private from the first byte, whatever the process umask", () => {
+    // With umask 0 only the mode passed at creation limits the file: a widening there would show as 0666 here.
+    const previous = process.umask(0);
+    try {
+      const staged = stageOutboundMedia({ sourcePath: source("m.bin", "mode"), root });
+      expect(statSync(join(root, staged.stagedRef)).mode & 0o777).toBe(0o600);
+    } finally {
+      process.umask(previous);
+    }
+  });
+
   it("tightens a root that already exists with a wider mode", () => {
     mkdirSync(root, { recursive: true });
     chmodSync(root, 0o755);
@@ -186,6 +197,13 @@ describe("outbound media staging: resolve", () => {
     expect(() =>
       resolveStagedOutboundMedia({ stagedRef: linkName, sha256: staged.sha256, size: input.size, root }),
     ).toThrow(OutboundMediaStagingError);
+  });
+
+  it("refuses a symlink that points at another staged file inside the area", () => {
+    const { staged, input } = stageOne(Buffer.from("same bytes"));
+    const linkName = `${staged.sha256}-${"1".repeat(32)}`;
+    symlinkSync(join(root, staged.stagedRef), join(root, linkName));
+    expect(() => resolveStagedOutboundMedia({ ...input, stagedRef: linkName })).toThrow(OutboundMediaStagingError);
   });
 
   it("refuses when the area itself does not exist", () => {
