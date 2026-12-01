@@ -1675,6 +1675,96 @@ process.exit(3);`,
     });
   });
 
+  // Spec apps/router, "Refusals Before Start": a refusal made before any process starts keeps a stable code and its
+  // cause all the way to what the caller of `ravi apps run` receives. It used to fold into APP_OPERATION_FAILED with
+  // the fixed text "Ravi app operation failed.", which hid why the run was refused (27/11, grupo cassia-omie).
+  it("keeps the code and the cause of a refusal made before the app starts", async () => {
+    const root = makeRepo();
+    writeManifest(root, "khal-tasks", providerManifest(root, "khal-tasks"));
+
+    const unknown = await runWithContext(appToolContext([appCapability("use")]), () =>
+      runAppOperation({ appId: "khal-tasks", operation: "does-not-exist", json: true }),
+    );
+    expect(unknown).toMatchObject({ ok: false, status: "failed", errorCode: "APP_OPERATION_UNKNOWN" });
+
+    const unknownRaised = raiseContractFailure(unknown, true);
+    expect(unknownRaised.error.code).toBe("APP_OPERATION_UNKNOWN");
+    const unknownEnvelope = unknownRaised.error.envelope().error;
+    expect(unknownEnvelope).toMatchObject({
+      code: "APP_OPERATION_UNKNOWN",
+      message: "Ravi app operation was not found.",
+      cause: "Operation not found for app khal-tasks: does-not-exist",
+      context: { operation: "apps run" },
+    });
+    expect(unknownEnvelope.suggestedAction).toContain("ravi apps show");
+    // The envelope the caller reads is the one printed with `--json`.
+    expect(JSON.parse(unknownRaised.stdout.join("\n")).error.code).toBe("APP_OPERATION_UNKNOWN");
+
+    const reserved = await runWithContext(appToolContext([appCapability("use")]), () =>
+      runAppOperation({ appId: "khal-tasks", operation: "permissions.decide", json: true }),
+    );
+    const reservedEnvelope = raiseContractFailure(reserved, true).error.envelope().error;
+    expect(reservedEnvelope).toMatchObject({
+      code: "APP_OPERATION_RESERVED",
+      message: "Ravi app operation is reserved and cannot be run directly.",
+    });
+    expect(reservedEnvelope.cause).toContain("permissions.decide");
+
+    // Text mode prints the headline and the cause, so a person reading the terminal is not told only "failed".
+    const text = raiseContractFailure(unknown, false).stderr.join("\n");
+    expect(text).toContain("Ravi app operation was not found.");
+    expect(text).toContain("Cause: Operation not found for app khal-tasks: does-not-exist");
+    expect(text).not.toContain("Ravi app operation failed.");
+
+    // What nobody classified still folds into the generic code, and what the error said never leaves. The exception
+    // is real: reading `args` inside the router's try throws an Error that carries a secret-looking sentinel.
+    const unexpected = await runWithContext(appToolContext([appCapability("use")]), () =>
+      runAppOperation({
+        appId: "khal-tasks",
+        operation: "help",
+        json: true,
+        get args(): string[] {
+          throw new Error("UNEXPECTED_SECRET_SENTINEL_8f3a token=abc123");
+        },
+      }),
+    );
+    expect(unexpected).toMatchObject({
+      ok: false,
+      status: "failed",
+      errorCode: "APP_OPERATION_FAILED",
+      error: "Ravi app operation failed.",
+    });
+    expect(JSON.stringify(unexpected)).not.toContain("UNEXPECTED_SECRET_SENTINEL_8f3a");
+    const unexpectedRaised = raiseContractFailure(unexpected, true);
+    expect(unexpectedRaised.error.code).toBe("APP_OPERATION_FAILED");
+    expect(JSON.stringify(unexpectedRaised.error.envelope())).not.toContain("UNEXPECTED_SECRET_SENTINEL_8f3a");
+    expect(unexpectedRaised.stdout.join("\n")).not.toContain("UNEXPECTED_SECRET_SENTINEL_8f3a");
+  });
+
+  // A manifest the validation REJECTED: its error text can carry host paths and free text, so the caller gets fixed text
+  // that points to `ravi apps check`, never the errors (review of #1058, B1).
+  it("refuses a rejected manifest without forwarding its validation errors", async () => {
+    const root = makeRepo();
+    const leaky = "/Users/leaky-operator/.ravi/apps/secret-dir";
+    writeManifest(root, "rejected-app", {
+      ...manifest("rejected-app"),
+      sandbox: { [leaky]: true },
+    });
+
+    const refused = await runWithContext(appToolContext([appCapability("use", "rejected-app")]), () =>
+      runAppOperation({ appId: "rejected-app", operation: "list", json: true }),
+    );
+    expect(refused).toMatchObject({ ok: false, status: "failed", errorCode: "APP_MANIFEST_INVALID" });
+    expect(JSON.stringify(refused)).not.toContain("leaky-operator");
+
+    const raised = raiseContractFailure(refused, true);
+    const envelope = raised.error.envelope().error;
+    expect(envelope.code).toBe("APP_MANIFEST_INVALID");
+    expect(envelope.cause).toContain("ravi apps check rejected-app");
+    expect(JSON.stringify(raised.error.envelope())).not.toContain("leaky-operator");
+    expect(raised.stdout.join("\n")).not.toContain("leaky-operator");
+  });
+
   it("does not expose the provider operation as a direct app operation", async () => {
     const root = makeRepo();
     writeManifest(root, "khal-tasks", providerManifest(root, "khal-tasks"));
@@ -1688,8 +1778,9 @@ process.exit(3);`,
     );
     expect(direct.ok).toBe(false);
     expect(direct).toMatchObject({
-      errorCode: "APP_OPERATION_FAILED",
-      error: "Ravi app operation failed.",
+      errorCode: "APP_OPERATION_RESERVED",
+      error:
+        "Operation khal-tasks.permissions.decide is reserved for app permission provider decisions and cannot be run directly.",
     });
 
     const help = await runWithContext(appToolContext([appCapability("use")]), () =>
