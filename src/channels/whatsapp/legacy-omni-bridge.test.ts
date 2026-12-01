@@ -38,6 +38,8 @@ function input(overrides: Partial<WhatsAppInboundDispatchInput> = {}): WhatsAppI
     replyToId: undefined,
     msgTs: 1_796_070_099_000,
     actor: {} as WhatsAppInboundDispatchInput["actor"],
+    actorMetadata: {} as WhatsAppInboundDispatchInput["actorMetadata"],
+    providerSelfEcho: false,
     rawPayload: { pushName: "Contact Two", resolvedSenderPhone: "5511900000002" },
     provenance: {} as WhatsAppInboundDispatchInput["provenance"],
     announcedQuoteReply: false,
