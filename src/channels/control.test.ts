@@ -1,4 +1,4 @@
-import { describe, expect, it, mock } from "bun:test";
+import { describe, expect, it, mock, spyOn } from "bun:test";
 import { JSONCodec } from "nats";
 import {
   NATIVE_CHANNEL_DRIVER_PROTOCOL,
@@ -21,6 +21,7 @@ import {
 } from "./control.js";
 import { assertLocalOperator, pollChannelControl, requestChannelControl } from "../cli/channel-control.js";
 import { ContractError } from "../cli/agent-contract.js";
+import { runWithContext, type ToolContext } from "../cli/context.js";
 
 const codec = JSONCodec<unknown>();
 
@@ -505,5 +506,103 @@ describe("local CLI helper", () => {
     ).catch((caught: unknown) => caught)) as ContractError;
     expect(denied.code).toBe("CLI_ONLY_COMMAND");
     expect(calls).toBe(3);
+  });
+});
+
+describe("control request audit and deadline (B2: N1 and N3 of the B1 review)", () => {
+  it("logs every accepted request with its id, channel and action, and never the arguments", async () => {
+    const lines: string[] = [];
+    const stderr = spyOn(process.stderr, "write").mockImplementation(((chunk: unknown) => {
+      lines.push(typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8"));
+      return true;
+    }) as never);
+    try {
+      await dispatchNativeChannelControl(
+        [{ channel: "channel-a", handler: handler(["example.status.read"]) }],
+        request({ requestId: "audit-req-1", args: { phone: "5511987654321" } }),
+      );
+    } finally {
+      stderr.mockRestore();
+    }
+    const audit = lines.join("");
+    expect(audit).toContain("Channel control request accepted");
+    expect(audit).toContain("audit-req-1");
+    expect(audit).toContain("channel-a");
+    expect(audit).toContain("example.status.read");
+    expect(audit).not.toContain("5511987654321");
+  });
+
+  it("does not log a request that no runtime serves", async () => {
+    const lines: string[] = [];
+    const stderr = spyOn(process.stderr, "write").mockImplementation(((chunk: unknown) => {
+      lines.push(typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8"));
+      return true;
+    }) as never);
+    try {
+      await dispatchNativeChannelControl([], request());
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(lines.join("")).not.toContain("Channel control request accepted");
+  });
+
+  it("a handler that never answers is cut at the deadline with a retryable CONTROL_TIMEOUT", async () => {
+    const hung = handler(["example.status.read"], () => new Promise<NativeChannelControlResult>(() => {}));
+    const started = Date.now();
+    const result = await dispatchNativeChannelControl([{ channel: "channel-a", handler: hung }], request(), {
+      deadlineMs: 30,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatchObject({ code: "CONTROL_TIMEOUT", retryable: true });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("a hung handler does not hold the requests behind it in the responder", async () => {
+    let calls = 0;
+    const flaky = handler(["example.status.read"], (req) => {
+      calls += 1;
+      return calls === 1 ? new Promise<NativeChannelControlResult>(() => {}) : Promise.resolve(okResult(req.requestId));
+    });
+    const first = await dispatchNativeChannelControl(
+      [{ channel: "channel-a", handler: flaky }],
+      request({ requestId: "hung-1" }),
+      {
+        deadlineMs: 20,
+      },
+    );
+    const second = await dispatchNativeChannelControl(
+      [{ channel: "channel-a", handler: flaky }],
+      request({ requestId: "next-2" }),
+      {
+        deadlineMs: 20,
+      },
+    );
+    expect(first.error?.code).toBe("CONTROL_TIMEOUT");
+    expect(second.ok).toBe(true);
+  });
+
+  it("a fast handler is not cut and the deadline timer is released", async () => {
+    const result = await dispatchNativeChannelControl(
+      [{ channel: "channel-a", handler: handler(["example.status.read"]) }],
+      request(),
+      { deadlineMs: 5_000 },
+    );
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe("assertLocalOperator inside the daemon (B2: N2 of the B1 review)", () => {
+  it("refuses a call made inside an in-process runtime context, not only a RAVI_CONTEXT_KEY env", () => {
+    let caught: unknown;
+    runWithContext({ sessionKey: "agent:main:main" } as ToolContext, () => {
+      try {
+        assertLocalOperator("whatsapp pair", {} as NodeJS.ProcessEnv);
+      } catch (error) {
+        caught = error;
+      }
+    });
+    expect(caught).toBeInstanceOf(ContractError);
+    expect((caught as ContractError).code).toBe("CLI_ONLY_COMMAND");
+    expect(() => assertLocalOperator("whatsapp pair", {} as NodeJS.ProcessEnv)).not.toThrow();
   });
 });

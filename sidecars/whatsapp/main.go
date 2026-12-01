@@ -62,6 +62,16 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	lock, err := lockDevice(*deviceDB)
+	if err != nil {
+		log.Logf("ERROR", "%v", err)
+		if errors.Is(err, errDeviceLocked) {
+			return exitDeviceLocked
+		}
+		return 1
+	}
+	defer lock.Release()
+
 	tr, err := NewWMTransport(ctx, WMConfig{DeviceDB: *deviceDB, MediaDir: *mediaDir, Version: build.Sidecar, Log: log})
 	if err != nil {
 		log.Logf("ERROR", "starting whatsmeow failed: %v", err)

@@ -104,8 +104,10 @@ export function nativeChannelControlError(
 export async function dispatchNativeChannelControl(
   routes: readonly NativeChannelControlRoute[],
   input: NativeChannelControlRequest,
+  options: { readonly deadlineMs?: number } = {},
 ): Promise<NativeChannelControlResult> {
   const request = NativeChannelControlRequestSchema.parse(input);
+  const deadlineMs = options.deadlineMs ?? NATIVE_CHANNEL_CONTROL_MAX_TIMEOUT_MS;
   const forChannel = routes.filter((route) => route.channel === request.channel);
   if (forChannel.length === 0) return nativeChannelControlError(request.requestId, "CHANNEL_NOT_RUNNING");
   const supported: NativeChannelControlRoute[] = [];
@@ -121,8 +123,26 @@ export async function dispatchNativeChannelControl(
   }
   if (supported.length === 0) return nativeChannelControlError(request.requestId, "CONTROL_ACTION_UNSUPPORTED");
   if (supported.length > 1) return nativeChannelControlError(request.requestId, "CONTROL_ACTION_AMBIGUOUS");
+  // Audit trail: who can ask is not authenticated on this bus (see the trust note in the B2 PR), so every accepted request
+  // leaves its id, channel and action in the runner log. The arguments never do: they can carry a phone number.
+  log.info("Channel control request accepted", {
+    requestId: request.requestId,
+    channel: request.channel,
+    action: request.action,
+  });
   try {
-    const result = NativeChannelControlResultSchema.parse(await supported[0]!.handler.handle(request));
+    const handled = await withControlDeadline(supported[0]!.handler.handle(request), deadlineMs);
+    if (handled === CONTROL_DEADLINE) {
+      // The handler keeps running in the background; the next request is not held behind it.
+      log.warn("Channel control handler passed its deadline", {
+        requestId: request.requestId,
+        channel: request.channel,
+        action: request.action,
+        deadlineMs,
+      });
+      return nativeChannelControlError(request.requestId, "CONTROL_TIMEOUT", { retryable: true });
+    }
+    const result = NativeChannelControlResultSchema.parse(handled);
     return result.requestId === request.requestId
       ? result
       : nativeChannelControlError(request.requestId, "CONTROL_INTERNAL");
@@ -132,6 +152,24 @@ export async function dispatchNativeChannelControl(
       code: "CONTROL_INTERNAL",
     });
     return nativeChannelControlError(request.requestId, "CONTROL_INTERNAL");
+  }
+}
+
+const CONTROL_DEADLINE = Symbol("control-deadline");
+
+/** Resolves with the handler's answer, or with `CONTROL_DEADLINE` when it is still pending after `deadlineMs`. */
+async function withControlDeadline<T>(
+  pending: T | Promise<T>,
+  deadlineMs: number,
+): Promise<T | typeof CONTROL_DEADLINE> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<typeof CONTROL_DEADLINE>((resolve) => {
+    timer = setTimeout(() => resolve(CONTROL_DEADLINE), deadlineMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve(pending), deadline]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
