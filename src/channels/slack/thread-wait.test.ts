@@ -7,6 +7,7 @@ import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/sessi
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { dbCreateTrigger } from "../../triggers/triggers-db.js";
+import type { PrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { buildSlackThreadCard } from "./thread-card.js";
 import { getSlackThreadLifecycle } from "./thread-lifecycle-store.js";
 import { reconcileSlackThreadLifecycle, summarizeSlackThread } from "./thread-lifecycle.js";
@@ -329,6 +330,72 @@ describe.each(["claude", "codex", "pi"])("waiting thread through the gateway rec
     await tick(at + 2 * CI_MS);
     expect(events().filter((event) => event === "thread.wait_stalled")).toHaveLength(1);
     expect(events().filter((event) => event === "thread.wait_recheck")).toHaveLength(3);
+  });
+
+  async function tickWithProbe(at: number, state: PrCiState | null) {
+    const probe = mock(async () => state);
+    const result = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => at,
+      probeCiWait: probe,
+    });
+    expect(result.failures).toBe(0);
+    return probe;
+  }
+
+  it("a CI wait whose PR was merged ends at the deadline: one notice to the parent, the thread is not woken", async () => {
+    seedTurn("m1", now - 3 * 60_000, now - 2 * 60_000);
+    armCiFollow(now);
+    // Before the deadline the core does not read GitHub at all.
+    const early = await tickWithProbe(now + 5 * 60_000, { pr: "merged", headSha: "be5f794d00", checks: "none" });
+    expect(early).not.toHaveBeenCalled();
+    expect(events()).toEqual([]);
+
+    const probe = await tickWithProbe(now + CI_MS + 1_000, { pr: "merged", headSha: "be5f794d00", checks: "none" });
+    expect(probe).toHaveBeenCalledWith("filipexyz/ravi#9001");
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    const [target, payload] = publishPrompt.mock.calls[0]!;
+    expect(target).toBe(parentKey);
+    expect((payload as { prompt: string }).prompt).toContain("a PR já foi mergeada");
+    expect(summaryWait()).toMatchObject({ parentInformed: true });
+
+    // Told once: later deadlines with nothing new send nothing, to the parent or the thread.
+    await tickWithProbe(now + 3 * CI_MS, { pr: "merged", headSha: "be5f794d00", checks: "none" });
+    await tickWithProbe(now + 6 * CI_MS, { pr: "merged", headSha: "be5f794d00", checks: "none" });
+    expect(events()).toEqual(["thread.wait_resolved"]);
+  });
+
+  it("a CI wait whose head already has every check-run finished green ends at the deadline with that state", async () => {
+    seedTurn("g1", now - 3 * 60_000, now - 2 * 60_000);
+    armCiFollow(now);
+    await tickWithProbe(now + CI_MS + 1_000, { pr: "open", headSha: "7b929e487bc3e4be", checks: "success" });
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    expect((publishPrompt.mock.calls[0]![1] as { prompt: string }).prompt).toContain("terminou verde (head 7b929e48)");
+    await tickWithProbe(now + 4 * CI_MS, { pr: "open", headSha: "7b929e487bc3e4be", checks: "success" });
+    expect(events()).toEqual(["thread.wait_resolved"]);
+  });
+
+  it("a notice about a settled CI wait is repeated only after the thread moved", async () => {
+    seedTurn("p1", now - 3 * 60_000, now - 2 * 60_000);
+    armCiFollow(now);
+    const at = now + CI_MS + 1_000;
+    await tickWithProbe(at, { pr: "open", headSha: "abc", checks: "failure" });
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    // The thread acted on it (one turn, not a recheck echo) and is waiting again on the same PR.
+    seedTurn("p1-fix", at + 60_000, at + 2 * 60_000);
+    await tickWithProbe(at + 2 * 60_000 + CI_MS + 1_000, { pr: "open", headSha: "def", checks: "failure" });
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_resolved"]);
+  });
+
+  it("CI still running, or a state that could not be read, keeps the recheck of the thread", async () => {
+    seedTurn("r1", now - 3 * 60_000, now - 2 * 60_000);
+    armCiFollow(now);
+    await tickWithProbe(now + CI_MS + 1_000, { pr: "open", headSha: "abc", checks: "pending" });
+    expect(events()).toEqual(["thread.wait_recheck"]);
+    seedTurn("r1-r1", now + CI_MS + 60_000, now + CI_MS + 2 * 60_000);
+    await tickWithProbe(now + 2 * CI_MS + 3 * 60_000, null);
+    expect(events()).toEqual(["thread.wait_recheck", "thread.wait_recheck"]);
   });
 
   it("progress between rechecks (a CI event turn) resets the count", async () => {
