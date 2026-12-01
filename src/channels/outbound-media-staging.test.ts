@@ -183,6 +183,11 @@ describe("outbound media staging: resolve", () => {
     expect(codeOf(() => resolveStagedOutboundMedia(input))).toBe("media_expired");
     // A bad reference, a wrong checksum or a changed file is not an expired one.
     expect(codeOf(() => resolveStagedOutboundMedia({ ...input, stagedRef: "../x" }))).toBe("invalid_media");
+    // An area that cannot be looked into for another reason than "not there" (a file in its place) is not "expired".
+    const notAnArea = source("not-an-area", "x");
+    expect(codeOf(() => resolveStagedOutboundMedia({ ...input, root: join(notAnArea, "inside") }))).toBe(
+      "invalid_media",
+    );
     const other = stageOutboundMedia({ sourcePath: source("o.bin", "other"), root });
     writeFileSync(join(root, other.stagedRef), "OTHER");
     expect(
