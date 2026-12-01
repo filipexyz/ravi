@@ -41,6 +41,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // WhatsApp native driver and its transports: lifecycle, delivery, acks and the fake the CI runs on.
     "src/channels/whatsapp/driver.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
+    "src/channels/whatsapp/recent-outcomes.test.ts",
     "src/channels/whatsapp/transport/sidecar.test.ts",
     "src/channels/whatsapp/transport/fake.test.ts",
     "src/channels/whatsapp/transport/framing.test.ts",
