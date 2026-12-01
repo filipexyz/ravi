@@ -1,8 +1,14 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { NativeChannelDriverRuntime } from "../native/driver.js";
-import { createWhatsAppNativeChannelDriver } from "./driver.js";
+import { createWhatsAppNativeChannelDriver, sidecarArgsFor } from "./driver.js";
 import type { WhatsAppInboundDeps } from "./inbound.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
+import { InboundMediaLoadError } from "./inbound-media-loader.js";
+import { WhatsAppTransportError, type DownloadMediaArgs, type DownloadMediaResult } from "./transport/port.js";
 import { ResolvedChannelIngressRequestSchema, type ChannelIngressResult } from "../backend.js";
 import type { WhatsAppInboundDispatchInput } from "./inbound.js";
 import {
@@ -362,11 +368,57 @@ describe("native dispatcher: the ack answers what really happened", () => {
     expect(await h.dispatcher.dispatch(input())).toEqual({ status: "retry", reason: "publish_failed" });
   });
 
-  it("holds a media message before it dispatches anything: media has its own slice", async () => {
-    const h = harness(publishResult());
-    const media = input({ content: { type: "image", text: "foto" } as never, mediaRef: "ref-1" });
-    expect(await h.dispatcher.dispatch(media)).toEqual({ status: "retry", reason: "native_media_unsupported" });
-    expect(h.dispatched).toHaveLength(0);
+  it("serves the media kinds of the neutral block: the dispatch reads the sidecar reference as the media URL", async () => {
+    for (const type of ["image", "video", "audio", "document", "sticker"]) {
+      const h = harness(publishResult());
+      const media = input({ content: { type, text: "legenda", mimeType: "x/y" } as never, mediaRef: "ref-1" });
+      expect(await h.dispatcher.dispatch(media)).toEqual({ status: "accepted" });
+      expect(h.dispatched).toHaveLength(1);
+      expect(h.dispatched[0]?.message.content).toEqual({ type, text: "legenda", mimeType: "x/y", mediaUrl: "ref-1" });
+    }
+  });
+
+  it("does not invent a media URL for text, and keeps a media message without a reference as it is", async () => {
+    const text = harness(publishResult());
+    await text.dispatcher.dispatch(input({ mediaRef: "stray" }));
+    expect(text.dispatched[0]?.message.content).toEqual({ type: "text", text: "oi" });
+
+    const bare = harness(publishResult());
+    await bare.dispatcher.dispatch(input({ content: { type: "image" } as never }));
+    expect(bare.dispatched[0]?.message.content).toEqual({ type: "image" });
+  });
+
+  it("holds what is not text or a served media kind (a reaction, a poll): not lost, not dispatched", async () => {
+    for (const type of ["reaction", "poll", "edit", "location"]) {
+      const h = harness(publishResult());
+      const other = input({ content: { type } as never });
+      expect(await h.dispatcher.dispatch(other)).toEqual({ status: "retry", reason: "native_media_unsupported" });
+      expect(h.dispatched).toHaveLength(0);
+    }
+  });
+
+  it("holds a message whose media could not be loaded, with the loader's stable reason", async () => {
+    for (const reason of ["media_download_failed", "media_read_failed"] as const) {
+      const h = harness(() => {
+        throw new InboundMediaLoadError(reason);
+      });
+      const media = input({ content: { type: "image", mimeType: "image/jpeg" } as never, mediaRef: "ref-1" });
+      expect(await h.dispatcher.dispatch(media)).toEqual({ status: "retry", reason });
+      expect(h.accepts).toHaveLength(0);
+    }
+  });
+
+  it("gives the dispatch the media loader it was built with, and no bytes without one", async () => {
+    const request = { maxBytes: undefined, mimeType: "image/jpeg", externalId: "x", mediaUrl: "ref-1" };
+    expect(
+      await directMessagePorts(async () => {}).loadMedia({ ...request, instanceId: "main", chatId: CHAT }),
+    ).toBeNull();
+    const bytes = Buffer.from("b");
+    const ports = directMessagePorts(
+      async () => {},
+      async () => bytes,
+    );
+    expect(await ports.loadMedia({ ...request, instanceId: "main", chatId: CHAT })).toBe(bytes);
   });
 });
 
@@ -503,14 +555,131 @@ describe("native dispatcher: picked by the channel row, through the driver", () 
     await runtime.stop();
   });
 
-  it("holds a media message in the native path, so the driver accepts nothing it cannot deliver yet", async () => {
+  it("holds a message kind the native path does not serve yet, so the driver accepts nothing it cannot deliver", async () => {
     const { fake, runtime, accepts } = await runtimeFor({ neutralDispatch: true });
-    const outcome = await fake.emit(
-      "message",
-      wire({ body: { type: "media", kind: "image", mimeType: "image/jpeg", mediaRef: "ref-1" } }),
-    );
+    const outcome = await fake.emit("message", wire({ body: { type: "other", kind: "poll" } }));
     expect(outcome).toEqual({ status: "retry", reason: "native_media_unsupported" });
     expect(accepts).toHaveLength(0);
     await runtime.stop();
+  });
+
+  describe("media, through the driver's own loader and the transport", () => {
+    class DownloadingFake extends FakeWhatsAppTransport {
+      readonly downloads: DownloadMediaArgs[] = [];
+      behavior: (args: DownloadMediaArgs) => Promise<DownloadMediaResult> = async (args) => {
+        await writeFile(args.destPath, "image bytes");
+        return { path: args.destPath, bytes: 11, mimeType: "image/jpeg" };
+      };
+      override downloadMedia(args: DownloadMediaArgs): Promise<DownloadMediaResult> {
+        this.downloads.push(args);
+        return this.behavior(args);
+      }
+    }
+
+    async function mediaRuntime(): Promise<{
+      fake: DownloadingFake;
+      runtime: NativeChannelDriverRuntime;
+      accepts: unknown[];
+      loaded: Array<Buffer | null>;
+      stateDir: string;
+    }> {
+      const stateDir = mkdtempSync(join(tmpdir(), "ravi-native-media-"));
+      const fake = new DownloadingFake({ now: () => 5_000 });
+      const accepts: unknown[] = [];
+      const loaded: Array<Buffer | null> = [];
+      const driver = createWhatsAppNativeChannelDriver({
+        createTransport: () => fake,
+        stateDir,
+        inbound: {
+          deps: stubDeps,
+          guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+          neutralDispatch: {
+            readConfig: () => ({ routes: [], agents: {} }) as never,
+            // The neutral dispatch asks the port for the bytes exactly like `processInboundMedia` does.
+            dispatch: (async (
+              dispatchInput: InboundDispatchInput,
+              ports: { loadMedia: (r: never) => Promise<Buffer | null> },
+            ) => {
+              const content = dispatchInput.message.content;
+              loaded.push(
+                await ports.loadMedia({
+                  maxBytes: undefined,
+                  mimeType: content.mimeType ?? "application/octet-stream",
+                  instanceId: dispatchInput.instanceId,
+                  chatId: dispatchInput.chatJid,
+                  externalId: dispatchInput.externalId,
+                  mediaUrl: content.mediaUrl,
+                } as never),
+              );
+              return publishResult();
+            }) as never,
+            accept: async (request) => {
+              accepts.push(request);
+              return accepted;
+            },
+            sessionAgentId: () => "main",
+            emitQuoteReply: () => {},
+          },
+        },
+      });
+      const runtime = (await driver.createRuntime({
+        channel: { name: "main", provider: "whatsapp", defaults: { neutralDispatch: true } },
+        host: hostLease,
+      } as never)) as NativeChannelDriverRuntime;
+      await runtime.start();
+      return { fake, runtime, accepts, loaded, stateDir };
+    }
+
+    const mediaMessage = wire({
+      body: { type: "media", kind: "image", mimeType: "image/jpeg", caption: "foto", mediaRef: "ref-1" },
+    });
+
+    it("downloads the media the message carries into the instance's media directory and accepts the message", async () => {
+      const { fake, runtime, accepts, loaded, stateDir } = await mediaRuntime();
+      try {
+        expect(await fake.emit("message", mediaMessage)).toEqual({ status: "accepted" });
+        expect(loaded).toHaveLength(1);
+        expect(loaded[0]?.toString()).toBe("image bytes");
+        expect(fake.downloads).toHaveLength(1);
+        expect(fake.downloads[0]?.mediaRef).toBe("ref-1");
+        expect(
+          fake.downloads[0]?.destPath.startsWith(join(stateDir, "channels", "whatsapp", "main", "media") + "/"),
+        ).toBe(true);
+        expect(accepts).toHaveLength(1);
+      } finally {
+        await runtime.stop();
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it("holds the message, loses nothing, when the download fails in a way a retry can fix", async () => {
+      const { fake, runtime, accepts, stateDir } = await mediaRuntime();
+      try {
+        fake.behavior = async () => {
+          throw new WhatsAppTransportError("transport_unavailable", "the sidecar is restarting", true);
+        };
+        expect(await fake.emit("message", mediaMessage)).toEqual({ status: "retry", reason: "media_download_failed" });
+        expect(accepts).toHaveLength(0);
+        // The sidecar redelivers it and this time the download works.
+        fake.behavior = async (args) => {
+          await writeFile(args.destPath, "image bytes");
+          return { path: args.destPath, bytes: 11, mimeType: "image/jpeg" };
+        };
+        expect(await fake.emit("message", mediaMessage)).toEqual({ status: "accepted" });
+        expect(accepts).toHaveLength(1);
+      } finally {
+        await runtime.stop();
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it("starts the sidecar with the media directory it may read from and write to", () => {
+      expect(sidecarArgsFor("/state", "main")).toEqual([
+        "--device-db",
+        "/state/channels/whatsapp/main/device.db",
+        "--media-dir",
+        "/state/channels/whatsapp/main/media",
+      ]);
+    });
   });
 });

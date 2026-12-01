@@ -62,6 +62,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/legacy-omni-bridge.test.ts",
     // The native dispatcher: the neutral dispatch published through the channel backend, picked by the channel row.
     "src/channels/whatsapp/neutral-dispatcher.test.ts",
+    // The media of a native direct message: the loader over the transport, and its parity with the Omni path's prompt.
+    "src/channels/whatsapp/inbound-media-loader.test.ts",
+    "src/channels/whatsapp/inbound-media-parity.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
     "src/channels/whatsapp/transport/sidecar.test.ts",
     "src/channels/whatsapp/transport/fake.test.ts",
