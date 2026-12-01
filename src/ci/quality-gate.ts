@@ -47,10 +47,15 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/driver.test.ts",
     // WhatsApp inbound: the ack contract, the shared dedup claim, the neutral layer wiring and the shadow sink.
     "src/channels/whatsapp/inbound.test.ts",
+    // LEGACY bridge from the native WhatsApp driver back to the Omni consumer (off by default), until the neutral dispatcher.
+    "src/channels/whatsapp/legacy-omni-bridge.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
     "src/channels/whatsapp/transport/sidecar.test.ts",
     "src/channels/whatsapp/transport/fake.test.ts",
     "src/channels/whatsapp/transport/framing.test.ts",
+    // Who delivers an account: the native channel mode (`active` or `shadow`) against the Omni reference path.
+    "src/channels/account-resolution.test.ts",
+    "src/channels/channel-mode.test.ts",
     "src/channels/grant-request-cross-channel.test.ts",
     // The Slack conversation authority of the Omie read executor (turn proof, membership, capabilities).
     "src/channels/slack/omie-conversation-authority.test.ts",
@@ -157,6 +162,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/omni/client.test.ts",
     // Inbound WhatsApp pipeline golden: pins what the consumer writes and publishes, for extractions out of consumer.ts.
     "src/omni/consumer-golden.test.ts",
+    // Instance gating: disabled, ignored, unregistered, and accounts owned by their native channel.
+    "src/omni/consumer-unregistered.test.ts",
   ],
   "src/db.ts": ["src/db.test.ts", "src/db/journal-mode-retry.test.ts"],
   "src/db/schema-owner.ts": ["src/db/schema-owner.test.ts", "src/db/schema-lock.test.ts"],

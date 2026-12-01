@@ -149,10 +149,15 @@ export const InstanceInputSchema = z.object({
   defaultContactTags: z.array(z.string()).optional(),
 });
 
+export const CHANNEL_MODES = ["active", "shadow"] as const;
+export type ChannelMode = (typeof CHANNEL_MODES)[number];
+
 export const ChannelInputSchema = z.object({
   name: z.string().min(1),
   provider: z.string().min(1),
   enabled: z.boolean().default(true),
+  /** Absent keeps the stored mode (`active` for a new row). */
+  mode: z.enum(CHANNEL_MODES).optional(),
   credentialConnection: z.string().min(1).optional(),
   defaults: z.record(z.string(), z.unknown()).optional(),
 });
@@ -233,6 +238,7 @@ interface ChannelRow {
   name: string;
   provider: string;
   enabled: number | null;
+  mode?: string | null;
   credential_connection: string | null;
   defaults: string | null;
   created_at: number;
@@ -487,6 +493,11 @@ export interface ChannelConfig {
   name: string;
   provider: string;
   enabled?: boolean;
+  /**
+   * `active`: the native driver owns the account (entry and exit). `shadow`: the driver runs and observes, the
+   * reference path keeps delivering. Absent reads as `active`, so a row that predates the column behaves as before.
+   */
+  mode?: ChannelMode;
   credentialConnection?: string;
   defaults?: Record<string, unknown>;
   createdAt: number;
@@ -3033,6 +3044,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       name         TEXT PRIMARY KEY,
       provider     TEXT NOT NULL,
       enabled      INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+      mode         TEXT NOT NULL DEFAULT 'active' CHECK(mode IN ('active','shadow')),
       credential_connection TEXT,
       defaults     TEXT,
       created_at   INTEGER NOT NULL,
@@ -3868,6 +3880,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "instances", "defaults", "TEXT");
   ensureColumn(db, "instances", "default_contact_tags", "TEXT");
   ensureColumn(db, "channels", "enabled", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(db, "channels", "mode", "TEXT NOT NULL DEFAULT 'active' CHECK(mode IN ('active','shadow'))");
   ensureColumn(db, "channels", "credential_connection", "TEXT");
   ensureColumn(db, "channels", "defaults", "TEXT");
   ensureColumn(db, "channels", "deleted_at", "INTEGER");
@@ -7121,12 +7134,13 @@ function getStatements(): PreparedStatements {
     // Channels
     upsertChannel: database.prepare(`
       INSERT INTO channels (
-        name, provider, enabled, credential_connection, defaults, created_at, updated_at
+        name, provider, enabled, mode, credential_connection, defaults, created_at, updated_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         provider = excluded.provider,
         enabled = excluded.enabled,
+        mode = COALESCE(?, channels.mode),
         credential_connection = excluded.credential_connection,
         defaults = excluded.defaults,
         updated_at = excluded.updated_at,
@@ -7138,6 +7152,7 @@ function getStatements(): PreparedStatements {
       UPDATE channels SET
         provider = ?,
         enabled = ?,
+        mode = ?,
         credential_connection = ?,
         defaults = ?,
         updated_at = ?
@@ -7334,6 +7349,8 @@ function rowToChannel(row: ChannelRow): ChannelConfig {
     name: row.name,
     provider: row.provider,
     enabled: row.enabled !== 0,
+    // The CHECK constraint keeps the column to the two values; anything else reads as `active`, the pre-column behavior.
+    mode: row.mode === "shadow" ? "shadow" : "active",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -11003,10 +11020,12 @@ export function dbUpsertChannel(input: z.input<typeof ChannelInputSchema>): Chan
     validated.name,
     validated.provider,
     validated.enabled ? 1 : 0,
+    validated.mode ?? null,
     validated.credentialConnection ?? null,
     validated.defaults ? JSON.stringify(validated.defaults) : null,
     now,
     now,
+    validated.mode ?? null,
   );
   log.info("Upserted channel", { name: validated.name, provider: validated.provider });
   return dbGetChannel(validated.name)!;
@@ -11038,6 +11057,7 @@ export function dbUpdateChannel(
   s.updateChannel.run(
     updates.provider ?? row.provider,
     updates.enabled !== undefined ? (updates.enabled ? 1 : 0) : (row.enabled ?? 1),
+    updates.mode !== undefined ? ChannelInputSchema.shape.mode.parse(updates.mode) : (row.mode ?? "active"),
     updates.credentialConnection !== undefined ? (updates.credentialConnection ?? null) : row.credential_connection,
     updates.defaults !== undefined ? (updates.defaults ? JSON.stringify(updates.defaults) : null) : row.defaults,
     now,

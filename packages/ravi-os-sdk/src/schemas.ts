@@ -35497,6 +35497,10 @@ export const ChannelsCreateInputSchema = {
       "description": "Credential Manager connection id",
       "type": "string"
     },
+    "mode": {
+      "description": "active (the native channel owns the account, default) or shadow (it observes, the reference path delivers)",
+      "type": "string"
+    },
     "name": {
       "description": "Channel config name",
       "type": "string"
@@ -35579,6 +35583,13 @@ export const ChannelsCreateReturnSchema = {
         },
         "enabled": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "active",
+            "shadow"
+          ],
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -35700,6 +35711,13 @@ export const ChannelsListReturnSchema = {
           "enabled": {
             "type": "boolean"
           },
+          "mode": {
+            "enum": [
+              "active",
+              "shadow"
+            ],
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -35744,6 +35762,13 @@ export const ChannelsListReturnSchema = {
           },
           "enabled": {
             "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "active",
+              "shadow"
+            ],
+            "type": "string"
           },
           "name": {
             "type": "string"
@@ -36816,7 +36841,7 @@ export const ChannelsSetInputSchema = {
   "additionalProperties": false,
   "properties": {
     "key": {
-      "description": "Property key: provider|enabled|credentialConnection|defaults",
+      "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
       "type": "string"
     },
     "name": {
@@ -36903,6 +36928,13 @@ export const ChannelsSetReturnSchema = {
         },
         "enabled": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "active",
+            "shadow"
+          ],
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -37010,6 +37042,13 @@ export const ChannelsShowReturnSchema = {
     },
     "enabled": {
       "type": "boolean"
+    },
+    "mode": {
+      "enum": [
+        "active",
+        "shadow"
+      ],
+      "type": "string"
     },
     "name": {
       "type": "string"

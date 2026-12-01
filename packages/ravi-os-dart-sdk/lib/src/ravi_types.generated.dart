@@ -6838,14 +6838,18 @@ class ChannelsBackendRuntimeReadbackReturn {
 ChannelsBackendRuntimeReadbackReturn channelsBackendRuntimeReadbackReturnFromJson(Object? json) => ChannelsBackendRuntimeReadbackReturn.fromJsonValue(json);
 
 class ChannelsCreateOptions {
-  const ChannelsCreateOptions({this.credentialConnection, this.provider});
+  const ChannelsCreateOptions({this.credentialConnection, this.mode, this.provider});
 
   final String? credentialConnection;
+  final String? mode;
   final String? provider;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (credentialConnection != null) {
       into["credentialConnection"] = RaviJson.from(credentialConnection);
+    }
+    if (mode != null) {
+      into["mode"] = RaviJson.from(mode);
     }
     if (provider != null) {
       into["provider"] = RaviJson.from(provider);
@@ -7016,13 +7020,14 @@ class ChannelsSetReturn {
 ChannelsSetReturn channelsSetReturnFromJson(Object? json) => ChannelsSetReturn.fromJsonValue(json);
 
 class ChannelsShowReturn {
-  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, required this.name, required this.provider, required this.updatedAt});
+  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, this.mode, required this.name, required this.provider, required this.updatedAt});
 
   final double createdAt;
   final String? credentialConnection;
   final Map<String, RaviJson>? defaults;
   final double? deletedAt;
   final bool? enabled;
+  final String? mode;
   final String name;
   final String provider;
   final double updatedAt;
@@ -7034,6 +7039,7 @@ class ChannelsShowReturn {
       defaults: json["defaults"] == null ? null : raviJsonAsRaviJsonMap(json["defaults"]),
       deletedAt: json["deletedAt"] == null ? null : raviJsonAsDouble(json["deletedAt"]),
       enabled: json["enabled"] == null ? null : raviJsonAsBool(json["enabled"]),
+      mode: json["mode"] == null ? null : raviJsonAsString(json["mode"]),
       name: raviJsonAsString(json["name"]),
       provider: raviJsonAsString(json["provider"]),
       updatedAt: raviJsonAsDouble(json["updatedAt"]),
