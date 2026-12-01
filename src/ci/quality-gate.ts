@@ -29,6 +29,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
     // The media of an inbound WhatsApp message: save, transcribe, describe in the prompt, recover the quoted media.
     "src/channels/whatsapp/semantics/inbound-media.test.ts",
+    // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
+    "src/channels/whatsapp/semantics/inbound-edit.test.ts",
+    "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
     // WhatsApp identity and id normalization, transport-neutral: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
     // Owner DM guard: no one else's DM lands in an agent's shared DM session, on the key the commit lands in.
@@ -125,6 +128,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/thread-text.test.ts",
     // Native channel readiness: broker connection, backend prerequisites, queued-but-undeliverable warnings.
     "src/channels/native-readiness.test.ts",
+    // Operator control requests to the channel runner: routing, refusals, timeouts and the local-only CLI helper.
+    "src/channels/control.test.ts",
     // Subscription x route's forced session, decided once for the Slack service and the Omni consumer.
     "src/channels/subscription-precedence.test.ts",
   ],
@@ -135,6 +140,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
     // The media of an inbound WhatsApp message: save, transcribe, describe in the prompt, recover the quoted media.
     "src/channels/whatsapp/semantics/inbound-media.test.ts",
+    // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
+    "src/channels/whatsapp/semantics/inbound-edit.test.ts",
+    "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
     // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
     "src/omni/workspace-inspection.test.ts",

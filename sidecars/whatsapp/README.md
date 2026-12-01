@@ -49,11 +49,20 @@ golden frames live next to it in `golden/`.
   `disconnected`, and so does a QR or code window that runs out (the instance is not paired, so it does not go to
   `reconnecting`).
 - Implemented now: `connect`, `pair` (qr and code), `logout`, `status`, `sendText`, `setTyping`, `markRead`,
-  `groupInfo`, and the events `connection`, `pairing.*`, `message`, `receipt`, `presence`, `reaction`, `edit`,
+  `groupInfo`, `sendReaction`, `editMessage`, `deleteMessage`, and the events `connection`, `pairing.*`, `message`, `receipt`, `presence`, `reaction`, `edit`,
   `revoke`, `group_update`, `undecryptable`. The other operations are in the schema and answer `unsupported`.
 - `groupInfo` answers the subject, the description, the addressing mode (`lid` or `pn`) and every participant with
   its JID, LID and phone number when WhatsApp or the device's LID store knows them (device suffixes dropped), and
   `admin` / `superAdmin`. A group that does not exist or that this account is not in is `invalid_args`, not retryable.
+- `sendReaction`, `editMessage` and `deleteMessage` are chat-ordered like `sendText`. The schema gives them no
+  `clientId`, so idempotence is by nature: the same emoji sets the same reaction (an empty `emoji` removes it, and a
+  missing one is `invalid_args`), the same edit text leaves the same text, and revoking twice is revoking once. A
+  reaction to a message that is not ours needs `sender` (the author of the target message), otherwise the key says it
+  is from this account; in a group `sender` is the participant JID. `editMessage` edits only our own messages: this
+  process remembers when it sent each one for an hour and refuses an edit past WhatsApp's 20 minute window with
+  `invalid_args` (not retryable); a message it did not send is left to WhatsApp to judge. `deleteMessage` revokes for
+  everyone (an admin deleting someone else's message in a group names the author in `sender`); `forEveryone: false`
+  ("delete for me") answers `unsupported`, because whatsmeow has no builder for it at the pinned version.
 - `group_update` (no ack: the host may miss one and re-read `groupInfo`) carries one `change` per event, in this order
   when several happen at once: `participants_added`, `participants_removed`, `participants_promoted`,
   `participants_demoted`, `subject` (`value` is the new subject), `description` (`value` is the new text, empty when it
