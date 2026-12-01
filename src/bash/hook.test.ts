@@ -1455,3 +1455,46 @@ describe("non-delegated child contexts of a superadmin agent", () => {
     expect(evaluateBashPermission("RAVI_AGENT_ID=main git status", ctx).allowed).toBe(true);
   });
 });
+
+describe("terminal-only commands", () => {
+  const superadmin = {
+    agentId: "main",
+    kind: "test-runtime",
+    sessionName: "main-own",
+    capabilities: [
+      { permission: "admin", objectType: "system", objectId: "*" },
+      { permission: "execute", objectType: "executable", objectId: "*" },
+    ],
+  };
+
+  it("refuses ravi whatsapp pair to every agent turn, superadmin included, through the wrappers that defeat its process guards", () => {
+    for (const command of [
+      "ravi whatsapp pair hana",
+      "ravi whatsapp pair hana --phone 5511999999999 --json",
+      "script -q /dev/null ravi whatsapp pair hana",
+      "script -q /dev/null env -u RAVI_CONTEXT_KEY -u RAVI_SESSION_KEY ravi whatsapp pair hana",
+      "/Users/x/.bun/bin/ravi whatsapp  pair hana",
+      "cd /tmp && ravi whatsapp pair hana",
+      "bash -c 'ravi whatsapp pair hana'",
+    ]) {
+      const decision = evaluateBashPermission(command, superadmin);
+      expect({ command, allowed: decision.allowed, denialType: decision.denialType }).toEqual({
+        command,
+        allowed: false,
+        denialType: "terminal_only",
+      });
+      expect(decision.reason).toContain("ravi whatsapp link");
+    }
+  });
+
+  it("leaves the turn entry and other whatsapp commands alone", () => {
+    for (const command of [
+      "ravi whatsapp link hana --phone 5511999999999",
+      "ravi whatsapp pair-status hana",
+      "ravi whatsapp dm send x hello",
+      "ravi channels status",
+    ]) {
+      expect(evaluateBashPermission(command, superadmin).denialType).not.toBe("terminal_only");
+    }
+  });
+});

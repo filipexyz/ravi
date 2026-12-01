@@ -165,6 +165,9 @@ ravi whatsapp link luis --phone 5511999999999
   digitar o código. A janela é a mesma (~160 s, o código pode trocar: vale o último aviso).
 - O desfecho volta à sessão que pediu como `[System] Inform`: `paired`, `expired`, `cancelled` ou `failed (reason: ...)`.
   Se o aviso privado não puder ser entregue, a janela é cancelada (`failed (reason: private_notice_failed)`).
+- Um segundo `link` com a janela aberta entra na mesma janela (o código não sai duas vezes); janela aberta pelo
+  terminal em QR é recusada com `PAIRING_WINDOW_BUSY`. Um agente nunca roda `ravi whatsapp pair`: o hook de Bash recusa
+  em qualquer turno e aponta para o `link`.
 - Recusas têm código e motivo: `PHONE_REQUIRED`, `INVALID_PHONE`, `CHANNEL_NOT_FOUND`, `ALREADY_PAIRED`,
   `CHANNEL_NOT_RUNNING` etc. Desde a mesma correção, o `pair` do terminal também imprime o motivo de toda falha (antes saía
   com exit 1 e nenhuma saída).

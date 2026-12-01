@@ -515,7 +515,9 @@ async function authorizeRuntimeCommandExecution(
   const preliminary = evaluateBashPermission(command, buildBashContext());
   if (
     !preliminary.allowed &&
-    (preliminary.denialType === "env_spoofing" || preliminary.denialType === "shell_syntax")
+    (preliminary.denialType === "env_spoofing" ||
+      preliminary.denialType === "shell_syntax" ||
+      preliminary.denialType === "terminal_only")
   ) {
     emitBashDeniedAudit(command, preliminary, options.agentId, buildBashContext());
     return { approved: false, reason: preliminary.reason ?? "Command denied by Ravi policy." };

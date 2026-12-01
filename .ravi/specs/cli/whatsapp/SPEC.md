@@ -135,6 +135,13 @@ immediate authority reduction.
     out of the command result, the session Inform, logs and control arguments; cancel the window when the notice cannot
     be delivered; scrub copies the platform keeps when the window closes; and report the outcome to the session that
     asked with a stable lower-snake reason. The QR stays terminal-only (`whatsapp pair`).
+18. `whatsapp link` MUST keep one watcher per account in the daemon: a second `link` while a window is watched joins it
+    (the runner is not asked again, the code goes out once, the session hears one outcome); a window the terminal opened
+    in QR mode MUST be refused (`PAIRING_WINDOW_BUSY`) without sending anything.
+19. `whatsapp pair` MUST be refused in every agent turn by the Bash hook (`terminal_only`, superadmin included, any
+    path or wrapper such as `script -q /dev/null` or `bash -c`), pointing to `whatsapp link`. Its own process checks (no
+    runtime context, an interactive terminal: `TERMINAL_REQUIRED`) are heuristics an agent can defeat on its shell, not
+    the authority.
 
 ## Write classification (brake decision per op)
 

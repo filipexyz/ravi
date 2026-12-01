@@ -105,6 +105,7 @@ function harness(
     now: () => clock,
     pollIntervalMs: 1_000,
     deadlineMs: options.deadlineMs ?? 200_000,
+    activeLinks: new Map(),
   };
   return { deps, calls, sent, scrubbed, informs, logs };
 }
@@ -171,6 +172,37 @@ describe("ravi whatsapp link: before anything opens", () => {
     expect(h.calls[0]).toEqual({ action: "whatsapp.pair.start", args: { phone: "5511999999999" } });
     expect(started).toMatchObject({ state: "waiting", account: "hana", mode: "code", session: "operator-dm" });
     expect(JSON.stringify(started)).not.toContain(SECRET);
+  });
+});
+
+describe("ravi whatsapp link: one watcher per account", () => {
+  async function settled(h: Harness): Promise<void> {
+    for (let i = 0; i < 200 && h.informs.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+
+  it("joins a window already watched: the runner is asked once, the code goes out once, one outcome", async () => {
+    const h = harness({ polls: [ok({ state: "waiting", seq: 1, mode: "code" }), ok({ state: "paired", seq: 1 })] });
+    const first = await startLinkFromTurn({ account: "hana", phone: "5511999999999" }, h.deps);
+    const second = await startLinkFromTurn({ account: "hana", phone: "5511999999999" }, h.deps);
+    expect(second).toEqual(first);
+    await settled(h);
+    expect(h.calls.filter((c) => c.action === "whatsapp.pair.start").length).toBe(1);
+    expect(h.sent.length).toBe(1);
+    expect(h.informs.length).toBe(1);
+
+    // Once the window closed, a new link opens a new one.
+    await startLinkFromTurn({ account: "hana", phone: "5511999999999" }, h.deps);
+    expect(h.calls.filter((c) => c.action === "whatsapp.pair.start").length).toBe(2);
+  });
+
+  it("refuses a window the terminal opened in QR mode and sends nothing", async () => {
+    const h = harness({ start: ok({ state: "waiting", seq: 1, mode: "qr" }) });
+    const refusal = await refusalOf(startLinkFromTurn({ account: "hana", phone: "5511999999999" }, h.deps));
+    expect(refusal.code).toBe("PAIRING_WINDOW_BUSY");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(h.sent).toEqual([]);
+    expect(h.informs).toEqual([]);
+    expect(h.deps.activeLinks?.size).toBe(0);
   });
 });
 

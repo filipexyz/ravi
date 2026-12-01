@@ -555,7 +555,7 @@ export type BashSyntaxRule =
 export interface BashPermissionDecision {
   allowed: boolean;
   reason?: string;
-  denialType?: "env_spoofing" | "executable" | "session_scope" | "shell_syntax";
+  denialType?: "env_spoofing" | "executable" | "session_scope" | "shell_syntax" | "terminal_only";
   syntaxRule?: BashSyntaxRule;
   toolName?: string | null;
   deniedCapabilities?: Array<{ relation: string; objectType: string; objectId: string }>;
@@ -1247,7 +1247,35 @@ function guardFailureDenial(error: unknown): BashPermissionDecision {
   };
 }
 
+/**
+ * Commands that belong to the operator's own terminal and never to an agent turn, whatever its capabilities. The
+ * process-level guards of these commands (no runtime context, an interactive terminal) are heuristics an agent can
+ * defeat on its own shell (removing its RAVI_* variables, `script -q /dev/null` for a TTY); this is the turn's
+ * boundary. Matched on the literal invocation, path or wrapper included, with the shell levels the identity check
+ * reads (here-doc data and `bash -c` text count).
+ */
+const TERMINAL_ONLY_COMMANDS: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
+  {
+    // `ravi whatsapp pair` draws the WhatsApp pairing secret on the terminal it runs in.
+    pattern: /(?:^|[\s;&|()`'"=])(?:\S*\/)?ravi\s+whatsapp\s+pair(?![\w-])/,
+    reason:
+      "ravi whatsapp pair draws the WhatsApp pairing secret on its terminal and runs only in the operator's own terminal, never from an agent turn. To pair from a turn, the operator asks in their own chat and the agent runs: ravi whatsapp link <account> --phone <digits> (the code goes only to the operator).",
+  },
+];
+
+function checkTerminalOnlyCommands(command: string): { allowed: true } | { allowed: false; reason: string } {
+  const text = shellTextForIdentityChecks(command);
+  for (const rule of TERMINAL_ONLY_COMMANDS) {
+    if (rule.pattern.test(text) || rule.pattern.test(command)) return { allowed: false, reason: rule.reason };
+  }
+  return { allowed: true };
+}
+
 function decideBashPermission(command: string, ctx: BashPermissionContext): BashPermissionDecision {
+  // Before any capability: no grant, superadmin included, makes a terminal-only command an agent's to run.
+  const terminalOnly = checkTerminalOnlyCommands(command);
+  if (!terminalOnly.allowed) return { allowed: false, reason: terminalOnly.reason, denialType: "terminal_only" };
+
   const isSuperadmin = isSuperadminContext(ctx);
   const spoofResult = isSuperadmin ? { allowed: true } : checkEnvSpoofing(shellTextForIdentityChecks(command));
   if (!spoofResult.allowed) {

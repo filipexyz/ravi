@@ -83,8 +83,9 @@ export async function runWhatsAppPair(
       "Enable it, restart the channel runner, and pair again.",
     );
   }
-  // The QR and the code are drawn on this terminal: without one (an agent's shell has no TTY, even with its runtime
-  // variables removed) nobody should be reading them. From a turn, pairing is `ravi whatsapp link`.
+  // The QR and the code are drawn on this terminal, so a process without one (stdin or stderr not a TTY) opens nothing.
+  // A heuristic, not the authority: an agent can give itself a TTY (`script -q /dev/null`). The boundary for agent turns
+  // is the Bash hook, which refuses `ravi whatsapp pair` in every turn; from a turn the path is `ravi whatsapp link`.
   if (!deps.isInteractive()) {
     fail(
       "TERMINAL_REQUIRED",
