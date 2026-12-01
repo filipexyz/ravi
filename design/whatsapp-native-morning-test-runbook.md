@@ -54,9 +54,13 @@ ravi channels create luis --provider whatsapp --mode shadow
 ravi channels show luis --json
 ```
 
-- `--mode shadow` tem de vir **explícito**: sem a flag o `create` nasce `active` (padrão da A1; a correção é a
-  #1156, ainda aberta) e tira a conta do Omni na hora. Se esqueceu: `ravi channels set luis mode shadow` e confira
-  o `show`.
+- `--mode shadow` tem de vir **explícito**, nas duas versões do padrão:
+  - Release **sem** a #1156 (A1c, ainda aberta): sem a flag o `create` nasce `active` e tira a conta do Omni na hora.
+    Se esqueceu: `ravi channels set luis mode shadow` e confira o `show`.
+  - Release **com** a #1156 `(depende da #1156)`: sem a flag o `create` nasce `shadow` para o WhatsApp. Aí o número
+    pareado **não responde nada** (o Omni entrega, o nativo só observa) até você rodar
+    `ravi channels set luis mode active`. Parece "o nativo não funciona", é o padrão. Por isso o `--mode shadow`
+    explícito continua valendo: o resultado é o mesmo nas duas versões e o `show` mostra o que você pediu.
 - `show` deve mostrar `provider: whatsapp`, `enabled: true`, `mode: shadow`.
 - Em `shadow` o Omni segue entregando tudo; o nativo só **observa**. Nada muda para quem manda mensagem.
 
@@ -181,6 +185,7 @@ ravi channels show luis --json    # mode: shadow, modeSince novo
 | Sem resposta (virada ou ponte) | `ravi channels show luis --json`: `mode` e `defaults.legacyOmniBridge`; `ravi instances list`: a conta está mapeada?; `ravi channels logs --lines 200` procurando `bridge_account_unmapped` ou `bridge_media_unsupported`. Se for mídia, é limite conhecido. |
 | Resposta dupla | Pare e volte: `ravi channels set luis mode shadow`. Anote o horário de envio da mensagem, o `modeSince` do `show` e leve ao `main`: é bug do dono por instante, não mexa na conta de novo. |
 | Conta saiu do Omni sem você virar | A linha nasceu `active` (sem `--mode shadow`). `ravi channels set luis mode shadow`. |
+| Número pareado e nada responde | Veja o `mode` no `show`: em `shadow` só o Omni responde (e, com a #1156, é o padrão do `create`). Sombra provada: `ravi channels set luis mode active`. Em `active` com a ponte desligada, o nativo não tem despachante: ligue a ponte (seção 6). |
 | Qualquer coisa estranha com o runner | `ravi channels logs --lines 200`, depois `ravi channels restart` e `ravi channels status`. |
 | Comando de pareamento ou de relatório não existe | A release instalada não traz a #1154 ou a A3: pare essa etapa, siga as outras. |
 
