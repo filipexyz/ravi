@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MessageTarget } from "../../runtime/message-types.js";
@@ -8,7 +8,8 @@ import type { NativeChannelDriverHostLease } from "../native/host.js";
 import { processChannelOutboundJobAndCleanUp as processChannelOutboundJob } from "../outbound-consumer.js";
 import { type ChannelMediaDescriptor, stageOutboundMedia } from "../outbound-media-staging.js";
 import { type ChannelOutboundJob, buildChannelMediaOutboundJob } from "../outbound-stream.js";
-import { createWhatsAppNativeChannelDriver } from "./driver.js";
+import { createWhatsAppNativeChannelDriver, sidecarArgsFor } from "./driver.js";
+import { WhatsAppTransportError } from "./transport/port.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
 
 /**
@@ -49,9 +50,19 @@ afterEach(() => {
   rmSync(work, { recursive: true, force: true });
 });
 
+/**
+ * The directory the real sidecar is started with: read from the arguments `sidecarArgsFor` builds, so the fake is
+ * confined to exactly what the binary would be, and a driver that sent a path outside it fails here as it does for real.
+ */
+function sidecarMediaDir(): string {
+  const args = sidecarArgsFor(work, "main");
+  return args[args.indexOf("--media-dir") + 1]!;
+}
+
 async function startRuntime() {
-  const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
-  const driver = createWhatsAppNativeChannelDriver({ createTransport: () => fake });
+  const mediaDir = sidecarMediaDir();
+  const fake = new FakeWhatsAppTransport({ now: () => 2_000, mediaDir });
+  const driver = createWhatsAppNativeChannelDriver({ createTransport: () => fake, stateDir: work });
   const runtime = (await driver.createRuntime({
     channel: { name: "main", provider: "whatsapp" },
     host: lease.host,
@@ -123,10 +134,56 @@ describe("native media delivery, job to transport", () => {
     });
     // The real sidecar refuses a display name it does not support: the driver does not send one for an image.
     expect(args.fileName).toBeUndefined();
-    // The path is the staged copy (never the agent's file) and it held the right bytes when the transport got it.
-    expect(args.path.startsWith(realpathSync(root))).toBe(true);
+    // The sidecar only reads inside its media directory: the path is a link there, never the staging area or the
+    // agent's file, and it is gone once the send is over.
+    expect(args.path.startsWith(`${sidecarMediaDir()}/out-`)).toBe(true);
     expect(args.clientId.length).toBeGreaterThan(0);
+    expect(existsSync(args.path)).toBe(false);
+    expect(readdirSync(sidecarMediaDir())).toEqual([]);
     expect(existsSync(join(root, staged.stagedRef))).toBe(false);
+  });
+
+  it("the sidecar's own refusal is what a file outside its media directory meets: the fake enforces it like the binary", async () => {
+    const { fake } = await startRuntime();
+    const outside = join(work, "outside.png");
+    writeFileSync(outside, "PNG-BYTES");
+    const refusal = await fake
+      .sendMedia({ to: CHAT, kind: "image", path: outside, mimeType: "image/png", clientId: "c1" })
+      .catch((error) => error as WhatsAppTransportError);
+    expect(refusal).toMatchObject({ code: "invalid_args", retryable: false });
+    expect((refusal as Error).message).toContain("outside the media directory");
+  });
+
+  it("leaves nothing in the media directory when the transport fails, and the retry sends the same client id", async () => {
+    const { runtime, fake } = await startRuntime();
+    const staged = stagedImage("PNG-BYTES-RETRY");
+    const job = buildChannelMediaOutboundJob({
+      sessionName: "s1",
+      target: TARGET,
+      requestId: "req-e2e-retry",
+      media: {
+        kind: "image",
+        stagedRef: staged.stagedRef,
+        sha256: staged.sha256,
+        size: staged.size,
+        filename: staged.filename,
+      },
+    });
+    fake.failNext("sendMedia", new WhatsAppTransportError("transport_unavailable", "down", true));
+
+    const first = await processChannelOutboundJob(job, options(runtime));
+    expect(first).toMatchObject({ disposition: "nak", retryable: true });
+    expect(readdirSync(sidecarMediaDir())).toEqual([]);
+    // The retry needs the staged file, which a negative acknowledgement keeps.
+    expect(existsSync(join(root, staged.stagedRef))).toBe(true);
+
+    const second = await processChannelOutboundJob(job, options(runtime));
+    expect(second).toMatchObject({ disposition: "ack", status: "delivered" });
+    const ids = fake.calls
+      .filter((call) => call.op === "sendMedia")
+      .map((call) => (call.args as { clientId: string }).clientId);
+    expect(new Set(ids).size).toBe(1);
+    expect(readdirSync(sidecarMediaDir())).toEqual([]);
   });
 
   it("a redelivery of the same job reaches the transport with the same client id (one message)", async () => {
@@ -146,7 +203,8 @@ describe("native media delivery, job to transport", () => {
     });
     // The first attempt dies before the acknowledgement (the file is still there); the queue redelivers.
     const opts = options(runtime);
-    await processChannelOutboundJob(job, opts);
+    const first = await processChannelOutboundJob(job, opts);
+    expect(first).toMatchObject({ disposition: "ack", status: "delivered" });
     // Stage the same bytes again under the same job to simulate a redelivery that finds the file.
     const again = stageOutboundMedia({ sourcePath: join(work, "foto.png"), filename: staged.filename, root });
     const redelivered = buildChannelMediaOutboundJob({
@@ -156,10 +214,12 @@ describe("native media delivery, job to transport", () => {
       idempotencyKey: job.request.idempotencyKey,
       media: { ...mediaOf(job), stagedRef: again.stagedRef },
     });
-    await processChannelOutboundJob(redelivered, opts);
+    const second = await processChannelOutboundJob(redelivered, opts);
+    expect(second).toMatchObject({ disposition: "ack", status: "delivered" });
 
+    // Both attempts reached the transport (a redelivery that failed before it would leave one call), with one client id.
     const sent = fake.calls.filter((call) => call.op === "sendMedia");
-    expect(sent.length).toBeGreaterThanOrEqual(1);
+    expect(sent).toHaveLength(2);
     const ids = new Set(sent.map((call) => (call.args as { clientId: string }).clientId));
     expect(ids.size).toBe(1);
     // The fake transport honours the client id: a repeat is not sent twice.

@@ -308,6 +308,53 @@ describe("dispatchInbound: ports", () => {
     expect(result.payload.context).toMatchObject({ groupName: "Grupo da Equipe", groupMembers: ["Alice", "Bruno"] });
   });
 
+  it("records a quote reply that answers a person's open question without a turn, and asks with the reply", async () => {
+    const asked: unknown[] = [];
+    const reply = message({ externalId: "m-q", replyToId: "q-9", content: { type: "text", text: "sim" } });
+    const answered = published(
+      await dispatchInbound(
+        input({ message: reply }),
+        ports({
+          answersPersonQuestion: (announcement) => {
+            asked.push(announcement);
+            return true;
+          },
+        }).value,
+      ),
+    );
+    expect(asked).toEqual([answered.replyAnnouncement]);
+    expect(answered.payload._skipTurn).toBe(true);
+
+    const notAnswer = published(
+      await dispatchInbound(input({ message: reply }), ports({ answersPersonQuestion: () => false }).value),
+    );
+    expect(notAnswer.payload._skipTurn).toBeUndefined();
+    const noPort = published(await dispatchInbound(input({ message: reply }), ports().value));
+    expect(noPort.payload._skipTurn).toBeUndefined();
+  });
+
+  it("marks a group quote reply, so it never answers a question asked in a direct chat", async () => {
+    const result = published(
+      await dispatchInbound(
+        input({
+          message: message({
+            chatId: GROUP_JID,
+            replyToId: "q-2",
+            content: { type: "text", text: "sim" },
+            rawPayload: { pushName: "Alice", isGroup: true },
+          }),
+          chatJid: GROUP_JID,
+          isGroup: true,
+          sessionGroupId: "120363000000000001",
+          canonicalChatId: seedChat(GROUP_JID, "group"),
+          routerConfig: config({ routes: [{ pattern: "group:120363000000000001", accountId: "acc", agent: "main" }] }),
+        }),
+        ports().value,
+      ),
+    );
+    expect(result.replyAnnouncement).toMatchObject({ targetMessageId: "q-2", isGroup: true });
+  });
+
   it("answers a `/slash` command through the transport's text port", async () => {
     const p = ports();
     await dispatchInbound(input({ message: message({ content: { type: "text", text: "/help" } }) }), p.value);

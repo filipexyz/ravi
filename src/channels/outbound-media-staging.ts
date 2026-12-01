@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
+import { CHANNEL_OUTBOUND_MAX_AGE_MS } from "./outbound-stream.js";
 
 /**
  * The outbound media area: the one place a channel runner reads a file it was asked to send.
@@ -31,8 +32,13 @@ import { getRaviStateDir } from "../utils/paths.js";
  */
 
 export const OUTBOUND_MEDIA_DIR_NAME = "outbound-media" as const;
-/** What the boot sweep removes: a staged file older than this has no job left that could still send it. */
-export const OUTBOUND_MEDIA_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
+/**
+ * What the boot sweep removes. A job lives on the stream for `CHANNEL_OUTBOUND_MAX_AGE_MS` and can be redelivered all
+ * that time, so a staged file must outlive it: older than the stream retention plus a day, no job is left that could
+ * still send it. Files of jobs that ended are removed at their acknowledgement; this only collects what a dead runner
+ * left behind.
+ */
+export const OUTBOUND_MEDIA_MAX_AGE_MS = CHANNEL_OUTBOUND_MAX_AGE_MS + 24 * 60 * 60 * 1_000;
 
 /** The neutral kinds of file a media job carries; they match the response attachment vocabulary. */
 export type ChannelMediaKind = "image" | "video" | "audio" | "document";
@@ -59,16 +65,31 @@ export interface ChannelMediaOutboundContent {
   readonly media: ChannelMediaDescriptor;
 }
 
-export type OutboundMediaStagingErrorCode = "invalid_media";
+/**
+ * `invalid_media`: the file cannot be sent as it is. `media_expired`: the file is gone from the area, which is what a
+ * job that waited in retry past the retention window finds (the boot sweep removes it only after the stream's retention, so this means the file was lost, not that the job was slow), so the receipt
+ * says what happened instead of calling an old job a bad file.
+ */
+export type OutboundMediaStagingErrorCode = "invalid_media" | "media_expired";
 
 /** A staged file that cannot be sent as it is. Never retryable: sending again changes nothing. */
 export class OutboundMediaStagingError extends Error {
-  readonly code: OutboundMediaStagingErrorCode = "invalid_media";
+  readonly code: OutboundMediaStagingErrorCode;
   readonly retryable = false as const;
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(message: string, options?: ErrorOptions & { code?: OutboundMediaStagingErrorCode }) {
     super(message, options);
     this.name = "OutboundMediaStagingError";
+    this.code = options?.code ?? "invalid_media";
   }
+}
+
+/** A file that is not there (`ENOENT`) is expired; every other failure to look at it is an invalid file. */
+function missingFileError(cause: unknown): OutboundMediaStagingError {
+  const gone = (cause as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+  return new OutboundMediaStagingError("The staged media is no longer available", {
+    cause,
+    code: gone ? "media_expired" : "invalid_media",
+  });
 }
 
 export function outboundMediaRoot(stateDir: string = getRaviStateDir()): string {
@@ -125,14 +146,20 @@ export interface StagedOutboundMedia {
  * mode 0600 (no moment with a wider mode) and its SHA-256 is computed over the bytes actually copied, so a source that
  * changes while it is read yields a consistent staged file, not a torn one.
  */
-export function stageOutboundMedia(input: StageOutboundMediaInput): StagedOutboundMedia {
+export function stageOutboundMedia(
+  input: StageOutboundMediaInput,
+  ops: { readonly write?: typeof writeSync } = {},
+): StagedOutboundMedia {
   const root = input.root ?? outboundMediaRoot();
   ensureRoot(root);
+  const write = ops.write ?? writeSync;
 
   let sourceFd: number | undefined;
   try {
-    // O_NOFOLLOW: a symlink as the final component is refused instead of followed.
-    sourceFd = openSync(input.sourcePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    // O_NOFOLLOW: a symlink as the final component is refused instead of followed. O_NONBLOCK: opening a FIFO that has
+    // no writer would wait forever; opened this way it returns at once and the regular-file check below refuses it. A
+    // regular file is read the same with or without the flag.
+    sourceFd = openSync(input.sourcePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   } catch (error) {
     throw new OutboundMediaStagingError(
       `The media file cannot be read: ${(error as NodeJS.ErrnoException).code ?? "error"}`,
@@ -142,6 +169,7 @@ export function stageOutboundMedia(input: StageOutboundMediaInput): StagedOutbou
 
   const hash = createHash("sha256");
   let targetFd: number | undefined;
+  let temporaryPath: string | undefined;
   try {
     const sourceStat = fstatSync(sourceFd);
     if (!sourceStat.isFile()) throw new OutboundMediaStagingError("The media path is not a regular file");
@@ -153,12 +181,13 @@ export function stageOutboundMedia(input: StageOutboundMediaInput): StagedOutbou
     const random = randomBytes(16).toString("hex");
     // The checksum is only known after the copy: write under a temporary name and give the file its final name only
     // when every byte is there.
-    const temporaryPath = join(root, `${PARTIAL_PREFIX}${random}`);
+    const partialPath = join(root, `${PARTIAL_PREFIX}${random}`);
     targetFd = openSync(
-      temporaryPath,
+      partialPath,
       fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
       0o600,
     );
+    temporaryPath = partialPath;
     const buffer = Buffer.allocUnsafe(64 * 1024);
     let copied = 0;
     for (;;) {
@@ -171,7 +200,7 @@ export function stageOutboundMedia(input: StageOutboundMediaInput): StagedOutbou
       const chunk = buffer.subarray(0, read);
       hash.update(chunk);
       let offset = 0;
-      while (offset < chunk.length) offset += writeSync(targetFd, chunk, offset, chunk.length - offset);
+      while (offset < chunk.length) offset += write(targetFd, chunk, offset, chunk.length - offset);
     }
     closeSync(targetFd);
     targetFd = undefined;
@@ -179,7 +208,8 @@ export function stageOutboundMedia(input: StageOutboundMediaInput): StagedOutbou
     const sha256 = hash.digest("hex");
     const stagedRef = `${sha256}-${random}`;
     // `rename` inside one directory is atomic: the final name exists only with all its bytes.
-    renameSync(temporaryPath, join(root, stagedRef));
+    renameSync(partialPath, join(root, stagedRef));
+    temporaryPath = undefined;
     return {
       stagedRef,
       sha256,
@@ -192,6 +222,15 @@ export function stageOutboundMedia(input: StageOutboundMediaInput): StagedOutbou
         closeSync(targetFd);
       } catch {
         // no-cause: closing a descriptor that is already closed changes nothing; the copy error is rethrown below.
+      }
+    }
+    // The partial copy of this attempt goes now, with its bytes (a full disk is the case that matters); the age-based
+    // sweep only collects the partials of other, abandoned attempts.
+    if (temporaryPath) {
+      try {
+        rmSync(temporaryPath, { force: true });
+      } catch {
+        // no-cause: a partial copy that cannot be removed now is collected by the age-based sweep; the copy error is rethrown below.
       }
     }
     sweepPartials(root);
@@ -236,7 +275,7 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   try {
     realRoot = realpathSync(root);
   } catch (error) {
-    throw new OutboundMediaStagingError("The staged media is no longer available", { cause: error });
+    throw missingFileError(error);
   }
   const path = join(realRoot, input.stagedRef);
 
@@ -244,7 +283,7 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   try {
     stat = lstatSync(path);
   } catch (error) {
-    throw new OutboundMediaStagingError("The staged media is no longer available", { cause: error });
+    throw missingFileError(error);
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new OutboundMediaStagingError("The staged media is not a regular file");
@@ -254,7 +293,7 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   try {
     real = realpathSync(path);
   } catch (error) {
-    throw new OutboundMediaStagingError("The staged media is no longer available", { cause: error });
+    throw missingFileError(error);
   }
   if (!real.startsWith(realRoot + sep)) throw new OutboundMediaStagingError("The staged media is outside its area");
 

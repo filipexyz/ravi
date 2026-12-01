@@ -71,6 +71,11 @@ export interface ChannelOutboundProcessingResult {
   error?: string;
   phase?: ChannelOutboundProcessingPhase;
   nakDelayMs?: number;
+  /**
+   * Set when the job was refused because its idempotency key belongs to another request. The staged file a refused job
+   * names can be the file of the request that owns the key, so the cleanup must leave it alone.
+   */
+  reason?: "idempotency_conflict";
 }
 
 export interface PersistedOutboundMessage {
@@ -658,7 +663,7 @@ export async function processChannelOutboundJob(
       );
     } catch (error) {
       const message = errorMessage(error);
-      const failure = classifyNativeOutboundFailure(job, message);
+      const failure = classifyNativeOutboundFailure(job, message, error);
       logNativeOutboundSendFailure(job, failure, message);
       try {
         receiptStore.releaseClaim({
@@ -785,7 +790,7 @@ export async function processChannelOutboundJob(
 /**
  * Processes one job (see `processChannelOutboundJob`) and, for a media job that reached a terminal acknowledgement
  * (delivered, dropped or failed for good), removes its file from the outbound media area. A negative acknowledgement
- * keeps the file: the retry needs it. A file a job left behind is removed by the boot sweep after 24 hours.
+ * keeps the file: the retry needs it. A file a job left behind is removed by the boot sweep once it is older than the stream's retention.
  */
 export async function processChannelOutboundJobAndCleanUp(
   inputJob: ChannelOutboundJob,
@@ -793,7 +798,9 @@ export async function processChannelOutboundJobAndCleanUp(
 ): Promise<ChannelOutboundProcessingResult> {
   const result = await processChannelOutboundJob(inputJob, options);
   const content = inputJob.request.content;
-  if (content.type === "media" && result.disposition === "ack") {
+  // A job refused for an idempotency conflict does not own its file: a replay that changed the request can name the
+  // staged file of the original, which may still be in flight.
+  if (content.type === "media" && result.disposition === "ack" && result.reason !== "idempotency_conflict") {
     try {
       removeStagedOutboundMedia(content.media.stagedRef, options.outboundMediaRoot);
     } catch (error) {
@@ -996,27 +1003,30 @@ async function processWithoutReceiptLedger(
     delivered = await executeNativeOutbound(job, adapter, undefined, mediaRoot);
   } catch (error) {
     const message = errorMessage(error);
-    const failure = classifyNativeOutboundFailure(job, message);
+    const failure = classifyNativeOutboundFailure(job, message, error);
     logNativeOutboundSendFailure(job, failure, message);
-    await emitDelivery(emitEvent, traceRecorderForAttempt(recordTrace, deliveryAttempt), job, {
-      status: "failed",
-      reason: "send_error",
-      error: message,
-      retryable: failure.retryable,
-      ...(failure.reasonCode ? { unavailableReasonCode: failure.reasonCode } : {}),
-      target,
-      emitId,
-      idempotencyKey: job.request.idempotencyKey,
-      ...outboundContentTelemetry(job),
-      durationMs: Date.now() - t0,
-    });
-    return {
+    await emitDelivery(
+      emitEvent,
+      traceRecorderForAttempt(recordTrace, deliveryAttempt),
+      job,
+      outboundFailureTelemetry(error, {
+        status: "failed",
+        reason: "send_error",
+        retryable: failure.retryable,
+        ...(failure.reasonCode ? { unavailableReasonCode: failure.reasonCode } : {}),
+        target,
+        emitId,
+        idempotencyKey: job.request.idempotencyKey,
+        ...outboundContentTelemetry(job),
+        durationMs: Date.now() - t0,
+      }),
+    );
+    return outboundProcessingFailure(error, {
       disposition: failure.retryable ? "nak" : "ack",
       status: "failed",
       retryable: failure.retryable,
-      error: message,
       phase: "send",
-    };
+    });
   }
 
   try {
@@ -1071,19 +1081,6 @@ async function executeNativeOutbound(
   automatic?: Extract<PreparedSlackAutomaticText, { kind: "terminal" }>,
   mediaRoot?: string,
 ): Promise<NativeOutboundDeliveryResult> {
-  try {
-    return await dispatchNativeOutbound(job, adapter, automatic, mediaRoot);
-  } catch (error) {
-    throw markNonRetryableFailure(error);
-  }
-}
-
-async function dispatchNativeOutbound(
-  job: ChannelOutboundJob,
-  adapter: NativeOutboundDelivery,
-  automatic?: Extract<PreparedSlackAutomaticText, { kind: "terminal" }>,
-  mediaRoot?: string,
-): Promise<NativeOutboundDeliveryResult> {
   const baseRequest = {
     sessionName: job.request.origin.sessionName,
     emitId: job.request.origin.emitId,
@@ -1122,6 +1119,8 @@ async function dispatchNativeOutbound(
       ...(media.mimeType ? { mimeType: media.mimeType } : {}),
       ...(media.caption ? { caption: media.caption } : {}),
       ...(media.voiceNote ? { voiceNote: true } : {}),
+      sha256: media.sha256,
+      size: media.size,
     });
   }
   if (!("executeChatAction" in adapter)) {
@@ -1133,31 +1132,43 @@ async function dispatchNativeOutbound(
   });
 }
 
-/** The message prefix that tells `classifyNativeOutboundFailure` a failure is final. */
-const NON_RETRYABLE_FAILURE_PREFIX = "non_retryable: ";
-
 /**
  * A native adapter says whether a failure can be retried: its typed error carries `retryable: false` for a failure
- * that will not fix itself (a file the adapter refuses, an invalid target). That failure is rethrown with a marker the
- * classifier reads, keeping the original as the cause, so the job ends with a failure receipt instead of being
- * redelivered until the stream gives up. An error that does not say so (no `retryable` field, or `true`) is returned as
- * it is and keeps the default: retried with the same idempotency key. This holds for text, chat actions and media.
+ * that will not fix itself (a file the adapter refuses, an invalid target). The verdict is read from that field of the
+ * error, never from its text, so the message stays as the adapter wrote it. An error that does not say so (no
+ * `retryable` field, or `true`) keeps the default: retried with the same idempotency key. This holds for text, chat
+ * actions and media.
  */
-function markNonRetryableFailure(error: unknown): unknown {
-  if ((error as { retryable?: unknown } | undefined)?.retryable !== false) return error;
-  return new Error(`${NON_RETRYABLE_FAILURE_PREFIX}${errorMessage(error)}`, { cause: error });
+function adapterDeclaredFinal(error: unknown): boolean {
+  return (error as { retryable?: unknown } | undefined)?.retryable === false;
 }
 
+/** The stable code of a typed error (`invalid_media`, `media_expired`...), for the failure telemetry. Never the message. */
+function errorCodeOf(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : undefined;
+}
+
+type NativeOutboundFailure = {
+  retryable: boolean;
+  reasonCode?: "missing_connection" | "missing_scope" | "permission_denied" | "invalid_target";
+};
+
+/**
+ * The verdict for a failed send. What the adapter declared final (see `adapterDeclaredFinal`) is final for every
+ * channel and content type, and the channel's own mapping still names the reason (a Slack `missing_scope` that is also
+ * typed final keeps its `reasonCode`).
+ */
 function classifyNativeOutboundFailure(
   job: ChannelOutboundJob,
   message: string,
-): {
-  retryable: boolean;
-  reasonCode?: "missing_connection" | "missing_scope" | "permission_denied" | "invalid_target";
-} {
-  // The adapter's own verdict first (see `markNonRetryableFailure`): a failure it declares final is final for every
-  // channel and content type (`invalid_media` is the case that matters most). Anything else follows the rules below.
-  if (message.startsWith(NON_RETRYABLE_FAILURE_PREFIX)) return { retryable: false };
+  error: unknown,
+): NativeOutboundFailure {
+  const mapped = mapNativeOutboundFailure(job, message);
+  return adapterDeclaredFinal(error) ? { ...mapped, retryable: false } : mapped;
+}
+
+function mapNativeOutboundFailure(job: ChannelOutboundJob, message: string): NativeOutboundFailure {
   if (job.request.channelId.toLowerCase() !== "slack") {
     return { retryable: true };
   }
@@ -1500,6 +1511,7 @@ async function emitFingerprintConflict(
     retryable: false,
     error,
     phase: "receipt_claim",
+    reason: "idempotency_conflict",
   };
 }
 
@@ -1829,7 +1841,12 @@ function outboundProcessingFailure(
 
 /** Delivery telemetry contains only a bounded diagnostic, never the caught provider payload. */
 function outboundFailureTelemetry(error: unknown, payload: Record<string, unknown>): Record<string, unknown> {
-  return { ...payload, error: errorDiagnostic(error, { operation: "channel_outbound_send" }).cause };
+  const errorCode = errorCodeOf(error);
+  return {
+    ...payload,
+    ...(errorCode ? { errorCode } : {}),
+    error: errorDiagnostic(error, { operation: "channel_outbound_send" }).cause,
+  };
 }
 
 function errorMessage(error: unknown): string {

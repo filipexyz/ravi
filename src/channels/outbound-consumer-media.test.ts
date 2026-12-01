@@ -133,6 +133,9 @@ describe("channel outbound consumer: media", () => {
       filename: "relatorio.pdf",
       mimeType: "application/pdf",
       caption: "segue o relatório",
+      // What the core verified travels with the path, so an adapter that links the file re-checks the same bytes.
+      sha256: staged.sha256,
+      size: staged.size,
     });
     // The adapter gets the real path (the temp dir is a link on macOS).
     expect(seen[0]!.request.filePath.startsWith(realpathSync(root))).toBe(true);
@@ -485,5 +488,136 @@ describe("the adapter's verdict on retrying, for every content type", () => {
       }) as never,
     });
     expect(emitted.some((entry) => entry.payload.status === "failed" && entry.payload.retryable === false)).toBe(true);
+  });
+});
+
+describe("media failures: the code in the telemetry, the verdict in a field and the file that is not the job's", () => {
+  const typedError = (retryable: boolean, code: string, message: string) =>
+    Object.assign(new Error(message), { code, retryable });
+
+  async function runAndCollect(job: ChannelOutboundJob, options: Partial<ChannelOutboundConsumerOptions>) {
+    const emitted: Array<Record<string, unknown>> = [];
+    const result = await run(job, {
+      persistDelivery: false,
+      emitEvent: (async (_topic: string, payload: Record<string, unknown>) => {
+        emitted.push(payload);
+      }) as never,
+      ...options,
+    });
+    return { result, emitted, failure: emitted.find((payload) => payload.status === "failed") };
+  }
+
+  it("a file the retention sweep removed is reported as media_expired, a changed one as invalid_media", async () => {
+    const gone = stage("gone");
+    rmSync(join(root, gone.stagedRef));
+    const changed = stage("original");
+    writeFileSync(join(root, changed.stagedRef), "tampered!");
+
+    for (const [job, code] of [
+      [mediaJob(gone), "media_expired"],
+      [mediaJob(changed), "invalid_media"],
+    ] as const) {
+      const { delivery } = adapter();
+      const { result, failure } = await runAndCollect(job, { mediaDeliveries: [delivery] });
+      expect(result, code).toMatchObject({ disposition: "ack", status: "failed", retryable: false });
+      expect(failure, code).toMatchObject({ errorCode: code, retryable: false });
+      expect(delivery.deliverMedia).not.toHaveBeenCalled();
+    }
+  });
+
+  it("the final verdict travels in the error's field: the message is left as the adapter wrote it", async () => {
+    const delivery: NativeMediaDelivery = {
+      channelId: "whatsapp",
+      supports: () => true,
+      deliverMedia: mock(async () => {
+        throw typedError(false, "invalid_media", "the media path is not a non-empty file");
+      }),
+    };
+    const { result, failure } = await runAndCollect(mediaJob(stage()), { mediaDeliveries: [delivery] });
+    expect(result).toMatchObject({ disposition: "ack", retryable: false, phase: "send" });
+    expect(result.error).toBe("the media path is not a non-empty file");
+    expect(failure).toMatchObject({ errorCode: "invalid_media", retryable: false });
+    expect(JSON.stringify(failure)).not.toContain("non_retryable");
+  });
+
+  it("a Slack error that is typed final still gets its reason code from the Slack mapping", async () => {
+    const slackJob: ChannelOutboundJob = {
+      jobId: "slack-1",
+      status: "queued",
+      attemptCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+      request: {
+        requestId: "slack-1",
+        channelId: "slack",
+        accountId: "main",
+        targetChatId: "C0001",
+        origin: { sessionName: "s1", emitId: "e1" },
+        content: {
+          type: "chat_action",
+          actionId: "message.react",
+          providerMessageId: "1711111111.000100",
+          emoji: "👍",
+        },
+        idempotencyKey: "slack-1:key",
+        target: { channel: "slack", accountId: "main", chatId: "C0001" },
+      },
+    };
+    const action: NativeChatActionDelivery = {
+      channelId: "slack",
+      supports: () => true,
+      executeChatAction: mock(async () => {
+        throw typedError(
+          false,
+          "slack_api_error",
+          "Slack reactions.add failed: missing_scope (needed=reactions:write)",
+        );
+      }),
+    };
+    const { result, failure } = await runAndCollect(slackJob, { deliveries: [], actionDeliveries: [action] });
+    expect(result).toMatchObject({ disposition: "ack", status: "failed", retryable: false });
+    expect(failure).toMatchObject({ retryable: false, unavailableReasonCode: "missing_scope" });
+  });
+
+  it("a job refused for an idempotency conflict leaves alone the staged file that may belong to the original", async () => {
+    const state = await createIsolatedRaviState("ravi-outbound-media-conflict-");
+    try {
+      const staged = stage("the original bytes");
+      const original = mediaJob(staged, { caption: "original" }, "conflict-req");
+      // Same idempotency key, same staged file, another request: a replay that changed the caption.
+      const replay = mediaJob(staged, { caption: "changed" }, "conflict-req");
+      expect(replay.request.idempotencyKey).toBe(original.request.idempotencyKey);
+
+      const failing: NativeMediaDelivery = {
+        channelId: "whatsapp",
+        supports: () => true,
+        deliverMedia: mock(async () => {
+          throw typedError(true, "transport_unavailable", "the transport is down");
+        }),
+      };
+      const common = { persistDeliveredMedia: () => ({ canonicalMessageId: "canon-1" }), emitEvent: async () => {} };
+      // The original is still in flight: refused once for the retry, its file stays for it.
+      expect(await run(original, { ...common, mediaDeliveries: [failing] })).toMatchObject({ disposition: "nak" });
+      expect(existsSync(join(root, staged.stagedRef))).toBe(true);
+
+      const { delivery: never } = adapter();
+      const conflict = await run(replay, { ...common, mediaDeliveries: [never], emitEvent: async () => {} });
+      expect(conflict).toMatchObject({
+        disposition: "ack",
+        status: "failed",
+        retryable: false,
+        phase: "receipt_claim",
+        reason: "idempotency_conflict",
+      });
+      expect(never.deliverMedia).not.toHaveBeenCalled();
+      // The file of the original is still there, and the original's retry delivers it.
+      expect(existsSync(join(root, staged.stagedRef))).toBe(true);
+      const { delivery, seen } = adapter();
+      const retried = await run(original, { ...common, mediaDeliveries: [delivery], emitEvent: async () => {} });
+      expect(retried).toMatchObject({ disposition: "ack", status: "delivered" });
+      expect(seen[0]!.bytes).toBe("the original bytes");
+    } finally {
+      await cleanupIsolatedRaviState(state);
+    }
   });
 });
