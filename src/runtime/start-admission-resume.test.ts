@@ -14,6 +14,7 @@ import { preserveRejectedRuntimeStart } from "./start-admission-inbox.js";
 import { RuntimeStartCapacityError, type RuntimeStartCapacitySnapshot } from "./start-admission.js";
 import {
   RETAINED_START_TTL_MS,
+  claimRetainedStart,
   classifyRetainedStart,
   listRetainedStarts,
   resumeRetainedStarts,
@@ -164,6 +165,17 @@ describe("resumeRetainedStarts", () => {
     markLocalInboxItem(item.id, "open", { eventType: "resume_deferred" });
     await resumeRetainedStarts(h.deps);
     expect(h.runs).toHaveLength(1);
+  });
+
+  it("the claim itself refuses a fenced item whose status went back to seen", () => {
+    const item = save("child", { prompt: "pedido" });
+    expect(claimRetainedStart(item.id, ["open", "seen"], "resume_claimed")).toBe(true);
+    readLocalInboxItem(item.id);
+    expect(statusOf(item.id)).toBe("seen");
+    // A runner that listed the item before the read still loses the compare-and-set.
+    expect(claimRetainedStart(item.id, ["open", "seen"], "resume_requeue_claimed")).toBe(false);
+    markLocalInboxItem(item.id, "open", { eventType: "resume_deferred" });
+    expect(claimRetainedStart(item.id, ["open", "seen"], "resume_claimed")).toBe(true);
   });
 
   it("re-checks supersession inside the session lane, after the live work queued ahead of it", async () => {
