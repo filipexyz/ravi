@@ -36,11 +36,13 @@ import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
 import {
   bindRuntimeCredentialAttemptTurn,
   createRuntimeCredential,
+  recordRuntimeCredentialFailure,
   getRuntimeCredentialHealth,
   markRuntimeCredentialAttemptStarted,
   reserveRuntimeCredentialAttempt,
 } from "./credential-store.js";
 import { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import { isRuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { registerRuntimeCredentialRefreshHook, unregisterRuntimeCredentialRefreshHook } from "./credential-refresh.js";
 import { createRuntimeContext } from "./context-registry.js";
 import { getRuntimeTurnAttempt } from "./crash-recovery-store.js";
@@ -2478,6 +2480,88 @@ describe("runtime session trace instrumentation", () => {
         crashRecovery,
       }),
     ).rejects.toThrow("No managed runtime credential could be resolved");
+  });
+
+  it("throws a typed outage when every credential hit its usage limit: kind, since and next reset, no label for chat", async () => {
+    createRuntimeCredential({
+      id: "rcred_trace_exhausted",
+      label: "trace-secret-label",
+      runtimeProvider: PROVIDER,
+      upstreamProvider: "openai",
+      bindings: [
+        {
+          sourceKind: "env",
+          targetKind: "env",
+          targetName: "OPENAI_API_KEY",
+          secretRef: "env:RAVI_TRACE_EXHAUSTED_OPENAI_KEY",
+          sourceHint: "RAVI_TRACE_EXHAUSTED_OPENAI_KEY",
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    const failedAt = Date.now() - 20 * 60_000;
+    const resetAt = Date.now() + 3 * 24 * 60 * 60_000;
+    recordRuntimeCredentialFailure(
+      "rcred_trace_exhausted",
+      {
+        kind: "quota_exhausted",
+        confidence: "high",
+        runtimeProvider: PROVIDER,
+        upstreamProvider: "openai",
+        resetAt,
+        source: "sdk-error",
+      },
+      failedAt,
+    );
+
+    const provider: SessionRuntimeProvider = {
+      id: PROVIDER,
+      getCapabilities: () => capabilities,
+      startSession: () => makeRuntimeSession([]),
+    };
+    const error = await buildRuntimeStartRequest({
+      runId: "run-build-exhausted-credential",
+      sessionName: SESSION_NAME,
+      prompt: { prompt: "hello trace", source, deliveryBarrier: "after_tool" },
+      session: makeSession(),
+      agent: makeAgent(),
+      runtimeProviderId: PROVIDER,
+      runtimeProvider: provider,
+      runtimeCapabilities: capabilities,
+      sessionCwd: stateDir ?? "/tmp",
+      dbSessionKey: SESSION_KEY,
+      model: MODEL,
+      runtimeResolution: {
+        options: { model: MODEL },
+        sources: { model: "agent_default", effort: null, thinking: null },
+        hasTaskRuntimeContext: false,
+      },
+      storedRuntimeSessionParams: undefined,
+      canResumeStoredSession: false,
+      resolvedSource: source,
+      streamingSession: makeStreamingSession({ pendingMessages: [] }),
+      stashedMessages: new Map(),
+      defaultRuntimeProviderId: "claude",
+      crashRecovery,
+    }).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(isRuntimeCredentialUnavailableError(error)).toBe(true);
+    if (!isRuntimeCredentialUnavailableError(error)) return;
+    // Operator text keeps the label and the reason.
+    expect(error.message).toContain("trace-secret-label: status:exhausted");
+    expect(error.selection).toMatchObject({ runtimeProvider: PROVIDER, model: MODEL, agentId: "main" });
+    expect(error.outage.kind).toBe("usage_limit");
+    expect(error.outage.since).toBe(failedAt);
+    expect(error.outage.nextRecheckAt).toBe(resetAt);
+    // Chat text: kind and durations, never the label.
+    expect(error.publicMessage).toContain("reached its usage limit");
+    expect(error.publicMessage).toContain("for 20 min");
+    expect(error.publicMessage).toMatch(/frees up in (2 d 23 h|3 d)/);
+    expect(error.publicMessage).not.toContain("trace-secret-label");
   });
 
   it("infers upstream provider and maps Codex auth profiles into the runtime env", async () => {

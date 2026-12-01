@@ -45,6 +45,10 @@ import {
 import { logger } from "../utils/logger.js";
 import { resolveRuntimeContext, revokeAgentRuntimeContextsForSession } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import { selectRuntimeCredential } from "./credential-pool.js";
+import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
+import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
+import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
 import {
   createQueuedRuntimeUserMessage,
@@ -209,6 +213,9 @@ export interface RuntimeSessionDispatcherOptions {
   notifyRuntimeRecoveryExhausted(input: RuntimeRecoveryExhaustedAlertInput): Promise<void>;
   getConfigModel(): string;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
+  /** Test seam: ask the credential pool whether a held session can start again. */
+  isRuntimeCredentialAvailable?: (selection: RuntimeCredentialWaitSelection) => Promise<boolean>;
+  runtimeCredentialRecheckMs?: number;
   pendingStartTimeoutMs?: number;
   idleSessionTtlMs?: number;
   /** How long a session with pending background work may sit without a turn. */
@@ -273,8 +280,32 @@ export class RuntimeSessionDispatcher {
   private readonly pendingApprovalHoldNoticed = new Map<string, string>();
   private reclaimTimer: ReturnType<typeof setInterval> | null = null;
   private reclaiming = false;
+  /** Sessions whose start found the credential pool empty, held until a credential is usable. */
+  readonly credentialWaiter: RuntimeCredentialWaiter;
 
-  constructor(private readonly options: RuntimeSessionDispatcherOptions) {}
+  constructor(private readonly options: RuntimeSessionDispatcherOptions) {
+    this.credentialWaiter = new RuntimeCredentialWaiter({
+      hasHeldMessages: (sessionName) => (this.stashedMessages.get(sessionName)?.length ?? 0) > 0,
+      isSessionBusy: (sessionName) => {
+        const live = this.streamingSessions.get(sessionName);
+        return (
+          Boolean(live && !live.done) ||
+          this.startingSessions.has(sessionName) ||
+          this.pendingStartSessions.has(sessionName)
+        );
+      },
+      isCredentialAvailable:
+        options.isRuntimeCredentialAvailable ??
+        (async (selection) => {
+          // The same pre-selection refresh a start runs (local state only), so a
+          // usage window that ended is seen without a start attempt.
+          await refreshRuntimeCredentialPool({ ...selection, reason: "preselect" });
+          return selectRuntimeCredential(selection).credential !== null;
+        }),
+      resume: (sessionName) => this.restartStashedSession(sessionName, "runtime_credential_available"),
+      ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
+    });
+  }
 
   private pendingStartTimeoutMs(): number {
     return this.options.pendingStartTimeoutMs ?? resolveRuntimePendingStartTimeoutMs();
@@ -308,6 +339,7 @@ export class RuntimeSessionDispatcher {
   }
 
   stopPoolReclaimer(): void {
+    this.credentialWaiter.stop();
     this.reclaiming = false;
     if (this.reclaimTimer) {
       clearInterval(this.reclaimTimer);
@@ -1963,6 +1995,8 @@ export class RuntimeSessionDispatcher {
         restartStashedSession: ({ sessionName: stashedSessionName, reason }) =>
           this.restartStashedSession(stashedSessionName, reason),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
+        holdForRuntimeCredential: ({ sessionName: heldSessionName, selection, userPrompt }) =>
+          this.credentialWaiter.arm(heldSessionName, selection, { userPrompt }),
         crashRecovery: this.options.crashRecovery,
       });
     } finally {

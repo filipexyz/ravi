@@ -11,6 +11,7 @@ import { runnerReleaseGuardAdapter } from "../../channels/runner-release-status.
 import {
   buildChannelRunnerReleaseCheck,
   buildNativeChannelRuntimeCheck,
+  buildRuntimeCredentialPoolsCheck,
   inspectDoctor,
   probeDoctorRunnerAdapters,
   runDoctor,
@@ -262,6 +263,7 @@ function makeHealthyDeps() {
     codexKnowledgeParityHolds: () => true,
     listInboxSubscriptions: () => [{ id: "sub_1" }],
     inspectNativeChannelRuntime: () => ({ channels: [], runnerStatus: null }),
+    inspectRuntimeCredentialPools: () => [],
     inspectManagedRuntime: () => null,
     probeChannelRunnerAdapters: async () => null,
   };
@@ -1891,5 +1893,65 @@ describe("mcp.native_unregistered", () => {
       );
       expect(other.checks.find((entry) => entry.id === "mcp.native_unregistered")).toMatchObject({ status: "pass" });
     }
+  });
+});
+
+describe("buildRuntimeCredentialPoolsCheck", () => {
+  const NOW = Date.UTC(2026, 11, 1, 14, 30);
+  const MIN = 60_000;
+
+  it("fails when a provider pool has nothing usable, with labels, reasons and the first reset", () => {
+    const check = buildRuntimeCredentialPoolsCheck(
+      [
+        {
+          runtimeProvider: "claude",
+          total: 2,
+          usable: 0,
+          outage: {
+            kind: "usage_limit",
+            credentialCount: 2,
+            since: NOW - 15 * MIN,
+            nextRecheckAt: NOW + 72 * 60 * MIN,
+          },
+          rejected: [
+            {
+              label: "claude-oauth-luis",
+              reason: "status:exhausted",
+              readyAt: NOW + 72 * 60 * MIN,
+              lastFailureAt: NOW - 15 * MIN,
+            },
+            { label: "claude-oauth-luis-local", reason: "status:exhausted", readyAt: NOW + 72 * 60 * MIN },
+          ],
+        },
+        { runtimeProvider: "codex", total: 1, usable: 1, rejected: [] },
+      ],
+      NOW,
+    );
+    expect(check.id).toBe("runtime.credential_pools");
+    expect(check.status).toBe("fail");
+    expect(check.summary).toBe("claude: no usable credential (usage limit) for 15 min, first frees up in 3 d");
+    expect(check.details).toContain("claude: 0 of 2 usable");
+    expect(check.details?.join("\n")).toContain("claude-oauth-luis: usage limit (status:exhausted), failed 15 min ago");
+    expect(check.fixHint).toContain("no restart needed");
+  });
+
+  it("passes when every pool has a usable credential and says when a window already ended", () => {
+    const check = buildRuntimeCredentialPoolsCheck(
+      [
+        {
+          runtimeProvider: "claude",
+          total: 2,
+          usable: 1,
+          rejected: [{ label: "old", reason: "status:exhausted", readyAt: NOW - MIN }],
+        },
+      ],
+      NOW,
+    );
+    expect(check.status).toBe("ok");
+    expect(check.details?.join("\n")).toContain("window ended; recovers on the next start");
+  });
+
+  it("passes with no managed credentials", () => {
+    expect(buildRuntimeCredentialPoolsCheck([], NOW).status).toBe("ok");
   });
 });

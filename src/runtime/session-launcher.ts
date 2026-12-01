@@ -47,6 +47,11 @@ import { updateRuntimeLiveState } from "./live-state.js";
 import { applyProviderModelRule } from "./model-catalog.js";
 import { ensureObserverBindingsForSession } from "./observation-plane.js";
 import { formatUserFacingTurnFailure, publicRuntimeFailureDetail } from "./public-failure.js";
+import {
+  isRuntimeCredentialUnavailableError,
+  RUNTIME_CREDENTIAL_WAIT_USER_NOTICE,
+  type RuntimeCredentialWaitSelection,
+} from "./credential-unavailable.js";
 import { reportRuntimePromptIntakeFailure } from "./intake-failure.js";
 import { isSessionRelayTurn } from "./turn-origin.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
@@ -75,7 +80,60 @@ export interface StartRuntimeSessionOptions {
   drainPendingStarts(): void;
   restartStashedSession?(input: { sessionName: string; reason: string }): void | Promise<void>;
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
+  /**
+   * Hold the session until its credential pool has a usable credential again.
+   * Returns whether the chat should be told (see RuntimeCredentialWaiter.arm).
+   */
+  holdForRuntimeCredential?(input: {
+    sessionName: string;
+    selection: RuntimeCredentialWaitSelection;
+    userPrompt: boolean;
+  }): boolean;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
+}
+
+/**
+ * Automation turns (cron, trigger, heartbeat, follow-up, observer, MCP call)
+ * report their own failure and are never replayed later by themselves, the
+ * same rule a daemon restart applies to them.
+ */
+function isCredentialWaitReplayablePrompt(prompt: RuntimeLaunchPrompt): boolean {
+  return !(
+    prompt._cron ||
+    prompt._trigger ||
+    prompt._heartbeat ||
+    prompt._sessionFollowup ||
+    prompt._observation ||
+    prompt._mcpCall
+  );
+}
+
+export interface RuntimeCredentialStartHold {
+  held: boolean;
+  notify: boolean;
+}
+
+/**
+ * A start found the credential pool empty. Keep what the start was carrying
+ * (the launch prompt, unless it was rebuilt from held messages) and arm the
+ * wait, so the session resumes when a credential is usable, as a daemon
+ * restart would have done.
+ */
+export function holdStartForRuntimeCredential(
+  options: Pick<StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages" | "holdForRuntimeCredential">,
+  selection: RuntimeCredentialWaitSelection,
+): RuntimeCredentialStartHold {
+  const { sessionName, prompt, stashedMessages } = options;
+  if (!options.holdForRuntimeCredential) return { held: false, notify: true };
+  const resumedFromHeld = prompt._resumeStashedMessages === true;
+  if (!resumedFromHeld && isCredentialWaitReplayablePrompt(prompt)) {
+    const queued = stashedMessages.get(sessionName) ?? [];
+    queued.push(createQueuedRuntimeUserMessage(prompt));
+    stashedMessages.set(sessionName, queued);
+  }
+  if ((stashedMessages.get(sessionName)?.length ?? 0) === 0) return { held: false, notify: true };
+  const notify = options.holdForRuntimeCredential({ sessionName, selection, userPrompt: !resumedFromHeld });
+  return { held: true, notify };
 }
 
 export function updateRuntimeSessionMetadata(sessionKey: string, prompt: RuntimeLaunchPrompt): void {
@@ -518,6 +576,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     }
     const errorMessage = err instanceof Error ? err.message : String(err);
     await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
+    const credentialHold = isRuntimeCredentialUnavailableError(err)
+      ? holdStartForRuntimeCredential(options, err.selection)
+      : undefined;
 
     log.error("Failed to start streaming session", {
       sessionName,
@@ -557,6 +618,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       payloadJson: {
         provider: runtimeProviderId,
         recoverable: false,
+        ...(credentialHold
+          ? {
+              credentialHold: credentialHold.held,
+              credentialOutage: isRuntimeCredentialUnavailableError(err) ? err.outage : null,
+              userNotified: credentialHold.notify,
+            }
+          : {}),
       },
     });
 
@@ -567,12 +635,14 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       _turnProvenance: classifyTurnProvenance({ prompt }),
       error: errorMessage,
       recoverable: false,
+      ...(credentialHold?.held ? { credentialHold: true } : {}),
       ...(resolvedSource ? { _source: resolvedSource } : {}),
     });
 
-    if (resolvedSource && agent.mode !== "sentinel") {
+    if (resolvedSource && agent.mode !== "sentinel" && credentialHold?.notify !== false) {
+      const failureText = formatUserFacingTurnFailure(err);
       await nats.emit(`ravi.session.${sessionName}.response`, {
-        response: formatUserFacingTurnFailure(err),
+        response: credentialHold?.held ? `${failureText} ${RUNTIME_CREDENTIAL_WAIT_USER_NOTICE}` : failureText,
         target: resolvedSource,
         _emitId: Math.random().toString(36).slice(2, 8),
         _instanceId: instanceId,

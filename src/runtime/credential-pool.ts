@@ -3,6 +3,7 @@ import {
   listRuntimeCredentials,
   getRuntimeCredentialHealth,
 } from "./credential-store.js";
+import { describeRuntimeCredentialOutage, type RuntimeCredentialOutage } from "./credential-unavailable.js";
 import type {
   RuntimeCredentialRecord,
   RuntimeCredentialSelectionRequest,
@@ -99,4 +100,52 @@ function matchesAllowlist(allowlist: string[], value: string | undefined): boole
 function matchesDenylist(denylist: string[], value: string | undefined): boolean {
   if (!denylist.length || !value) return false;
   return denylist.includes(value);
+}
+
+export interface RuntimeCredentialPoolInspection {
+  runtimeProvider: RuntimeCredentialRecord["runtimeProvider"];
+  total: number;
+  usable: number;
+  /** Set when nothing in the pool is usable. */
+  outage?: RuntimeCredentialOutage;
+  rejected: Array<{ label: string; reason: string; readyAt?: number; lastFailureAt?: number }>;
+}
+
+/**
+ * Read-only view of each provider's managed pool for `ravi doctor`. It does not
+ * run the pre-selection refresh (that writes), so a usage window that already
+ * ended still shows here until the next start refreshes it; `readyAt` says so.
+ */
+export function inspectRuntimeCredentialPools(now = Date.now()): RuntimeCredentialPoolInspection[] {
+  const page = listRuntimeCredentials({ includeDisabled: true, limit: 500 });
+  const providers = [
+    ...new Set(page.items.filter((item) => item.authMethod !== "model-broker").map((item) => item.runtimeProvider)),
+  ].sort();
+  return providers.map((runtimeProvider) => {
+    const selection = selectRuntimeCredential({ runtimeProvider, now });
+    const total = selection.candidates.length + selection.rejected.length;
+    const rejected = selection.rejected
+      .filter((item) => item.reason !== "model_broker_requires_route_lease")
+      .map((item) => {
+        const health = getRuntimeCredentialHealth(item.credentialId);
+        const readyAt = health?.cooldownUntil ?? health?.resetAt;
+        return {
+          label: item.label,
+          reason: item.reason,
+          ...(readyAt !== undefined ? { readyAt } : {}),
+          ...(health?.lastFailureAt !== undefined ? { lastFailureAt: health.lastFailureAt } : {}),
+        };
+      });
+    return {
+      runtimeProvider,
+      total,
+      usable: selection.candidates.length,
+      ...(selection.candidates.length === 0
+        ? {
+            outage: describeRuntimeCredentialOutage(selection.rejected, (id) => getRuntimeCredentialHealth(id), now),
+          }
+        : {}),
+      rejected,
+    };
+  });
 }

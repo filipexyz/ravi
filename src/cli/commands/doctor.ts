@@ -62,6 +62,8 @@ import {
 } from "../../router/router-db.js";
 import { probeChannelRunnerHealth, type ChannelAdapterHealth } from "../../channels/health.js";
 import { inspectNativeChannelRuntime, type NativeChannelRuntimeSnapshot } from "../../channels/native-readiness.js";
+import { inspectRuntimeCredentialPools, type RuntimeCredentialPoolInspection } from "../../runtime/credential-pool.js";
+import { classifyRejectedCredentialReason, formatDuration } from "../../runtime/credential-unavailable.js";
 import { describeRunnerRelease, inspectRunnerRelease } from "../../channels/runner-release-status.js";
 import { buildManagedRuntimeIdentity, type ManagedRuntimeIdentity } from "../../managed-runtime.js";
 import { CHANNELS_PM2_PROCESS_NAME, getPm2Process, getPm2Processes, isPm2Available } from "../../pm2.js";
@@ -309,6 +311,8 @@ type DoctorDeps = {
   codexKnowledgeParityHolds: typeof codexKnowledgeParityHolds;
   listInboxSubscriptions: (opts?: { enabledOnly?: boolean }) => unknown[];
   inspectNativeChannelRuntime: () => NativeChannelRuntimeSnapshot;
+  /** Each runtime provider's managed credential pool, read-only. */
+  inspectRuntimeCredentialPools: () => RuntimeCredentialPoolInspection[];
   /** The daemon and the channel runner as PM2 and their boot receipts show them; null when PM2 is unavailable. */
   inspectManagedRuntime: () => Pick<ManagedRuntimeIdentity, "daemon" | "channels"> | null;
   /** The adapter health the runner with this PM2 PID reports over NATS; null when it does not answer. */
@@ -413,6 +417,7 @@ const DEFAULT_DEPS: DoctorDeps = {
       listChannels: dbListChannels,
       runnerStatus: () => (isPm2Available() ? (getPm2Process(CHANNELS_PM2_PROCESS_NAME)?.status ?? "missing") : null),
     }),
+  inspectRuntimeCredentialPools: () => inspectRuntimeCredentialPools(),
   inspectManagedRuntime: () =>
     isPm2Available()
       ? buildManagedRuntimeIdentity(getPm2Processes({ strict: true }), process.env.RAVI_BUNDLE ?? process.argv[1])
@@ -682,6 +687,7 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
     });
     addCheck(checks, () => buildInboundIdentityResolutionCheck(deps));
     addCheck(checks, () => buildNativeChannelRuntimeCheck(deps.inspectNativeChannelRuntime()));
+    addCheck(checks, () => buildRuntimeCredentialPoolsCheck(deps.inspectRuntimeCredentialPools()));
     addCheck(checks, () => {
       try {
         return buildChannelRunnerReleaseCheck({
@@ -1645,6 +1651,66 @@ function buildRaviDbCheck(dbPath: string, deps: DoctorDeps): LegacyDoctorCheck {
  * whose broker connection is missing, or a runner that is not online, leaves
  * replies queued with nothing else in the logs (7984bc41).
  */
+/**
+ * A provider whose managed pool has nothing usable fails every start for that
+ * provider (01/12: every Claude session down for ~36 min after the weekly
+ * limit). Say which credentials, why, and when the first one frees up.
+ */
+export function buildRuntimeCredentialPoolsCheck(
+  pools: readonly RuntimeCredentialPoolInspection[],
+  now = Date.now(),
+): LegacyDoctorCheck {
+  const base = { id: "runtime.credential_pools", domain: "runtime", title: "Runtime credential pools" } as const;
+  if (pools.length === 0) {
+    return { ...base, status: "ok", summary: "no managed runtime credentials configured", data: { pools: [] } };
+  }
+  const empty = pools.filter((pool) => pool.total > 0 && pool.usable === 0);
+  const details: string[] = [];
+  for (const pool of pools) {
+    details.push(`${pool.runtimeProvider}: ${pool.usable} of ${pool.total} usable`);
+    for (const item of pool.rejected) {
+      const kind = classifyRejectedCredentialReason(item.reason);
+      const parts = [`  ${item.label}: ${kind.replace(/_/g, " ")} (${item.reason})`];
+      if (item.lastFailureAt !== undefined) parts.push(`failed ${formatDuration(now - item.lastFailureAt)} ago`);
+      if (item.readyAt !== undefined) {
+        parts.push(
+          item.readyAt > now
+            ? `frees up in ${formatDuration(item.readyAt - now)} (${new Date(item.readyAt).toISOString()})`
+            : "window ended; recovers on the next start",
+        );
+      }
+      details.push(parts.join(", "));
+    }
+  }
+  if (empty.length === 0) {
+    return {
+      ...base,
+      status: "ok",
+      summary: `every provider pool has a usable credential (${pools.map((pool) => pool.runtimeProvider).join(", ")})`,
+      details,
+      data: { pools },
+    };
+  }
+  const summary = empty
+    .map((pool) => {
+      const outage = pool.outage;
+      const since = outage?.since !== undefined ? ` for ${formatDuration(now - outage.since)}` : "";
+      const next =
+        outage?.nextRecheckAt !== undefined ? `, first frees up in ${formatDuration(outage.nextRecheckAt - now)}` : "";
+      return `${pool.runtimeProvider}: no usable credential (${(outage?.kind ?? "unavailable").replace(/_/g, " ")})${since}${next}`;
+    })
+    .join("; ");
+  return {
+    ...base,
+    status: "fail",
+    summary,
+    details,
+    fixHint:
+      "add or enable a credential with `ravi runtime credentials add|enable`, or wait for the reset; held sessions resume by themselves when one is usable (no restart needed)",
+    data: { pools },
+  };
+}
+
 export function buildNativeChannelRuntimeCheck(snapshot: NativeChannelRuntimeSnapshot): LegacyDoctorCheck {
   const id = "channels.native_runtime";
   const title = "Native channel runtime";

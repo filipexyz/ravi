@@ -70,9 +70,11 @@ import {
 } from "./credential-resolver.js";
 import {
   bindRuntimeCredentialAttemptTurn,
+  getRuntimeCredentialHealth,
   markRuntimeCredentialAttemptStarted,
   reserveRuntimeCredentialAttempt,
 } from "./credential-store.js";
+import { describeRuntimeCredentialOutage, RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { buildRuntimeHostAttachments } from "./runtime-host-attachments.js";
 import { resolveObservationAllowedTools } from "./observation-plane.js";
 import { prepareRuntimeProviderBootstrap } from "./runtime-provider-bootstrap.js";
@@ -705,7 +707,18 @@ async function buildRuntimeStartRequestInternal(
         runId,
       });
   if (!credentialResolution.attemptBinding && credentialResolution.managedPoolConfigured) {
-    throw new Error(formatRuntimeCredentialResolutionFailure(runtimeProviderId, model, credentialResolution.rejected));
+    const now = Date.now();
+    throw new RuntimeCredentialUnavailableError({
+      message: formatRuntimeCredentialResolutionFailure(runtimeProviderId, model, credentialResolution.rejected),
+      selection: {
+        runtimeProvider: runtimeProviderId,
+        ...(upstreamProvider ? { upstreamProvider } : {}),
+        ...(model ? { model } : {}),
+        agentId: agent.id,
+      },
+      outage: describeRuntimeCredentialOutage(credentialResolution.rejected, getRuntimeCredentialHealth, now),
+      now,
+    });
   }
   if (credentialResolution.attemptBinding) {
     (toolContext as Record<string, unknown>).runtimeCredential = serializeRuntimeCredentialAttemptBinding(
