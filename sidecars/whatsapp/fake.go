@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"sync"
 	"time"
 )
@@ -29,6 +30,9 @@ type FakeTransport struct {
 	Reactions []ReactionArgs
 	Edits     []EditArgs
 	Deletes   []DeleteArgs
+	Media     []SendMediaArgs
+	Admin     []GroupAdminArgs
+	Downloads []DownloadMediaArgs
 	// ActionErr, when set, is returned by reaction, edit and delete.
 	ActionErr   error
 	ConnectErr  error
@@ -202,6 +206,57 @@ func (f *FakeTransport) EditMessage(ctx context.Context, a EditArgs) (Sent, erro
 func (f *FakeTransport) DeleteMessage(ctx context.Context, a DeleteArgs) error {
 	_, err := f.action(func() { f.Deletes = append(f.Deletes, a) })
 	return err
+}
+
+func (f *FakeTransport) SendMedia(ctx context.Context, a SendMediaArgs) (Sent, error) {
+	f.mu.Lock()
+	if a.ClientID != "" {
+		if prev, ok := f.clients[a.ClientID]; ok {
+			f.mu.Unlock()
+			return prev, nil
+		}
+	}
+	f.mu.Unlock()
+	out, err := f.action(func() { f.Media = append(f.Media, a) })
+	if err == nil && a.ClientID != "" {
+		f.mu.Lock()
+		f.clients[a.ClientID] = out
+		f.mu.Unlock()
+	}
+	return out, err
+}
+
+// DownloadMedia writes a small file at the destination, as the real transport does.
+func (f *FakeTransport) DownloadMedia(ctx context.Context, a DownloadMediaArgs) (DownloadResult, error) {
+	_, err := f.action(func() { f.Downloads = append(f.Downloads, a) })
+	if err != nil {
+		return DownloadResult{}, err
+	}
+	body := []byte("FAKE-MEDIA")
+	if err := os.WriteFile(a.DestPath, body, 0o600); err != nil {
+		return DownloadResult{}, newErr(CodeInvalidArgs, false, "destPath cannot be written")
+	}
+	return DownloadResult{Path: a.DestPath, Bytes: int64(len(body)), MimeType: "image/jpeg"}, nil
+}
+
+func (f *FakeTransport) GroupAdmin(ctx context.Context, a GroupAdminArgs) (GroupAdminResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ActionErr != nil {
+		return GroupAdminResult{}, f.ActionErr
+	}
+	if f.state != StateConnected {
+		return GroupAdminResult{}, newErr(CodeNotConnected, true, "client is not connected")
+	}
+	f.Admin = append(f.Admin, a)
+	out := GroupAdminResult{Group: a.Group}
+	if a.Action == "create" {
+		out.Group = "120363000000000777@g.us"
+	}
+	if a.Action == "invite" {
+		out.InviteLink = "https://chat.whatsapp.com/FAKEINVITECODE1"
+	}
+	return out, nil
 }
 
 func (f *FakeTransport) Close() {

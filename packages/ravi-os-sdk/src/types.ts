@@ -6527,6 +6527,7 @@ export type ChannelsBackendRuntimeReadbackReturn = {
 /** Input shape for `channels.create`. */
 export type ChannelsCreateInput = {
   credentialConnection?: string;
+  mode?: string;
   name: string;
   provider?: string;
 };
@@ -6540,6 +6541,7 @@ export type ChannelsCreateReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
     name: string;
     provider: string;
     updatedAt: number;
@@ -6563,6 +6565,7 @@ export type ChannelsListReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
     name: string;
     provider: string;
     updatedAt: number;
@@ -6573,6 +6576,7 @@ export type ChannelsListReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
     name: string;
     provider: string;
     updatedAt: number;
@@ -6769,6 +6773,7 @@ export type ChannelsSetReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
     name: string;
     provider: string;
     updatedAt: number;
@@ -6788,6 +6793,7 @@ export type ChannelsShowReturn = {
   defaults?: Record<string, unknown>;
   deletedAt?: number;
   enabled?: boolean;
+  mode?: "active" | "shadow";
   name: string;
   provider: string;
   updatedAt: number;
@@ -21852,6 +21858,7 @@ export type SessionsThreadConfigureReturn = {
 export type SessionsThreadSendInput = {
   barrier?: string;
   continue?: boolean;
+  idempotencyKey?: string;
   immediate?: boolean;
   message: string;
   session?: string;
@@ -21872,6 +21879,13 @@ export type SessionsThreadSendReturn = {
     decisionId: string;
     handoffId: string;
   }>;
+  receipt?: {
+    dedupeWindowSeconds: number;
+    deduplicatedBy: "key" | "content";
+    idempotencyKey: string | null;
+    messageId: string;
+    state: "queued" | "duplicate";
+  };
   reopened: boolean;
   requestId: string;
   status: "published";

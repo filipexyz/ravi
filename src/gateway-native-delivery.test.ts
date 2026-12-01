@@ -381,6 +381,51 @@ describe("Gateway native channel outbound queue", () => {
     expect(emitted.map((entry) => entry[1].contentType)).toEqual(["media"]);
   });
 
+  describe("a WhatsApp account follows its native channel mode", () => {
+    const OMNI_UUID = "11111111-1111-1111-1111-111111111111";
+    const target = {
+      channel: "whatsapp",
+      accountId: "main",
+      instanceId: OMNI_UUID,
+      chatId: "5511999999999",
+      canonicalChatId: "chat_whatsapp_dm",
+    };
+
+    function registerWhatsAppAccount(channel?: { mode?: "active" | "shadow"; enabled?: boolean }) {
+      dbUpsertInstance({ name: "main", instanceId: OMNI_UUID, channel: "whatsapp" });
+      if (channel) dbUpsertChannel({ name: "main", provider: "whatsapp", ...channel });
+      configStore.refresh();
+    }
+
+    it("queues the reply through CHANNEL_OUTBOUND when the native row is active", async () => {
+      registerWhatsAppAccount({ mode: "active" });
+      const { gateway, emitted, omniSend } = await createGateway();
+
+      await handleResponse(gateway, "main-whatsapp", { _emitId: "emit-wa-native", response: "oi nativo", target });
+
+      expect(omniSend).not.toHaveBeenCalled();
+      expect(publishedJobs).toHaveLength(1);
+      expect(publishedJobs[0]).toMatchObject({
+        status: "queued",
+        request: { channelId: "whatsapp", accountId: "main", content: { type: "text", text: "oi nativo" } },
+      });
+      expect(emitted[0]?.[1]).toMatchObject({ status: "queued", reason: "native_channel_outbound" });
+    });
+
+    it("keeps sending through Omni in shadow mode, with a disabled row and with no row", async () => {
+      for (const channel of [{ mode: "shadow" as const }, { mode: "active" as const, enabled: false }, undefined]) {
+        publishedJobs.length = 0;
+        registerWhatsAppAccount(channel);
+        const { gateway, omniSend } = await createGateway();
+
+        await handleResponse(gateway, "main-whatsapp", { _emitId: "emit-wa-omni", response: "oi omni", target });
+
+        expect(omniSend).toHaveBeenCalledWith(OMNI_UUID, "5511999999999", "oi omni", undefined);
+        expect(publishedJobs).toHaveLength(0);
+      }
+    });
+  });
+
   it("delivers response media to the Slack target natively and queues the Slack text part", async () => {
     const { gateway, emitted, omniSend, omniSendMedia } = await createGateway();
 

@@ -8289,21 +8289,27 @@ public struct ChannelsBackendRuntimeReadbackReturn: Codable, Sendable {
 
 public struct ChannelsCreateOptions: Codable, Sendable {
   public var credentialConnection: String?
+  public var mode: String?
   public var provider: String?
 
-  public init(credentialConnection: String? = nil, provider: String? = nil) {
+  public init(credentialConnection: String? = nil, mode: String? = nil, provider: String? = nil) {
     self.credentialConnection = credentialConnection
+    self.mode = mode
     self.provider = provider
   }
 
   enum CodingKeys: String, CodingKey {
     case credentialConnection = "credentialConnection"
+    case mode = "mode"
     case provider = "provider"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.credentialConnection {
       body["credentialConnection"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.mode {
+      body["mode"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.provider {
       body["provider"] = try RaviJSON.fromEncodable(value)
@@ -8485,16 +8491,18 @@ public struct ChannelsShowReturn: Codable, Sendable {
   public var defaults: [String: RaviJSON]?
   public var deletedAt: Double?
   public var enabled: Bool?
+  public var mode: String?
   public var name: String
   public var provider: String
   public var updatedAt: Double
 
-  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, name: String, provider: String, updatedAt: Double) {
+  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, mode: String? = nil, name: String, provider: String, updatedAt: Double) {
     self.createdAt = createdAt
     self.credentialConnection = credentialConnection
     self.defaults = defaults
     self.deletedAt = deletedAt
     self.enabled = enabled
+    self.mode = mode
     self.name = name
     self.provider = provider
     self.updatedAt = updatedAt
@@ -8506,6 +8514,7 @@ public struct ChannelsShowReturn: Codable, Sendable {
     case defaults = "defaults"
     case deletedAt = "deletedAt"
     case enabled = "enabled"
+    case mode = "mode"
     case name = "name"
     case provider = "provider"
     case updatedAt = "updatedAt"
@@ -30626,13 +30635,15 @@ public struct SessionsThreadConfigureReturn: Codable, Sendable {
 public struct SessionsThreadSendOptions: Codable, Sendable {
   public var barrier: String?
   public var continue_: Bool?
+  public var idempotencyKey: String?
   public var immediate: Bool?
   public var session: String?
   public var steer: Bool?
 
-  public init(barrier: String? = nil, continue_: Bool? = nil, immediate: Bool? = nil, session: String? = nil, steer: Bool? = nil) {
+  public init(barrier: String? = nil, continue_: Bool? = nil, idempotencyKey: String? = nil, immediate: Bool? = nil, session: String? = nil, steer: Bool? = nil) {
     self.barrier = barrier
     self.continue_ = continue_
+    self.idempotencyKey = idempotencyKey
     self.immediate = immediate
     self.session = session
     self.steer = steer
@@ -30641,6 +30652,7 @@ public struct SessionsThreadSendOptions: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case barrier = "barrier"
     case continue_ = "continue"
+    case idempotencyKey = "idempotencyKey"
     case immediate = "immediate"
     case session = "session"
     case steer = "steer"
@@ -30652,6 +30664,9 @@ public struct SessionsThreadSendOptions: Codable, Sendable {
     }
     if let value = self.continue_ {
       body["continue"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.immediate {
       body["immediate"] = try RaviJSON.fromEncodable(value)
@@ -30671,17 +30686,19 @@ public struct SessionsThreadSendReturn: Codable, Sendable {
   public var delivery: RaviJSON?
   public var messageId: String
   public var openDecisionWaits: [RaviJSON]?
+  public var receipt: RaviJSON?
   public var reopened: Bool
   public var requestId: String
   public var status: String
   public var thread: RaviJSON
 
-  public init(actionId: String, continued: Bool? = nil, delivery: RaviJSON? = nil, messageId: String, openDecisionWaits: [RaviJSON]? = nil, reopened: Bool, requestId: String, status: String, thread: RaviJSON) {
+  public init(actionId: String, continued: Bool? = nil, delivery: RaviJSON? = nil, messageId: String, openDecisionWaits: [RaviJSON]? = nil, receipt: RaviJSON? = nil, reopened: Bool, requestId: String, status: String, thread: RaviJSON) {
     self.actionId = actionId
     self.continued = continued
     self.delivery = delivery
     self.messageId = messageId
     self.openDecisionWaits = openDecisionWaits
+    self.receipt = receipt
     self.reopened = reopened
     self.requestId = requestId
     self.status = status
@@ -30694,6 +30711,7 @@ public struct SessionsThreadSendReturn: Codable, Sendable {
     case delivery = "delivery"
     case messageId = "messageId"
     case openDecisionWaits = "openDecisionWaits"
+    case receipt = "receipt"
     case reopened = "reopened"
     case requestId = "requestId"
     case status = "status"

@@ -5,6 +5,7 @@ import {
   findNativeChannelAccount,
   nativeAccountAliases,
   nativeChannelCredentialConfigured,
+  nativeOwnsAccount,
   resolveOutboundAccount,
   type OutboundAccountConfig,
 } from "./account-resolution.js";
@@ -213,5 +214,100 @@ describe("native channel helpers", () => {
     expect(
       nativeChannelCredentialConfigured(config({ channels: { "hana-slack": slackChannel() } }), "hana-slack", "slack"),
     ).toBe(true);
+  });
+});
+
+function whatsappChannel(overrides: Partial<ChannelConfig> = {}): ChannelConfig {
+  return {
+    name: "luis",
+    provider: "whatsapp",
+    enabled: true,
+    mode: "active",
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  };
+}
+
+function whatsappOmniConfig(channel?: ChannelConfig): OutboundAccountConfig {
+  return config({
+    channels: channel ? { [channel.name]: channel } : {},
+    instances: { luis: omniInstance({ name: "luis" }) },
+    instanceToAccount: { [OMNI_UUID]: "luis" },
+  });
+}
+
+describe("nativeOwnsAccount: the account's mode decides who delivers it", () => {
+  it("is true only for an enabled row of the provider in active mode", () => {
+    expect(nativeOwnsAccount(whatsappOmniConfig(whatsappChannel()), "whatsapp", "luis")).toBe(true);
+    expect(nativeOwnsAccount(whatsappOmniConfig(whatsappChannel({ mode: "shadow" })), "whatsapp", "luis")).toBe(false);
+    expect(nativeOwnsAccount(whatsappOmniConfig(whatsappChannel({ enabled: false })), "whatsapp", "luis")).toBe(false);
+    expect(nativeOwnsAccount(whatsappOmniConfig(), "whatsapp", "luis")).toBe(false);
+  });
+
+  it("reads a row that predates the mode column as active", () => {
+    const legacy = whatsappChannel();
+    delete legacy.mode;
+    expect(nativeOwnsAccount(whatsappOmniConfig(legacy), "whatsapp", "luis")).toBe(true);
+  });
+
+  it("does not let a row of another provider own the account", () => {
+    expect(nativeOwnsAccount(whatsappOmniConfig(slackChannel({ name: "luis" })), "whatsapp", "luis")).toBe(false);
+  });
+
+  it("matches the channel alias and the Omni UUID of the account", () => {
+    const cfg = whatsappOmniConfig(whatsappChannel());
+    expect(nativeOwnsAccount(cfg, "whatsapp-baileys", "luis")).toBe(true);
+    expect(nativeOwnsAccount(cfg, "whatsapp", OMNI_UUID)).toBe(true);
+  });
+
+  it("without an account id is true when any enabled active row of the provider exists", () => {
+    expect(nativeOwnsAccount(config({ channels: { luis: whatsappChannel() } }), "whatsapp", undefined)).toBe(true);
+    expect(
+      nativeOwnsAccount(config({ channels: { luis: whatsappChannel({ mode: "shadow" }) } }), "whatsapp", undefined),
+    ).toBe(false);
+    expect(nativeOwnsAccount(config({ channels: { "hana-slack": slackChannel() } }), "slack", "")).toBe(true);
+  });
+
+  it("keeps Slack on its native path: a Slack row is active by default", () => {
+    expect(nativeOwnsAccount(config({ channels: { "hana-slack": slackChannel() } }), "slack", "hana-slack")).toBe(true);
+    expect(nativeOwnsAccount(config({ channels: {} }), "slack", "hana-slack")).toBe(false);
+  });
+});
+
+describe("resolveOutboundAccount with a WhatsApp native row", () => {
+  it("resolves to the native channel when the row is active, even with an Omni mapping, with or without a hint", () => {
+    const cfg = whatsappOmniConfig(whatsappChannel());
+    expect(resolveOutboundAccount("luis", { channel: "whatsapp", config: cfg })).toMatchObject({
+      kind: "native",
+      provider: "whatsapp",
+      channelName: "luis",
+    });
+    expect(resolveOutboundAccount("luis", { config: cfg })).toMatchObject({ kind: "native", provider: "whatsapp" });
+  });
+
+  it("stays on Omni in shadow mode, when the row is disabled, or when there is no row", () => {
+    for (const channel of [whatsappChannel({ mode: "shadow" }), whatsappChannel({ enabled: false }), undefined]) {
+      const cfg = whatsappOmniConfig(channel);
+      expect(resolveOutboundAccount("luis", { channel: "whatsapp", config: cfg })).toEqual({
+        kind: "omni",
+        accountId: "luis",
+        instanceId: OMNI_UUID,
+      });
+      expect(resolveOutboundAccount("luis", { config: cfg })).toEqual({
+        kind: "omni",
+        accountId: "luis",
+        instanceId: OMNI_UUID,
+      });
+    }
+  });
+
+  it("does not resolve a shadow row natively when Omni has no instance for the account", () => {
+    const cfg = config({ channels: { luis: whatsappChannel({ mode: "shadow" }) } });
+    expect(resolveOutboundAccount("luis", { config: cfg })).toEqual({
+      kind: "unresolved",
+      accountId: "luis",
+      reason: "not_found",
+    });
   });
 });

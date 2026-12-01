@@ -35497,6 +35497,10 @@ export const ChannelsCreateInputSchema = {
       "description": "Credential Manager connection id",
       "type": "string"
     },
+    "mode": {
+      "description": "active (the native channel owns the account, default) or shadow (it observes, the reference path delivers)",
+      "type": "string"
+    },
     "name": {
       "description": "Channel config name",
       "type": "string"
@@ -35579,6 +35583,13 @@ export const ChannelsCreateReturnSchema = {
         },
         "enabled": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "active",
+            "shadow"
+          ],
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -35700,6 +35711,13 @@ export const ChannelsListReturnSchema = {
           "enabled": {
             "type": "boolean"
           },
+          "mode": {
+            "enum": [
+              "active",
+              "shadow"
+            ],
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -35744,6 +35762,13 @@ export const ChannelsListReturnSchema = {
           },
           "enabled": {
             "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "active",
+              "shadow"
+            ],
+            "type": "string"
           },
           "name": {
             "type": "string"
@@ -36816,7 +36841,7 @@ export const ChannelsSetInputSchema = {
   "additionalProperties": false,
   "properties": {
     "key": {
-      "description": "Property key: provider|enabled|credentialConnection|defaults",
+      "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
       "type": "string"
     },
     "name": {
@@ -36903,6 +36928,13 @@ export const ChannelsSetReturnSchema = {
         },
         "enabled": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "active",
+            "shadow"
+          ],
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -37010,6 +37042,13 @@ export const ChannelsShowReturnSchema = {
     },
     "enabled": {
       "type": "boolean"
+    },
+    "mode": {
+      "enum": [
+        "active",
+        "shadow"
+      ],
+      "type": "string"
     },
     "name": {
       "type": "string"
@@ -112688,6 +112727,10 @@ export const SessionsThreadSendInputSchema = {
       "description": "The message continues this thread's own objective. Needed to send to a closed thread (it reopens) or one idle for 72 h; new work goes to a new thread (create-thread --from)",
       "type": "boolean"
     },
+    "idempotencyKey": {
+      "description": "Makes a repeated send safe: the same key for the same thread queues the instruction once (default: the message content, within 60 s)",
+      "type": "string"
+    },
     "immediate": {
       "description": "Interrupt the thread's active turn now instead of queueing behind it",
       "type": "boolean"
@@ -112775,6 +112818,51 @@ export const SessionsThreadSendReturnSchema = {
         "type": "object"
       },
       "type": "array"
+    },
+    "receipt": {
+      "additionalProperties": false,
+      "properties": {
+        "dedupeWindowSeconds": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "deduplicatedBy": {
+          "enum": [
+            "key",
+            "content"
+          ],
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "duplicate"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "messageId",
+        "deduplicatedBy",
+        "idempotencyKey",
+        "dedupeWindowSeconds"
+      ],
+      "type": "object"
     },
     "reopened": {
       "type": "boolean"
