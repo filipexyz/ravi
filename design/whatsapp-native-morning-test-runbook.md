@@ -146,8 +146,15 @@ chat/remetente e 0 "só na referência". **O que grava:** o relatório grava o *
 que usou, e é esse que o `ravi channels set luis mode active` lê. Rodar de novo com limite menor **muda o veredito**:
 não baixe sem anotar.
 
-**Com a #1160 na release, `ravi channels set luis mode active` RECUSA** enquanto não houver veredito PASSA (as mensagens
-são "has no shadow verdict yet" e "did not pass"). Voltar para `shadow` e criar a linha em `shadow` nunca são recusados.
+**Com a #1160 na release, `ravi channels set luis mode active` RECUSA** enquanto não houver veredito PASSA; **criar já em
+`active`** (`ravi channels create luis --provider whatsapp --mode active`) **conta como entrar em `active`** e também é
+recusado. A trava vale no CLI e no daemon (o `channels.ts` registra o lookup do veredito ao carregar). Textos da recusa
+(no head `b80907e3d` da #1160):
+
+- sem relatório: `Cannot move "luis" to active: there is no shadow report yet. Run `ravi channels shadow-report luis` until it passes, or force the switch.`
+- com relatório reprovado: `Cannot move "luis" to active: the last shadow report did not pass. Run ...` (o mesmo restante).
+
+Voltar para `shadow` e criar a linha em `shadow` nunca são recusados.
 
 **NÃO PASSA** lista o que divergiu. Divergência de chat ou remetente, ou "só na referência", **vai ao `main`** (é bug do
 dono por instante ou da entrada nativa, nunca se contorna). O que dá para fazer sozinho é mandar mais mensagens (DM,
@@ -155,14 +162,17 @@ grupo com LID) e rodar de novo.
 
 ### 4.2 Saída de emergência: `--force` `(depende da #1160)`
 
-No head `b80907e3d` da #1160 existe `--force` em `ravi channels set` e em `ravi channels create`. **`--force` sozinho só
-mostra o que faria (preview); só `--force --execute` aplica.** O uso fica no audit do comando e no log do daemon
-("Channel mode forced without a passing shadow verdict"), e a resposta marca `forced: true`:
+No head `b80907e3d` da #1160 existe `--force` em `ravi channels set` e em `ravi channels create ... --mode active`.
+**`--force` sozinho só pré-visualiza; só `--force --execute` aplica.** Sem `--execute` o comando sai com
+`WRITE_REQUIRES_EXECUTE` (exit 3, "Dry-run: nothing was written. Re-run with --execute to perform the write."):
 
 ```bash
-ravi channels set luis mode active --force             # só prévia
+ravi channels set luis mode active --force             # só prévia, exit 3
 ravi channels set luis mode active --force --execute   # aplica
 ```
+
+**Registro:** o audit do CLI grava o input (inclui `--force` e `--execute`), o retorno traz `forced: true` e o log do
+runtime emite "Channel mode forced without a passing shadow verdict".
 
 Use **só** se o `shadow-report` não passa por um motivo que **você entende e aceita** (por exemplo, uma divergência de
 mídia irrelevante para o teste de hoje). **NUNCA** para tapar divergência de chat ou remetente. Confira a flag exata no
