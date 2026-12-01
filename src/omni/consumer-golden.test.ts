@@ -93,6 +93,9 @@ mock.module("../nats.js", () => ({
   publish: mock(async () => {}),
   nats: {
     emit: mock(async (topic: string, data: unknown) => {
+      // A typing heartbeat is a 20-second timer: one left by a consumer of another test file in the same
+      // process can fire inside any scenario, so it is never part of the snapshot.
+      if (topic === "ravi.presence.typing" && (data as { reason?: unknown } | null)?.reason === "heartbeat") return;
       natsEmitCalls.push([topic, data]);
     }),
     subscribe: async function* () {},
