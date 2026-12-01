@@ -145,6 +145,7 @@ interface Harness {
 function harness(
   options: {
     binaryExists?: boolean;
+    spawnError?: Error;
     backoff?: { initialMs: number; maxMs: number };
     configure?: (child: FakeChild) => void;
   } = {},
@@ -153,6 +154,7 @@ function harness(
   const timers = new ManualTimers();
   const clock = 0;
   const spawn: SidecarSpawner = (spec, handlers) => {
+    if (options.spawnError) throw options.spawnError;
     const child = new FakeChild(spec);
     options.configure?.(child);
     children.push(child);
@@ -691,5 +693,27 @@ describe("SidecarTransport supervision", () => {
 
     expect(h.transport.snapshot().phase).toBe("stopped");
     expect(h.children).toHaveLength(0);
+  });
+});
+
+describe("SidecarTransport spawn failures", () => {
+  it.each([
+    ["ENOENT", "sidecar_binary_not_found"],
+    ["EACCES", "sidecar_not_executable"],
+  ])("fails for good with a stable code when the spawn throws %s", async (errno, code) => {
+    const h = harness({ spawnError: Object.assign(new Error("spawn /secret/path failed"), { code: errno }) });
+    const failure = await h.transport.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toMatchObject({ code, retryable: false });
+    expect((failure as Error).message).not.toContain("/secret/path");
+    expect(h.transport.snapshot()).toMatchObject({ phase: "failed", reason: code });
+  });
+
+  it("keeps any other spawn failure restartable", async () => {
+    const h = harness({ spawnError: Object.assign(new Error("spawn failed"), { code: "EMFILE" }) });
+    await h.transport.start();
+    expect(h.transport.snapshot().phase).not.toBe("failed");
   });
 });
