@@ -300,10 +300,33 @@ describe("whatsapp inbound: the ack contract", () => {
     expect(await h.fake.emit("message", message())).toEqual({ status: "rejected", reason: "blocked_sender" });
   });
 
-  it("holds every message with dispatch_unavailable while no dispatcher is wired", async () => {
+  it("holds every message with dispatch_unavailable while no dispatcher is wired, and writes nothing", async () => {
     const h = await harness({ withDispatcher: false });
     expect(await h.fake.emit("message", message())).toEqual({ status: "retry", reason: "dispatch_unavailable" });
-    expect(h.ledger).toHaveLength(1);
+    expect(await h.fake.emit("message", message({ ingestMode: "history_sync", messageId: "H1" }))).toEqual({
+      status: "retry",
+      reason: "dispatch_unavailable",
+    });
+    expect(h.resolved).toHaveLength(0);
+    expect(h.ledger).toHaveLength(0);
+    expect(h.announced).toHaveLength(0);
+  });
+
+  it("still records a shadow message while no dispatcher is wired", async () => {
+    const h = await harness({ withDispatcher: false, mode: "shadow" });
+    expect(await h.fake.emit("message", message())).toEqual({ status: "accepted" });
+    expect(h.shadow.observations).toHaveLength(1);
+    expect(h.ledger).toHaveLength(0);
+  });
+
+  it("accepts a status or broadcast chat without writing or dispatching anything", async () => {
+    const h = await harness();
+    for (const chat of ["status@broadcast", "1700000000@broadcast"]) {
+      expect(await h.fake.emit("message", message({ chat, sender: { jid: CHAT } }))).toEqual({ status: "accepted" });
+    }
+    expect(h.dispatched).toHaveLength(0);
+    expect(h.resolved).toHaveLength(0);
+    expect(h.ledger).toHaveLength(0);
   });
 
   it("answers retry to a payload that does not match the protocol, and never rejects it", async () => {
@@ -406,7 +429,7 @@ describe("whatsapp inbound: the private guards", () => {
       status: "accepted",
     });
     expect(h.dispatched).toHaveLength(0);
-    expect(h.replies).toEqual([{ chat: CHAT, text: "recebido", key: "inbound-reply:main:3EB0A1B2C3D4" }]);
+    expect(h.replies).toEqual([{ chat: CHAT, text: "recebido", key: `inbound-reply:main:${CHAT}:3EB0A1B2C3D4` }]);
   });
 
   it("dispatches when neither guard takes the message", async () => {
@@ -519,5 +542,150 @@ describe("whatsapp inbound: shadow mode", () => {
     );
     expect(h.shadow.observations[0]).toMatchObject({ kind: "media", mediaKind: "image", mediaBytes: 99 });
     expect(h.shadow.observations[0]?.textHash).toBeUndefined();
+  });
+});
+
+describe("whatsapp inbound: who owns a claim", () => {
+  function gated() {
+    const clock = { at: 1_000_000 };
+    const gates: Array<{ input: WhatsAppInboundDispatchInput; release: (outcome: WhatsAppAckOutcome) => void }> = [];
+    const ledger: unknown[] = [];
+    const fake = new FakeWhatsAppTransport({ now: () => 5_000 });
+    fake.onEvent(
+      createWhatsAppInboundHandler({
+        instance: "main",
+        now: () => clock.at,
+        dispatcher: {
+          dispatch: (input) =>
+            new Promise<WhatsAppAckOutcome>((resolve) => {
+              gates.push({ input, release: resolve });
+            }),
+        },
+        deps: {
+          resolveInboundChat: (() => ({
+            canonicalChat: { id: "chat_1" },
+            senderPlatformIdentity: null,
+            senderContact: null,
+          })) as unknown as WhatsAppInboundDeps["resolveInboundChat"],
+          recordInboundLedger: ((input: unknown) => {
+            ledger.push(input);
+          }) as unknown as WhatsAppInboundDeps["recordInboundLedger"],
+          grantQuoteReplyAnnouncement: () => null,
+          emitQuoteReply: () => {},
+        },
+        guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+      }),
+    );
+    return { fake, clock, gates, ledger, start: () => fake.start() };
+  }
+
+  it("lets an attempt that outlived its lease neither delete nor overwrite the claim of the redelivery that replaced it", async () => {
+    const h = gated();
+    await h.start();
+    // Attempt A claims, then runs past the lease.
+    const a = h.fake.emit("message", message());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    h.clock.at += 121_000;
+    // Redelivery B takes the expired claim.
+    const b = h.fake.emit("message", message());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(h.gates).toHaveLength(2);
+
+    // A fails late: it must not release B's claim, so a third delivery is still held as in flight.
+    h.gates[0]?.release(retryEvent("late_failure"));
+    expect(await a).toEqual({ status: "retry", reason: "late_failure" });
+    expect(await h.fake.emit("message", message())).toEqual({ status: "retry", reason: "in_flight" });
+
+    // B finishes: the message is done and a later duplicate is accepted without another turn.
+    h.gates[1]?.release(acceptEvent());
+    expect(await b).toEqual({ status: "accepted" });
+    expect(await h.fake.emit("message", message())).toEqual({ status: "accepted" });
+    expect(h.gates).toHaveLength(2);
+  });
+
+  it("does not let a late success of the old attempt overwrite the claim of the one that replaced it", async () => {
+    const h = gated();
+    await h.start();
+    const a = h.fake.emit("message", message());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    h.clock.at += 121_000;
+    const b = h.fake.emit("message", message());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    h.gates[0]?.release(acceptEvent());
+    await a;
+    // B is still working, and its claim is still its own: a duplicate is held, not accepted as done by A's success.
+    expect(await h.fake.emit("message", message())).toEqual({ status: "retry", reason: "in_flight" });
+    h.gates[1]?.release(retryEvent("later"));
+    await b;
+  });
+
+  it("does no ledger work for a duplicate of a finished or in-flight message", async () => {
+    const h = gated();
+    await h.start();
+    const first = h.fake.emit("message", message());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await h.fake.emit("message", message())).toEqual({ status: "retry", reason: "in_flight" });
+    expect(h.ledger).toHaveLength(1);
+    h.gates[0]?.release(acceptEvent());
+    await first;
+    expect(await h.fake.emit("message", message())).toEqual({ status: "accepted" });
+    expect(h.ledger).toHaveLength(1);
+  });
+
+  it("keeps a history copy of a message from blocking its realtime delivery", async () => {
+    const h = await harness();
+    expect(await h.fake.emit("message", message({ ingestMode: "history_sync" }))).toEqual({ status: "accepted" });
+    expect(h.dispatched).toHaveLength(0);
+    expect(await h.fake.emit("message", message())).toEqual({ status: "accepted" });
+    expect(h.dispatched).toHaveLength(1);
+  });
+
+  it("releases the claim when a write before the dispatch throws, so the redelivery can finish", async () => {
+    const h = await harness({
+      deps: {
+        recordInboundLedger: (() => {
+          throw new Error("db busy");
+        }) as unknown as WhatsAppInboundDeps["recordInboundLedger"],
+      },
+    });
+    expect(await h.fake.emit("message", message())).toEqual({ status: "retry", reason: "handler_error" });
+    expect(await h.fake.emit("message", message())).toEqual({ status: "retry", reason: "handler_error" });
+    expect(h.dispatched).toHaveLength(0);
+  });
+});
+
+describe("whatsapp inbound: the quote reply announcement and the guard reply key", () => {
+  it("dispatches even when the announcement throws synchronously", async () => {
+    const h = await harness({
+      deps: {
+        grantQuoteReplyAnnouncement: () => ({ requestId: "r1" }) as never,
+        emitQuoteReply: () => {
+          throw new Error("emitter down");
+        },
+      },
+    });
+    expect(await h.fake.emit("message", message({ quotedId: "q1" }))).toEqual({ status: "accepted" });
+    expect(h.dispatched).toHaveLength(1);
+  });
+
+  it("keys a guard's reply by instance, chat and message, so two chats with the same provider id each get a reply", async () => {
+    const h = await harness({
+      effects: {
+        answerLinkingDm: async () => false,
+        interceptCloudChat: async (_input, reply) => {
+          await reply("recebido");
+          return true;
+        },
+      },
+      contact: true,
+    });
+    const other = "5511900000099@s.whatsapp.net";
+    await h.fake.emit("message", message());
+    await h.fake.emit("message", message({ chat: other, sender: { jid: other } }));
+    expect(h.replies.map((reply) => reply.key)).toEqual([
+      `inbound-reply:main:${CHAT}:3EB0A1B2C3D4`,
+      `inbound-reply:main:${other}:3EB0A1B2C3D4`,
+    ]);
   });
 });

@@ -183,14 +183,14 @@ export function inboundModeForMessage(input: {
 
 /**
  * With no dispatcher injected, an instance answers `retry` to every message, unless its row opts into the LEGACY bridge
- * (`channels.defaults.legacyOmniBridge`). Read at each event, so switching it applies without restarting the driver.
+ * (`channels.defaults.legacyOmniBridge`). The flag is read from the channel row the runner passed when the runtime started, so a change applies when the channel runtime restarts.
  */
 function legacyBridgeDispatcherFor(channel: object, bridge: LegacyOmniBridgeDispatcher): WhatsAppInboundDispatcher {
+  const enabled = (): boolean => isLegacyOmniBridgeEnabled(channel as { defaults?: Record<string, unknown> });
   return {
-    dispatch: (input) =>
-      isLegacyOmniBridgeEnabled(channel as { defaults?: Record<string, unknown> })
-        ? bridge.dispatch(input)
-        : unavailableInboundDispatcher.dispatch(input),
+    // Off means inert: the handler holds the message before it writes anything.
+    isAvailable: enabled,
+    dispatch: (input) => (enabled() ? bridge.dispatch(input) : unavailableInboundDispatcher.dispatch(input)),
   };
 }
 
