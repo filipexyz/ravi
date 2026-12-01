@@ -3,7 +3,11 @@ import {
   listRuntimeCredentials,
   getRuntimeCredentialHealth,
 } from "./credential-store.js";
-import { describeRuntimeCredentialOutage, type RuntimeCredentialOutage } from "./credential-unavailable.js";
+import {
+  classifyRejectedCredentialReason,
+  describeRuntimeCredentialOutage,
+  type RuntimeCredentialOutage,
+} from "./credential-unavailable.js";
 import type {
   RuntimeCredentialRecord,
   RuntimeCredentialSelectionRequest,
@@ -123,9 +127,14 @@ export function inspectRuntimeCredentialPools(now = Date.now()): RuntimeCredenti
   ].sort();
   return providers.map((runtimeProvider) => {
     const selection = selectRuntimeCredential({ runtimeProvider, now });
-    const total = selection.candidates.length + selection.rejected.length;
-    const rejected = selection.rejected
-      .filter((item) => item.reason !== "model_broker_requires_route_lease")
+    const inspected = selection.rejected.filter((item) => item.reason !== "model_broker_requires_route_lease");
+    // This probe has no agent, model or task profile: a credential refused only
+    // for its allowlists is usable by the requests it allows, not an outage.
+    const restricted = inspected.filter((item) => classifyRejectedCredentialReason(item.reason) === "not_allowed");
+    const total = selection.candidates.length + inspected.length;
+    const usable = selection.candidates.length + restricted.length;
+    const rejected = inspected
+      .filter((item) => classifyRejectedCredentialReason(item.reason) !== "not_allowed")
       .map((item) => {
         const health = getRuntimeCredentialHealth(item.credentialId);
         const readyAt = health?.cooldownUntil ?? health?.resetAt;
@@ -139,11 +148,9 @@ export function inspectRuntimeCredentialPools(now = Date.now()): RuntimeCredenti
     return {
       runtimeProvider,
       total,
-      usable: selection.candidates.length,
-      ...(selection.candidates.length === 0
-        ? {
-            outage: describeRuntimeCredentialOutage(selection.rejected, (id) => getRuntimeCredentialHealth(id), now),
-          }
+      usable,
+      ...(usable === 0
+        ? { outage: describeRuntimeCredentialOutage(inspected, (id) => getRuntimeCredentialHealth(id), now) }
         : {}),
       rejected,
     };

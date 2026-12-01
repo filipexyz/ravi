@@ -115,25 +115,36 @@ export interface RuntimeCredentialStartHold {
 }
 
 /**
- * A start found the credential pool empty. Keep what the start was carrying
- * (the launch prompt, unless it was rebuilt from held messages) and arm the
- * wait, so the session resumes when a credential is usable, as a daemon
- * restart would have done.
+ * A start found the credential pool empty. Keep everything the start was
+ * carrying: its own queue (the launch prompt, unless the start was rebuilt from
+ * held messages, plus any message that arrived while it was starting, in order)
+ * goes after the messages already held. Then arm the wait, so the session
+ * resumes when a credential is usable, as a daemon restart would have done.
  */
 export function holdStartForRuntimeCredential(
   options: Pick<StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages" | "holdForRuntimeCredential">,
+  queued: readonly RuntimeUserMessage[],
   selection: RuntimeCredentialWaitSelection,
 ): RuntimeCredentialStartHold {
   const { sessionName, prompt, stashedMessages } = options;
   if (!options.holdForRuntimeCredential) return { held: false, notify: true };
   const resumedFromHeld = prompt._resumeStashedMessages === true;
-  if (!resumedFromHeld && isCredentialWaitReplayablePrompt(prompt)) {
-    const queued = stashedMessages.get(sessionName) ?? [];
-    queued.push(createQueuedRuntimeUserMessage(prompt));
-    stashedMessages.set(sessionName, queued);
+  const carried = queued.filter(
+    (message) => !message.launchPrompt || isCredentialWaitReplayablePrompt(message.launchPrompt),
+  );
+  if (carried.length > 0) {
+    const held = stashedMessages.get(sessionName) ?? [];
+    const heldIds = new Set(held.map((message) => message.pendingId).filter(Boolean));
+    for (const message of carried) {
+      if (message.pendingId && heldIds.has(message.pendingId)) continue;
+      held.push(message);
+    }
+    stashedMessages.set(sessionName, held);
   }
   if ((stashedMessages.get(sessionName)?.length ?? 0) === 0) return { held: false, notify: true };
-  const notify = options.holdForRuntimeCredential({ sessionName, selection, userPrompt: !resumedFromHeld });
+  // A message someone sent (the launch prompt or one that arrived during the start) is always answered.
+  const userPrompt = !resumedFromHeld || carried.length > 0;
+  const notify = options.holdForRuntimeCredential({ sessionName, selection, userPrompt });
   return { held: true, notify };
 }
 
@@ -578,7 +589,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     const errorMessage = err instanceof Error ? err.message : String(err);
     await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
     const credentialHold = isRuntimeCredentialUnavailableError(err)
-      ? holdStartForRuntimeCredential(options, err.selection)
+      ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
       : undefined;
 
     log.error("Failed to start streaming session", {

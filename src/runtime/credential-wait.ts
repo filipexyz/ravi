@@ -36,8 +36,12 @@ export interface RuntimeCredentialWaitDeps {
   isSessionBusy(sessionName: string): boolean;
   /** Ask the pool for the same request; must not call the provider. */
   isCredentialAvailable(selection: RuntimeCredentialWaitSelection): Promise<boolean>;
-  /** Start the session from its held messages. */
-  resume(sessionName: string): Promise<void>;
+  /**
+   * Start the session from its held messages through normal admission.
+   * "capacity_full" means the runtime pool had no slot: nothing started and the
+   * held messages stay, so the wait goes on.
+   */
+  resume(sessionName: string): Promise<"started" | "capacity_full">;
   /**
    * Drop the held messages queued before `cutoff` (a message without a queue
    * time counts from `holdSince`) and tell whoever sent them.
@@ -132,25 +136,23 @@ export class RuntimeCredentialWaiter {
     if (!state) return "released";
     if (state.checking) return "waiting";
     state.timer = undefined;
-    if (this.deps.isSessionBusy(sessionName)) {
-      // Another start owns the held messages; it arms a new wait if it also finds the pool empty.
-      this.cancel(sessionName);
-      return "released";
-    }
     state.checking = true;
     let available = false;
     try {
-      await this.deps.expireHeldMessages(sessionName, {
-        cutoff: this.now() - (this.deps.ttlMs ?? RETAINED_REQUEST_TTL_MS),
-        holdSince: state.since,
-      });
-    } catch (error) {
-      log.warn("Expiring held messages failed; checking again on the next recheck", { sessionName, error });
-    }
-    try {
+      // Expire first, even when another start owns the session: a start that
+      // consumes the held messages later must not carry ones past the deadline.
+      try {
+        await this.deps.expireHeldMessages(sessionName, {
+          cutoff: this.now() - (this.deps.ttlMs ?? RETAINED_REQUEST_TTL_MS),
+          holdSince: state.since,
+        });
+      } catch (error) {
+        log.warn("Expiring held messages failed; checking again on the next recheck", { sessionName, error });
+      }
       if (this.waits.get(sessionName) !== state) return "released";
-      if (!this.deps.hasHeldMessages(sessionName)) {
-        // Nothing left to run (expired, or taken by another start).
+      if (!this.deps.hasHeldMessages(sessionName) || this.deps.isSessionBusy(sessionName)) {
+        // Nothing left to run, or another start owns the held messages; that
+        // start holds again if it also finds the pool empty.
         this.cancel(sessionName);
         return "released";
       }
@@ -165,16 +167,30 @@ export class RuntimeCredentialWaiter {
       this.schedule(sessionName, state);
       return "waiting";
     }
+    // The pool read awaited: a new message may have started the session since.
+    if (this.deps.isSessionBusy(sessionName)) {
+      this.cancel(sessionName);
+      return "released";
+    }
     this.cancel(sessionName);
     log.info("Runtime credential available again; resuming held session", {
       sessionName,
       runtimeProvider: state.selection.runtimeProvider,
       waitedMs: this.now() - state.since,
     });
+    let outcome: "started" | "capacity_full";
     try {
-      await this.deps.resume(sessionName);
+      outcome = await this.deps.resume(sessionName);
     } catch (error) {
       log.warn("Resuming a session held for a runtime credential failed", { sessionName, error });
+      return "resumed";
+    }
+    if (outcome === "capacity_full" && !this.stopped && !this.waits.has(sessionName)) {
+      // No runtime slot: keep holding with the same start time and ask again later.
+      this.waits.set(sessionName, state);
+      this.schedule(sessionName, state);
+      log.info("Runtime pool full; credential-held session keeps waiting", { sessionName });
+      return "waiting";
     }
     return "resumed";
   }

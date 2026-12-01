@@ -321,6 +321,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/credential-wait.test.ts",
     "src/runtime/credential-wait-dispatcher.test.ts",
     "src/runtime/session-launcher-credential-hold.test.ts",
+    "src/runtime/retained-request-expiry.test.ts",
     // Real host/generator retention, owner and cancellation fences under memory-only isolation.
     "src/runtime/direct-interrupted-retention.test.ts",
     "src/channels/backend.test.ts",

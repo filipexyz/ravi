@@ -1950,6 +1950,24 @@ describe("buildRuntimeCredentialPoolsCheck", () => {
     expect(check.details?.join("\n")).toContain("window ended; recovers on the next start");
   });
 
+  it("warns instead of failing when every usage window already ended (the next start recovers it)", () => {
+    const check = buildRuntimeCredentialPoolsCheck(
+      [
+        {
+          runtimeProvider: "claude",
+          total: 1,
+          usable: 0,
+          outage: { kind: "usage_limit", since: NOW - 5 * 24 * 60 * MIN },
+          rejected: [{ label: "luis", reason: "status:exhausted", readyAt: NOW - MIN }],
+        },
+      ],
+      NOW,
+    );
+    expect(check.status).toBe("warn");
+    expect(check.summary).toBe("claude: usage windows ended; the pool recovers on the next start");
+    expect(check.fixHint).toBeUndefined();
+  });
+
   it("passes with no managed credentials", () => {
     expect(buildRuntimeCredentialPoolsCheck([], NOW).status).toBe("ok");
   });

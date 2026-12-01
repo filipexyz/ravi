@@ -48,12 +48,18 @@ export async function notifyRetainedRequestExpired(
   }).catch((error) => log.warn("Failed to emit retained request expiry event", { sessionName, error }));
   // Only a person waits for this; automation turns have no one to tell.
   if (!prompt.source || classifyTurnProvenance({ prompt }).background === true) return { notified: false };
-  await emit(`ravi.session.${sessionName}.response`, {
-    response: formatRetainedRequestExpiredNotice(receipt, cause),
-    target: prompt.source,
-    _emitId: `${cause}-expired:${receipt}`,
-    _pid: process.pid,
-    _v: 2,
-  }).catch((error) => log.warn("Failed to emit retained request expiry notice", { sessionName, error }));
+  try {
+    await emit(`ravi.session.${sessionName}.response`, {
+      response: formatRetainedRequestExpiredNotice(receipt, cause),
+      target: prompt.source,
+      _emitId: `${cause}-expired:${receipt}`,
+      _pid: process.pid,
+      _v: 2,
+    });
+  } catch (error) {
+    // Not delivered: the caller may tell the same chat with its next expired message.
+    log.warn("Failed to emit retained request expiry notice", { sessionName, error });
+    return { notified: false };
+  }
   return { notified: true };
 }

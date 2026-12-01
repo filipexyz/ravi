@@ -309,7 +309,20 @@ export class RuntimeSessionDispatcher {
           await refreshRuntimeCredentialPool({ ...selection, reason: "preselect" });
           return selectRuntimeCredential(selection).credential !== null;
         }),
-      resume: (sessionName) => this.restartStashedSession(sessionName, "runtime_credential_available"),
+      // The failed start already gave its slot back, so the resume goes through
+      // normal admission (no retained slot): a full pool refuses it and the
+      // hold keeps waiting instead of starting above maxConcurrentSessions.
+      resume: async (sessionName) => {
+        try {
+          await this.restartStashedSession(sessionName, "runtime_credential_available", {
+            retainReleasedSlot: false,
+          });
+          return "started";
+        } catch (error) {
+          if (error instanceof RuntimeStartCapacityError) return "capacity_full";
+          throw error;
+        }
+      },
       expireHeldMessages: (sessionName, input) => this.expireCredentialHeldMessages(sessionName, input),
       ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
       ...(options.now ? { now: options.now } : {}),
@@ -2391,7 +2404,11 @@ export class RuntimeSessionDispatcher {
     await new Promise<void>((resolve) => setTimeout(resolve, backoffMs));
   }
 
-  private async restartStashedSession(sessionName: string, reason: string): Promise<void> {
+  private async restartStashedSession(
+    sessionName: string,
+    reason: string,
+    options: { retainReleasedSlot?: boolean } = {},
+  ): Promise<void> {
     const stashed = this.stashedMessages.get(sessionName);
     if (!stashed || stashed.length === 0) {
       return;
@@ -2598,7 +2615,9 @@ export class RuntimeSessionDispatcher {
       },
     });
 
-    await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot: true });
+    await this.startStreamingSession(sessionName, prompt, {
+      retainReleasedSlot: options.retainReleasedSlot ?? true,
+    });
   }
 
   drainPendingStarts(): void {

@@ -23,6 +23,7 @@ function harness(overrides: Partial<RuntimeCredentialWaitDeps> = {}) {
     isCredentialAvailable: async () => available,
     resume: async (sessionName) => {
       resumed.push(sessionName);
+      return "started";
     },
     now: () => now,
     setTimer: (callback, ms) => {
@@ -163,6 +164,54 @@ describe("RuntimeCredentialWaiter", () => {
     h.advance(4 * 60 * 60_000 + 60_000);
     expect(await h.waiter.check("s1")).toBe("waiting");
     expect(h.heldAt()).toEqual([start + 3 * 60 * 60_000]);
+  });
+
+  it("does not resume when a new message started the session during the pool read", async () => {
+    let busy = false;
+    const resumed: string[] = [];
+    const h = harness({
+      isSessionBusy: () => busy,
+      isCredentialAvailable: async () => {
+        busy = true; // a new prompt started the session while the pool was read
+        return true;
+      },
+      resume: async (sessionName) => {
+        resumed.push(sessionName);
+        return "started";
+      },
+    });
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    expect(await h.waiter.check("s1")).toBe("released");
+    expect(resumed).toEqual([]);
+    expect(h.waiter.has("s1")).toBe(false);
+  });
+
+  it("keeps holding when the runtime pool has no slot for the resume", async () => {
+    let attempts = 0;
+    const h = harness({
+      resume: async () => {
+        attempts += 1;
+        return attempts === 1 ? "capacity_full" : "started";
+      },
+    });
+    h.setAvailable(true);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.waiter.has("s1")).toBe(true);
+    expect(h.timers.filter((timer) => !timer.cleared).length).toBeGreaterThan(0);
+    expect(await h.waiter.check("s1")).toBe("resumed");
+    expect(attempts).toBe(2);
+    expect(h.waiter.has("s1")).toBe(false);
+  });
+
+  it("expires held messages past the deadline even when another start owns the session", async () => {
+    const h = harness();
+    h.holdAt([h.now()]);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.setBusy(true);
+    h.advance(4 * 60 * 60_000 + 1);
+    expect(await h.waiter.check("s1")).toBe("released");
+    expect(h.heldAt()).toEqual([]);
   });
 
   it("runs the recheck from its own timer", async () => {

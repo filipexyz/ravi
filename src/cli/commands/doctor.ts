@@ -1691,7 +1691,28 @@ export function buildRuntimeCredentialPoolsCheck(
       data: { pools },
     };
   }
+  // A pool is only "waiting for its reset" while a reset is ahead. When every
+  // rejected credential is past its window, the next start (or a held session's
+  // recheck) refreshes it: say so instead of failing and telling the operator to wait.
+  const windowEnded = (pool: RuntimeCredentialPoolInspection) =>
+    pool.rejected.length > 0 &&
+    pool.rejected.every((item) => {
+      const kind = classifyRejectedCredentialReason(item.reason);
+      return (kind === "usage_limit" || kind === "cooldown") && item.readyAt !== undefined && item.readyAt <= now;
+    });
+  if (empty.every(windowEnded)) {
+    return {
+      ...base,
+      status: "warn",
+      summary: empty
+        .map((pool) => `${pool.runtimeProvider}: usage windows ended; the pool recovers on the next start`)
+        .join("; "),
+      details,
+      data: { pools },
+    };
+  }
   const summary = empty
+    .filter((pool) => !windowEnded(pool))
     .map((pool) => {
       const outage = pool.outage;
       const since = outage?.since !== undefined ? ` for ${formatDuration(now - outage.since)}` : "";
