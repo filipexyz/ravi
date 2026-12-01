@@ -17,12 +17,12 @@ import (
 // knownOps are the operations in the schema. Only the first group is implemented by the minimum slice.
 var implementedOps = map[string]bool{
 	"connect": true, "pair": true, "logout": true, "status": true,
-	"sendText": true, "setTyping": true, "markRead": true,
+	"sendText": true, "setTyping": true, "markRead": true, "groupInfo": true,
 }
 
 var unsupportedOps = map[string]bool{
 	"sendMedia": true, "sendReaction": true, "editMessage": true, "deleteMessage": true,
-	"downloadMedia": true, "groupInfo": true, "groupAdmin": true,
+	"downloadMedia": true, "groupAdmin": true,
 }
 
 // ErrHandshake means the host and the sidecar do not speak a common protocol version. main exits with EX_CONFIG.
@@ -400,6 +400,19 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 			return nil, asProtoError(err)
 		}
 		return map[string]any{}, nil
+	case "groupInfo":
+		var a GroupInfoArgs
+		if e := strictDecode(raw, &a); e != nil {
+			return nil, e
+		}
+		if !validGroupJID(a.Group) {
+			return nil, newErr(CodeInvalidArgs, false, "groupInfo needs a group JID (…@g.us)")
+		}
+		out, err := s.tr.GroupInfo(ctx, a)
+		if err != nil {
+			return nil, asProtoError(err)
+		}
+		return out, nil
 	case "markRead":
 		var a MarkReadArgs
 		if e := strictDecode(raw, &a); e != nil {
