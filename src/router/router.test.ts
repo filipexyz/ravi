@@ -562,10 +562,18 @@ describe("router context queries", () => {
     expect(dbGetChannel("ravi-rbbt-slack")?.provider).toBe("slack");
   });
 
-  it("stores a channel mode, defaults it to active and keeps it when an upsert omits it", () => {
+  it("stores a channel mode, keeps it when an upsert omits it, and starts a new row in the provider's default", () => {
+    // A provider the reference path also delivers starts in shadow: a row created by mistake takes nothing over.
     const created = dbUpsertChannel({ name: "wa-mode", provider: "whatsapp" });
-    expect(created.mode).toBe("active");
+    expect(created.mode).toBe("shadow");
+    expect(dbUpsertChannel({ name: "slack-mode", provider: "slack" }).mode).toBe("active");
+    expect(dbUpsertChannel({ name: "slack-shadow", provider: "slack", mode: "shadow" }).mode).toBe("shadow");
 
+    expect(dbUpdateChannel("wa-mode", { mode: "active" }).mode).toBe("active");
+    // A live row keeps a mode that is not the provider's default when an upsert names none.
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", credentialConnection: "file:y" }).mode).toBe(
+      "active",
+    );
     expect(dbUpdateChannel("wa-mode", { mode: "shadow" }).mode).toBe("shadow");
     // A plain `channels create` names no mode and must not flip a shadow row back to active.
     expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", credentialConnection: "file:x" }).mode).toBe(
@@ -573,6 +581,14 @@ describe("router context queries", () => {
     );
     expect(dbUpdateChannel("wa-mode", { enabled: false }).mode).toBe("shadow");
     expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", mode: "active" }).mode).toBe("active");
+
+    // Recreating a deleted row starts over: it does not inherit the mode the row had when it was deleted.
+    expect(dbDeleteChannel("wa-mode")).toBe(true);
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp" }).mode).toBe("shadow");
+    expect(dbDeleteChannel("wa-mode")).toBe(true);
+    expect(dbUpsertChannel({ name: "wa-mode", provider: "whatsapp", mode: "active" }).mode).toBe("active");
+    dbDeleteChannel("slack-mode");
+    expect(dbUpsertChannel({ name: "slack-mode", provider: "slack" }).mode).toBe("active");
 
     expect(dbUpsertChannel({ name: "new-shadow", provider: "whatsapp", mode: "shadow" }).mode).toBe("shadow");
     expect(dbListChannels().find((channel) => channel.name === "new-shadow")?.mode).toBe("shadow");

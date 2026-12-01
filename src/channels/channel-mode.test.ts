@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { ChannelConfig } from "../router/router-db.js";
+import { defaultChannelModeFor, isNativeOnlyProvider } from "./native-only.js";
 import { assertModeTransitionAllowed, isChannelMode, parseChannelMode } from "./channel-mode.js";
 
 function channel(mode: ChannelConfig["mode"]): ChannelConfig {
@@ -29,5 +30,15 @@ describe("channel mode", () => {
     }
     expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "shadow" })).not.toThrow();
     expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "paused" as never })).toThrow();
+  });
+
+  it("starts a native-only provider active and every other provider in shadow", () => {
+    expect(defaultChannelModeFor("slack")).toBe("active");
+    expect(defaultChannelModeFor("Slack")).toBe("active");
+    for (const provider of ["whatsapp", "whatsapp-baileys", "telegram", "discord", "", undefined]) {
+      expect(defaultChannelModeFor(provider)).toBe("shadow");
+    }
+    expect(isNativeOnlyProvider("slack")).toBe(true);
+    expect(isNativeOnlyProvider("whatsapp")).toBe(false);
   });
 });

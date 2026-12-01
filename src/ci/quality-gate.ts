@@ -32,6 +32,12 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
     "src/channels/whatsapp/semantics/inbound-edit.test.ts",
     "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
+    // Where an inbound WhatsApp message goes: no route, subscription precedence, policy and scope gates, session commit.
+    "src/channels/whatsapp/semantics/inbound-route.test.ts",
+    // The text and context an inbound WhatsApp message becomes for the agent: envelope, quoted message, context, edit notice.
+    "src/channels/whatsapp/semantics/inbound-prompt.test.ts",
+    // The dispatch entry point of an inbound WhatsApp message: publish, pending, ignored and failed, with the transport ports.
+    "src/channels/whatsapp/semantics/inbound-dispatch.test.ts",
     // The group context of an inbound WhatsApp message: name, members and the people mentioned.
     "src/channels/whatsapp/semantics/group-context.test.ts",
     "src/omni/mentions.test.ts",
@@ -152,6 +158,12 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
     "src/channels/whatsapp/semantics/inbound-edit.test.ts",
     "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
+    // Where an inbound WhatsApp message goes: no route, subscription precedence, policy and scope gates, session commit.
+    "src/channels/whatsapp/semantics/inbound-route.test.ts",
+    // The text and context an inbound WhatsApp message becomes for the agent: envelope, quoted message, context, edit notice.
+    "src/channels/whatsapp/semantics/inbound-prompt.test.ts",
+    // The dispatch entry point of an inbound WhatsApp message: publish, pending, ignored and failed, with the transport ports.
+    "src/channels/whatsapp/semantics/inbound-dispatch.test.ts",
     // The group context of an inbound WhatsApp message: name, members and the people mentioned.
     "src/channels/whatsapp/semantics/group-context.test.ts",
     // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
@@ -168,6 +180,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/omni/client.test.ts",
     // Inbound WhatsApp pipeline golden: pins what the consumer writes and publishes, for extractions out of consumer.ts.
     "src/omni/consumer-golden.test.ts",
+    // Inbound dispatch golden: route, pending review, subscription precedence, gates, commands, edits and publication.
+    "src/omni/consumer-dispatch-golden.test.ts",
     // Instance gating: disabled, ignored, unregistered, and accounts owned by their native channel.
     "src/omni/consumer-unregistered.test.ts",
   ],
