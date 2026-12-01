@@ -221,9 +221,18 @@ runtime emite "Channel mode forced without a passing shadow verdict".
 
 **Quando é aceitável:** só se o `shadow-report` não passa por um motivo que **você entende e aceita**. O caso conhecido
 é o **NÃO PASSA falso**: "apagar para todos" (revogação), **enquete** e **mensagem de sistema** podem aparecer como
-"só na referência". O relatório lista as chaves: se o **único** motivo são esses eventos, `--force --execute` é
-aceitável e fica registrado como `forced: true`. **NUNCA** para tapar divergência de chat ou de remetente (isso é bug do
-dono por instante: leve ao `main`).
+"só na referência". **O relatório não diz o tipo do evento**: cada entrada é só uma chave `conta:chat:id`, o texto mostra
+as **10** primeiras, o `--json` guarda no máximo **50** (`SHADOW_LIST_CAP`) e o total aparece só como contagem. Por isso a
+regra para forçar é **por número**, não por leitura de chave:
+
+1. Rode `ravi channels shadow-report <conta> --json` e leia `report.counts.onlyReference` e a lista `report.onlyReference`.
+2. Conte quantos eventos desse tipo **você mesmo mandou de propósito** (apagar para todos, enquete) no teste.
+3. **Só force** se `report.counts.onlyReference` for **menor ou igual** ao que você mandou de propósito **e** couber inteiro na
+   lista mostrada (no máximo 10 no texto, 50 no `--json`). Se a contagem for **maior**, ou **passar do que a lista
+   mostra**, há mensagem que o nativo não viu e que você não consegue classificar: **não force, leve ao `main`**.
+
+Se o **único** motivo é esse, `--force --execute` é aceitável e fica registrado como `forced: true`. **NUNCA** para tapar
+divergência de chat ou de remetente (isso é bug do dono por instante: leve ao `main`).
 
 ### 4.3 Release sem o relatório
 
@@ -281,14 +290,17 @@ existe em `neutral-dispatcher.ts`; se a release for anterior, ele é ignorado e 
 `channels.defaults.neutralDispatch` (o valor tem de ser o booleano `true`; `"true"` ou `1` não ligam):
 
 ```bash
-ravi channels set luis defaults '{"neutralDispatch":true}'
+ravi channels set luis defaults '{"neutralDispatch":true,"legacyOmniBridge":true}'
 ravi channels restart
-ravi channels show luis --json    # defaults.neutralDispatch: true
+ravi channels show luis --json    # defaults.neutralDispatch: true e defaults.legacyOmniBridge: true
 ravi channels status
 ```
 
-Se a ponte e o despachante próprio estiverem ligados, o despachante próprio ganha (`selectDispatcher` no `driver.ts`);
-deixe a ponte como plano B. Limite: só mensagem **direta de texto**; grupo, mídia, edição e reação não são servidos ali (ficam `retry`,
+**Ligue os dois no mesmo JSON.** `defaults` é um objeto só e o `set` o substitui inteiro: numa release **sem** a #1157 o
+driver ignora `neutralDispatch`, e se o JSON não trouxer `legacyOmniBridge` a ponte da 5.1 some e **nenhum despachante
+fica ligado** (ninguém responde). Com os dois, a ponte vale onde o `neutralDispatch` não existe. Se a release for
+anterior à #1157, **use só a 5.1**. Se a ponte e o despachante próprio estiverem ligados, o despachante próprio ganha
+(`selectDispatcher` no `driver.ts`); a ponte fica como plano B. Limite: só mensagem **direta de texto**; grupo, mídia, edição e reação não são servidos ali (ficam `retry`,
 não somem).
 
 ### 5.3 Desligar e `defaults` é um objeto só
