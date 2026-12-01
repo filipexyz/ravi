@@ -234,6 +234,33 @@ describe("resumeRetainedStarts", () => {
     expect(statusOf(second.id)).toBe("done");
   });
 
+  it("order A(S) < X(T) < B(S): B skipped behind X's refusal still runs on the next pass after A's turn", async () => {
+    const a = save("s", { prompt: "A" });
+    const x = save("t", { prompt: "X" });
+    const b = save("s", { prompt: "B" });
+    const now = Date.now();
+    backdate(a.id, now - 180_000);
+    backdate(x.id, now - 120_000);
+    backdate(b.id, now - 60_000);
+    const sessionKey = (a.metadata as { sessionKey: string }).sessionKey;
+    let turns = 0;
+    let poolFull = true;
+    const h = harness(async (sessionName) => {
+      if (sessionName === "t" && poolFull) throw new RuntimeStartCapacityError({ ...capacity, lane: "interactive" });
+      if (sessionName === "s") recordTurn(sessionKey, Date.now(), `resumed-${++turns}`);
+    });
+    // Pass 1: A runs and starts its turn; X is refused again and blocks the lane, so B is not reached.
+    expect((await resumeRetainedStarts(h.deps)).map((d) => d.outcome)).toEqual(["resumed", "deferred"]);
+    poolFull = false;
+    // Pass 2: A's turn is in session_turns, after B's refusal; it must not close B as superseded.
+    expect((await resumeRetainedStarts(h.deps)).map((d) => [d.sessionName, d.outcome])).toEqual([
+      ["t", "resumed"],
+      ["s", "resumed"],
+    ]);
+    expect(h.runs.map((r) => r.prompt)).toEqual(["A", "X", "X", "B"]);
+    expect(statusOf(b.id)).toBe("done");
+  });
+
   it("a live turn before a sibling's resume still supersedes the later saved request", async () => {
     const first = save("child", { prompt: "primeiro" });
     const second = save("child", { prompt: "segundo" });
