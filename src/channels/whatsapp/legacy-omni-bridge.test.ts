@@ -196,13 +196,16 @@ const lease: NativeChannelDriverHostLease = {
   dispose() {},
 };
 
+let ledgerWrites = 0;
 const stubDeps: Partial<WhatsAppInboundDeps> = {
   resolveInboundChat: (() => ({
     canonicalChat: { id: "chat_1" },
     senderPlatformIdentity: null,
     senderContact: null,
   })) as never,
-  recordInboundLedger: (() => {}) as never,
+  recordInboundLedger: (() => {
+    ledgerWrites += 1;
+  }) as never,
   grantQuoteReplyAnnouncement: () => null,
 };
 
@@ -269,10 +272,12 @@ describe("legacy Omni bridge: through the driver and the FakeTransport", () => {
     await runtime.stop();
   });
 
-  it("is off by default: the message is held and nothing reaches the consumer", async () => {
+  it("is off by default: the message is held, nothing is written and nothing reaches the consumer", async () => {
+    ledgerWrites = 0;
     const { fake, runtime, published } = await driverRuntime(undefined);
     expect(await fake.emit("message", wireMessage())).toEqual({ status: "retry", reason: "dispatch_unavailable" });
     expect(published).toHaveLength(0);
+    expect(ledgerWrites).toBe(0);
     await runtime.stop();
   });
 
@@ -283,7 +288,7 @@ describe("legacy Omni bridge: through the driver and the FakeTransport", () => {
     await runtime.stop();
   });
 
-  it("follows the row without restarting the driver: turning it on or off applies to the next message", async () => {
+  it("reads the flag from the channel row it holds at each message (the runner hands the row over when the runtime starts)", async () => {
     const { fake, runtime, published, channel } = await driverRuntime(undefined);
     expect(await fake.emit("message", wireMessage({ messageId: "A1" }))).toEqual({
       status: "retry",
