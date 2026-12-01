@@ -15,6 +15,8 @@ normative: false
   (`deduplicatedBy: content`); another text is another id; with a key the same key stays one message even
   when the text is reworded and a new key queues again (`deduplicatedBy: key`); a blank key falls back to
   the content. Mutants killed: random id again, stream verdict ignored, key ignored.
+- `src/omni/session-stream.test.ts`: the stream's verdict reaches the caller (`duplicate` true, false, absent ack
+  and missing `duplicate` all read as stated) and the callback never reaches the NATS publish options.
 - `src/cli/commands/sessions.test.ts`: the result carries `receipt` (`queued` first, `duplicate` on the
   repeated key, `null` key when none or blank, window 60); the receipt validates against the registered
   `sessionThreadSendReturnSchema`; the text output prints `Receipt: queued.` and `Receipt: duplicate.`.

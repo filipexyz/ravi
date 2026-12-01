@@ -48,6 +48,14 @@ export interface PublishSessionPromptOptions {
   onAck?: (ack: { duplicate: boolean }) => void;
 }
 
+/** @internal Hands the stream's verdict on a publish to the caller that asked for it. */
+export function reportSessionPromptPublishAck(
+  options: PublishSessionPromptOptions,
+  ack: { duplicate?: boolean } | undefined,
+): void {
+  options.onAck?.({ duplicate: ack?.duplicate === true });
+}
+
 /** @internal */
 export function resolveSessionPromptPublishOptions(
   options: PublishSessionPromptOptions,
@@ -248,7 +256,7 @@ export async function publishSessionPrompt(
   const js = nc.jetstream();
   const publishPrompt = async (subject: string, encodedPayload: Uint8Array) => {
     const ack = await js.publish(subject, encodedPayload, resolveSessionPromptPublishOptions(options));
-    options.onAck?.({ duplicate: ack?.duplicate === true });
+    reportSessionPromptPublishAck(options, ack);
     return ack;
   };
   const explicitDeliveryBarrier = typeof payload.deliveryBarrier === "string" ? payload.deliveryBarrier : undefined;
