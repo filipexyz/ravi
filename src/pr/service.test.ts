@@ -2,12 +2,13 @@ import { CliExpectedError } from "../cli/expected-error.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preparePublication, executePublication } from "./service.js";
 import { publicationFixture } from "./test-fixture.js";
 import { prError, projectPublicationDetails } from "./contracts.js";
-import { GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
+import { githubClient, GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
 import { parseCommit, LocalGit } from "./git.js";
 import { ContractError } from "../cli/agent-contract.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -265,6 +266,37 @@ describe("verified Git Data API publication", () => {
     expect(new GithubError(422, { message: "Reference already exists", secretTokenTypes: [] }).secretDetected).toBe(
       false,
     );
+  });
+
+  it("keeps GitHub's refusal body from the real gh response", async () => {
+    // A stand-in gh on PATH answers like GitHub did on 01/12: headers, then the JSON body, exit 1.
+    const bin = mkdtempSync(join(tmpdir(), "ravi-fake-gh-"));
+    const response = JSON.stringify({
+      message: "Repository rule violations found\n\nSecret detected in content\n\n",
+      metadata: { secret_scanning: { bypass_placeholders: [{ placeholder_id: PLACEHOLDER, token_type: "SLACK" }] } },
+      status: "422",
+    });
+    writeFileSync(
+      join(bin, "response.txt"),
+      `HTTP/2.0 422 Unprocessable Entity\r\nContent-Type: application/json\r\n\r\n${response}`,
+    );
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\ncat >/dev/null\ncat "${join(bin, "response.txt")}"\nexit 1\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      const error = await githubClient()("repos/o/r/git/blobs", "POST", { content: "eA==", encoding: "base64" }).catch(
+        (caught) => caught,
+      );
+      expect(error).toBeInstanceOf(GithubError);
+      expect(error.status).toBe(422);
+      expect(error.secretDetected).toBe(true);
+      expect(error.body.secretTokenTypes).toEqual(["SLACK"]);
+      expect(JSON.stringify(error.body)).not.toContain(PLACEHOLDER);
+    } finally {
+      process.env.PATH = path;
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   it("names the file and token type when push protection refuses a blob, and journals a known failure", async () => {
