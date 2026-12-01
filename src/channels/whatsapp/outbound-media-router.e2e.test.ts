@@ -7,9 +7,9 @@ import type { NativeChannelDriverRuntime } from "../native/driver.js";
 import type { NativeChannelDriverHostLease } from "../native/host.js";
 import { processChannelOutboundJobAndCleanUp as processChannelOutboundJob } from "../outbound-consumer.js";
 import { stageOutboundMedia } from "../outbound-media-staging.js";
-import { waitForChannelOutboundOutcome } from "../outbound-outcome-wait.js";
+import { watchChannelOutboundOutcome } from "../outbound-outcome-wait.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
-import { createWhatsAppNativeChannelDriver } from "./driver.js";
+import { createWhatsAppNativeChannelDriver, sidecarArgsFor } from "./driver.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
 
 /**
@@ -57,9 +57,18 @@ afterEach(() => {
   rmSync(work, { recursive: true, force: true });
 });
 
+/**
+ * The directory the real sidecar is started with, read from the arguments `sidecarArgsFor` builds: the fake is confined
+ * to exactly what the binary would be, so a path outside it fails here as it does for real.
+ */
+function sidecarMediaDir(): string {
+  const args = sidecarArgsFor(work, "main");
+  return args[args.indexOf("--media-dir") + 1]!;
+}
+
 async function startRuntime() {
-  const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
-  const driver = createWhatsAppNativeChannelDriver({ createTransport: () => fake });
+  const fake = new FakeWhatsAppTransport({ now: () => 2_000, mediaDir: sidecarMediaDir() });
+  const driver = createWhatsAppNativeChannelDriver({ createTransport: () => fake, stateDir: work });
   const runtime = (await driver.createRuntime({
     channel: { name: "main", provider: "whatsapp" },
     host: lease.host,
@@ -123,17 +132,22 @@ function wire(runtime: NativeChannelDriverRuntime) {
     },
   };
 
-  const waitForOutcome = (input: Parameters<typeof waitForChannelOutboundOutcome>[0]) =>
-    waitForChannelOutboundOutcome({ ...input, timeoutMs: 3_000 }, { subscribe, getReceipt: () => null });
+  const watchOutcome = (input: Parameters<typeof watchChannelOutboundOutcome>[0]) => {
+    const watch = watchChannelOutboundOutcome(input, { subscribe, getReceipt: () => null });
+    return {
+      ...watch,
+      wait: (waitInput: { idempotencyKey: string }) => watch.wait({ ...waitInput, timeoutMs: 3_000 }),
+    };
+  };
 
-  return { published, events, enqueueDependencies, waitForOutcome };
+  return { published, events, enqueueDependencies, watchOutcome };
 }
 
 function sendOptions(wiring: ReturnType<typeof wire>) {
   return {
     routeMedia: () => ROUTE as never,
     enqueueDependencies: wiring.enqueueDependencies,
-    waitForOutcome: wiring.waitForOutcome as never,
+    watchOutcome: wiring.watchOutcome as never,
   };
 }
 

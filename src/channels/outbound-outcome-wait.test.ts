@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { ChannelOutboundReceipt } from "./outbound-receipts.js";
-import { waitForChannelOutboundOutcome } from "./outbound-outcome-wait.js";
+import { waitForChannelOutboundOutcome, watchChannelOutboundOutcome } from "./outbound-outcome-wait.js";
 
 const INPUT = { sessionName: "s1", jobId: "job-1", idempotencyKey: "key-1", timeoutMs: 80 };
 
@@ -64,7 +64,7 @@ describe("waitForChannelOutboundOutcome", () => {
     expect(failed).toMatchObject({ status: "failed", reason: "invalid_media", error: "bad file" });
 
     const dropped = await waitForChannelOutboundOutcome(INPUT, {
-      subscribe: events([{ data: { idempotencyKey: "key-1", status: "dropped", reason: "suppressed" } }]),
+      subscribe: events([{ data: { jobId: "job-1", status: "dropped", reason: "suppressed" } }]),
       getReceipt: () => null,
       sleep: fastSleep,
     });
@@ -135,5 +135,69 @@ describe("waitForChannelOutboundOutcome", () => {
       sleep: fastSleep,
     });
     expect(outcome.status).toBe("pending");
+  });
+});
+
+describe("watchChannelOutboundOutcome: the subscription is open before the wait starts", () => {
+  it("keeps an outcome that arrived before wait() was called", async () => {
+    let emit: ((data: Record<string, unknown>) => void) | null = null;
+    const subscribe = (_topic: string, options: { signal: AbortSignal }): AsyncIterable<Event> => ({
+      async *[Symbol.asyncIterator]() {
+        const queue: Array<Record<string, unknown>> = [];
+        let wake: (() => void) | null = null;
+        emit = (data) => {
+          queue.push(data);
+          wake?.();
+        };
+        while (!options.signal.aborted) {
+          const next = queue.shift();
+          if (next) {
+            yield { data: next };
+            continue;
+          }
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+            options.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        }
+      },
+    });
+
+    const watch = watchChannelOutboundOutcome(
+      { sessionName: "s1", jobId: "job-1" },
+      { subscribe, getReceipt: () => null, sleep: fastSleep },
+    );
+    // The runner reports a final failure before the caller starts waiting.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    emit!({ jobId: "job-1", status: "failed", retryable: false, reason: "invalid_args" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const outcome = await watch.wait({ idempotencyKey: "key-1", timeoutMs: 500 });
+    expect(outcome).toMatchObject({ status: "failed", reason: "invalid_args" });
+  });
+
+  it("cancel() releases the subscription", async () => {
+    let aborted = false;
+    const subscribe = (_topic: string, options: { signal: AbortSignal }): AsyncIterable<Event> => ({
+      async *[Symbol.asyncIterator]() {
+        await new Promise<void>((resolve) =>
+          options.signal.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              resolve();
+            },
+            { once: true },
+          ),
+        );
+      },
+    });
+    const watch = watchChannelOutboundOutcome(
+      { sessionName: "s1", jobId: "job-1" },
+      { subscribe, getReceipt: () => null },
+    );
+    watch.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(aborted).toBe(true);
   });
 });

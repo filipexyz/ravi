@@ -55,7 +55,7 @@ import {
 } from "./channels/account-resolution.js";
 import { assertChannelSupportsStickers } from "./channels/capabilities.js";
 import type { ChannelChatActionContent } from "./channels/chat-actions.js";
-import { enqueueNativeMedia } from "./channels/outbound-media-router.js";
+import { describeNativeMediaPublish, enqueueNativeMedia } from "./channels/outbound-media-router.js";
 import { getChannelOutboundPublishJob, publishChannelOutboundJobDurably } from "./channels/outbound-publish-outbox.js";
 import { warnIfNativeOutboundUndeliverable } from "./channels/native-readiness.js";
 import { buildChannelChatActionJob, buildChannelOutboundJobFromResponse } from "./channels/outbound-stream.js";
@@ -2992,12 +2992,12 @@ export class Gateway {
             ...(data.caption ? { caption: data.caption } : {}),
             ...(data.voiceNote ? { voiceNote: true } : {}),
           });
-          log.info("Native media queued", {
-            chatId: data.chatId,
-            type: data.type,
-            filename: data.filename,
-            jobId: queued.job.jobId,
-          });
+          const outcome = describeNativeMediaPublish(queued.publish);
+          const detail = { chatId: data.chatId, type: data.type, filename: data.filename, jobId: queued.job.jobId };
+          if (outcome === "queued") log.info("Native media queued", detail);
+          else if (outcome === "suppressed") log.warn("Native media suppressed by outbound policy; not sent", detail);
+          else log.warn("Native media saved, publication pending (the queue was unavailable)", detail);
+          for (const warning of queued.warnings) log.warn("Native media warning", { ...detail, warning });
           return;
         }
         if (!resolved.credentialConfigured) return;

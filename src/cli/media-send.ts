@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -8,11 +9,16 @@ import { sendSlackMedia, type SlackMediaSendInput, type SlackNativeMediaDelivery
 import { buildOmniCliAuthEnv, materializeOmniCliAuthConfig, resolveOmniConnection } from "../omni-config.js";
 import {
   type EnqueueNativeMediaDependencies,
+  MEDIA_SEND_SESSION_NAME,
   OutboundMediaRouteError,
   enqueueNativeMedia,
   routeOutboundMedia,
 } from "../channels/outbound-media-router.js";
-import { waitForChannelOutboundOutcome } from "../channels/outbound-outcome-wait.js";
+import {
+  type ChannelOutboundOutcomeWatch,
+  type WaitForOutboundOutcomeDependencies,
+  watchChannelOutboundOutcome,
+} from "../channels/outbound-outcome-wait.js";
 import { isOmniCliAuthFailure, MediaSendAuthError } from "./media-send-auth.js";
 import { NativeMediaSendError } from "./media-send-native-error.js";
 import { omniChildPath, omniNotFoundMessage, resolveOmniExecutable } from "./omni-executable.js";
@@ -89,7 +95,9 @@ export interface MediaSendDependencies {
   routeMedia?: typeof routeOutboundMedia;
   enqueueMedia?: typeof enqueueNativeMedia;
   enqueueDependencies?: EnqueueNativeMediaDependencies;
-  waitForOutcome?: typeof waitForChannelOutboundOutcome;
+  /** Opens the outcome watch; it is opened BEFORE the job is published so a fast final failure is not missed. */
+  watchOutcome?: typeof watchChannelOutboundOutcome;
+  outcomeDependencies?: WaitForOutboundOutcomeDependencies;
   /** How long the command waits for the channel runner to report the send. */
   outcomeTimeoutMs?: number;
 }
@@ -376,60 +384,82 @@ async function sendNativeMedia(input: {
   };
 
   const enqueue = dependencies.enqueueMedia ?? enqueueNativeMedia;
+  // The job id is chosen here so the watch can be open before the job exists.
+  const requestId = `media:${randomUUID()}`;
+  const watch = (dependencies.watchOutcome ?? watchChannelOutboundOutcome)(
+    { sessionName: sessionName?.trim() || MEDIA_SEND_SESSION_NAME, jobId: requestId },
+    dependencies.outcomeDependencies,
+  );
   let queued: Awaited<ReturnType<typeof enqueueNativeMedia>>;
+  let outcome: Awaited<ReturnType<ChannelOutboundOutcomeWatch["wait"]>>;
   try {
-    queued = await enqueue(
-      {
-        ...(sessionName ? { sessionName } : {}),
-        target: {
-          channel: route.provider,
-          accountId: route.accountId,
-          instanceId: route.instanceId,
-          chatId,
-          ...(threadId ? { threadId } : {}),
+    try {
+      queued = await enqueue(
+        {
+          ...(sessionName ? { sessionName } : {}),
+          target: {
+            channel: route.provider,
+            accountId: route.accountId,
+            instanceId: route.instanceId,
+            chatId,
+            ...(threadId ? { threadId } : {}),
+          },
+          filePath: absPath,
+          kind: type,
+          filename,
+          mimeType,
+          requestId,
+          ...(args.caption ? { caption: args.caption } : {}),
+          ...(args.voiceNote === true ? { voiceNote: true } : {}),
         },
-        filePath: absPath,
-        kind: type,
-        filename,
-        mimeType,
-        ...(args.caption ? { caption: args.caption } : {}),
-        ...(args.voiceNote === true ? { voiceNote: true } : {}),
-      },
-      dependencies.enqueueDependencies,
-    );
-  } catch (error) {
-    if (error instanceof OutboundMediaRouteError) {
-      throw new NativeMediaSendError(error.code, error.message, error.retryable, { cause: error });
+        dependencies.enqueueDependencies,
+      );
+    } catch (error) {
+      if (error instanceof OutboundMediaRouteError) {
+        throw new NativeMediaSendError(error.code, error.message, error.retryable, { cause: error });
+      }
+      throw error;
     }
-    throw error;
+
+    const base = {
+      transport: "channel-outbound" as const,
+      provider: route.provider,
+      success: true as const,
+      jobId: queued.job.jobId,
+      requestId: queued.job.request.requestId,
+      idempotencyKey: queued.job.request.idempotencyKey,
+      warnings: [...queued.warnings],
+    };
+    const publishPending = !queued.publish.ok;
+    if (queued.publish.ok && queued.publish.disposition === "suppressed") {
+      throw new NativeMediaSendError(
+        "delivery_failed",
+        `The media was not sent: ${queued.publish.record.suppressionReason ?? "outbound policy"}.`,
+        false,
+      );
+    }
+
+    outcome = await watch.wait({
+      idempotencyKey: queued.job.request.idempotencyKey,
+      ...(dependencies.outcomeTimeoutMs !== undefined ? { timeoutMs: dependencies.outcomeTimeoutMs } : {}),
+    });
+    return finishNativeMediaSend({ outcome, base, publishPending, absPath, filename, mimeType, type, target });
+  } finally {
+    watch.cancel();
   }
+}
 
-  const base = {
-    transport: "channel-outbound" as const,
-    provider: route.provider,
-    success: true as const,
-    jobId: queued.job.jobId,
-    requestId: queued.job.request.requestId,
-    idempotencyKey: queued.job.request.idempotencyKey,
-    warnings: [...queued.warnings],
-  };
-  const publishPending = !queued.publish.ok;
-  if (queued.publish.ok && queued.publish.disposition === "suppressed") {
-    throw new NativeMediaSendError(
-      "delivery_failed",
-      `The media was not sent: ${queued.publish.record.suppressionReason ?? "outbound policy"}.`,
-      false,
-    );
-  }
-
-  const wait = dependencies.waitForOutcome ?? waitForChannelOutboundOutcome;
-  const outcome = await wait({
-    sessionName: queued.job.request.origin.sessionName,
-    jobId: queued.job.jobId,
-    idempotencyKey: queued.job.request.idempotencyKey,
-    ...(dependencies.outcomeTimeoutMs !== undefined ? { timeoutMs: dependencies.outcomeTimeoutMs } : {}),
-  });
-
+function finishNativeMediaSend(input: {
+  outcome: Awaited<ReturnType<ChannelOutboundOutcomeWatch["wait"]>>;
+  base: Omit<NativeMediaDelivery, "status">;
+  publishPending: boolean;
+  absPath: string;
+  filename: string;
+  mimeType: string;
+  type: MediaType;
+  target: ResolvedMediaSendTarget;
+}) {
+  const { outcome, base, publishPending, absPath, filename, mimeType, type, target } = input;
   if (outcome.status === "failed") {
     throw new NativeMediaSendError(
       "delivery_failed",

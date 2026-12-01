@@ -173,7 +173,10 @@ function protectedRoots(): string[] {
  * The real path of the file to send, or an `invalid_media` error. A file inside the Ravi state directory (state,
  * credentials, `.env`, `device.db`, the shadow key, any `*.key`, the outbound media area itself) is refused, and so is
  * a link that resolves into it: the real path is what is compared. Runtime-generated media lives in the temporary
- * directory, never here.
+ * directory, never here. *
+ * Limit: `realpath` does not see a hard link, so a hard link to a protected file made outside the directory passes. This
+ * guard is defence in depth against a mistaken path, not a security boundary: an agent that can create the link can read
+ * the file directly.
  */
 export function guardOutboundMediaSource(filePath: string): string {
   const absolute = resolve(filePath);
@@ -196,6 +199,16 @@ export function guardOutboundMediaSource(filePath: string): string {
     }
   }
   return real;
+}
+
+/** What happened to a published media job, for a log line or a message that must not say `queued` when it was not. */
+export type NativeMediaPublishOutcome = "queued" | "pending" | "suppressed";
+
+export function describeNativeMediaPublish(
+  publish: Awaited<ReturnType<typeof publishChannelOutboundJobDurably>>,
+): NativeMediaPublishOutcome {
+  if (!publish.ok) return "pending";
+  return publish.disposition === "suppressed" ? "suppressed" : "queued";
 }
 
 export interface EnqueueNativeMediaInput {
@@ -263,13 +276,20 @@ export async function enqueueNativeMedia(
     warnings.push(`The caption is ignored for ${input.kind}: it is not shown with this kind of media.`);
   }
 
+  const mimeType = normalizeOutboundMimeType(input.mimeType, staged.filename);
+  if (input.voiceNote === true && input.kind === "audio" && mimeType !== "audio/ogg") {
+    warnings.push(
+      `This audio is ${mimeType}, not audio/ogg: it is sent as an ordinary audio file, not as a voice note.`,
+    );
+  }
+
   const media: ChannelMediaDescriptor = {
     kind: input.kind,
     stagedRef: staged.stagedRef,
     sha256: staged.sha256,
     size: staged.size,
     filename: staged.filename,
-    mimeType: normalizeOutboundMimeType(input.mimeType, staged.filename),
+    mimeType,
     ...(caption ? { caption } : {}),
     ...(input.voiceNote === true && input.kind === "audio" ? { voiceNote: true } : {}),
   };

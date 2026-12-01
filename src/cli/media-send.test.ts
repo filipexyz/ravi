@@ -405,6 +405,11 @@ exit 1
   });
 });
 
+/** A watch that answers the same outcome whatever happens, for the cases that are not about the order of events. */
+function fixedOutcome(outcome: unknown) {
+  return (() => ({ wait: async () => outcome, cancel: () => {} })) as never;
+}
+
 describe("sendMediaWithOmniCli: an account a native channel owns", () => {
   const OMNI_UUID = "11111111-1111-1111-1111-111111111111";
   const CHAT = "5511900000001@s.whatsapp.net";
@@ -471,7 +476,7 @@ printf '{"success":true,"message":"Media sent","data":{"messageId":"msg-omni","s
 
     const result = await sendMediaWithOmniCli(
       { filePath: mediaPath, caption: "segue", target },
-      { enqueueDependencies, waitForOutcome: async () => ({ status: "delivered", messageId: "m-1" }) },
+      { enqueueDependencies, watchOutcome: fixedOutcome({ status: "delivered", messageId: "m-1" }) },
     );
 
     expect(existsSync(marker)).toBe(false);
@@ -495,7 +500,7 @@ printf '{"success":true,"message":"Media sent","data":{"messageId":"msg-omni","s
 
     const result = await sendMediaWithOmniCli(
       { filePath: mediaPath, target },
-      { enqueueDependencies, waitForOutcome: async () => ({ status: "pending" }) },
+      { enqueueDependencies, watchOutcome: fixedOutcome({ status: "pending" }) },
     );
 
     expect(result.delivery).toMatchObject({
@@ -514,7 +519,7 @@ printf '{"success":true,"message":"Media sent","data":{"messageId":"msg-omni","s
       { filePath: mediaPath, target },
       {
         enqueueDependencies,
-        waitForOutcome: async () => ({ status: "failed", reason: "invalid_media", error: "unsupported" }),
+        watchOutcome: fixedOutcome({ status: "failed", reason: "invalid_media", error: "unsupported" }),
       },
     ).then(
       () => null,
@@ -534,7 +539,7 @@ printf '{"success":true,"message":"Media sent","data":{"messageId":"msg-omni","s
 
     const result = await sendMediaWithOmniCli(
       { filePath: audio, caption: "olha", voiceNote: true, target },
-      { enqueueDependencies, waitForOutcome: async () => ({ status: "delivered" }) },
+      { enqueueDependencies, watchOutcome: fixedOutcome({ status: "delivered" }) },
     );
 
     expect((result.delivery as { warnings: string[] }).warnings.join(" ")).toContain("caption");
@@ -619,5 +624,133 @@ printf '{"success":true,"message":"Media sent","data":{"messageId":"msg-omni","s
 
     expect(routed).toBe(false);
     expect(published).toHaveLength(0);
+  });
+});
+
+describe("sendMediaWithOmniCli: the outcome watch opens before the publish (N1)", () => {
+  const OMNI_UUID = "11111111-1111-1111-1111-111111111111";
+  const target = { channel: "whatsapp", accountId: "main", chatId: "5511900000001@s.whatsapp.net" };
+
+  function nativeActive(): void {
+    routerConfig = {
+      channels: {
+        main: { name: "main", provider: "whatsapp", enabled: true, mode: "active", createdAt: 1, updatedAt: 1 },
+      },
+      instances: {
+        main: {
+          name: "main",
+          instanceId: OMNI_UUID,
+          channel: "whatsapp",
+          dmPolicy: "open",
+          groupPolicy: "open",
+          contactIntakeMode: "off",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+      instanceToAccount: { [OMNI_UUID]: "main" },
+    };
+  }
+
+  /** A pub/sub like the real subscription: an event emitted while nobody listens is lost. */
+  function bus() {
+    const listeners = new Set<(data: Record<string, unknown>) => void>();
+    return {
+      emit: (data: Record<string, unknown>) => {
+        for (const listener of listeners) listener(data);
+      },
+      subscribe: (_topic: string, options: { signal: AbortSignal }) => ({
+        async *[Symbol.asyncIterator]() {
+          const queue: Array<Record<string, unknown>> = [];
+          let wake: (() => void) | null = null;
+          const listener = (data: Record<string, unknown>) => {
+            queue.push(data);
+            wake?.();
+          };
+          listeners.add(listener);
+          try {
+            while (!options.signal.aborted) {
+              const next = queue.shift();
+              if (next) {
+                yield { data: next };
+                continue;
+              }
+              await new Promise<void>((resolve) => {
+                wake = resolve;
+                options.signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+            }
+          } finally {
+            listeners.delete(listener);
+          }
+        },
+      }),
+    };
+  }
+
+  function setup() {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-media-send-watch-"));
+    tempDirs.push(dir);
+    const root = join(dir, "staging");
+    const mediaPath = join(dir, "sample.png");
+    writeFileSync(mediaPath, "image-bytes");
+    return { dir, root, mediaPath };
+  }
+
+  it("a final failure that the runner reports the moment the job is published is a failure, not 'queued' for 30 s", async () => {
+    nativeActive();
+    const { root, mediaPath } = setup();
+    const events = bus();
+
+    const failure = await sendMediaWithOmniCli(
+      { filePath: mediaPath, target },
+      {
+        outcomeDependencies: { subscribe: events.subscribe as never, getReceipt: () => null },
+        outcomeTimeoutMs: 2_000,
+        enqueueDependencies: {
+          stage: (input) => stageOutboundMedia({ ...input, root }),
+          publish: async (job: ChannelOutboundJob) => {
+            // The runner answers before `publish` returns: the failure is on the bus before any later subscription.
+            events.emit({
+              jobId: job.jobId,
+              status: "failed",
+              retryable: false,
+              reason: "invalid_args",
+              error: "outside media dir",
+            });
+            return { ok: true, disposition: "published" } as never;
+          },
+        },
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error as Error & { code?: string },
+    );
+
+    expect(failure).toMatchObject({ name: "NativeMediaSendError", code: "delivery_failed" });
+    expect(failure?.message).toContain("invalid_args");
+  });
+
+  it("a delivered event that arrives before the publish returns is delivered", async () => {
+    nativeActive();
+    const { root, mediaPath } = setup();
+    const events = bus();
+
+    const result = await sendMediaWithOmniCli(
+      { filePath: mediaPath, target },
+      {
+        outcomeDependencies: { subscribe: events.subscribe as never, getReceipt: () => null },
+        outcomeTimeoutMs: 2_000,
+        enqueueDependencies: {
+          stage: (input) => stageOutboundMedia({ ...input, root }),
+          publish: async (job: ChannelOutboundJob) => {
+            events.emit({ jobId: job.jobId, status: "delivered", messageId: "m-fast" });
+            return { ok: true, disposition: "published" } as never;
+          },
+        },
+      },
+    );
+
+    expect(result.delivery).toMatchObject({ status: "delivered", messageId: "m-fast" });
   });
 });

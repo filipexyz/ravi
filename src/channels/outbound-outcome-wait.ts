@@ -59,12 +59,7 @@ function textOf(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
-function outcomeFromEvent(
-  data: Record<string, unknown>,
-  input: WaitForOutboundOutcomeInput,
-): ChannelOutboundOutcome | null {
-  const sameJob = data.jobId === input.jobId || data.idempotencyKey === input.idempotencyKey;
-  if (!sameJob) return null;
+function outcomeFromEvent(data: Record<string, unknown>): ChannelOutboundOutcome | null {
   if (data.status === "delivered") {
     const provider = textOf(data.provider);
     const messageId = textOf(data.messageId);
@@ -84,12 +79,23 @@ function outcomeFromEvent(
   return null;
 }
 
-/** Resolves with the first final outcome, or `pending` when the time is up. Never rejects on a lost connection. */
-export async function waitForChannelOutboundOutcome(
-  input: WaitForOutboundOutcomeInput,
+export interface ChannelOutboundOutcomeWatch {
+  /** Resolves with the first final outcome, or `pending` when the time is up. Never rejects on a lost connection. */
+  wait(input: { idempotencyKey: string; timeoutMs?: number }): Promise<ChannelOutboundOutcome>;
+  /** Releases the subscription. Safe to call more than once; `wait` calls it when it returns. */
+  cancel(): void;
+}
+
+/**
+ * Starts listening for the outcome of a job BEFORE the job is published. The runner can report a final failure within
+ * milliseconds of the publish, and a subscription opened after the publish never sees it: the command would say
+ * `queued` for a failure that already happened. The events are matched by the job id (known before the publish); the
+ * receipt is read by the idempotency key once `wait` is given it.
+ */
+export function watchChannelOutboundOutcome(
+  input: { sessionName: string; jobId: string },
   dependencies: WaitForOutboundOutcomeDependencies = {},
-): Promise<ChannelOutboundOutcome> {
-  const timeoutMs = input.timeoutMs ?? OUTBOUND_OUTCOME_DEFAULT_TIMEOUT_MS;
+): ChannelOutboundOutcomeWatch {
   const subscribe =
     dependencies.subscribe ??
     ((topic: string, options: { signal: AbortSignal }) => nats.subscribe(topic, { signal: options.signal }));
@@ -97,62 +103,83 @@ export async function waitForChannelOutboundOutcome(
   const sleep = dependencies.sleep ?? sleepAbortable;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let lastError: string | undefined;
+  let eventOutcome: ChannelOutboundOutcome | null = null;
+  const waiter: { wake: (() => void) | null } = { wake: null };
 
-  const fromEvents = (async (): Promise<ChannelOutboundOutcome | null> => {
+  void (async () => {
     try {
       for await (const event of subscribe(`ravi.session.${input.sessionName}.delivery`, {
         signal: controller.signal,
       })) {
-        const outcome = outcomeFromEvent(event.data, input);
-        if (outcome) return outcome;
-        if (event.data.jobId === input.jobId && typeof event.data.error === "string") lastError = event.data.error;
+        if (event.data.jobId !== input.jobId) continue;
+        const outcome = outcomeFromEvent(event.data);
+        if (outcome) {
+          eventOutcome = outcome;
+          waiter.wake?.();
+          return;
+        }
+        if (typeof event.data.error === "string") lastError = event.data.error;
       }
     } catch {
-      // no-cause: a lost event connection only loses this path; the receipt poll below still decides.
+      // no-cause: a lost event connection only loses this path; the receipt poll still decides.
     }
-    return null;
   })();
 
-  const fromReceipt = (async (): Promise<ChannelOutboundOutcome | null> => {
-    while (!controller.signal.aborted) {
+  return {
+    cancel: () => controller.abort(),
+    async wait({ idempotencyKey, timeoutMs = OUTBOUND_OUTCOME_DEFAULT_TIMEOUT_MS }) {
+      const deadline = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const receipt = getReceipt(input.idempotencyKey);
-        if (receipt) {
-          if (receipt.lastErrorMessage) lastError = receipt.lastErrorMessage;
-          // `sent` is already out on the platform; the later states are only bookkeeping.
-          if (receipt.state === "sent" || receipt.state === "persisted" || receipt.state === "complete") {
-            return {
-              status: "delivered",
-              ...(receipt.provider ? { provider: receipt.provider } : {}),
-              ...(receipt.deliveryMessageId || receipt.platformMessageId
-                ? { messageId: (receipt.deliveryMessageId ?? receipt.platformMessageId) as string }
-                : {}),
-              ...(receipt.sentAt !== undefined ? { deliveredAt: receipt.sentAt } : {}),
-            };
+        while (!controller.signal.aborted) {
+          if (eventOutcome) return eventOutcome;
+          try {
+            const receipt = getReceipt(idempotencyKey);
+            if (receipt) {
+              if (receipt.lastErrorMessage) lastError = receipt.lastErrorMessage;
+              // `sent` is already out on the platform; the later states are only bookkeeping.
+              if (receipt.state === "sent" || receipt.state === "persisted" || receipt.state === "complete") {
+                return {
+                  status: "delivered",
+                  ...(receipt.provider ? { provider: receipt.provider } : {}),
+                  ...(receipt.deliveryMessageId || receipt.platformMessageId
+                    ? { messageId: (receipt.deliveryMessageId ?? receipt.platformMessageId) as string }
+                    : {}),
+                  ...(receipt.sentAt !== undefined ? { deliveredAt: receipt.sentAt } : {}),
+                };
+              }
+              if (receipt.state === "suppressed") {
+                return { status: "failed", reason: receipt.suppressionReason ?? "suppressed" };
+              }
+            }
+          } catch {
+            // no-cause: the receipt table is read again on the next tick; a read error is not an outcome.
           }
-          if (receipt.state === "suppressed") {
-            return { status: "failed", reason: receipt.suppressionReason ?? "suppressed" };
-          }
+          // Woken early by an event; otherwise the next receipt poll.
+          await Promise.race([
+            sleep(OUTBOUND_OUTCOME_POLL_MS, controller.signal),
+            new Promise<void>((resolve) => {
+              waiter.wake = resolve;
+            }),
+          ]);
         }
-      } catch {
-        // no-cause: the receipt table is read again on the next tick; a read error is not an outcome.
+        return eventOutcome ?? { status: "pending", ...(lastError ? { lastError } : {}) };
+      } finally {
+        clearTimeout(deadline);
+        controller.abort();
       }
-      await sleep(OUTBOUND_OUTCOME_POLL_MS, controller.signal);
-    }
-    return null;
-  })();
+    },
+  };
+}
 
-  try {
-    const first = await Promise.race([
-      fromEvents.then((outcome) => outcome ?? new Promise<null>(() => {})),
-      fromReceipt.then((outcome) => outcome ?? new Promise<null>(() => {})),
-      new Promise<null>((resolve) => controller.signal.addEventListener("abort", () => resolve(null), { once: true })),
-    ]);
-    return first ?? { status: "pending", ...(lastError ? { lastError } : {}) };
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
+/** Subscribes, then waits. Use `watchChannelOutboundOutcome` when the job is published after the subscription. */
+export async function waitForChannelOutboundOutcome(
+  input: WaitForOutboundOutcomeInput,
+  dependencies: WaitForOutboundOutcomeDependencies = {},
+): Promise<ChannelOutboundOutcome> {
+  const watch = watchChannelOutboundOutcome({ sessionName: input.sessionName, jobId: input.jobId }, dependencies);
+  return watch.wait({
+    idempotencyKey: input.idempotencyKey,
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+  });
 }

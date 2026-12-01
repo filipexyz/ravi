@@ -18,6 +18,7 @@ import {
   MEDIA_SEND_SESSION_NAME,
   OUTBOUND_MEDIA_PRODUCER_LIMIT_BYTES,
   OutboundMediaRouteError,
+  describeNativeMediaPublish,
   enqueueNativeMedia,
   guardOutboundMediaSource,
   normalizeOutboundMimeType,
@@ -271,6 +272,19 @@ describe("enqueueNativeMedia", () => {
     expect(doc.warnings).toEqual([]);
   });
 
+  it("warns when a voice note is not audio/ogg and goes as an ordinary audio file (N4)", async () => {
+    const mp3 = file("nota.mp3", "MP3");
+    const ogg = file("nota.ogg", "OGG");
+    const asMp3 = await enqueueNativeMedia({ target, filePath: mp3, kind: "audio", voiceNote: true }, deps());
+    expect(asMp3.warnings.join(" ")).toContain("audio/mpeg");
+    expect(asMp3.warnings.join(" ")).toContain("voice note");
+    const asOgg = await enqueueNativeMedia({ target, filePath: ogg, kind: "audio", voiceNote: true }, deps());
+    expect(asOgg.warnings).toEqual([]);
+    // Not a voice note: nothing to warn about.
+    const plain = await enqueueNativeMedia({ target, filePath: mp3, kind: "audio" }, deps());
+    expect(plain.warnings).toEqual([]);
+  });
+
   it("keeps the voice-note flag only for audio", async () => {
     const source = file("v.mp4", "VID");
     const result = await enqueueNativeMedia({ target, filePath: source, kind: "video", voiceNote: true }, deps());
@@ -357,5 +371,13 @@ describe("enqueueNativeMedia", () => {
       enqueueNativeMedia({ target, filePath: join(work, "nao-existe.png"), kind: "image" }, deps()),
     ).rejects.toMatchObject({ code: "invalid_media" });
     expect(published).toHaveLength(0);
+  });
+});
+
+describe("describeNativeMediaPublish (N3)", () => {
+  it("never says queued for a publish that did not happen or was suppressed", () => {
+    expect(describeNativeMediaPublish({ ok: true, disposition: "published" } as never)).toBe("queued");
+    expect(describeNativeMediaPublish({ ok: true, disposition: "suppressed" } as never)).toBe("suppressed");
+    expect(describeNativeMediaPublish({ ok: false, error: new Error("queue down") } as never)).toBe("pending");
   });
 });
