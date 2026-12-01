@@ -1902,6 +1902,8 @@ export class RaviClient {
     /** Create or update a native channel config */
     create: async (name: string, options?: {
       credentialConnection?: string;
+      execute?: boolean;
+      force?: boolean;
       mode?: string;
       provider?: string;
     }): Promise<ChannelsCreateReturn> => {
@@ -1943,11 +1945,14 @@ export class RaviClient {
       });
     },
     /** Set a native channel config property */
-    set: async (name: string, key: string, value: string): Promise<ChannelsSetReturn> => {
+    set: async (name: string, key: string, value: string, options?: {
+      execute?: boolean;
+      force?: boolean;
+    }): Promise<ChannelsSetReturn> => {
       return this.transport.call({
         groupSegments: ["channels"],
         command: "set",
-        body: { name, key, value },
+        body: { name, key, value, ...(options ?? {}) },
       });
     },
     /** Compare what the native path and the reference path each saw for a channel in shadow mode */

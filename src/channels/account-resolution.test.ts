@@ -2,10 +2,12 @@ import { describe, expect, it } from "bun:test";
 import type { ChannelConfig } from "../router/router-db.js";
 import type { InstanceConfig } from "../router/router-db.js";
 import {
+  channelOwnsMessageAt,
   findNativeChannelAccount,
   nativeAccountAliases,
   nativeChannelCredentialConfigured,
   nativeOwnsAccount,
+  nativeOwnsMessage,
   resolveOutboundAccount,
   type OutboundAccountConfig,
 } from "./account-resolution.js";
@@ -309,5 +311,58 @@ describe("resolveOutboundAccount with a WhatsApp native row", () => {
       accountId: "luis",
       reason: "not_found",
     });
+  });
+});
+
+describe("channelOwnsMessageAt / nativeOwnsMessage: one owner per message across the switch to active", () => {
+  const SINCE = 1_000_000;
+  const NOW = 2_000_000;
+  const owner = (channel: ChannelConfig, at: number | undefined) => channelOwnsMessageAt(channel, at, NOW);
+
+  it("gives a message sent before the switch to the reference path and one sent at or after it to the native channel", () => {
+    const active = whatsappChannel({ mode: "active", modeSince: SINCE });
+    expect(owner(active, SINCE - 1)).toBe(false);
+    expect(owner(active, SINCE)).toBe(true);
+    expect(owner(active, SINCE + 1)).toBe(true);
+  });
+
+  it("never gives a shadow row any message", () => {
+    const shadow = whatsappChannel({ mode: "shadow", modeSince: SINCE });
+    expect(owner(shadow, SINCE - 1)).toBe(false);
+    expect(owner(shadow, SINCE + 1)).toBe(false);
+    expect(owner(shadow, undefined)).toBe(false);
+  });
+
+  it("treats an absent stamp as since always, and a message without a trustworthy instant as now", () => {
+    const legacy = whatsappChannel({ mode: "active" });
+    expect(owner(legacy, 1)).toBe(true);
+    const active = whatsappChannel({ mode: "active", modeSince: SINCE });
+    expect(owner(active, undefined)).toBe(true);
+    expect(owner(active, 0)).toBe(true);
+    expect(owner(active, Number.NaN)).toBe(true);
+    // "now" before the switch (clock skew) is still the reference path's.
+    expect(channelOwnsMessageAt(active, undefined, SINCE - 5)).toBe(false);
+  });
+
+  it("keeps a native-only provider native whatever the stamp", () => {
+    expect(owner(slackChannel({ modeSince: SINCE }), SINCE - 1)).toBe(true);
+  });
+
+  it("is exclusive with the reference path: every instant has exactly one owner, whichever side asks", () => {
+    const cfg = whatsappOmniConfig(whatsappChannel({ mode: "active", modeSince: SINCE }));
+    for (const at of [SINCE - 60_000, SINCE - 1, SINCE, SINCE + 1, SINCE + 120_000]) {
+      const nativeSide = nativeOwnsMessage(cfg, "whatsapp", "luis", at, NOW);
+      // The Omni consumer discards exactly what the native driver takes: one rule, evaluated by both.
+      const driverSide = channelOwnsMessageAt(cfg.channels!.luis!, at, NOW);
+      expect(nativeSide).toBe(driverSide);
+    }
+  });
+
+  it("resolves the account through its alias and Omni UUID, and falls back to the account rule without an account", () => {
+    const cfg = whatsappOmniConfig(whatsappChannel({ mode: "active", modeSince: SINCE }));
+    expect(nativeOwnsMessage(cfg, "whatsapp", OMNI_UUID, SINCE - 1, NOW)).toBe(false);
+    expect(nativeOwnsMessage(cfg, "whatsapp", OMNI_UUID, SINCE + 1, NOW)).toBe(true);
+    expect(nativeOwnsMessage(cfg, "whatsapp", undefined, SINCE - 1, NOW)).toBe(true);
+    expect(nativeOwnsMessage(whatsappOmniConfig(), "whatsapp", "luis", SINCE + 1, NOW)).toBe(false);
   });
 });

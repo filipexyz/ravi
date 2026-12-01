@@ -8289,17 +8289,23 @@ public struct ChannelsBackendRuntimeReadbackReturn: Codable, Sendable {
 
 public struct ChannelsCreateOptions: Codable, Sendable {
   public var credentialConnection: String?
+  public var execute: Bool?
+  public var force: Bool?
   public var mode: String?
   public var provider: String?
 
-  public init(credentialConnection: String? = nil, mode: String? = nil, provider: String? = nil) {
+  public init(credentialConnection: String? = nil, execute: Bool? = nil, force: Bool? = nil, mode: String? = nil, provider: String? = nil) {
     self.credentialConnection = credentialConnection
+    self.execute = execute
+    self.force = force
     self.mode = mode
     self.provider = provider
   }
 
   enum CodingKeys: String, CodingKey {
     case credentialConnection = "credentialConnection"
+    case execute = "execute"
+    case force = "force"
     case mode = "mode"
     case provider = "provider"
   }
@@ -8307,6 +8313,12 @@ public struct ChannelsCreateOptions: Codable, Sendable {
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.credentialConnection {
       body["credentialConnection"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.mode {
       body["mode"] = try RaviJSON.fromEncodable(value)
@@ -8467,6 +8479,30 @@ public struct ChannelsRestartReturn: Codable, Sendable {
   }
 }
 
+public struct ChannelsSetOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var force: Bool?
+
+  public init(execute: Bool? = nil, force: Bool? = nil) {
+    self.execute = execute
+    self.force = force
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case force = "force"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
 public struct ChannelsSetReturn: Codable, Sendable {
   public var changedCount: Double
   public var channel: RaviJSON
@@ -8537,17 +8573,19 @@ public struct ChannelsShowReturn: Codable, Sendable {
   public var deletedAt: Double?
   public var enabled: Bool?
   public var mode: String?
+  public var modeSince: Double?
   public var name: String
   public var provider: String
   public var updatedAt: Double
 
-  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, mode: String? = nil, name: String, provider: String, updatedAt: Double) {
+  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, mode: String? = nil, modeSince: Double? = nil, name: String, provider: String, updatedAt: Double) {
     self.createdAt = createdAt
     self.credentialConnection = credentialConnection
     self.defaults = defaults
     self.deletedAt = deletedAt
     self.enabled = enabled
     self.mode = mode
+    self.modeSince = modeSince
     self.name = name
     self.provider = provider
     self.updatedAt = updatedAt
@@ -8560,6 +8598,7 @@ public struct ChannelsShowReturn: Codable, Sendable {
     case deletedAt = "deletedAt"
     case enabled = "enabled"
     case mode = "mode"
+    case modeSince = "modeSince"
     case name = "name"
     case provider = "provider"
     case updatedAt = "updatedAt"

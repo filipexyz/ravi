@@ -387,3 +387,10 @@ export function lastShadowVerdict(account: string): StoredShadowVerdict | null {
     ...(thresholds ? { thresholds } : {}),
   };
 }
+
+/** The shape `assertModeTransitionAllowed` reads: the last `shadow-report` of the account passed, did not, or is missing. */
+export function shadowVerdictForModeGate(account: string): "pass" | "fail" | "none" {
+  const verdict = lastShadowVerdict(account);
+  if (!verdict) return "none";
+  return verdict.passed ? "pass" : "fail";
+}

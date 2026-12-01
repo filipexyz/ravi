@@ -233,8 +233,11 @@ export interface WhatsAppInboundHandlerOptions {
   readonly instance: string;
   /** The account the routes and sessions use. Defaults to the instance name. */
   readonly accountId?: string;
-  /** Read at each event from the driver's snapshot of the channel row (a change of `channels.mode` applies when the runtime restarts). Defaults to `active`. */
-  readonly mode?: () => WhatsAppInboundMode;
+  /**
+   * Read at each event, with the message's own instant, so a change of `channels.mode` applies without restarting the
+   * driver and a message sent before the switch is not taken (`channelOwnsMessageAt`). Defaults to `active`.
+   */
+  readonly mode?: (messageAtMs: number) => WhatsAppInboundMode;
   readonly dispatcher?: WhatsAppInboundDispatcher;
   readonly shadowSink?: WhatsAppShadowSink;
   readonly intake?: () => { mode: ContactIntakeMode; defaultTags: string[] | null };
@@ -400,7 +403,8 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
       return retryEvent("invalid_payload");
     }
     const message = parsed.data;
-    const mode = options.mode?.() ?? "active";
+    // The mode in force at the instant of the message (a message from before the account went active is not ours).
+    const mode = options.mode?.(message.timestamp) ?? "active";
     const isGroup = message.isGroup || message.chat.endsWith("@g.us");
     // A group is only OBSERVED in `shadow` (the shadow report needs groups with a LID participant); `active` does not take
     // groups yet, so they are held, never acknowledged.

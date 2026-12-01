@@ -205,9 +205,13 @@ describe("OmniConsumer instance gating", () => {
       } as typeof configValue;
     }
 
-    async function receive(metadata: Record<string, unknown> = {}) {
+    async function receive(metadata: Record<string, unknown> = {}, messageAtMs?: number) {
       const consumer = new OmniConsumer({} as never, "http://omni.local", "test-key");
       const event = makeEvent("luis-instance");
+      // The message's own instant (the provider timestamp) is what the handover decides on.
+      if (messageAtMs !== undefined) {
+        (event.payload as Record<string, unknown>).platformTimestamp = messageAtMs;
+      }
       // Past the gate the consumer needs the whole pipeline, which this harness does not mock: only the gate matters.
       await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.luis-instance", {
         ...event,
@@ -220,6 +224,24 @@ describe("OmniConsumer instance gating", () => {
 
       await receive();
 
+      expect(enabledReads).toBe(0);
+      expect(publishCalls).toHaveLength(0);
+    });
+
+    it("hands the account over by the message's own instant: before the switch it is still delivered here, from it on it is discarded", async () => {
+      const SINCE = Date.now() - 60_000;
+      registeredWhatsAppAccount({
+        luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active", modeSince: SINCE },
+      });
+
+      // Sent before `mode` became `active`: the reference path still owns it (the native driver only records it).
+      await receive({}, SINCE - 1);
+      expect(enabledReads).toBeGreaterThan(0);
+
+      // Sent at the switch and after it: the native channel owns it, this path discards it.
+      enabledReads = 0;
+      await receive({}, SINCE);
+      await receive({}, SINCE + 30_000);
       expect(enabledReads).toBe(0);
       expect(publishCalls).toHaveLength(0);
     });
