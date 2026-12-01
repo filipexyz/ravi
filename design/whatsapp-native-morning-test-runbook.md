@@ -22,11 +22,12 @@ Regra de ouro: o dono de cada mensagem é decidido pelo instante dela (`channels
 2. **O que a release precisa trazer.** Confira cada item no CLI instalado:
    ```bash
    ravi channels create --help | grep -- --mode          # A1 (#1150): --mode
-   ravi whatsapp pair --help                              # (depende da #1154) pareamento
-   ravi channels shadow-report --help                     # (depende da A3, ainda sem PR) veredito da sombra
+   ravi whatsapp pair --help                              # pareamento (#1154, em dev)
+   ravi channels shadow-report --help                     # (depende da #1160, A3a) veredito da sombra
    ```
    Sem `--mode` não há como criar a linha em `shadow`: pare e peça outra release. Sem `whatsapp pair` não há como
-   parear pelo CLI. Sem `shadow-report` a seção 4 vira conferência manual (4.2) e a virada não tem a trava de veredito.
+   parear pelo CLI. Sem `shadow-report` a seção 4 vira conferência manual (4.2) e a virada não tem a trava de veredito (a trava vem junto
+   com o relatório, na #1160).
 3. **O binário do sidecar vai dentro do pacote** e precisa de bit de execução. Neste Mac (Apple silício):
    ```bash
    PKG="$HOME/.bun/install/global/node_modules/ravi.bot"
@@ -59,12 +60,12 @@ ravi channels show luis --json
   `active` e tira a conta do Omni na hora. O `--mode shadow` explícito dá o mesmo resultado nas duas, e o `show` mostra
   o que você pediu. Se esqueceu e a conta saiu do Omni: `ravi channels set luis mode shadow`.
 - Depois de parear, a conta **só responde por esta linha** quando você rodar `ravi channels set luis mode active`
-  (seção 5), com o veredito PASSA da sombra quando a A3 existir. Em `shadow` o número pareado "não responde nada" pelo
+  (seção 5), com o veredito PASSA da sombra quando a #1160 estiver na release. Em `shadow` o número pareado "não responde nada" pelo
   nativo: quem responde é o Omni. Isso é o padrão, não defeito.
 - `show` deve mostrar `provider: whatsapp`, `enabled: true`, `mode: shadow`.
 - Em `shadow` o Omni segue entregando tudo; o nativo só **observa**. Nada muda para quem manda mensagem.
 
-## 2. Parear (depende da #1154)
+## 2. Parear
 
 ```bash
 ravi whatsapp pair luis
@@ -111,21 +112,32 @@ Em `shadow`, o Omni responde e o nativo só registra. Do **outro aparelho** (out
 3. Uma **mídia** (imagem), uma **reação**, uma **edição** de mensagem e um **apagar para todos**.
 4. O objetivo do desenho é pelo menos 50 mensagens e 1 grupo com participante LID.
 
-### 4.1 Veredito (depende da A3, ainda sem PR)
+### 4.1 Veredito `(depende da #1160, A3a, aberta)`
 
-Forma esperada (a conferir quando a PR da A3 sair): `ravi channels shadow-report <conta> [--since <duração>] [--json]`.
+Forma, lida no código da #1160:
+`ravi channels shadow-report <conta> [--since <duração>] [--min-messages <n>] [--min-groups <n>] [--json]`
+(`--since` ex.: `2h`, `7d`; mínimo padrão 50 mensagens casadas e 1 grupo com participante LID).
 
 ```bash
 ravi channels shadow-report luis
 ```
 
 Repita até **PASSA** (0 divergência de chat/remetente, 0 "só na referência", mínimo de mensagens e de grupo LID).
-**NÃO PASSA** lista o que divergiu: copie a lista e leve ao `main`, não vire.
+**O que grava:** o último relatório rodado fica gravado como o veredito da conta, com os limites que usou. Rodar de
+novo com `--min-messages`/`--min-groups` menores **muda o veredito**: não baixe os limites para forçar um PASSA sem
+anotar por quê.
 
-### 4.2 Enquanto a A3 não existe
+**Com a #1160 na release, `ravi channels set luis mode active` RECUSA** enquanto não houver veredito PASSA (as mensagens
+são "has no shadow verdict yet" e "did not pass"). Não há `--force` no comando `set` (o `force` existe só no código, não
+na CLI). Voltar para `shadow` e criar a linha nunca são recusados.
+
+**NÃO PASSA** lista o que divergiu. Copie a lista e **leve ao `main`**: não tente contornar baixando limite nem pela
+criação da linha já `active`. O que dá para fazer sozinho é mandar mais mensagens (DM, grupo com LID) e rodar de novo.
+
+### 4.2 Enquanto a #1160 não está na release
 
 Sem `shadow-report` não há veredito gravado e a virada **não tem trava**: o `mode active` passa sem relatório
-(o gancho `registerShadowVerdictLookup` existe no código, a A3 liga). Substitua por conferência manual: cada mensagem
+(o gancho `registerShadowVerdictLookup` existe no código, a #1160 liga). Substitua por conferência manual: cada mensagem
 do passo 4 foi respondida **uma vez** pelo caminho de hoje (Omni), e `ravi channels status` mostra a conta
 `connected` o tempo todo.
 
@@ -198,7 +210,7 @@ ravi channels show luis --json    # mode: shadow, modeSince novo
 | QR não aparece | `ravi channels status`: runner de pé? `whatsapp:luis` em `unpaired`? Se o runner caiu: `ravi channels restart`, espere 15 s, `ravi whatsapp pair luis` de novo. `RUNNER_UNAVAILABLE` é o runner fora. |
 | QR expirou ou "expirou, rode de novo" | Rode `ravi whatsapp pair luis` de novo; uma janela por execução. |
 | `ALREADY_PAIRED` | Já está pareado; use `--relink` só se quer apagar o aparelho e refazer. |
-| `device_locked` no status | Dois processos no mesmo `device.db` (outro runner, ou um teste do sidecar vivo). `ravi channels status`, pare o outro, `ravi channels restart`. (depende da #1155) |
+| `device_locked` no status | Dois processos no mesmo `device.db` (outro runner, ou um teste do sidecar vivo). `ravi channels status`, pare o outro, `ravi channels restart`. |
 | `credential_file_insecure` | Permissão do `device.db` ou do diretório da conta aberta demais; corrija com `chmod 600`/`700` e `ravi channels restart`. |
 | `undecryptable_burst` | Rajada de mensagens não decifráveis: anote o horário e leve ao `main`; não reparear. |
 | `send_limited` | O envio está contido; espere e não reenvie na mão. |
@@ -207,7 +219,8 @@ ravi channels show luis --json    # mode: shadow, modeSince novo
 | Conta saiu do Omni sem você virar | A linha nasceu `active` (sem `--mode shadow`). `ravi channels set luis mode shadow`. |
 | Número pareado e nada responde | Veja o `mode` no `show`: em `shadow` só o Omni responde (e, com a #1156, é o padrão do `create`). Sombra provada: `ravi channels set luis mode active`. Em `active` com a ponte desligada, o nativo não tem despachante: ligue a ponte (seção 6). |
 | Qualquer coisa estranha com o runner | `ravi channels logs --lines 200`, depois `ravi channels restart` e `ravi channels status`. |
-| Comando de pareamento ou de relatório não existe | A release instalada não traz a #1154 ou a A3: pare essa etapa, siga as outras. |
+| Comando de pareamento ou de relatório não existe | A release instalada não traz o pareamento (#1154) ou o relatório (#1160): pare essa etapa, siga as outras. |
+| `set mode active` recusa ("no shadow verdict" / "did not pass") `(depende da #1160)` | Rode `ravi channels shadow-report luis`. Se não PASSA, leve a lista ao `main`; não há `--force` na CLI. |
 
 ## 9. Cuidado: alvo de saída sem `accountId` (N2 da A1)
 
