@@ -112941,7 +112941,8 @@ export const SessionsRetainedListReturnSchema = {
               "expired",
               "deferred",
               "failed",
-              "invalid"
+              "invalid",
+              "claimed"
             ],
             "type": "string"
           },

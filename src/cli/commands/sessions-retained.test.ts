@@ -10,7 +10,11 @@ import {
   readLocalInboxItem,
 } from "../../inbox/local-db.js";
 import { preserveRejectedRuntimeStart } from "../../runtime/start-admission-inbox.js";
-import { RETAINED_START_TTL_MS, resumeRetainedStarts } from "../../runtime/start-admission-resume.js";
+import {
+  RETAINED_START_TTL_MS,
+  claimRetainedStart,
+  resumeRetainedStarts,
+} from "../../runtime/start-admission-resume.js";
 import { ContractError } from "../agent-contract.js";
 import { runWithContext } from "../context.js";
 import { getCommandAccessMetadata } from "../decorators.js";
@@ -83,6 +87,18 @@ describe("ravi sessions retained", () => {
       [old.id, "expired"],
       [fresh.id, "resumed"],
     ]);
+  });
+
+  it("lists a request a resume already claimed as claimed, not failed", () => {
+    const item = save("a", "pedido");
+    expect(claimRetainedStart(item.id, ["open", "seen"], "resume_claimed")).toBe(true);
+    // An inbox read turns it back to seen; the claim still owns it.
+    readLocalInboxItem(item.id);
+    expect(
+      command()
+        .cmd.list(true)
+        .items.map((i) => [i.itemId, i.plan]),
+    ).toEqual([[item.id, "claimed"]]);
   });
 
   it("resume is a dry-run by default: exit 3, nothing published, item still open", async () => {

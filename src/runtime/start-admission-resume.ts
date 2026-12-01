@@ -140,11 +140,46 @@ export function retainedStartEnvelope(
   return { sessionName, sessionKey, prompt };
 }
 
-/** True when the session started another turn after this request was refused: the person was already served. */
-export function sessionTurnStartedAfter(sessionKey: string, refusedAt: number): boolean {
+/**
+ * When a resume (daemon or operator) first claimed another saved request of the same session after `refusedAt`,
+ * or null. Turns from that moment on may be that resume's own turn, which serves the other request, not this one.
+ */
+export function firstSiblingResumeClaimAfter(sessionKey: string, refusedAt: number, itemId: string): number | null {
+  const claims = RETAINED_START_FENCE.claimEvents;
   const row = getDb()
-    .prepare("SELECT 1 AS hit FROM session_turns WHERE session_key = ? AND started_at > ? LIMIT 1")
-    .get(sessionKey, refusedAt) as { hit?: number } | null;
+    .prepare(
+      `SELECT MIN(e.created_at) AS at
+         FROM inbox_item_events e
+         JOIN inbox_items i ON i.id = e.item_id
+        WHERE i.source_domain = 'system' AND i.source_type = ?
+          AND json_extract(i.metadata_json, '$.sessionKey') = ?
+          AND i.id <> ?
+          AND e.event_type IN (${claims.map(() => "?").join(",")})
+          AND e.created_at > ?`,
+    )
+    .get(RETAINED_START_SOURCE_TYPE, sessionKey, itemId, ...claims, refusedAt) as { at?: number | null } | null;
+  return typeof row?.at === "number" ? row.at : null;
+}
+
+/**
+ * True when the session started another turn after this request was refused: the person was already served. A turn
+ * that started once a resume of another saved request of the same session was claimed does not count: it may be that
+ * resume's own turn. Live turns that arrive after that claim therefore do not supersede either; running a request
+ * the person may no longer need is cheaper than dropping one they still wait for.
+ */
+export function sessionTurnStartedAfter(sessionKey: string, refusedAt: number, itemId = ""): boolean {
+  const before = firstSiblingResumeClaimAfter(sessionKey, refusedAt, itemId);
+  const row = (
+    before === null
+      ? getDb()
+          .prepare("SELECT 1 AS hit FROM session_turns WHERE session_key = ? AND started_at > ? LIMIT 1")
+          .get(sessionKey, refusedAt)
+      : getDb()
+          .prepare(
+            "SELECT 1 AS hit FROM session_turns WHERE session_key = ? AND started_at > ? AND started_at < ? LIMIT 1",
+          )
+          .get(sessionKey, refusedAt, before)
+  ) as { hit?: number } | null;
   return Boolean(row?.hit);
 }
 
@@ -163,7 +198,7 @@ export function classifyRetainedStart(
   };
   if (!envelope) return { ...base, outcome: "invalid", reason: "saved envelope is missing session or prompt" };
   if (now - refusedAt(item) > ttlMs) return { ...base, outcome: "expired" };
-  if (sessionTurnStartedAfter(envelope.sessionKey, refusedAt(item))) return { ...base, outcome: "superseded" };
+  if (sessionTurnStartedAfter(envelope.sessionKey, refusedAt(item), item.id)) return { ...base, outcome: "superseded" };
   return { ...base, outcome: "resumed" };
 }
 

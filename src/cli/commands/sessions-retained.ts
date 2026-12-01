@@ -57,8 +57,8 @@ const retainedStartReturnSchema = z.object({
   status: z.string(),
   refusedAt: z.string(),
   ageMinutes: z.number(),
-  /** What the daemon will do on its next pass: resumed, superseded, expired or invalid. */
-  plan: z.enum(["resumed", "superseded", "expired", "deferred", "failed", "invalid"]),
+  /** What the daemon will do on its next pass; `claimed` = a resume owns it and it never runs again. */
+  plan: z.enum(["resumed", "superseded", "expired", "deferred", "failed", "invalid", "claimed"]),
   preview: z.string(),
 });
 
@@ -86,7 +86,7 @@ function describe(item: ReturnType<typeof listRetainedStarts>[number], now: numb
     refusedAt: new Date(decision.occurredAt).toISOString(),
     ageMinutes: Math.round((now - decision.occurredAt) / 60_000),
     // A claimed item may already have reached the provider; it is listed but never run again.
-    plan: item.status === "assigned" || isRetainedStartClaimed(item.id) ? ("failed" as const) : decision.outcome,
+    plan: item.status === "assigned" || isRetainedStartClaimed(item.id) ? ("claimed" as const) : decision.outcome,
     preview: prompt.replace(/\s+/g, " ").slice(0, 120),
   };
 }

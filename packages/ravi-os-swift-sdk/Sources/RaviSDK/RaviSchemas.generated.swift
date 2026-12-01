@@ -114275,7 +114275,8 @@ public enum RaviSchemas {
                 "expired",
                 "deferred",
                 "failed",
-                "invalid"
+                "invalid",
+                "claimed"
               ],
               "type": "string"
             },

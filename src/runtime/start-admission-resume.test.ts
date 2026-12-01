@@ -49,13 +49,13 @@ function backdate(itemId: string, occurredAt: number) {
   getDb().prepare("UPDATE inbox_items SET occurred_at = ? WHERE id = ?").run(occurredAt, itemId);
 }
 
-function recordTurn(sessionKey: string, startedAt: number) {
+function recordTurn(sessionKey: string, startedAt: number, id = `${startedAt}`) {
   getDb()
     .prepare(
       `INSERT INTO session_turns (turn_id, session_key, status, started_at, updated_at)
        VALUES (?, ?, 'completed', ?, ?)`,
     )
-    .run(`turn-${sessionKey}-${startedAt}`, sessionKey, startedAt, startedAt);
+    .run(`turn-${sessionKey}-${id}`, sessionKey, startedAt, startedAt);
 }
 
 function harness(run: (sessionName: string, prompt: RuntimeLaunchPrompt) => Promise<void> = async () => {}) {
@@ -195,6 +195,56 @@ describe("resumeRetainedStarts", () => {
     expect(decisions.map((d) => d.outcome)).toEqual(["superseded"]);
     expect(h.runs).toHaveLength(0);
     expect(statusOf(item.id)).toBe("done");
+  });
+
+  it("the turn one saved request's resume starts does not supersede the next saved request of the same session", async () => {
+    const first = save("child", { prompt: "primeiro" });
+    const second = save("child", { prompt: "segundo" });
+    backdate(first.id, Date.now() - 120_000);
+    backdate(second.id, Date.now() - 60_000);
+    const sessionKey = (first.metadata as { sessionKey: string }).sessionKey;
+    let turns = 0;
+    // The resumed prompt starts a turn the way production records it, before the next item is classified.
+    const h = harness(async () => {
+      recordTurn(sessionKey, Date.now(), `resumed-${++turns}`);
+    });
+    const decisions = await resumeRetainedStarts(h.deps);
+    expect(decisions.map((d) => d.outcome)).toEqual(["resumed", "resumed"]);
+    expect(h.runs.map((r) => r.prompt)).toEqual(["primeiro", "segundo"]);
+    expect(statusOf(second.id)).toBe("done");
+  });
+
+  it("a request deferred for capacity still runs on the next pass after a sibling's resumed turn", async () => {
+    const first = save("child", { prompt: "primeiro" });
+    const second = save("child", { prompt: "segundo" });
+    backdate(first.id, Date.now() - 120_000);
+    backdate(second.id, Date.now() - 60_000);
+    const sessionKey = (first.metadata as { sessionKey: string }).sessionKey;
+    let turns = 0;
+    let refuse = false;
+    const h = harness(async () => {
+      if (refuse) throw new RuntimeStartCapacityError({ ...capacity, lane: "interactive" });
+      recordTurn(sessionKey, Date.now(), `resumed-${++turns}`);
+      refuse = true;
+    });
+    expect((await resumeRetainedStarts(h.deps)).map((d) => d.outcome)).toEqual(["resumed", "deferred"]);
+    refuse = false;
+    expect((await resumeRetainedStarts(h.deps)).map((d) => d.outcome)).toEqual(["resumed"]);
+    expect(h.runs.map((r) => r.prompt)).toEqual(["primeiro", "segundo", "segundo"]);
+    expect(statusOf(second.id)).toBe("done");
+  });
+
+  it("a live turn before a sibling's resume still supersedes the later saved request", async () => {
+    const first = save("child", { prompt: "primeiro" });
+    const second = save("child", { prompt: "segundo" });
+    const now = Date.now();
+    backdate(first.id, now - 120_000);
+    backdate(second.id, now - 60_000);
+    const sessionKey = (first.metadata as { sessionKey: string }).sessionKey;
+    // The person wrote again after the second refusal and got a live turn, before any resume.
+    recordTurn(sessionKey, now - 30_000, "live");
+    const decisions = await resumeRetainedStarts(harness().deps);
+    expect(decisions.map((d) => d.outcome)).toEqual(["superseded", "superseded"]);
   });
 
   it("re-checks the TTL with the current clock inside the session lane", async () => {

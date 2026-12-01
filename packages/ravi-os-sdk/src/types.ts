@@ -21904,7 +21904,7 @@ export type SessionsRetainedListReturn = {
   items: Array<{
     ageMinutes: number;
     itemId: string;
-    plan: "resumed" | "superseded" | "expired" | "deferred" | "failed" | "invalid";
+    plan: "resumed" | "superseded" | "expired" | "deferred" | "failed" | "invalid" | "claimed";
     preview: string;
     refusedAt: string;
     sessionName: string;
