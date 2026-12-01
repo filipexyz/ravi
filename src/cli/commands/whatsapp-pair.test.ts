@@ -141,3 +141,73 @@ describe("ravi whatsapp pair", () => {
     expect(outcome.jid).toBe("5511999990000@s.whatsapp.net");
   });
 });
+
+describe("ravi whatsapp pair: a failure is never silent", () => {
+  it("prints the reason of a refusal the flow throws (missing channel), in text and as the --json envelope", async () => {
+    const { Command: CommanderCommand } = await import("commander");
+    const { registerCommands } = await import("../registry.js");
+    const { runWithContext } = await import("../context.js");
+    const { WhatsAppNativeCommands } = await import("./whatsapp-pair.js");
+
+    async function run(argv: string[]) {
+      const program = new CommanderCommand();
+      program.exitOverride();
+      registerCommands(program, [WhatsAppNativeCommands]);
+      const saved = {
+        gateway: process.env.RAVI_GATEWAY_URL,
+        context: process.env.RAVI_CONTEXT_KEY,
+        host: process.env.RAVI_HOST_CLI_GATEWAY,
+        audit: process.env.RAVI_SUPPRESS_AUDIT_EVENTS,
+      };
+      const originalExit = process.exit;
+      const originalError = console.error;
+      const originalLog = console.log;
+      const stderr: string[] = [];
+      const stdout: string[] = [];
+      let exitCode: number | undefined;
+      delete process.env.RAVI_GATEWAY_URL;
+      delete process.env.RAVI_CONTEXT_KEY;
+      process.env.RAVI_HOST_CLI_GATEWAY = "0";
+      process.env.RAVI_SUPPRESS_AUDIT_EVENTS = "1";
+      console.error = (...args: unknown[]) => stderr.push(args.map(String).join(" "));
+      console.log = (...args: unknown[]) => stdout.push(args.map(String).join(" "));
+      process.exit = ((code?: number) => {
+        exitCode = code;
+        throw new Error("__pair_exit__");
+      }) as typeof process.exit;
+      try {
+        await runWithContext({}, () => program.parseAsync(["node", "test", ...argv])).catch((error: unknown) => {
+          if (!(error instanceof Error) || error.message !== "__pair_exit__") throw error;
+        });
+      } finally {
+        process.exit = originalExit;
+        console.error = originalError;
+        console.log = originalLog;
+        for (const [key, name] of [
+          ["gateway", "RAVI_GATEWAY_URL"],
+          ["context", "RAVI_CONTEXT_KEY"],
+          ["host", "RAVI_HOST_CLI_GATEWAY"],
+          ["audit", "RAVI_SUPPRESS_AUDIT_EVENTS"],
+        ] as const) {
+          const value = saved[key];
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+      return { exitCode, stderr: stderr.join("\n"), stdout: stdout.join("\n") };
+    }
+
+    const text = await run(["whatsapp", "pair", "no-such-channel-for-this-test"]);
+    expect(text.exitCode).toBe(1);
+    expect(text.stderr).toContain("There is no channel named 'no-such-channel-for-this-test'.");
+    expect(text.stderr).toContain("code: CHANNEL_NOT_FOUND");
+    // Shown once, not twice.
+    expect(text.stderr.split("There is no channel named").length - 1).toBe(1);
+
+    const json = await run(["whatsapp", "pair", "no-such-channel-for-this-test", "--json"]);
+    expect(json.exitCode).toBe(1);
+    const envelope = JSON.parse(json.stdout) as { success: boolean; error: { code: string } };
+    expect(envelope.success).toBe(false);
+    expect(envelope.error.code).toBe("CHANNEL_NOT_FOUND");
+  });
+});

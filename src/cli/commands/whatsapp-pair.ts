@@ -8,7 +8,13 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { getRaviStateDir } from "../../utils/paths.js";
 import { Arg, CliOnly, Command, CommandAccess, Group, Option } from "../decorators.js";
 
-import { CONTRACT_EXIT_USAGE, contractFail } from "../agent-contract.js";
+import {
+  CONTRACT_EXIT_USAGE,
+  ContractError,
+  contractFail,
+  renderContractError,
+  wasContractErrorRendered,
+} from "../agent-contract.js";
 import { PAIR_OP as OP, runWhatsAppPair, type WhatsAppPairDependencies } from "../whatsapp-pair-flow.js";
 
 function productionDependencies(account: string): WhatsAppPairDependencies {
@@ -97,6 +103,11 @@ export class WhatsAppNativeCommands {
       if (asJson) console.log(JSON.stringify(outcome, null, 2));
       else console.log(`Paired '${account}'${outcome.jid ? ` as ${outcome.jid}` : ""}.`);
       return outcome;
+    } catch (error) {
+      // The flow and the channel control throw their refusals without showing them; the registry only shows what was
+      // never a ContractError. Show it here, once, so a failed pairing never exits with empty output.
+      if (error instanceof ContractError && !wasContractErrorRendered(error)) renderContractError(error, asJson);
+      throw error;
     } finally {
       process.off("SIGINT", interrupt);
     }

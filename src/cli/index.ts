@@ -32,7 +32,6 @@ import {
   installRootUsageContract,
   installUsageContract,
   renderContractError,
-  wasContractErrorRendered,
   sqliteCapacityToContractError,
   stateNotReadyToContractError,
   unexpectedErrorToContractError,
@@ -361,10 +360,8 @@ void bootstrapCli().catch(async (error: unknown) => {
     await pauseAfterRunnerStateRefusal(error);
   }
   if (error instanceof ContractError) {
-    // Contract helpers render once and throw; one thrown with `new` and never shown is rendered here, so a failure
-    // never leaves the terminal silent. Audit the semantic outcome before preserving the process taxonomy
-    // (1 failure · 2 usage · 3 blocked).
-    if (!wasContractErrorRendered(error)) renderContractError(error, process.argv.includes("--json"));
+    // Contract helpers render once and throw. Audit the semantic outcome before
+    // preserving the process taxonomy (1 failure · 2 usage · 3 blocked).
     if (!wasContractErrorAudited(error)) {
       const [group = "cli", ...operationParts] = error.op.trim().split(/\s+/);
       await emitCliAuditEvent({
