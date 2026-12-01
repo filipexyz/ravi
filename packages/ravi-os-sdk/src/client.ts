@@ -357,6 +357,8 @@ export class RaviClient {
     },
     /** Set agent property; rematerialize no-override sessions when provider/model changes */
     set: async (id: string, key: string, value: string, options?: {
+      clearSessionOverrides?: boolean;
+      dryRun?: boolean;
       force?: boolean;
       model?: string;
     }): Promise<AgentsSetReturn> => {

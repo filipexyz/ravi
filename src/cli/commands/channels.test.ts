@@ -89,6 +89,8 @@ function createFakeChannelsRuntime(prefix: string, channelsEntry: Record<string,
     [
       "#!/bin/sh",
       'printf "%s\\n" "$*" >> "$CHANNELS_TEST_PM2_LOG"',
+      // The PATH each `pm2 start` was given: what the new process will run with.
+      'if [ "$1" = "start" ]; then printf "%s\\n" "$PATH" >> "$CHANNELS_TEST_PM2_LOG.start-path"; fi',
       'if [ "$1" = "jlist" ]; then',
       `  printf '%s\\n' '${JSON.stringify([
         {
@@ -211,6 +213,37 @@ describe("channels runner lifecycle", () => {
     expect(pm2Log).toContain("delete ravi-channels");
     expect(pm2Log).toContain(buildChannelsPm2StartArgs({ bundlePath: realpathSync(runtime.bundlePath) }).join(" "));
     expect(pm2Log).toContain("save --force");
+  }, 20_000);
+
+  it("starts the recreated runner with the PATH of the entry it replaces, after the caller's", () => {
+    // An SSH command's environment has no login-shell directories; the old runner was started with them.
+    const runtime = createFakeChannelsRuntime("ravi-channels-path-", {
+      pid: 0,
+      pm2_env: {
+        status: "stopped",
+        pm_exec_path: "/old/bun",
+        pm_cwd: "/old",
+        args: ["/old/index.js", "channels", "run"],
+        env: {},
+        PATH: "/opt/login-only/bin:/usr/bin",
+      },
+    });
+
+    const result = spawnSync("bun", ["src/cli/index.ts", "channels", "restart", "--json"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: runtime.env,
+    });
+    expect(result.status).toBe(0);
+
+    const started = readFileSync(`${runtime.pm2LogPath}.start-path`, "utf8").trim().split("\n");
+    expect(started).toHaveLength(1);
+    const entries = started[0]!.split(delimiter);
+    expect(entries).toContain("/opt/login-only/bin");
+    // Appended: the caller's own directories still come first.
+    const fakeBinDir = join(dirname(runtime.pm2LogPath), "bin");
+    expect(entries.indexOf("/opt/login-only/bin")).toBeGreaterThan(entries.indexOf(fakeBinDir));
+    expect(runtime.env.PATH?.split(delimiter)).not.toContain("/opt/login-only/bin");
   }, 20_000);
 
   it("refuses a Bun-name collision before deleting the existing channel runner", () => {

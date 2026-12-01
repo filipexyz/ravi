@@ -300,7 +300,7 @@ function getStatements(): SessionStatements {
       "UPDATE sessions SET runtime_provider = ?, updated_at = ? WHERE session_key = ?",
     ),
     updateRuntimeProviderOverride: db.prepare(
-      "UPDATE sessions SET runtime_provider_override = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1, updated_at = ? WHERE session_key = ?",
+      "UPDATE sessions SET runtime_provider_override = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?",
     ),
     bumpRuntimeProviderConfigRevision: db.prepare(
       "UPDATE sessions SET runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?",
@@ -331,13 +331,13 @@ function getStatements(): SessionStatements {
     updateThreadId: db.prepare("UPDATE sessions SET last_thread_id = ?, updated_at = ? WHERE session_key = ?"),
     updateDisplayName: db.prepare("UPDATE sessions SET display_name = ?, updated_at = ? WHERE session_key = ?"),
     updateContext: db.prepare("UPDATE sessions SET last_context = ?, updated_at = ? WHERE session_key = ?"),
-    updateModelOverride: db.prepare("UPDATE sessions SET model_override = ?, updated_at = ? WHERE session_key = ?"),
-    updateEffortOverride: db.prepare("UPDATE sessions SET effort_override = ?, updated_at = ? WHERE session_key = ?"),
-    updateThinkingLevel: db.prepare("UPDATE sessions SET thinking_level = ?, updated_at = ? WHERE session_key = ?"),
+    updateModelOverride: db.prepare("UPDATE sessions SET model_override = ? WHERE session_key = ?"),
+    updateEffortOverride: db.prepare("UPDATE sessions SET effort_override = ? WHERE session_key = ?"),
+    updateThinkingLevel: db.prepare("UPDATE sessions SET thinking_level = ? WHERE session_key = ?"),
     restoreRuntimeConfigIfOwned: db.prepare(
       `UPDATE sessions SET
         runtime_provider_override = ?, model_override = ?, effort_override = ?, thinking_level = ?,
-        runtime_provider_config_revision = runtime_provider_config_revision + 1, updated_at = ?
+        runtime_provider_config_revision = runtime_provider_config_revision + 1
       WHERE session_key = ? AND runtime_provider_config_revision = ?
         AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
     ),
@@ -347,7 +347,7 @@ function getStatements(): SessionStatements {
         AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
     ),
     clearProviderStateIfRuntimeConfigOwned: db.prepare(
-      `UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL, updated_at = ?
+      `UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL
       WHERE session_key = ? AND runtime_provider_config_revision = ?
         AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
     ),
@@ -609,7 +609,7 @@ export function updateSessionRuntimeProviderOverride(
   runtimeProvider: SessionEntry["runtimeProviderOverride"] | null,
 ): void {
   const s = getStatements();
-  s.updateRuntimeProviderOverride.run(runtimeProvider ?? null, Date.now(), sessionKey);
+  s.updateRuntimeProviderOverride.run(runtimeProvider ?? null, sessionKey);
   log.debug("Updated session runtime provider override", {
     sessionKey,
     runtimeProvider,
@@ -664,6 +664,46 @@ export function clearProviderSession(sessionKey: string): void {
   const s = getStatements();
   s.clearProviderState.run(Date.now(), sessionKey);
   log.debug("Cleared provider session state", { sessionKey });
+}
+
+/**
+ * Drop the stored provider session because the session's runtime configuration changed (a new provider
+ * pin). Configuration is not activity: `updated_at` orders recent sessions and picks a chat's latest
+ * session, so restoring a pin must not move the session to the top.
+ */
+export function clearProviderSessionForConfigChange(sessionKey: string): void {
+  getDb()
+    .prepare(
+      "UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL WHERE session_key = ?",
+    )
+    .run(sessionKey);
+  log.debug("Cleared provider session state for a runtime config change", { sessionKey });
+}
+
+/**
+ * Administrative rematerialize (agents set / --propagate): point a session at the agent's runtime
+ * provider and invalidate prior launch snapshots, optionally dropping the stored provider session.
+ *
+ * Configuration is not activity: `updated_at` orders "recent sessions" and picks the latest session
+ * of a chat, so an admin sweep over hundreds of sessions must not move them to the top or change
+ * which session a chat resolves to.
+ */
+export function rematerializeSessionRuntimeProviderQuietly(
+  sessionKey: string,
+  runtimeProvider: SessionEntry["runtimeProvider"],
+  options: { clearStoredSession: boolean },
+): void {
+  const sql = options.clearStoredSession
+    ? "UPDATE sessions SET sdk_session_id = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL, runtime_provider = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?"
+    : "UPDATE sessions SET runtime_provider = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?";
+  getDb()
+    .prepare(sql)
+    .run(runtimeProvider ?? null, sessionKey);
+  log.debug("Rematerialized session runtime provider", {
+    sessionKey,
+    runtimeProvider,
+    clearedStoredSession: options.clearStoredSession,
+  });
 }
 
 /** The four runtime-config override axes an atomic update owns while its probe runs. */
@@ -726,7 +766,6 @@ export function restoreSessionRuntimeConfigIfOwned(
     restore.modelOverride,
     restore.effortOverride,
     restore.thinkingLevel,
-    Date.now(),
     ...runtimeConfigOwnershipParams(sessionKey, ownedRevision, written),
   );
   const restored = Number(result.changes ?? 0) > 0;
@@ -760,7 +799,6 @@ export function clearProviderSessionIfRuntimeConfigOwned(
   written: SessionRuntimeConfigSnapshot,
 ): boolean {
   const result = getStatements().clearProviderStateIfRuntimeConfigOwned.run(
-    Date.now(),
     ...runtimeConfigOwnershipParams(sessionKey, ownedRevision, written),
   );
   return Number(result.changes ?? 0) > 0;
@@ -1041,7 +1079,7 @@ export function updateSessionContext(sessionKey: string, context: ChannelContext
  */
 export function updateSessionModelOverride(sessionKey: string, model: string | null): void {
   const s = getStatements();
-  s.updateModelOverride.run(model, Date.now(), sessionKey);
+  s.updateModelOverride.run(model, sessionKey);
 }
 
 /**
@@ -1049,7 +1087,7 @@ export function updateSessionModelOverride(sessionKey: string, model: string | n
  */
 export function updateSessionEffortOverride(sessionKey: string, effort: SessionEntry["effortOverride"] | null): void {
   const s = getStatements();
-  s.updateEffortOverride.run(effort, Date.now(), sessionKey);
+  s.updateEffortOverride.run(effort, sessionKey);
 }
 
 /**
@@ -1057,7 +1095,7 @@ export function updateSessionEffortOverride(sessionKey: string, effort: SessionE
  */
 export function updateSessionThinkingLevel(sessionKey: string, level: string | null): void {
   const s = getStatements();
-  s.updateThinkingLevel.run(level, Date.now(), sessionKey);
+  s.updateThinkingLevel.run(level, sessionKey);
 }
 
 export function updateSessionHeartbeat(sessionKey: string, text: string): void {

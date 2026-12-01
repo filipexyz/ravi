@@ -1,0 +1,2723 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ravi.bot/schemas/whatsapp/transport.v1.schema.json",
+  "title": "ravi.whatsapp.transport v1",
+  "description": "JSON Lines protocol between the Ravi channel runner (host) and the WhatsApp sidecar (whatsmeow). One frame per line on stdin/stdout, UTF-8, no embedded newlines, max 8 MiB per line. Validate each line against this document. Ordering: requests that change a chat (x-ravi.orderedOps) are executed one at a time per chat, in the order the sidecar read them; res frames of different chats may interleave, and setTyping and markRead are not ordered. Acks: accepted = the host durably took the event; rejected = the host refuses it for good, so the sidecar acknowledges the stanza to WhatsApp without delivering anything; retry, a missing ack within the timeout, or a shutdown leave the stanza unacknowledged and WhatsApp redelivers it with the same key. Backpressure: each chat queue holds at most x-ravi.maxQueuedPerChat requests behind the running one; beyond that the sidecar answers rate_limited (retryable) at once. Chat ids: the host sends the normalized chat id; the sidecar drops a device suffix (:12) only to pick the queue, and does not unify the LID and phone-number forms of one user. The host keeps at most maxQueuedPerChat ordered requests per chat unanswered (no res yet); the ordering guarantee holds under that window. A request beyond it is answered rate_limited and never runs, and the chat stays refused (every further request for it also gets rate_limited) until its queue has drained, so requests the host had already written behind the refused one are refused too while the queue drains. That is a partial barrier only: a request written before the host saw the refusal but read after the queue drained is accepted and can run before the refused one is resent, so the host itself must never keep more than maxQueuedPerChat ordered requests unanswered. After the first rate_limited the host stops sending to that chat, waits for the res of everything still outstanding there, then resends the refused requests one at a time in their original order: the next one goes out only after the res of the previous one, and a resend answered rate_limited again is repeated after a wait, before moving on. The last res of a chat goes out only after its queue counts as drained, so a resend made right after it is accepted.",
+  "x-ravi": {
+    "protocol": "ravi.whatsapp.transport",
+    "version": 1,
+    "ops": [
+      "connect",
+      "pair",
+      "logout",
+      "status",
+      "sendText",
+      "sendMedia",
+      "sendReaction",
+      "editMessage",
+      "deleteMessage",
+      "markRead",
+      "setTyping",
+      "downloadMedia",
+      "groupInfo",
+      "groupAdmin"
+    ],
+    "events": [
+      "connection",
+      "pairing.qr",
+      "pairing.code",
+      "pairing.success",
+      "pairing.failed",
+      "message",
+      "receipt",
+      "presence",
+      "reaction",
+      "edit",
+      "revoke",
+      "group_update",
+      "undecryptable"
+    ],
+    "ackEvents": ["message", "reaction", "edit", "revoke", "undecryptable"],
+    "errorCodes": [
+      "unsupported",
+      "invalid_args",
+      "not_connected",
+      "not_paired",
+      "already_paired",
+      "rate_limited",
+      "timeout",
+      "protocol_version",
+      "internal"
+    ],
+    "connectionStates": ["disconnected", "connecting", "connected", "reconnecting", "pairing", "logged_out", "failed"],
+    "maxLineBytes": 8388608,
+    "orderedOps": ["sendText", "sendMedia", "sendReaction", "editMessage", "deleteMessage"],
+    "maxQueuedPerChat": 256
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/helloSidecar"
+    },
+    {
+      "$ref": "#/$defs/helloHost"
+    },
+    {
+      "$ref": "#/$defs/ack"
+    },
+    {
+      "$ref": "#/$defs/fatal"
+    },
+    {
+      "$ref": "#/$defs/resRejected"
+    },
+    {
+      "$ref": "#/$defs/req_connect"
+    },
+    {
+      "$ref": "#/$defs/res_connect"
+    },
+    {
+      "$ref": "#/$defs/req_pair"
+    },
+    {
+      "$ref": "#/$defs/res_pair"
+    },
+    {
+      "$ref": "#/$defs/req_logout"
+    },
+    {
+      "$ref": "#/$defs/res_logout"
+    },
+    {
+      "$ref": "#/$defs/req_status"
+    },
+    {
+      "$ref": "#/$defs/res_status"
+    },
+    {
+      "$ref": "#/$defs/req_sendText"
+    },
+    {
+      "$ref": "#/$defs/res_sendText"
+    },
+    {
+      "$ref": "#/$defs/req_sendMedia"
+    },
+    {
+      "$ref": "#/$defs/res_sendMedia"
+    },
+    {
+      "$ref": "#/$defs/req_sendReaction"
+    },
+    {
+      "$ref": "#/$defs/res_sendReaction"
+    },
+    {
+      "$ref": "#/$defs/req_editMessage"
+    },
+    {
+      "$ref": "#/$defs/res_editMessage"
+    },
+    {
+      "$ref": "#/$defs/req_deleteMessage"
+    },
+    {
+      "$ref": "#/$defs/res_deleteMessage"
+    },
+    {
+      "$ref": "#/$defs/req_markRead"
+    },
+    {
+      "$ref": "#/$defs/res_markRead"
+    },
+    {
+      "$ref": "#/$defs/req_setTyping"
+    },
+    {
+      "$ref": "#/$defs/res_setTyping"
+    },
+    {
+      "$ref": "#/$defs/req_downloadMedia"
+    },
+    {
+      "$ref": "#/$defs/res_downloadMedia"
+    },
+    {
+      "$ref": "#/$defs/req_groupInfo"
+    },
+    {
+      "$ref": "#/$defs/res_groupInfo"
+    },
+    {
+      "$ref": "#/$defs/req_groupAdmin"
+    },
+    {
+      "$ref": "#/$defs/res_groupAdmin"
+    },
+    {
+      "$ref": "#/$defs/evt_connection"
+    },
+    {
+      "$ref": "#/$defs/evt_pairing_qr"
+    },
+    {
+      "$ref": "#/$defs/evt_pairing_code"
+    },
+    {
+      "$ref": "#/$defs/evt_pairing_success"
+    },
+    {
+      "$ref": "#/$defs/evt_pairing_failed"
+    },
+    {
+      "$ref": "#/$defs/evt_message"
+    },
+    {
+      "$ref": "#/$defs/evt_receipt"
+    },
+    {
+      "$ref": "#/$defs/evt_presence"
+    },
+    {
+      "$ref": "#/$defs/evt_reaction"
+    },
+    {
+      "$ref": "#/$defs/evt_edit"
+    },
+    {
+      "$ref": "#/$defs/evt_revoke"
+    },
+    {
+      "$ref": "#/$defs/evt_group_update"
+    },
+    {
+      "$ref": "#/$defs/evt_undecryptable"
+    }
+  ],
+  "$defs": {
+    "corrId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "messageId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tsMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "jid": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 160,
+      "pattern": "^[^@\\s]+@[a-z.]+$",
+      "description": "Raw WhatsApp JID, e.g. 5511999990000@s.whatsapp.net, 123@lid, 1203@g.us. Device suffix (:12) allowed."
+    },
+    "connectionState": {
+      "type": "string",
+      "enum": ["disconnected", "connecting", "connected", "reconnecting", "pairing", "logged_out", "failed"]
+    },
+    "addressingMode": {
+      "type": "string",
+      "enum": ["pn", "lid", "unknown"]
+    },
+    "participant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jid"],
+      "properties": {
+        "jid": {
+          "$ref": "#/$defs/jid"
+        },
+        "lid": {
+          "$ref": "#/$defs/jid"
+        },
+        "pn": {
+          "$ref": "#/$defs/jid"
+        }
+      },
+      "description": "jid is the raw sender as WhatsApp sent it; lid and pn are filled when known (SenderAlt or the LID store)."
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "retryable"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "unsupported",
+            "invalid_args",
+            "not_connected",
+            "not_paired",
+            "already_paired",
+            "rate_limited",
+            "timeout",
+            "protocol_version",
+            "internal"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "statusResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "paired", "undecryptable"],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/connectionState"
+        },
+        "jid": {
+          "$ref": "#/$defs/jid"
+        },
+        "lid": {
+          "$ref": "#/$defs/jid"
+        },
+        "paired": {
+          "type": "boolean"
+        },
+        "undecryptable": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lastHour", "total"],
+          "properties": {
+            "lastHour": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "sidecarVersion": {
+          "type": "string"
+        }
+      }
+    },
+    "sentResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messageId", "timestamp"],
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/messageId"
+        },
+        "timestamp": {
+          "$ref": "#/$defs/tsMs"
+        }
+      }
+    },
+    "groupInfoResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group", "participants"],
+      "properties": {
+        "group": {
+          "$ref": "#/$defs/jid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "addressingMode": {
+          "$ref": "#/$defs/addressingMode"
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["jid"],
+            "properties": {
+              "jid": {
+                "$ref": "#/$defs/jid"
+              },
+              "lid": {
+                "$ref": "#/$defs/jid"
+              },
+              "pn": {
+                "$ref": "#/$defs/jid"
+              },
+              "admin": {
+                "type": "boolean"
+              },
+              "superAdmin": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "body": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "text"],
+          "properties": {
+            "type": {
+              "const": "text"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 65536
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "kind", "mimeType", "mediaRef"],
+          "properties": {
+            "type": {
+              "const": "media"
+            },
+            "kind": {
+              "type": "string",
+              "enum": ["image", "video", "audio", "voice", "document", "sticker"]
+            },
+            "mimeType": {
+              "type": "string"
+            },
+            "fileLength": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "caption": {
+              "type": "string",
+              "maxLength": 65536
+            },
+            "fileName": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "durationSec": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "mediaRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "kind"],
+          "properties": {
+            "type": {
+              "const": "other"
+            },
+            "kind": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        }
+      ]
+    },
+    "helloSidecar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "from", "protocol", "versions", "build", "features"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "hello"
+        },
+        "from": {
+          "const": "sidecar"
+        },
+        "protocol": {
+          "const": "ravi.whatsapp.transport"
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1
+        },
+        "build": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sidecar", "whatsmeow"],
+          "properties": {
+            "sidecar": {
+              "type": "string"
+            },
+            "whatsmeow": {
+              "type": "string"
+            },
+            "go": {
+              "type": "string"
+            }
+          }
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "helloHost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "from", "protocol", "version"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "hello"
+        },
+        "from": {
+          "const": "host"
+        },
+        "protocol": {
+          "const": "ravi.whatsapp.transport"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "ack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "status"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "ack"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["accepted", "rejected", "retry"],
+          "description": "accepted and rejected let the sidecar acknowledge the stanza to WhatsApp; retry does not."
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "description": "Host answer to an event with ack=true. accepted: durably taken. rejected: refused for good (WhatsApp is told the stanza was handled and will not redeliver it). retry: not taken now (the stanza stays unacknowledged and is redelivered with the same key)."
+    },
+    "fatal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "error"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "fatal"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    "resRejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "ok", "error"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "res"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "not": {
+            "enum": [
+              "connect",
+              "pair",
+              "logout",
+              "status",
+              "sendText",
+              "sendMedia",
+              "sendReaction",
+              "editMessage",
+              "deleteMessage",
+              "markRead",
+              "setTyping",
+              "downloadMedia",
+              "groupInfo",
+              "groupAdmin"
+            ]
+          }
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "description": "Error answer for a request whose operation is not in the schema (invalid_args)."
+    },
+    "req_connect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "connect"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        }
+      }
+    },
+    "res_connect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "connect"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state"],
+              "properties": {
+                "state": {
+                  "$ref": "#/$defs/connectionState"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "connect"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "pair"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["qr", "code"]
+            },
+            "phone": {
+              "type": "string",
+              "pattern": "^[0-9]{6,20}$"
+            }
+          }
+        }
+      }
+    },
+    "res_pair": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "pair"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["started"],
+              "properties": {
+                "started": {
+                  "const": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "pair"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_logout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "logout"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        }
+      }
+    },
+    "res_logout": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "logout"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {}
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "logout"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "status"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        }
+      }
+    },
+    "res_status": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "status"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/statusResult"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "status"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_sendText": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "sendText"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["to", "text"],
+          "properties": {
+            "to": {
+              "$ref": "#/$defs/jid"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 65536
+            },
+            "quotedId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "quotedSender": {
+              "$ref": "#/$defs/jid"
+            },
+            "mentions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/jid"
+              },
+              "maxItems": 256
+            },
+            "clientId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        }
+      }
+    },
+    "res_sendText": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "sendText"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/sentResult"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "sendText"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_sendMedia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "sendMedia"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["to", "kind", "path", "mimeType"],
+          "properties": {
+            "to": {
+              "$ref": "#/$defs/jid"
+            },
+            "kind": {
+              "type": "string",
+              "enum": ["image", "video", "audio", "voice", "document", "sticker"]
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mimeType": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 127
+            },
+            "caption": {
+              "type": "string",
+              "maxLength": 65536
+            },
+            "fileName": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "quotedId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "clientId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        }
+      }
+    },
+    "res_sendMedia": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "sendMedia"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/sentResult"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "sendMedia"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_sendReaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "sendReaction"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "messageId", "emoji"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "sender": {
+              "$ref": "#/$defs/jid"
+            },
+            "emoji": {
+              "type": "string",
+              "maxLength": 32
+            }
+          }
+        }
+      }
+    },
+    "res_sendReaction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "sendReaction"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/sentResult"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "sendReaction"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_editMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "editMessage"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "messageId", "text"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 65536
+            }
+          }
+        }
+      }
+    },
+    "res_editMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "editMessage"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/sentResult"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "editMessage"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_deleteMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "deleteMessage"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "messageId", "forEveryone"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "sender": {
+              "$ref": "#/$defs/jid"
+            },
+            "forEveryone": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "res_deleteMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "deleteMessage"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {}
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "deleteMessage"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_markRead": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "markRead"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "messageIds"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/messageId"
+              },
+              "minItems": 1,
+              "maxItems": 256
+            },
+            "sender": {
+              "$ref": "#/$defs/jid"
+            }
+          }
+        }
+      }
+    },
+    "res_markRead": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "markRead"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {}
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "markRead"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_setTyping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "setTyping"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "state"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "state": {
+              "type": "string",
+              "enum": ["composing", "recording", "paused"]
+            }
+          }
+        }
+      }
+    },
+    "res_setTyping": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "setTyping"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {}
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "setTyping"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_downloadMedia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "downloadMedia"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mediaRef", "destPath"],
+          "properties": {
+            "mediaRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            "destPath": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "res_downloadMedia": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "downloadMedia"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "bytes"],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "mimeType": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "downloadMedia"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_groupInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "groupInfo"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["group"],
+          "properties": {
+            "group": {
+              "$ref": "#/$defs/jid"
+            }
+          }
+        }
+      }
+    },
+    "res_groupInfo": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "groupInfo"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/groupInfoResult"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "groupInfo"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "req_groupAdmin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "id", "op", "args"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "req"
+        },
+        "id": {
+          "$ref": "#/$defs/corrId"
+        },
+        "op": {
+          "const": "groupAdmin"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action"],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "create",
+                "add",
+                "remove",
+                "promote",
+                "demote",
+                "invite",
+                "join",
+                "leave",
+                "rename",
+                "setDescription",
+                "setSettings"
+              ]
+            },
+            "group": {
+              "$ref": "#/$defs/jid"
+            },
+            "participants": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/jid"
+              },
+              "maxItems": 1024
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "code": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "settings": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {
+                "announce": {
+                  "type": "boolean"
+                },
+                "locked": {
+                  "type": "boolean"
+                },
+                "memberAddMode": {
+                  "type": "string",
+                  "enum": ["admin_add", "all_member_add"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "res_groupAdmin": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "result"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "groupAdmin"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {
+                "group": {
+                  "$ref": "#/$defs/jid"
+                },
+                "inviteLink": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "t", "id", "op", "ok", "error"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "t": {
+              "const": "res"
+            },
+            "id": {
+              "$ref": "#/$defs/corrId"
+            },
+            "op": {
+              "const": "groupAdmin"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          }
+        }
+      ]
+    },
+    "evt_connection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "connection"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": false
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state"],
+          "properties": {
+            "state": {
+              "$ref": "#/$defs/connectionState"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "jid": {
+              "$ref": "#/$defs/jid"
+            },
+            "lid": {
+              "$ref": "#/$defs/jid"
+            }
+          }
+        }
+      }
+    },
+    "evt_pairing_qr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "pairing.qr"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": false
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "expiresAt"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "expiresAt": {
+              "$ref": "#/$defs/tsMs"
+            }
+          }
+        }
+      }
+    },
+    "evt_pairing_code": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "pairing.code"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": false
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "expiresAt"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "phone": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "$ref": "#/$defs/tsMs"
+            }
+          },
+          "description": "The code can be typed on the phone until expiresAt (about 160 s: whatsmeow closes the pairing websocket after its QR codes run out)."
+        }
+      }
+    },
+    "evt_pairing_success": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "pairing.success"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": false
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["jid"],
+          "properties": {
+            "jid": {
+              "$ref": "#/$defs/jid"
+            },
+            "lid": {
+              "$ref": "#/$defs/jid"
+            },
+            "platform": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        }
+      }
+    },
+    "evt_pairing_failed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "pairing.failed"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": false
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reason"],
+          "properties": {
+            "reason": {
+              "type": "string",
+              "maxLength": 512
+            }
+          }
+        }
+      }
+    },
+    "evt_message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "message"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "chat",
+            "messageId",
+            "timestamp",
+            "sender",
+            "isGroup",
+            "isFromMe",
+            "addressingMode",
+            "ingestMode",
+            "body"
+          ],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/tsMs"
+            },
+            "sender": {
+              "$ref": "#/$defs/participant"
+            },
+            "isGroup": {
+              "type": "boolean"
+            },
+            "isFromMe": {
+              "type": "boolean"
+            },
+            "addressingMode": {
+              "$ref": "#/$defs/addressingMode"
+            },
+            "pushName": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "ingestMode": {
+              "type": "string",
+              "enum": ["realtime", "history_sync"]
+            },
+            "body": {
+              "$ref": "#/$defs/body"
+            },
+            "quotedId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "quotedSender": {
+              "$ref": "#/$defs/jid"
+            },
+            "mentions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/jid"
+              },
+              "maxItems": 256
+            }
+          }
+        }
+      }
+    },
+    "evt_receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "receipt"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": false
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "messageIds", "from", "receiptType", "timestamp"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/messageId"
+              },
+              "minItems": 1
+            },
+            "from": {
+              "$ref": "#/$defs/jid"
+            },
+            "receiptType": {
+              "type": "string",
+              "enum": ["delivered", "read", "played", "sender"]
+            },
+            "timestamp": {
+              "$ref": "#/$defs/tsMs"
+            }
+          }
+        }
+      }
+    },
+    "evt_presence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "presence"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": false
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "from", "state"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "from": {
+              "$ref": "#/$defs/jid"
+            },
+            "state": {
+              "type": "string",
+              "enum": ["composing", "recording", "paused", "available", "unavailable"]
+            },
+            "lastSeen": {
+              "$ref": "#/$defs/tsMs"
+            }
+          }
+        }
+      }
+    },
+    "evt_reaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "reaction"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "messageId", "timestamp", "from", "emoji"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/tsMs"
+            },
+            "from": {
+              "$ref": "#/$defs/participant"
+            },
+            "emoji": {
+              "type": "string",
+              "maxLength": 32
+            }
+          }
+        }
+      }
+    },
+    "evt_edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "edit"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "messageId", "timestamp", "from", "text"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/tsMs"
+            },
+            "from": {
+              "$ref": "#/$defs/participant"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 65536
+            }
+          }
+        }
+      }
+    },
+    "evt_revoke": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "revoke"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "messageId", "timestamp", "from"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/tsMs"
+            },
+            "from": {
+              "$ref": "#/$defs/participant"
+            }
+          }
+        }
+      }
+    },
+    "evt_group_update": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "group_update"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": false
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["group", "change"],
+          "properties": {
+            "group": {
+              "$ref": "#/$defs/jid"
+            },
+            "change": {
+              "type": "string",
+              "enum": [
+                "created",
+                "participants_added",
+                "participants_removed",
+                "participants_promoted",
+                "participants_demoted",
+                "subject",
+                "description",
+                "settings"
+              ]
+            },
+            "actor": {
+              "$ref": "#/$defs/jid"
+            },
+            "jids": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/jid"
+              },
+              "maxItems": 1024
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "timestamp": {
+              "$ref": "#/$defs/tsMs"
+            }
+          }
+        }
+      }
+    },
+    "evt_undecryptable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "t", "eventId", "ev", "at", "ack", "data"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "t": {
+          "const": "evt"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable idempotency key (same value on redelivery)."
+        },
+        "ev": {
+          "const": "undecryptable"
+        },
+        "at": {
+          "$ref": "#/$defs/tsMs"
+        },
+        "ack": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chat", "messageId", "isGroup", "isUnavailable", "counters"],
+          "properties": {
+            "chat": {
+              "$ref": "#/$defs/jid"
+            },
+            "messageId": {
+              "$ref": "#/$defs/messageId"
+            },
+            "sender": {
+              "$ref": "#/$defs/participant"
+            },
+            "isGroup": {
+              "type": "boolean"
+            },
+            "isUnavailable": {
+              "type": "boolean"
+            },
+            "failureMode": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "counters": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["lastHour", "total"],
+              "properties": {
+                "lastHour": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

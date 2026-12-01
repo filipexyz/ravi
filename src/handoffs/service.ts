@@ -121,3 +121,16 @@ export function registerDefaultHandoffOwnerPort(): void {
     },
   });
 }
+
+/**
+ * Default PR reader: the same authenticated `gh` client the review dispatch uses. Channel-free and
+ * watch-free, so a wait on a PR closes when the PR ends even when no watch reports it.
+ */
+export function registerDefaultHandoffPullRequestReader(): void {
+  registerHandoffDeliveryPorts({
+    readPullRequestState: async (target) => {
+      const { readPullClosure, reviewGithubRead } = await import("./review-dispatch.js");
+      return readPullClosure(target, reviewGithubRead());
+    },
+  });
+}

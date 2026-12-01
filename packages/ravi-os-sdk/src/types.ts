@@ -1408,6 +1408,8 @@ export type AgentsSessionReturn = {
 
 /** Input shape for `agents.set`. */
 export type AgentsSetInput = {
+  clearSessionOverrides?: boolean;
+  dryRun?: boolean;
   force?: boolean;
   id: string;
   key: string;

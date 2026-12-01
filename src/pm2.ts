@@ -5,7 +5,8 @@
  */
 
 import { execSync, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import { delimiter, dirname, isAbsolute } from "node:path";
 import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
 
@@ -51,13 +52,89 @@ export function clearedPm2ContextEnv(): Record<string, string> {
   return Object.fromEntries(PM2_ENV_DENYLIST.map((key) => [key, ""]));
 }
 
-export function buildPm2Env(envOverrides?: Record<string, string>): Record<string, string> {
-  return {
+/**
+ * `current` followed by the absolute entries of `inherited` it does not have. Appended, never prepended:
+ * whatever the caller's PATH already resolves keeps winning. Nothing to add returns `current` untouched.
+ */
+export function mergePathEntries(
+  current: string | undefined,
+  inherited: string | null | undefined,
+): string | undefined {
+  const have = new Set((current ?? "").split(delimiter));
+  const added: string[] = [];
+  for (const entry of (inherited ?? "").split(delimiter)) {
+    if (!entry || !isAbsolute(entry) || have.has(entry)) continue;
+    have.add(entry);
+    added.push(entry);
+  }
+  if (added.length === 0) return current;
+  return [...(current ? [current] : []), ...added].join(delimiter);
+}
+
+/**
+ * `<install>/bin` of the bun global install that holds `packagePath` (`<install>/install/global/node_modules/ravi.bot/...`),
+ * where `bun add -g` links `omni`, `claude`, `pm2` and `ravi` itself. Null for any other layout.
+ */
+export function globalBunBinOf(packagePath: string | null | undefined): string | null {
+  const match = /^(.+)\/install\/global\/node_modules\/ravi\.bot(?:\/|$)/.exec(packagePath ?? "");
+  return match?.[1] ? `${match[1]}/bin` : null;
+}
+
+/**
+ * The directories this installation of Ravi already knows hold its tools: the one of the bun that runs it
+ * (`RAVI_PM2_EXECUTABLE`) and the bin of the bun global install that holds its package. Only absolute directories
+ * that exist. A process that lost them (started from a non-interactive shell, by a release that carried no PATH)
+ * gets them back at its next update or restart.
+ */
+export function knownRuntimeBinDirs(
+  env: Record<string, string | undefined>,
+  deps: { exists?: (path: string) => boolean; realpath?: (path: string) => string; argv1?: string | undefined } = {},
+): string[] {
+  const exists = deps.exists ?? existsSync;
+  const realpath = deps.realpath ?? realpathSync;
+  const candidates: string[] = [];
+  const bun = env.RAVI_PM2_EXECUTABLE;
+  if (bun && isAbsolute(bun)) candidates.push(dirname(bun));
+  const packagePath = env.RAVI_BUNDLE || (deps.argv1 ?? process.argv[1]);
+  if (packagePath) {
+    let resolved = packagePath;
+    try {
+      resolved = realpath(packagePath);
+    } catch {
+      // no-cause: an unresolvable path is matched as written; the lookup of the install's bin dir is best effort.
+    }
+    const bin = globalBunBinOf(resolved);
+    if (bin) candidates.push(bin);
+  }
+  return [...new Set(candidates)].filter((dir) => isAbsolute(dir) && exists(dir));
+}
+
+export interface Pm2EnvOptions {
+  /**
+   * The PATH of the registration this process replaces. PM2 gives a new process the environment of whoever
+   * starts it, and a non-interactive shell (an SSH command, a detached update) lacks the directories a login
+   * shell adds, such as `~/.bun/bin`. Without this the successor cannot run what the predecessor ran.
+   */
+  inheritPath?: string | null;
+  /** The known tool directories to append (default: `knownRuntimeBinDirs`). A seam for tests. */
+  knownDirs?: readonly string[];
+}
+
+export function buildPm2Env(
+  envOverrides?: Record<string, string>,
+  options: Pm2EnvOptions = {},
+): Record<string, string> {
+  const env = {
     ...process.env,
     RAVI_PM2_EXECUTABLE: process.execPath,
     ...envOverrides,
     ...clearedPm2ContextEnv(),
   } as Record<string, string>;
+  // The predecessor's entries first, then the directories Ravi knows hold its tools; both only appended.
+  const inherited = mergePathEntries(env.PATH, options.inheritPath);
+  const path = mergePathEntries(inherited, (options.knownDirs ?? knownRuntimeBinDirs(env)).join(delimiter));
+  if (path !== undefined) env.PATH = path;
+  return env;
 }
 
 /**
@@ -78,13 +155,13 @@ export function isPm2Available(): boolean {
 export function runPm2(
   args: string[],
   envOverrides?: Record<string, string>,
-  options: { cwd?: string } = {},
+  options: { cwd?: string } & Pm2EnvOptions = {},
 ): { status: number } {
   const executable = which("pm2", { PATH: process.env.PATH });
   if (!executable) return { status: 1 };
   const result = spawnSync(executable, args, {
     stdio: "inherit",
-    env: buildPm2Env(envOverrides),
+    env: buildPm2Env(envOverrides, { inheritPath: options.inheritPath }),
     cwd: options.cwd,
   });
 
@@ -121,6 +198,8 @@ export interface Pm2Process {
   createdAt?: number | null;
   /** Start of this PID; PM2 created_at survives some restarts and is not process age. */
   startedAt?: number | null;
+  /** `pm2_env.PATH`: the PATH the process was started with (what a successor keeps, see `Pm2EnvOptions`). */
+  pathEnv?: string;
   /**
    * `pm2_env.version`: the version PM2 read, when it started the process, from the package of the script it runs
    * (Ravi's for a daemon started from the bundle; the runtime's when PM2 runs a binary such as bun).
@@ -150,6 +229,7 @@ export function parsePm2Processes(raw: string): Pm2Process[] {
     createdAt: typeof p.pm2_env?.created_at === "number" ? p.pm2_env.created_at : null,
     startedAt: typeof p.pm2_env?.pm_uptime === "number" ? p.pm2_env.pm_uptime : null,
     version: typeof p.pm2_env?.version === "string" ? p.pm2_env.version : null,
+    ...(typeof p.pm2_env?.PATH === "string" && p.pm2_env.PATH ? { pathEnv: p.pm2_env.PATH } : {}),
   }));
 }
 

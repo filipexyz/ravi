@@ -2,10 +2,18 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { getDb } from "./router-db.js";
 import {
   clearProviderSession,
+  clearProviderSessionForConfigChange,
+  clearProviderSessionIfRuntimeConfigOwned,
+  restoreSessionRuntimeConfigIfOwned,
   getOrCreateSession,
   getSession,
+  rematerializeSessionRuntimeProviderQuietly,
   updateProviderSession,
   updateRuntimeProviderState,
+  updateSessionEffortOverride,
+  updateSessionModelOverride,
+  updateSessionRuntimeProviderOverride,
+  updateSessionThinkingLevel,
 } from "./sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 
@@ -29,6 +37,69 @@ describe("Session provider state", () => {
     cleanupSessions();
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("restoring a pin across providers is configuration too: the provider-session clears keep updated_at", () => {
+    // Review N1 of #1106: `sessions set-provider <s> <p> --model <m>` (the restore recipe that
+    // `agents set` prints) dropped the stored provider session with a bump to updated_at.
+    const key = TEST_SESSION_KEYS[2]!;
+    getOrCreateSession(key, "agent-a", "/tmp/agent-a");
+    updateProviderSession(key, "codex", "resp_restore", { runtimeSessionParams: { sessionId: "resp_restore" } });
+    const pin = () => getDb().prepare("UPDATE sessions SET updated_at = 1000 WHERE session_key = ?").run(key);
+    pin();
+
+    clearProviderSessionForConfigChange(key);
+    expect(getSession(key)?.updatedAt).toBe(1000);
+    expect(getSession(key)?.providerSessionId).toBeUndefined();
+
+    updateProviderSession(key, "codex", "resp_owned", { runtimeSessionParams: { sessionId: "resp_owned" } });
+    pin();
+    const revision = getSession(key)?.runtimeProviderConfigRevision ?? 0;
+    const empty = { runtimeProviderOverride: null, modelOverride: null, effortOverride: null, thinkingLevel: null };
+    expect(clearProviderSessionIfRuntimeConfigOwned(key, revision, empty)).toBe(true);
+    expect(getSession(key)?.updatedAt).toBe(1000);
+
+    expect(
+      restoreSessionRuntimeConfigIfOwned(key, revision, empty, { ...empty, runtimeProviderOverride: "claude" }),
+    ).toBe(true);
+    expect(getSession(key)?.updatedAt).toBe(1000);
+    expect(getSession(key)?.runtimeProviderOverride).toBe("claude");
+  });
+
+  it("changing runtime overrides is configuration, not activity: updated_at stays", () => {
+    // 30/11: restoring the provider/model of 50 open threads moved all of them to the top of
+    // "recent sessions" and made them look reopened. updated_at also picks a chat's latest session.
+    const key = TEST_SESSION_KEYS[0]!;
+    getOrCreateSession(key, "agent-a", "/tmp/agent-a");
+    getDb().prepare("UPDATE sessions SET updated_at = 1000 WHERE session_key = ?").run(key);
+    updateProviderSession(key, "codex", "resp_quiet", { runtimeSessionParams: { sessionId: "resp_quiet" } });
+    getDb().prepare("UPDATE sessions SET updated_at = 1000 WHERE session_key = ?").run(key);
+
+    updateSessionRuntimeProviderOverride(key, "claude");
+    updateSessionModelOverride(key, "opus");
+    updateSessionEffortOverride(key, "high");
+    updateSessionThinkingLevel(key, "verbose");
+    rematerializeSessionRuntimeProviderQuietly(key, "claude", { clearStoredSession: true });
+
+    const session = getSession(key);
+    expect(session?.updatedAt).toBe(1000);
+    expect(session?.runtimeProviderOverride).toBe("claude");
+    expect(session?.modelOverride).toBe("opus");
+    expect(session?.runtimeProvider).toBe("claude");
+    expect(session?.providerSessionId).toBeUndefined();
+  });
+
+  it("rematerializes quietly without dropping the stored provider session when not asked to", () => {
+    const key = TEST_SESSION_KEYS[1]!;
+    getOrCreateSession(key, "agent-a", "/tmp/agent-a");
+    updateProviderSession(key, "codex", "resp_keep", { runtimeSessionParams: { sessionId: "resp_keep" } });
+    const revision = getSession(key)?.runtimeProviderConfigRevision ?? 0;
+
+    rematerializeSessionRuntimeProviderQuietly(key, "codex", { clearStoredSession: false });
+
+    const session = getSession(key);
+    expect(session?.providerSessionId).toBe("resp_keep");
+    expect(session?.runtimeProviderConfigRevision).toBe(revision + 1);
   });
 
   it("persists runtime provider alongside provider session id", () => {

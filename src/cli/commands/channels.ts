@@ -36,6 +36,7 @@ import {
   isPm2Available,
   isPm2ProcessRunning,
   runPm2,
+  type Pm2EnvOptions,
 } from "../../pm2.js";
 import { dbGetChannel, dbListChannels, dbUpdateChannel, dbUpsertChannel } from "../../router/router-db.js";
 import { contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
@@ -285,7 +286,7 @@ function isClearValue(value: string): boolean {
 
 function runPm2Quiet(
   args: string[],
-  options: { cwd?: string; envOverrides?: Record<string, string> } = {},
+  options: { cwd?: string; envOverrides?: Record<string, string> } & Pm2EnvOptions = {},
 ): { status: number } {
   const executable = which("pm2", { PATH: process.env.PATH });
   if (!executable) return { status: 1 };
@@ -293,7 +294,7 @@ function runPm2Quiet(
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
     cwd: options.cwd,
-    env: buildPm2Env(options.envOverrides),
+    env: buildPm2Env(options.envOverrides, { inheritPath: options.inheritPath }),
   });
   return { status: result.status ?? 1 };
 }
@@ -316,7 +317,10 @@ function recreateChannelRunner(
     processes: getPm2Processes({ strict: true }),
   });
   const env = { ...runnerEnv, ...buildChannelsPm2Env() };
-  if (getPm2Process(CHANNELS_PM2_PROCESS_NAME)) {
+  // Read before the delete: the new runner keeps the PATH of the one it replaces.
+  const previous = getPm2Process(CHANNELS_PM2_PROCESS_NAME);
+  const inheritPath = previous?.pathEnv ?? null;
+  if (previous) {
     const stopped = asJson
       ? runPm2Quiet(["delete", CHANNELS_PM2_PROCESS_NAME])
       : runPm2(["delete", CHANNELS_PM2_PROCESS_NAME]);
@@ -324,8 +328,8 @@ function recreateChannelRunner(
   }
 
   const { status } = asJson
-    ? runPm2Quiet(args, { cwd: target.cwd, envOverrides: env })
-    : runPm2(args, env, { cwd: target.cwd });
+    ? runPm2Quiet(args, { cwd: target.cwd, envOverrides: env, inheritPath })
+    : runPm2(args, env, { cwd: target.cwd, inheritPath });
   return { status, saveStatus: status === 0 ? persistPm2ProcessList() : null };
 }
 

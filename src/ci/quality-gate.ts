@@ -23,12 +23,27 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   "src/channels/": [
+    // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
+    "src/channels/whatsapp/semantics/inbound-guards.test.ts",
+    // The inbound ledger of the WhatsApp semantics layer: who the sender is and which actor the message records.
+    "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
+    // WhatsApp identity and id normalization, transport-neutral: golden captured from the Omni consumer.
+    "src/channels/whatsapp/semantics/identity.golden.test.ts",
     // Owner DM guard: no one else's DM lands in an agent's shared DM session, on the key the commit lands in.
     "src/channels/owner-dm-guard.test.ts",
     "src/channels/owner-dm-guard.routing.test.ts",
     // Grant requests: the Slack adapter (reach approvers, private card, click handled by the core).
     "src/channels/slack/grant-request-adapter.test.ts",
     "src/channels/whatsapp/grant-request-adapter.test.ts",
+    // WhatsApp sidecar protocol: the schema, its golden frames and the TypeScript mirror cannot drift apart.
+    "src/channels/whatsapp/protocol/transport.v1.test.ts",
+    "src/channels/whatsapp/protocol/sidecar-binary.test.ts",
+    // WhatsApp native driver and its transports: lifecycle, delivery, acks and the fake the CI runs on.
+    "src/channels/whatsapp/driver.test.ts",
+    "src/channels/whatsapp/chat-id.test.ts",
+    "src/channels/whatsapp/transport/sidecar.test.ts",
+    "src/channels/whatsapp/transport/fake.test.ts",
+    "src/channels/whatsapp/transport/framing.test.ts",
     "src/channels/grant-request-cross-channel.test.ts",
     // The Slack conversation authority of the Omie read executor (turn proof, membership, capabilities).
     "src/channels/slack/omie-conversation-authority.test.ts",
@@ -110,6 +125,12 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/subscription-precedence.test.ts",
   ],
   "src/omni/": [
+    // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
+    "src/channels/whatsapp/semantics/inbound-guards.test.ts",
+    // The inbound ledger of the WhatsApp semantics layer: who the sender is and which actor the message records.
+    "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
+    // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
+    "src/channels/whatsapp/semantics/identity.golden.test.ts",
     "src/omni/workspace-inspection.test.ts",
     "src/omni/consumer-context.test.ts",
     "src/omni/consumer-policy.test.ts",
@@ -120,6 +141,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/omni/mentions.test.ts",
     // Omni REST client: request timeouts and the live group members endpoint behind `group info`.
     "src/omni/client.test.ts",
+    // Inbound WhatsApp pipeline golden: pins what the consumer writes and publishes, for extractions out of consumer.ts.
+    "src/omni/consumer-golden.test.ts",
   ],
   "src/db.ts": ["src/db.test.ts", "src/db/journal-mode-retry.test.ts"],
   "src/db/schema-owner.ts": ["src/db/schema-owner.test.ts", "src/db/schema-lock.test.ts"],
@@ -172,6 +195,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/router/resolver.test.ts",
     // Rename reports which routes followed it; the config projection keeps each route's channel.
     "src/router/sessions.rename.test.ts",
+    // Runtime override writes are configuration, not activity: updated_at stays (30/11 agents set --force incident).
+    "src/router/sessions.provider-state.test.ts",
     "src/router/config.channel.test.ts",
     // Route-agent migration detaches inbound subscriptions so the next DM follows the new agent.
     "src/router/route-sticky-attach.test.ts",
@@ -255,6 +280,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/runtime-request-builder.context-key.test.ts",
     // A trigger fire through the real turn start: its session, where it answers, and what Bases decides.
     "src/runtime/runtime-request-builder.trigger-owner.test.ts",
+    "src/runtime/runtime-request-builder.handoff-freshness.test.ts",
     "src/runtime/runtime-session-continuity.test.ts",
     "src/runtime/runtime-selection.test.ts",
     // Agent default vs last-used runtime_provider rematerialize.

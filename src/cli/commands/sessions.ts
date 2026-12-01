@@ -88,7 +88,7 @@ import {
   updateSessionEffortOverride,
   updateSessionThinkingLevel,
   updateSessionRuntimeProviderOverride,
-  clearProviderSession,
+  clearProviderSessionForConfigChange,
   setSessionEphemeral,
   extendSession,
   makeSessionPermanent,
@@ -4426,7 +4426,7 @@ export class SessionCommands {
       if (modelPair) updateSessionModelOverride(s.sessionKey, modelPair);
     });
     if (providerOverride && s.providerSessionId && s.runtimeProvider && s.runtimeProvider !== providerOverride) {
-      clearProviderSession(s.sessionKey);
+      clearProviderSessionForConfigChange(s.sessionKey);
     }
 
     let rematerializedSessions: ReturnType<typeof syncAgentSessionsToAgentRuntime>["rematerializedSessions"] = [];
@@ -8755,7 +8755,11 @@ export class SessionCommands {
     if (prClosure) {
       reportText = `${reportText}\nA PR ${reviewTarget!.repo}#${reviewTarget!.pr} já está ${prClosure.merged ? "mergeada" : "fechada"}: a espera nasce fechada.`;
     }
-    if (reviewDispatch?.status === "dispatched") {
+    if (reviewDispatch?.status === "dispatched" && reviewDispatch.replayed) {
+      // A repeat report on the same head: the review exists already and no gate was read now, so the
+      // parent is told it is the same review, not shown a second dispatch with a gate it never had.
+      reportText = `${reportText}\nRevisão deste head já tinha sido aberta pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}); nada novo despachado.`;
+    } else if (reviewDispatch?.status === "dispatched") {
       reportText = `${reportText}\nRevisão despachada pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}), ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
     } else if (reviewDispatch) {
       reportText = `${reportText}\nRevisão não despachada pelo runtime: ${reviewDispatch.reason}.`;

@@ -7948,8 +7948,16 @@ public enum RaviSchemas {
   {
     "additionalProperties": false,
     "properties": {
+      "clearSessionOverrides": {
+        "description": "Clear every session's provider/model override so all sessions adopt the agent config",
+        "type": "boolean"
+      },
+      "dryRun": {
+        "description": "Show which sessions would be cleared, kept and rematerialized; write nothing (exit 3)",
+        "type": "boolean"
+      },
       "force": {
-        "description": "Clear session provider/model overrides so those sessions adopt the agent config",
+        "description": "Clear only the session overrides the new defaults would leave unable to run; others are kept",
         "type": "boolean"
       },
       "id": {

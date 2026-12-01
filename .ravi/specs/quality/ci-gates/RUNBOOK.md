@@ -103,3 +103,7 @@ bun src/ci/quality-gate.ts coverage --diff <list-of-changed-files>
 # Run the gate tests
 bun test src/ci/quality-gate.test.ts
 ```
+
+## A Failing Check Must Say Why In Its Own Output
+
+A workflow step that fails a check must write the cause where the check-run shows it: a `::error title=...::<cause>` annotation plus a block in `$GITHUB_STEP_SUMMARY`. A bare `console.error` leaves the check-run `output` empty and the cause only in the Actions log, so the reader has to open the job to learn that, for example, `Rollback` had 19 characters of the 20 required. `.github/workflows/pr-description.yml` is the reference.

@@ -9,10 +9,8 @@
 
 import type { AgentConfig, SessionEntry } from "../router/types.js";
 import {
-  bumpSessionRuntimeProviderConfigRevision,
-  clearProviderSession,
   getSessionsByAgent,
-  updateRuntimeProviderState,
+  rematerializeSessionRuntimeProviderQuietly,
   updateSessionModelOverride,
   updateSessionRuntimeProviderOverride,
 } from "../router/sessions.js";
@@ -73,6 +71,21 @@ export interface SyncAgentSessionsToAgentRuntimeInput {
    * would otherwise leave them on the new provider with the old provider's model.
    */
   clearIncompatibleModelOverrides?: boolean;
+  /**
+   * Clear only the overrides that would leave a session unable to start a turn on the agent's new
+   * defaults (see findSessionsStrandedByAgentDefaults): the model override of a session that follows
+   * the agent provider, or the provider override of a session that inherits the agent model. Every
+   * other override, including ones on another provider, is kept.
+   */
+  clearStrandedOverrides?: boolean;
+  /**
+   * The model a session without its own model override actually inherits from the agent: the preset's
+   * model, the direct model, or a global default (callers resolve it; a preset write stores `model: null`).
+   * Defaults to `agent.model`.
+   */
+  inheritedModel?: string | null;
+  /** Compute the report without writing anything (preview). */
+  dryRun?: boolean;
 }
 
 export function sessionRuntimeDisplayName(session: Pick<SessionEntry, "name">): string {
@@ -180,22 +193,25 @@ function sessionHasStoredProviderId(session: Pick<SessionEntry, "providerSession
 function rematerializeSessionRuntimeProvider(
   session: SessionEntry,
   agentProvider: RuntimeProviderId,
+  options: { dryRun?: boolean } = {},
 ): AgentSessionRematerializeReport {
   const previousRuntimeProvider = session.runtimeProvider?.trim() || null;
   const shouldClearStoredSession =
     sessionHasStoredProviderId(session) &&
     Boolean(previousRuntimeProvider && previousRuntimeProvider !== agentProvider);
 
-  const materialize = () => {
-    bumpSessionRuntimeProviderConfigRevision(session.sessionKey);
-    if (shouldClearStoredSession) clearProviderSession(session.sessionKey);
-    updateRuntimeProviderState(session.sessionKey, agentProvider);
-  };
-  // Thread configuration already owns the transaction; administrative sync
-  // calls this directly and must invalidate old handles with the same write.
-  const db = getDb();
-  if (db.inTransaction) materialize();
-  else executeWrite(db, materialize, { label: "session_runtime_rematerialize" });
+  if (options.dryRun !== true) {
+    // One statement: invalidate old launch snapshots, drop the stale provider session and point at
+    // the agent provider, without counting as session activity (updated_at stays).
+    const materialize = () =>
+      rematerializeSessionRuntimeProviderQuietly(session.sessionKey, agentProvider, {
+        clearStoredSession: shouldClearStoredSession,
+      });
+    // Thread configuration already owns the transaction; administrative sync calls this directly.
+    const db = getDb();
+    if (db.inTransaction) materialize();
+    else executeWrite(db, materialize, { label: "session_runtime_rematerialize" });
+  }
 
   const report: AgentSessionRematerializeReport = {
     sessionName: sessionRuntimeDisplayName(session),
@@ -212,8 +228,9 @@ function rematerializeSessionRuntimeProvider(
  * Align an agent's sessions with the agent's current runtime defaults.
  *
  * No-override sessions whose last-used provider drifted are rematerialized.
- * Explicit provider/model overrides stay unless `--force` (or the matching
- * clear* flag) removes them first.
+ * Explicit provider/model overrides stay unless a clear* flag removes them
+ * first: `clearStrandedOverrides` only the ones the new defaults would break,
+ * `force`/`clearProviderOverrides`/`clearModelOverrides` all of them.
  */
 export function syncAgentSessionsToAgentRuntime(
   input: SyncAgentSessionsToAgentRuntimeInput,
@@ -221,8 +238,19 @@ export function syncAgentSessionsToAgentRuntime(
   const agentProvider = resolveAgentRuntimeDefaultProvider(input.agent);
   const sessions = input.sessions ?? getSessionsByAgent(input.agent.id);
   const rematerialize = input.rematerialize === true;
+  const dryRun = input.dryRun === true;
   const clearProviderOverrides = input.force === true || input.clearProviderOverrides === true;
   const clearModelOverrides = input.force === true || input.clearModelOverrides === true;
+  const inheritedModel = (input.inheritedModel === undefined ? input.agent.model : input.inheritedModel)?.trim();
+  const strandedKeys = new Set(
+    input.clearStrandedOverrides === true
+      ? findSessionsStrandedByAgentDefaults({
+          provider: agentProvider,
+          ...(inheritedModel ? { model: inheritedModel } : {}),
+          sessions,
+        }).map((session) => session.sessionKey)
+      : [],
+  );
 
   const rematerializedSessions: AgentSessionRematerializeReport[] = [];
   const forcedClearedOverrides: AgentSessionOverrideReport[] = [];
@@ -234,17 +262,22 @@ export function syncAgentSessionsToAgentRuntime(
     let clearedProvider = false;
     let clearedModel = false;
 
-    if (clearProviderOverrides && hasExplicitSessionProviderOverride(current)) {
-      updateSessionRuntimeProviderOverride(current.sessionKey, null);
+    const stranded = strandedKeys.has(session.sessionKey);
+    // A stranded session with its own model follows the agent provider: only that model goes.
+    // A stranded session without one pins a provider that cannot run the inherited model: only that provider goes.
+    const clearThisProviderOverride = clearProviderOverrides || (stranded && !hasExplicitSessionModelOverride(current));
+    if (clearThisProviderOverride && hasExplicitSessionProviderOverride(current)) {
+      if (!dryRun) updateSessionRuntimeProviderOverride(current.sessionKey, null);
       current = { ...current, runtimeProviderOverride: undefined };
       clearedProvider = true;
     }
     const clearThisModelOverride =
       clearModelOverrides ||
+      (stranded && hasExplicitSessionModelOverride(session)) ||
       (input.clearIncompatibleModelOverrides === true &&
         findSessionsWithModelOverrideInvalidForProvider(agentProvider, [current]).length > 0);
     if (clearThisModelOverride && hasExplicitSessionModelOverride(current)) {
-      updateSessionModelOverride(current.sessionKey, null);
+      if (!dryRun) updateSessionModelOverride(current.sessionKey, null);
       current = { ...current, modelOverride: undefined };
       clearedModel = true;
     }
@@ -266,7 +299,7 @@ export function syncAgentSessionsToAgentRuntime(
     }
 
     if (rematerialize && sessionHasStaleRuntimeProvider(current, agentProvider)) {
-      rematerializedSessions.push(rematerializeSessionRuntimeProvider(current, agentProvider));
+      rematerializedSessions.push(rematerializeSessionRuntimeProvider(current, agentProvider, { dryRun }));
       const previousRuntimeProvider = current.runtimeProvider;
       current = {
         ...current,

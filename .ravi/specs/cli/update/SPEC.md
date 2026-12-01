@@ -12,6 +12,9 @@ tags:
 applies_to:
   - src/cli/commands/update.ts
   - src/managed-runtime-rebind.ts
+  - src/pm2.ts
+  - src/cli/commands/daemon.ts
+  - src/cli/commands/channels.ts
   - src/update-from-turn.ts
 owners:
   - ravi-dev
@@ -84,6 +87,29 @@ normative: true
   schema ownership. A database is rolled back only together with its package,
   from a snapshot taken while no process owned the stores ("Snapshot and
   rollback" below); nothing else rolls a database back.
+- A process Ravi recreates in PM2 MUST keep the PATH of the registration it
+  replaces. PM2 gives a new process the environment of whoever starts it, and
+  an update or restart run from a non-interactive shell (an SSH command, a
+  detached worker) has no login-shell directories such as `~/.bun/bin`, where
+  `omni`, `claude` and `pm2` live: the successor then cannot run what its
+  predecessor ran, while every login shell still can. The supervisor (daemon
+  and runner), the standby of `ravi daemon restart` and the recreation of the
+  runner by `ravi channels` MUST append to the caller's PATH the absolute
+  entries of the predecessor's `pm2_env.PATH` that it lacks. They are appended,
+  never prepended, so what the caller already resolves keeps winning; relative
+  and empty entries are never inherited; a predecessor with no recorded PATH
+  adds nothing of its own. The restart that adopts a pre-fence database
+  (`adopt-on-start`) reads the predecessor's PATH before it removes the
+  registration. `ravi daemon stop` followed by `ravi daemon start` has no
+  predecessor to read.
+  After the inherited entries, every recreation also appends the directories
+  this installation already knows hold its tools, when they are absolute and
+  exist: the directory of the bun that runs Ravi (`RAVI_PM2_EXECUTABLE`) and the
+  `bin` of the bun global install that holds the package
+  (`<install>/install/global/node_modules/ravi.bot`). A host that already lost
+  `~/.bun/bin` gets it back at its next update or restart, even when the
+  recorded PATH no longer has it. Only PATH is carried: every other variable
+  still follows the caller, and the retained runtime context is still cleared.
 
 ## Waypoint and stability (supervisor)
 

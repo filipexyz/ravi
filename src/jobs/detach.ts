@@ -46,11 +46,40 @@ export function resolveDetachAfterMs(env: NodeJS.ProcessEnv = process.env): numb
 }
 
 /**
+ * Comandos presos ao turno que os lançou.
+ *
+ * Rodam com o contexto do turno (`RAVI_CONTEXT_KEY`) e o reautorizam a cada
+ * escrita. Destacados, o Bash "termina" no limiar enquanto eles seguem vivos: o
+ * runtime solta a mensagem enfileirada atrás da tool (`after_tool`), interrompe o
+ * turno ou o deixa terminar, o contexto é revogado e a próxima escrita falha com
+ * `RUNTIME_CONTEXT_INACTIVE` — longe do agente, que só tinha o handle.
+ * Visto em 30/11 na #1124: dois publishes morreram na fase `follow` no mesmo
+ * segundo da interrupção do turno (`tool_barrier_released`).
+ *
+ * Esses comandos têm prazo próprio (o do publish chega a 900 s), então segurar o
+ * turno é honesto: o resultado volta como saída da tool e a fila espera.
+ */
+export const TURN_BOUND_COMMAND_PATTERNS: readonly RegExp[] = [/(^|[\s/;&|(`'"])ravi\s+pr\s+publish\b/];
+
+/**
+ * Timeout de tool para um comando preso ao turno. 600 s é o máximo que o Bash do
+ * provider aceita; abaixo disso, o padrão de 120 s mata um publish grande antes do
+ * prazo dele, e o desfecho se perde do mesmo jeito.
+ */
+export const TURN_BOUND_TOOL_TIMEOUT_MS = 600_000;
+
+export function isTurnBoundCommand(command: string | null | undefined): boolean {
+  const trimmed = (command ?? "").trim();
+  if (!trimmed) return false;
+  return TURN_BOUND_COMMAND_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+/**
  * Comando que não deve ser reescrito.
  *
  * O critério não é "vai demorar?" (não sabemos), é "reescrever quebraria ou
- * mentiria?": comando vazio, comando que já é job, e comando que já está dentro
- * do wrapper.
+ * mentiria?": comando vazio, comando que já é job, comando que já está dentro
+ * do wrapper, e comando preso ao turno (destacado, ele morre quando o turno acaba).
  */
 export function shouldWrapBashCommand(
   command: string | null | undefined,
@@ -63,6 +92,7 @@ export function shouldWrapBashCommand(
   if (/\bravi\s+jobs\s+run\b/.test(trimmed)) return false;
   if (options.scriptPath && trimmed.includes(options.scriptPath)) return false;
   if (/\bravi-jobs-exec\b/.test(trimmed)) return false;
+  if (isTurnBoundCommand(trimmed)) return false;
   return true;
 }
 

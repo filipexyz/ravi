@@ -61,7 +61,7 @@ import { startSlackGrantRequestRunner, stopSlackGrantRequestRunner } from "./cha
 import { createSlackOmieConversationAuthority } from "./channels/slack/omie-conversation-authority.js";
 import { registerOmieConversationAuthority } from "./apps/omie-orders/conversation-authority.js";
 import { registerHandoffDeliveryPorts } from "./handoffs/reconcile.js";
-import { registerDefaultHandoffOwnerPort } from "./handoffs/service.js";
+import { registerDefaultHandoffOwnerPort, registerDefaultHandoffPullRequestReader } from "./handoffs/service.js";
 import { startHandoffPullRequestListener } from "./handoffs/pr-events.js";
 import { createSlackThreadHandoffParentNotifier } from "./channels/slack/thread-lifecycle.js";
 import { registerOmieProviderReads } from "./apps/omie-orders/provider-reads.js";
@@ -699,6 +699,7 @@ export async function startDaemon() {
   registerOmieConversationAuthority(createSlackOmieConversationAuthority());
   registerHandoffDeliveryPorts({ notifyParent: createSlackThreadHandoffParentNotifier() });
   registerDefaultHandoffOwnerPort();
+  registerDefaultHandoffPullRequestReader();
   handoffPullRequestListener = startHandoffPullRequestListener();
   // The broker must know the executor's reads before any query has loaded the executor (spec credentials/broker).
   registerOmieProviderReads();

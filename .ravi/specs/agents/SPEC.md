@@ -145,5 +145,32 @@ be one write. `agents set <id> provider <p> --model <m>` validates the pair
 together and replaces both in one update; like any direct `model` write it also
 drops a referenced preset instead of keeping a reference the new provider could
 not run. `agents set <id> model clear` removes the direct `model` without
-validating it. With `--force`, the paired write also clears session model
-overrides, because the agent's model default changed with the provider.
+validating it.
+
+### Session pins on a runtime switch
+
+A session pinned to its own provider/model (a thread created with
+`--provider`/`--model`, a DM moved to another runtime) is a decision about that
+session, not drift. An agent runtime write MUST keep every pin the session can
+still run. Two flags clear pins, and they MUST NOT be confused:
+
+- `--force` clears only the overrides the new defaults would strand (see
+  `runtime/defaults`): the model override of a session that follows the agent
+  provider, or the provider override of a session that would inherit a model
+  its provider cannot run. Each stranded session loses exactly that one
+  override; every other pin, on any provider, is kept. The refusal without
+  `--force` MUST name the exact number it would clear.
+- `--clear-session-overrides` clears the provider/model override of every
+  session of the agent so all of them adopt the agent config. It is the only
+  way to do that and is never implied by `--force`.
+
+`--dry-run` (provider, model and modelPreset only) runs the same session sync
+against the planned agent config, writes nothing, and exits 3 with a plan that
+lists the sessions it would clear, keep and rematerialize, with counts. The
+preview and the write share one code path, so the preview cannot under-report
+the write. Human output after a write lists what was cleared (with a restore
+command) and what was kept.
+
+Incident, 30/11/2026: switching `main` from pi to claude with `--force`, after
+a refusal that promised to clear 6 incompatible overrides, cleared about 600
+session pins, including every open thread's model.

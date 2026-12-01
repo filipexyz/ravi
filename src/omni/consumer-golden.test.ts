@@ -1,0 +1,1112 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { logger } from "../utils/logger.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import type { MessageMetadata } from "../router/router-db.js";
+import type { RouteConfig } from "../router/types.js";
+
+const actualRouterDbModule = await import("../router/router-db.js");
+const actualRouterIndexModule = await import("../router/index.js");
+const actualRouterSessionsModule = await import("../router/sessions.js");
+const actualSessionStreamModule = await import("./session-stream.js");
+// Cópia: o namespace é mutado in-place por mock.module.
+const actualContactsModule = { ...(await import("../contacts.js")) };
+const actualNatsModule = { ...(await import("../nats.js")) };
+const actualTagRulesModule = { ...(await import("../tag-rules/index.js")) };
+const actualGrantRequestStoreModule = { ...(await import("../permissions/grant-requests/store.js")) };
+const actualDbSaveMessageMeta = actualRouterDbModule.dbSaveMessageMeta;
+const actualDbGetMessageMeta = actualRouterDbModule.dbGetMessageMeta;
+const actualDbUpsertChat = actualRouterDbModule.dbUpsertChat;
+const actualDbCanonicalizeDmChatForContact = actualRouterDbModule.dbCanonicalizeDmChatForContact;
+const actualDbContactDmNormalizedChatId = actualRouterDbModule.dbContactDmNormalizedChatId;
+const actualDbUpsertChatMessage = actualRouterDbModule.dbUpsertChatMessage;
+const actualDbUpsertChatParticipant = actualRouterDbModule.dbUpsertChatParticipant;
+const actualDbUpsertSessionParticipant = actualRouterDbModule.dbUpsertSessionParticipant;
+const actualGetOrCreateSession = actualRouterSessionsModule.getOrCreateSession;
+
+const promptCalls: Array<[string, Record<string, unknown>]> = [];
+let publishSessionPromptError: Error | null = null;
+const chatMessageCalls: Array<Parameters<typeof actualDbUpsertChatMessage>[0]> = [];
+const chatParticipantCalls: Array<Parameters<typeof actualDbUpsertChatParticipant>[0]> = [];
+const sessionParticipantCalls: Array<Parameters<typeof actualDbUpsertSessionParticipant>[0]> = [];
+const messageMetaSaveCalls: Array<[string, string, Record<string, unknown>]> = [];
+const agentPlatformIdentityCalls: Array<Record<string, unknown>> = [];
+const ensureContactFromInboundCalls: Array<Record<string, unknown>> = [];
+const platformIdentityByUser = new Map<string, Record<string, unknown>>();
+const platformIdentityByLookup = new Map<string, Record<string, unknown>>();
+const agentPlatformIdentityByUser = new Map<string, Record<string, unknown>>();
+const contactByRef = new Map<string, Record<string, unknown>>();
+const messageMetaById = new Map<string, MessageMetadata>();
+const recordInboundCalls: string[] = [];
+const chatUpsertCalls: Array<Parameters<typeof actualDbUpsertChat>[0]> = [];
+const chatCanonicalizeCalls: Array<Parameters<typeof actualDbCanonicalizeDmChatForContact>[0]> = [];
+const tagRuleCalls: Array<Record<string, unknown>> = [];
+const natsEmitCalls: Array<[string, unknown]> = [];
+const grantDeliveryMessageIds = new Set<string>();
+let grantDeliveryMatchesAnyRef = false;
+const channelMessageTraceCalls: Array<Record<string, unknown>> = [];
+const fetchCachedOmniMediaMock = mock(async () => null as Buffer | null);
+const fetchOmniMediaMock = mock(async () => null as Buffer | null);
+const saveToAgentAttachmentsMock = mock(async () => null as string | null);
+const transcribeAudioMock = mock(async () => ({ text: "" }));
+const handleSlashCommandMock = mock(async (_input: Record<string, unknown>) => false);
+let stateDir: string | null = null;
+let agentCwd = "/tmp/ravi-agent";
+let contactIntakeMode: "off" | "discovered" | "pending" = "off";
+let routeResult: Record<string, unknown> | null = null;
+let configuredAgentMode: "active" | "sentinel" = "active";
+let configuredRoutes: RouteConfig[] = [];
+let useAccountAgentFallback = true;
+const commitMatchedRouteCalls: Array<{
+  matched: { agentId: string; sessionKey: string; route?: { pattern?: string; session?: string } };
+  params: { phone: string };
+}> = [];
+
+function defaultRouteResult(): Record<string, unknown> {
+  return {
+    sessionKey: "agent:main:whatsapp:main:group:120363424772797713",
+    sessionName: "dev",
+    dmScope: "main",
+    route: { pattern: "group:120363424772797713", priority: 0, session: "dev" },
+    agent: {
+      id: "main",
+      cwd: agentCwd,
+      mode: configuredAgentMode,
+    },
+  };
+}
+
+function platformIdentityLookupKey(input: {
+  channel?: string | null;
+  instanceId?: string | null;
+  platformUserId: string;
+}) {
+  return `${input.channel ?? ""}:${input.instanceId ?? ""}:${input.platformUserId}`;
+}
+
+mock.module("../nats.js", () => ({
+  getNats: () => {
+    throw new Error("not used in this test");
+  },
+  isExplicitConnect: () => false,
+  publish: mock(async () => {}),
+  nats: {
+    emit: mock(async (topic: string, data: unknown) => {
+      natsEmitCalls.push([topic, data]);
+    }),
+    subscribe: async function* () {},
+    close: mock(async () => {}),
+  },
+}));
+
+mock.module("./session-stream.js", () => ({
+  ...actualSessionStreamModule,
+  publishSessionPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
+    if (publishSessionPromptError) throw publishSessionPromptError;
+    promptCalls.push([sessionName, payload]);
+  }),
+}));
+
+mock.module("../slash/index.js", () => ({
+  handleSlashCommand: handleSlashCommandMock,
+}));
+
+// Note: we intentionally do NOT override `matchRoute` here. Overriding a
+// re-exported symbol in `../router/index.js` leaks into direct imports
+// from `../router/resolver.js` (a bun quirk where the live binding is
+// mutated in place), which would break `resolver.test.ts`. Instead we
+// fix the config so the real `matchRoute` returns a valid match, and
+// only override `commitMatchedRoute` to inject the test's routeResult.
+mock.module("../router/index.js", () => ({
+  ...actualRouterIndexModule,
+  expandHome: (cwd: string) => cwd,
+  commitMatchedRoute: (
+    matched: { agentId: string; sessionKey: string; route?: { pattern?: string; session?: string } },
+    params: { phone: string },
+  ) => {
+    commitMatchedRouteCalls.push({ matched, params });
+    return routeResult;
+  },
+}));
+
+mock.module("../config-store.js", () => ({
+  configStore: {
+    getConfig: () => ({
+      instanceToAccount: { "instance-1": "main" },
+      instances: {
+        main: {
+          name: "main",
+          agent: "main",
+          enabled: true,
+          groupPolicy: "open",
+          dmPolicy: "open",
+          contactIntakeMode,
+        },
+      },
+      routes: configuredRoutes,
+      agents: {
+        main: {
+          id: "main",
+          cwd: agentCwd,
+          dmScope: "main",
+          mode: configuredAgentMode,
+        },
+        john: {
+          id: "john",
+          cwd: agentCwd,
+          dmScope: "per-peer",
+          mode: configuredAgentMode,
+        },
+      },
+      defaultAgent: "main",
+      defaultDmScope: "main",
+      // When routeResult is null, the test wants to exercise the "no route"
+      // fallback in the consumer. We mirror that by leaving accountAgents
+      // empty so the real matchRoute hits its "no route for account, skip"
+      // branch. When routeResult is set, accountAgents maps main→main so
+      // matchRoute returns a valid match; commitMatchedRoute is then mocked
+      // to inject the test's routeResult for downstream assertions.
+      accountAgents: useAccountAgentFallback && routeResult ? { main: "main" } : {},
+      ignoredOmniInstanceIds: [],
+    }),
+  },
+}));
+
+mock.module("../contacts.js", () => ({
+  ...actualContactsModule,
+  isContactAllowedForAgent: () => true,
+  saveAccountPending: () => false,
+  buildMentionedContactPromptContexts: mock((input: { mentions?: Array<{ id: string; displayName?: string }> }) =>
+    (input.mentions ?? []).map((mention) => ({
+      displayName: mention.displayName ?? "Contato mencionado",
+      summaryLines: ["Contexto CRM de teste para a pessoa mencionada."],
+    })),
+  ),
+  recordInbound: mock((contactRef: string) => {
+    recordInboundCalls.push(contactRef);
+  }),
+  ensureContactFromInbound: mock((input: Record<string, unknown>) => {
+    ensureContactFromInboundCalls.push(input);
+    return {
+      contact: {
+        id: "contact_auto",
+        phone: input.contactIdentity,
+        name: input.displayName ?? null,
+        status: input.intakeMode ?? "pending",
+      },
+      policy: {
+        contactId: "contact_auto",
+        status: input.intakeMode ?? "pending",
+      },
+      platformIdentity: {
+        id: "pi_auto",
+        ownerType: "contact",
+        ownerId: "contact_auto",
+        channel: input.channel,
+        instanceId: input.instanceId,
+        platformUserId: input.platformSenderId,
+        normalizedPlatformUserId: input.contactIdentity,
+        confidence: 1,
+      },
+      createdContact: true,
+      createdPlatformIdentity: true,
+      eventIds: [],
+    };
+  }),
+  resolvePlatformIdentity: (input: { channel?: string | null; instanceId?: string | null; platformUserId: string }) =>
+    platformIdentityByLookup.get(platformIdentityLookupKey(input)) ??
+    platformIdentityByUser.get(input.platformUserId) ??
+    null,
+  resolveAgentPlatformIdentity: (input: { platformUserId: string }) =>
+    agentPlatformIdentityByUser.get(input.platformUserId) ?? null,
+  upsertAgentPlatformIdentity: mock((input: Record<string, unknown>) => {
+    agentPlatformIdentityCalls.push(input);
+    return {
+      id: "pi_agent_connected",
+      ownerType: "agent",
+      ownerId: input.agentId,
+      channel: input.channel,
+      instanceId: input.instanceId,
+      platformUserId: input.platformUserId,
+      normalizedPlatformUserId: input.platformUserId,
+      confidence: 1,
+    };
+  }),
+  getContact: (identity: string) => contactByRef.get(identity) ?? { status: "allowed" },
+  getContactName: (identity: string) => {
+    if (identity === "group:120363424772797713") return "Ravi - Dev";
+    if (identity === "5511947879044") return "Luis";
+    return null;
+  },
+}));
+
+mock.module("../router/router-db.js", () => ({
+  ...actualRouterDbModule,
+  dbSaveMessageMeta: mock((messageId: string, chatId: string, opts: Record<string, unknown>) => {
+    messageMetaSaveCalls.push([messageId, chatId, opts]);
+    return actualDbSaveMessageMeta(messageId, chatId, opts);
+  }),
+  dbGetMessageMeta: mock((messageId: string) => messageMetaById.get(messageId) ?? actualDbGetMessageMeta(messageId)),
+  dbUpsertChat: mock((input: Parameters<typeof actualDbUpsertChat>[0]) => {
+    chatUpsertCalls.push(input);
+    return actualDbUpsertChat(input);
+  }),
+  dbCanonicalizeDmChatForContact: mock((input: Parameters<typeof actualDbCanonicalizeDmChatForContact>[0]) => {
+    chatCanonicalizeCalls.push(input);
+    return actualDbCanonicalizeDmChatForContact(input);
+  }),
+  dbContactDmNormalizedChatId: actualDbContactDmNormalizedChatId,
+  dbUpsertChatMessage: mock((input: Parameters<typeof actualDbUpsertChatMessage>[0]) => {
+    chatMessageCalls.push(input);
+    return actualDbUpsertChatMessage(input);
+  }),
+  dbUpsertChatParticipant: mock((input: Parameters<typeof actualDbUpsertChatParticipant>[0]) => {
+    chatParticipantCalls.push(input);
+    return actualDbUpsertChatParticipant(input);
+  }),
+  dbUpsertSessionParticipant: mock((input: Parameters<typeof actualDbUpsertSessionParticipant>[0]) => {
+    sessionParticipantCalls.push(input);
+    return actualDbUpsertSessionParticipant(input);
+  }),
+}));
+
+mock.module("../tag-rules/index.js", () => ({
+  ...actualTagRulesModule,
+  runTagRulesForContact: mock((input: Record<string, unknown>) => {
+    tagRuleCalls.push(input);
+    return {};
+  }),
+}));
+
+mock.module("../permissions/grant-requests/store.js", () => ({
+  ...actualGrantRequestStoreModule,
+  findGrantRequestDeliveryByRef: mock((_channel: string, _kind: string, ref: string) =>
+    grantDeliveryMatchesAnyRef || grantDeliveryMessageIds.has(ref) ? { id: `delivery:${ref}` } : null,
+  ),
+}));
+
+mock.module("../session-trace/channel-trace.js", () => ({
+  recordChannelMessageReceivedTrace: mock((input: Record<string, unknown>) => {
+    channelMessageTraceCalls.push(input);
+    return {};
+  }),
+  recordPresenceTrace: mock(() => ({})),
+  recordRouteRejectedTrace: mock(() => ({})),
+  recordRouteResolvedTrace: mock(() => ({})),
+}));
+
+mock.module("../session-trace/runtime-trace.js", () => ({
+  recordRuntimeTraceEvent: mock(() => ({})),
+}));
+
+mock.module("../utils/media.js", () => ({
+  fetchCachedOmniMedia: fetchCachedOmniMediaMock,
+  fetchOmniMedia: fetchOmniMediaMock,
+  saveToAgentAttachments: saveToAgentAttachmentsMock,
+  MAX_AUDIO_BYTES: 16 * 1024 * 1024,
+}));
+
+mock.module("../transcribe/openai.js", () => ({
+  transcribeAudio: transcribeAudioMock,
+}));
+
+const loggerChildSpy = spyOn(logger, "child").mockImplementation(
+  () =>
+    ({
+      info: () => {},
+      error: () => {},
+      warn: () => {},
+      debug: () => {},
+    }) as never,
+);
+
+const { OmniConsumer } = await import("./consumer.js");
+
+afterAll(() => {
+  loggerChildSpy.mockRestore();
+  mock.restore();
+  // mock.restore() não desfaz mock.module: o getContact fake (fallback
+  // { status: "allowed" } sem identities) vazava para outros arquivos.
+  mock.module("../contacts.js", () => actualContactsModule);
+  // Idem para nats: o `nats.emit` fake é um mock(); um spyOn(nats, "emit")
+  // + mockRestore() posterior (ephemeral/runner.test.ts) zera a implementação
+  // e emit passa a retornar undefined, quebrando `nats.emit(...).catch`.
+  mock.module("../nats.js", () => actualNatsModule);
+  mock.module("../tag-rules/index.js", () => actualTagRulesModule);
+  mock.module("../permissions/grant-requests/store.js", () => actualGrantRequestStoreModule);
+});
+
+/**
+ * Pipeline golden for the inbound WhatsApp path of the Omni consumer.
+ *
+ * Masked payloads (synthetic ids, no real message content) go through
+ * `handleMessageEvent` / `handleReactionEvent` and everything the consumer
+ * writes or publishes is snapshotted into `consumer-golden.json`. The snapshot
+ * was captured from the consumer before the WhatsApp semantics were moved into
+ * `src/channels/whatsapp/semantics/` (commit 5e7999f3, before the extraction
+ * PRs); any later extraction must reproduce it byte for byte. Regenerate on
+ * purpose with `RAVI_GOLDEN_WRITE=1`, from a checkout whose consumer is the
+ * behavior to keep, and format the JSON with the project formatter.
+ */
+
+const GOLDEN_URL = new URL("./consumer-golden.json", import.meta.url);
+const FIXED_TS = 1_790_000_000_000;
+let nowSpy: ReturnType<typeof spyOn> | null = null;
+
+const goldenStore: Record<string, unknown> = {};
+const writeMode = process.env.RAVI_GOLDEN_WRITE === "1";
+const expectedGolden: Record<string, unknown> = writeMode ? {} : JSON.parse(readFileSync(GOLDEN_URL, "utf8"));
+
+function scrub(value: unknown): unknown {
+  const text = JSON.stringify(value, (key, v) => {
+    if (typeof v === "number" && /(At|Ts|Timestamp|Time|Ms)$/.test(key)) return "<time>";
+    return v;
+  });
+  const scrubbed = text
+    .split(stateDir ?? "<no-state>")
+    .join("<state>")
+    .replace(/chat_[0-9a-f]{12,}/g, "<chat-id>")
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>")
+    .replace(/\d{2}\/\d{2}\/\d{4}, \d{2}:\d{2} [a-z]{3}/g, "<envelope-time>")
+    .replace(/\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?Z?/g, "<datetime>")
+    .replace(/\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/g, "<dow>");
+  return JSON.parse(scrubbed);
+}
+
+function snapshot() {
+  return scrub({
+    prompts: promptCalls,
+    chatMessages: chatMessageCalls,
+    chatParticipants: chatParticipantCalls,
+    sessionParticipants: sessionParticipantCalls,
+    messageMeta: messageMetaSaveCalls,
+    ensureContact: ensureContactFromInboundCalls,
+    recordInbound: recordInboundCalls,
+    chatUpserts: chatUpsertCalls,
+    chatCanonicalizations: chatCanonicalizeCalls,
+    tagRules: tagRuleCalls,
+    natsEmits: natsEmitCalls,
+    commitRoute: commitMatchedRouteCalls,
+    channelTrace: channelMessageTraceCalls,
+  });
+}
+
+type OmniConsumerInstance = InstanceType<typeof OmniConsumer>;
+
+type Scenario = {
+  name: string;
+  subject?: string;
+  payload?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+  setup?: () => void;
+  /** Drives the consumer itself (several events, reactions); replaces the single message event. */
+  run?: (consumer: OmniConsumerInstance) => Promise<void>;
+};
+
+const MESSAGE_SUBJECT = "message.received.whatsapp-baileys.instance-1";
+const REACTION_SUBJECT = "reaction.received.whatsapp-baileys.instance-1";
+
+async function deliverMessage(
+  consumer: OmniConsumerInstance,
+  payload: Record<string, unknown>,
+  options: { subject?: string; metadata?: Record<string, unknown> } = {},
+) {
+  await consumer["handleMessageEvent"](options.subject ?? MESSAGE_SUBJECT, {
+    id: `evt-${payload.externalId}`,
+    type: "message.received",
+    payload: { platformTimestamp: FIXED_TS, ...payload },
+    metadata: {
+      instanceId: "instance-1",
+      channelType: "whatsapp-baileys",
+      ingestMode: "realtime",
+      ...options.metadata,
+    },
+    timestamp: FIXED_TS,
+  } as never);
+}
+
+async function deliverReaction(
+  consumer: OmniConsumerInstance,
+  payload: { messageId: string; chatId: string; from: string; emoji: string },
+  options: { subject?: string; eventId?: string; timestamp?: number } = {},
+) {
+  await consumer["handleReactionEvent"](options.subject ?? REACTION_SUBJECT, {
+    id: options.eventId ?? `evt-reaction-${payload.messageId}-${payload.emoji}`,
+    type: "reaction.received",
+    payload,
+    metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys" },
+    timestamp: options.timestamp ?? FIXED_TS,
+  } as never);
+}
+
+/** Lets the queued tag-rule microtask run before the snapshot. */
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+const knownContactAlice = () => {
+  platformIdentityByUser.set(PHONE_A, {
+    id: "pi_alice",
+    ownerType: "contact",
+    ownerId: "contact_alice",
+    channel: "whatsapp",
+    instanceId: "instance-1",
+    platformUserId: PHONE_A,
+    normalizedPlatformUserId: PHONE_A,
+    confidence: 1,
+  });
+  contactByRef.set("contact_alice", { id: "contact_alice", phone: PHONE_A, name: "Alice", status: "allowed" });
+};
+
+const agentIdentityBruno = () => {
+  agentPlatformIdentityByUser.set(PHONE_B, {
+    id: "pi_agent_john",
+    ownerType: "agent",
+    ownerId: "john",
+    channel: "whatsapp",
+    instanceId: "instance-1",
+    platformUserId: PHONE_B,
+    normalizedPlatformUserId: PHONE_B,
+    confidence: 1,
+  });
+};
+
+const editedMessageMeta = (messageId: string, chatId: string) => ({
+  messageId,
+  chatId,
+  canonicalChatId: "chat_original_author",
+  actorType: "contact",
+  contactId: "contact_alice",
+  platformIdentityId: "pi_alice",
+  rawSenderId: PHONE_A,
+  normalizedSenderId: PHONE_A,
+  identityConfidence: 1,
+  identityProvenance: { source: "omni.message.received", eventId: "evt-original" },
+  createdAt: FIXED_TS - 60_000,
+});
+
+const GROUP = "120363000000000001@g.us";
+const PHONE_A = "5511999990001";
+const PHONE_B = "5511999990002";
+const LID_A = "100000000000001";
+const LID_B = "100000000000002";
+
+const dmRoute = (peer: string) => {
+  actualGetOrCreateSession(`agent:main:whatsapp:main:dm:${peer}`, "main", agentCwd);
+  return dmRouteResult(peer);
+};
+
+const dmRouteResult = (peer: string) => ({
+  sessionKey: `agent:main:whatsapp:main:dm:${peer}`,
+  sessionName: `dm-${peer}`,
+  dmScope: "per-peer",
+  route: { pattern: peer, priority: 0, session: `dm-${peer}` },
+  agent: { id: "main", cwd: agentCwd, mode: configuredAgentMode },
+});
+
+const scenarios: Scenario[] = [
+  {
+    name: "group text, participant LID resolved to a phone",
+    payload: {
+      externalId: "m-g1",
+      chatId: GROUP,
+      from: `${LID_A}@lid`,
+      content: { type: "text", text: "oi grupo" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        resolvedSenderPhone: `${PHONE_A}@s.whatsapp.net`,
+        isGroup: true,
+      },
+    },
+  },
+  {
+    name: "group text, participant LID without a resolved phone",
+    payload: {
+      externalId: "m-g2",
+      chatId: GROUP,
+      from: `${LID_B}@lid`,
+      content: { type: "text", text: "sem telefone" },
+      rawPayload: { pushName: "Bruno", chatName: "Grupo Teste", isGroup: true },
+    },
+  },
+  {
+    name: "group text, participant phone with device suffix and member list",
+    payload: {
+      externalId: "m-g3",
+      chatId: GROUP,
+      from: `${PHONE_A}:12@s.whatsapp.net`,
+      content: { type: "text", text: "do aparelho 12" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        participants: [`${PHONE_A}@s.whatsapp.net`, { id: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" }, `${LID_B}@lid`],
+      },
+    },
+  },
+  {
+    name: "group text with a mention of a participant",
+    payload: {
+      externalId: "m-g4",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} veja isso` },
+      rawPayload: {
+        pushName: "Alice",
+        isGroup: true,
+        message: {
+          extendedTextMessage: {
+            text: `@${PHONE_B} veja isso`,
+            contextInfo: { mentionedJid: [`${PHONE_B}@s.whatsapp.net`] },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "dm by phone",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-d1",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "oi" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm by phone with device suffix",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-d2",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}:12@s.whatsapp.net`,
+      content: { type: "text", text: "do aparelho" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm by LID resolved to a phone",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-d3",
+      chatId: `${LID_A}@lid`,
+      from: `${LID_A}@lid`,
+      content: { type: "text", text: "via lid" },
+      rawPayload: { pushName: "Alice", resolvedSenderPhone: `${PHONE_A}@s.whatsapp.net` },
+    },
+  },
+  {
+    name: "dm by LID resolved through the message key alternative",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-d4",
+      chatId: `${LID_A}@lid`,
+      from: `${LID_A}:7@lid`,
+      content: { type: "text", text: "via key alt" },
+      rawPayload: { pushName: "Alice", key: { participantAlt: `${PHONE_A}:12@s.whatsapp.net` } },
+    },
+  },
+  {
+    name: "dm by LID without a phone, intake pending",
+    setup: () => {
+      contactIntakeMode = "pending";
+      routeResult = dmRoute(`lid:${LID_B}`);
+    },
+    payload: {
+      externalId: "m-d5",
+      chatId: `${LID_B}@lid`,
+      from: `${LID_B}@lid`,
+      content: { type: "text", text: "quem sou eu" },
+      rawPayload: { pushName: "Bruno" },
+    },
+  },
+  {
+    name: "dm known contact through the platform identity",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      platformIdentityByUser.set(PHONE_A, {
+        id: "pi_alice",
+        ownerType: "contact",
+        ownerId: "contact_alice",
+        channel: "whatsapp",
+        instanceId: "instance-1",
+        platformUserId: PHONE_A,
+        normalizedPlatformUserId: PHONE_A,
+        confidence: 1,
+      });
+      contactByRef.set("contact_alice", { id: "contact_alice", phone: PHONE_A, name: "Alice", status: "allowed" });
+    },
+    payload: {
+      externalId: "m-d6",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "contato conhecido" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm image with a caption",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-image"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-i1.jpg");
+    },
+    payload: {
+      externalId: "m-i1",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "image", text: "olha isso", mediaUrl: "/media/m-i1.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "dm voice note transcribed",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+      fetchOmniMediaMock.mockImplementation(async () => Buffer.from("fake-audio"));
+      saveToAgentAttachmentsMock.mockImplementation(async () => "/agent/attachments/m-v1.ogg");
+      transcribeAudioMock.mockImplementation(async () => ({ text: "mensagem de voz transcrita" }));
+    },
+    payload: {
+      externalId: "m-v1",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "voice", mediaUrl: "/media/m-v1.ogg", mimeType: "audio/ogg", isVoiceNote: true },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "group quote reply",
+    payload: {
+      externalId: "m-q1",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-orig",
+      content: { type: "text", text: "respondendo" },
+      rawPayload: {
+        pushName: "Alice",
+        isGroup: true,
+        message: {
+          extendedTextMessage: {
+            text: "respondendo",
+            contextInfo: {
+              stanzaId: "m-orig",
+              participant: `${PHONE_B}:3@s.whatsapp.net`,
+              quotedMessage: { conversation: "mensagem original" },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "group text from a known contact, no tag rules",
+    setup: knownContactAlice,
+    payload: {
+      externalId: "m-g5",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "contato conhecido no grupo" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+    },
+  },
+  {
+    name: "dm by LID resolved to a phone, intake pending",
+    setup: () => {
+      contactIntakeMode = "pending";
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-d7",
+      chatId: `${LID_A}@lid`,
+      from: `${LID_A}@lid`,
+      content: { type: "text", text: "lid com telefone e intake" },
+      rawPayload: { pushName: "Alice", chatName: "Alice", resolvedSenderPhone: `${PHONE_A}@s.whatsapp.net` },
+    },
+  },
+  {
+    name: "dm by phone, intake discovered",
+    setup: () => {
+      contactIntakeMode = "discovered";
+      routeResult = dmRoute(PHONE_B);
+    },
+    payload: {
+      externalId: "m-d8",
+      chatId: `${PHONE_B}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      content: { type: "text", text: "contato descoberto" },
+      rawPayload: { pushName: "Bruno", avatarUrl: "https://example.invalid/bruno.jpg" },
+    },
+  },
+  {
+    name: "group text, intake pending, participant phone resolved",
+    setup: () => {
+      contactIntakeMode = "pending";
+    },
+    payload: {
+      externalId: "m-g6",
+      chatId: GROUP,
+      from: `${LID_A}@lid`,
+      content: { type: "text", text: "grupo com intake" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        resolvedSenderPhone: `${PHONE_A}@s.whatsapp.net`,
+      },
+    },
+  },
+  {
+    name: "dm echo of the linked number (fromMe), intake pending",
+    setup: () => {
+      contactIntakeMode = "pending";
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-s1",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      content: { type: "text", text: "eu mesmo" },
+      rawPayload: { pushName: "Linked", key: { fromMe: true } },
+    },
+  },
+  {
+    name: "group echo of the linked number (message key fromMe)",
+    payload: {
+      externalId: "m-s2",
+      chatId: GROUP,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      content: { type: "text", text: "eco no grupo" },
+      rawPayload: { pushName: "Linked", isGroup: true, message: { key: { isFromMe: true } } },
+    },
+  },
+  {
+    name: "group text from a sender with an agent identity",
+    setup: agentIdentityBruno,
+    payload: {
+      externalId: "m-a1",
+      chatId: GROUP,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      content: { type: "text", text: "outro agente falando" },
+      rawPayload: { pushName: "John", chatName: "Grupo Teste", isGroup: true },
+    },
+  },
+  {
+    name: "dm text from a sender with an agent identity",
+    setup: () => {
+      agentIdentityBruno();
+      routeResult = dmRoute(PHONE_B);
+    },
+    payload: {
+      externalId: "m-a2",
+      chatId: `${PHONE_B}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      content: { type: "text", text: "dm de agente" },
+      rawPayload: { pushName: "John" },
+    },
+  },
+  {
+    name: "edit of a known group message inherits the original author",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e0", editedMessageMeta("m-e0", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e1",
+      chatId: GROUP,
+      from: `${LID_B}@lid`,
+      content: { type: "edit", text: "texto corrigido" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-e0", editedAt: 1 },
+    },
+  },
+  {
+    name: "edit flagged on the raw payload in a dm inherits the original author",
+    setup: () => {
+      knownContactAlice();
+      routeResult = dmRoute(PHONE_A);
+      messageMetaById.set("m-e2", editedMessageMeta("m-e2", `${PHONE_A}@s.whatsapp.net`) as never);
+    },
+    payload: {
+      externalId: "m-e3",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "dm corrigida" },
+      rawPayload: { pushName: "Alice", isEdited: true, editedMessageId: "m-e2" },
+    },
+  },
+  {
+    name: "edit of an unknown message keeps the sender of the edit",
+    setup: () => {
+      knownContactAlice();
+    },
+    payload: {
+      externalId: "m-e5",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: "sem original" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-gone" },
+    },
+  },
+  {
+    name: "quote reply to a grant request prompt is announced before the route",
+    setup: () => {
+      knownContactAlice();
+      routeResult = null;
+      grantDeliveryMessageIds.add("m-grant");
+    },
+    payload: {
+      externalId: "m-r1",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-grant",
+      content: { type: "text", text: "aprovo" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "quote reply to an unknown delivery with no route is not announced",
+    setup: () => {
+      knownContactAlice();
+      routeResult = null;
+    },
+    payload: {
+      externalId: "m-r2",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-other",
+      content: { type: "text", text: "aprovo" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "quote reply to a grant request prompt from the linked number (echo) is not announced early",
+    setup: () => {
+      routeResult = null;
+      grantDeliveryMessageIds.add("m-grant");
+    },
+    payload: {
+      externalId: "m-r3",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      replyToId: "m-grant",
+      content: { type: "text", text: "aprovo" },
+      rawPayload: { pushName: "Linked", fromMe: true },
+    },
+  },
+  {
+    name: "quote reply to a grant request prompt from an agent is not announced early",
+    setup: () => {
+      agentIdentityBruno();
+      routeResult = null;
+      grantDeliveryMessageIds.add("m-grant");
+    },
+    payload: {
+      externalId: "m-r4",
+      chatId: `${PHONE_B}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      replyToId: "m-grant",
+      content: { type: "text", text: "aprovo" },
+      rawPayload: { pushName: "John" },
+    },
+  },
+  {
+    name: "quote reply to a grant request prompt without text is not announced",
+    setup: () => {
+      knownContactAlice();
+      routeResult = null;
+      grantDeliveryMessageIds.add("m-grant");
+    },
+    payload: {
+      externalId: "m-r5",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-grant",
+      content: { type: "image", mediaUrl: "/media/m-r5.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "message that quotes nothing is not announced even when a prompt id exists",
+    setup: () => {
+      knownContactAlice();
+      routeResult = null;
+      grantDeliveryMessageIds.add("m-grant");
+      grantDeliveryMatchesAnyRef = true;
+    },
+    payload: {
+      externalId: "m-r6",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "aprovo" },
+      rawPayload: { pushName: "Alice" },
+    },
+  },
+  {
+    name: "echo of an edit by the linked number keeps the original author and does not announce the quote reply",
+    setup: () => {
+      knownContactAlice();
+      routeResult = null;
+      grantDeliveryMessageIds.add("m-grant");
+      messageMetaById.set("m-e6", editedMessageMeta("m-e6", `${PHONE_A}@s.whatsapp.net`) as never);
+    },
+    payload: {
+      externalId: "m-r7",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_B}@s.whatsapp.net`,
+      replyToId: "m-grant",
+      content: { type: "edit", text: "aprovo" },
+      rawPayload: { pushName: "Linked", fromMe: true, editedMessageId: "m-e6" },
+    },
+  },
+  {
+    name: "reaction from a known contact in a known chat is persisted and emitted",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x1",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "reaja a isto" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      await deliverReaction(consumer, {
+        messageId: "m-x1",
+        chatId: GROUP,
+        from: `${PHONE_A}:12@s.whatsapp.net`,
+        emoji: "👍",
+      });
+    },
+  },
+  {
+    name: "reaction in a chat the ledger never saw is emitted but not persisted",
+    run: async (consumer) => {
+      await deliverReaction(consumer, {
+        messageId: "m-x2",
+        chatId: "120363000000000099@g.us",
+        from: `${PHONE_A}@s.whatsapp.net`,
+        emoji: "❤️",
+      });
+    },
+  },
+  {
+    name: "reaction from an agent identity and a duplicate delivery",
+    setup: agentIdentityBruno,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x3",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "outra" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      const reaction = { messageId: "m-x3", chatId: GROUP, from: `${PHONE_B}@s.whatsapp.net`, emoji: "🔥" };
+      await deliverReaction(consumer, reaction, { eventId: "evt-reaction-1" });
+      await deliverReaction(consumer, reaction, { eventId: "evt-reaction-2" });
+    },
+  },
+  {
+    name: "reaction older than the daemon start and a reaction from an unknown instance",
+    run: async (consumer) => {
+      const reaction = { messageId: "m-x4", chatId: GROUP, from: `${PHONE_A}@s.whatsapp.net`, emoji: "😂" };
+      await deliverReaction(consumer, reaction, { timestamp: FIXED_TS - 60_000, eventId: "evt-reaction-old" });
+      await deliverReaction(
+        consumer,
+        { ...reaction, emoji: "🙏" },
+        { subject: "reaction.received.whatsapp-baileys.instance-9" },
+      );
+    },
+  },
+];
+
+describe("OmniConsumer inbound pipeline golden", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-omni-consumer-golden-");
+    nowSpy = spyOn(Date, "now").mockReturnValue(FIXED_TS + 500);
+    agentCwd = join(stateDir, "agent");
+    configuredAgentMode = "active";
+    routeResult = defaultRouteResult();
+    contactIntakeMode = "off";
+    configuredRoutes = [];
+    useAccountAgentFallback = true;
+    commitMatchedRouteCalls.length = 0;
+    actualGetOrCreateSession("agent:main:whatsapp:main:group:120363424772797713", "main", agentCwd);
+    promptCalls.length = 0;
+    publishSessionPromptError = null;
+    chatMessageCalls.length = 0;
+    chatParticipantCalls.length = 0;
+    sessionParticipantCalls.length = 0;
+    messageMetaSaveCalls.length = 0;
+    agentPlatformIdentityCalls.length = 0;
+    ensureContactFromInboundCalls.length = 0;
+    platformIdentityByUser.clear();
+    platformIdentityByLookup.clear();
+    agentPlatformIdentityByUser.clear();
+    contactByRef.clear();
+    messageMetaById.clear();
+    recordInboundCalls.length = 0;
+    chatUpsertCalls.length = 0;
+    chatCanonicalizeCalls.length = 0;
+    tagRuleCalls.length = 0;
+    natsEmitCalls.length = 0;
+    grantDeliveryMessageIds.clear();
+    grantDeliveryMatchesAnyRef = false;
+    channelMessageTraceCalls.length = 0;
+    fetchCachedOmniMediaMock.mockClear();
+    fetchOmniMediaMock.mockClear();
+    saveToAgentAttachmentsMock.mockClear();
+    transcribeAudioMock.mockClear();
+    handleSlashCommandMock.mockClear();
+    fetchCachedOmniMediaMock.mockImplementation(async () => null);
+    fetchOmniMediaMock.mockImplementation(async () => null);
+    saveToAgentAttachmentsMock.mockImplementation(async () => null);
+    transcribeAudioMock.mockImplementation(async () => ({ text: "" }));
+    handleSlashCommandMock.mockImplementation(async () => false);
+  });
+
+  afterEach(async () => {
+    nowSpy?.mockRestore();
+    nowSpy = null;
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  for (const scenario of scenarios) {
+    it(scenario.name, async () => {
+      scenario.setup?.();
+      const sender = { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) };
+      const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+        resolveGroupMetadata: async () => null,
+      });
+
+      if (scenario.run) {
+        await scenario.run(consumer);
+      } else {
+        await deliverMessage(consumer, scenario.payload ?? {}, {
+          subject: scenario.subject,
+          metadata: scenario.metadata,
+        });
+      }
+      await settle();
+
+      const actual = snapshot();
+      if (writeMode) {
+        goldenStore[scenario.name] = actual;
+        return;
+      }
+      expect(actual, scenario.name).toEqual(expectedGolden[scenario.name] as never);
+    });
+  }
+
+  afterAll(() => {
+    if (writeMode) writeFileSync(GOLDEN_URL, `${JSON.stringify(goldenStore, null, 2)}\n`);
+  });
+});

@@ -23,6 +23,111 @@ afterEach(async () => {
 });
 
 describe("syncAgentSessionsToAgentRuntime", () => {
+  function seedIncidentSessions(cwd: string) {
+    // 30/11: `main` moved from pi to claude/sonnet; --force cleared every pin of ~600 sessions.
+    getOrCreateSession("agent:sync-main:old-pi", "sync-main", cwd, {
+      name: "old-pi",
+      runtimeProvider: "pi",
+      runtimeProviderOverride: "pi",
+    });
+    getOrCreateSession("agent:sync-main:follower", "sync-main", cwd, {
+      name: "follower",
+      runtimeProvider: "pi",
+      modelOverride: "deepseek/deepseek-flash",
+    });
+    getOrCreateSession("agent:sync-main:design", "sync-main", cwd, {
+      name: "design-thread",
+      runtimeProvider: "claude",
+      runtimeProviderOverride: "claude",
+      modelOverride: "opus",
+    });
+    getOrCreateSession("agent:sync-main:review", "sync-main", cwd, {
+      name: "review-thread",
+      runtimeProvider: "codex",
+      runtimeProviderOverride: "codex",
+      modelOverride: "gpt-5.5",
+    });
+  }
+
+  it("clearStrandedOverrides clears one override per stranded session and keeps every runnable pin", () => {
+    const agent = createAgent({
+      id: "sync-main",
+      cwd: "/tmp/sync-main",
+      provider: "pi",
+      model: "deepseek/deepseek-flash",
+    });
+    seedIncidentSessions(agent.cwd);
+    const updated = { ...agent, provider: "claude" as const, model: "sonnet" };
+
+    const result = syncAgentSessionsToAgentRuntime({
+      agent: updated,
+      rematerialize: true,
+      clearStrandedOverrides: true,
+    });
+
+    expect(result.forcedClearedOverrides).toEqual([
+      { sessionName: "follower", reasons: ["model_override"], model: "deepseek/deepseek-flash" },
+      { sessionName: "old-pi", reasons: ["provider_override"], provider: "pi" },
+    ]);
+    expect(getSession("agent:sync-main:old-pi")?.runtimeProviderOverride).toBeUndefined();
+    expect(getSession("agent:sync-main:follower")?.modelOverride).toBeUndefined();
+    expect(getSession("agent:sync-main:design")).toMatchObject({
+      runtimeProviderOverride: "claude",
+      modelOverride: "opus",
+    });
+    expect(getSession("agent:sync-main:review")).toMatchObject({
+      runtimeProviderOverride: "codex",
+      modelOverride: "gpt-5.5",
+    });
+  });
+
+  it("dryRun reports the same plan and writes nothing, including updated_at", () => {
+    const agent = createAgent({
+      id: "sync-main",
+      cwd: "/tmp/sync-main",
+      provider: "pi",
+      model: "deepseek/deepseek-flash",
+    });
+    seedIncidentSessions(agent.cwd);
+    const before = ["old-pi", "follower", "design", "review"].map((id) => getSession(`agent:sync-main:${id}`));
+    const updated = { ...agent, provider: "claude" as const, model: "sonnet" };
+
+    const preview = syncAgentSessionsToAgentRuntime({
+      agent: updated,
+      rematerialize: true,
+      clearStrandedOverrides: true,
+      dryRun: true,
+    });
+
+    expect(["old-pi", "follower", "design", "review"].map((id) => getSession(`agent:sync-main:${id}`))).toEqual(before);
+    const applied = syncAgentSessionsToAgentRuntime({
+      agent: updated,
+      rematerialize: true,
+      clearStrandedOverrides: true,
+    });
+    expect(preview.forcedClearedOverrides).toEqual(applied.forcedClearedOverrides);
+    expect(preview.sessionOverrides).toEqual(applied.sessionOverrides);
+    expect(preview.rematerializedSessions.map((s) => s.sessionName)).toEqual(
+      applied.rematerializedSessions.map((s) => s.sessionName),
+    );
+  });
+
+  it("rematerializing a session to follow the agent is not activity: updated_at stays", () => {
+    const agent = createAgent({
+      id: "sync-main",
+      cwd: "/tmp/sync-main",
+      provider: "pi",
+      model: "deepseek/deepseek-flash",
+    });
+    getOrCreateSession("agent:sync-main:wa", "sync-main", agent.cwd, { name: "wa", runtimeProvider: "codex" });
+    const before = getSession("agent:sync-main:wa")?.updatedAt;
+
+    syncAgentSessionsToAgentRuntime({ agent: { ...agent, provider: "claude", model: "sonnet" }, rematerialize: true });
+
+    expect(getSession("agent:sync-main:wa")?.runtimeProvider).toBe("claude");
+    expect(getSession("agent:sync-main:wa")?.updatedAt).toBe(before);
+  });
+
   it("rematerializes no-override sessions whose last-used provider drifted from the agent", () => {
     const agent = createAgent({
       id: "ravi-console",
