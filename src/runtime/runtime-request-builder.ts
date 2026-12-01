@@ -89,6 +89,7 @@ import { validateRuntimeSessionState } from "./session-state.js";
 import type { RuntimeResumeDecision } from "./session-resolver.js";
 import { buildRuntimeSystemPrompt } from "./runtime-system-prompt.js";
 import { DECISIONS_SECTION_ID, refreshDecisionsForTurn } from "../decisions/prompt.js";
+import { closedHandoffsBlock } from "../handoffs/freshness.js";
 import {
   MODEL_BROKER_REQUIRED_SETTING,
   MODEL_BROKER_MIN_LEASE_REMAINING_MS,
@@ -1382,6 +1383,14 @@ async function buildRuntimeStartRequestInternal(
       inboxWiring.endTurn();
     },
     transformTurnPrompt: ({ combinedPrompt, deliverableMessages }) => {
+      // Before the decisions block, so it sits right above the message it describes.
+      // A queued reminder or report may cite waits that closed while it waited: say so, read now.
+      try {
+        const closed = closedHandoffsBlock(combinedPrompt, decisionsInput.sessionKey);
+        if (closed) combinedPrompt = `${closed}\n\n${combinedPrompt}`;
+      } catch (error) {
+        runtimeRequestLog.warn("handoff freshness check failed for turn", { sessionName, error: String(error) });
+      }
       // Deferred notices open the turn that may drain them (runtime/session-inbox). They become
       // part of the current request, so a recovered context still wraps them.
       if (agent.mode !== "sentinel") {

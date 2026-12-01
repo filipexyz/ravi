@@ -58,7 +58,7 @@ ON ERROR
   PERMISSION_DENIED in a runtime context: ${PUBLICATION_CONTEXT_REQUIRED_MESSAGE}
   RUNTIME_CONTEXT_INACTIVE: the context that started publish is no longer live (revoked, e.g. its turn ended, or
   expired), possibly mid-upload; it is not a missing grant. Rerun with the same --expect-sha from a live turn and
-  keep it open until the command exits.
+  keep it open until the command exits. In a session it runs in the foreground: it is never detached into a job.
   PUBLICATION_SESSION_REQUIRED from a terminal: pass --reply-session <session> that has a chat destination.
   STATE_SCHEMA_NOT_READY from a terminal: the installed daemon prepares state; run ravi daemon restart -m "prepare state".
   WORKTREE_DIRTY: commit changes. GIT_OBJECT_MISMATCH: inspect the object; never accept a substitute SHA.

@@ -8,8 +8,11 @@ to over stdin/stdout. The rest of Ravi is MIT and does not link any code listed 
 `go.mau.fi/libsignal` is licensed under the GNU General Public License v3.0, and `go.mau.fi/whatsmeow` depends on it.
 A statically linked `ravi-whatsapp-sidecar` binary therefore has to be distributed under GPL-3.0 terms:
 
-- ship the GPL-3.0 text with the binary (it is the `LICENSE` file of `go.mau.fi/libsignal`);
-- make the corresponding source available: this directory holds the sidecar source, `go.mod` and `go.sum` pin every
+- ship the GPL-3.0 text with the binary: the npm package carries it as `dist/sidecars/whatsapp/LICENSE-GPL-3.0` (the
+  `LICENSE` file of `go.mau.fi/libsignal`, copied from the module cache at the pinned version), and the license files of
+  every linked module under `dist/sidecars/whatsapp/licenses/`;
+- make the corresponding source available: `dist/sidecars/whatsapp/SOURCE.md` names the exact commit, the repository
+  and the command that rebuilds the binary. This directory holds the sidecar source, `go.mod` and `go.sum` pin every
   dependency, and `scripts/build-whatsapp-sidecar.sh` rebuilds the binary reproducibly;
 - the binary and Ravi stay separate programs (arm's length, a documented JSON Lines protocol), so Ravi itself is not
   relicensed.

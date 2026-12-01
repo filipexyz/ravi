@@ -23,6 +23,18 @@ comando de verdade como filho e tem dois desfechos:
    honesto (handle, não saída) e o comando segue vivo fora do turno. O desfecho
    volta para a sessão quando termina, pelo runner de jobs.
 
+**Exceção: comando preso ao turno** (`TURN_BOUND_COMMAND_PATTERNS` em
+`src/jobs/detach.ts`; hoje só `ravi pr publish`). Ele roda com o contexto do turno
+e o reautoriza a cada escrita. Destacado, o Bash "termina" no limiar com o comando
+vivo: o runtime solta a mensagem enfileirada atrás da tool (`after_tool`) e
+interrompe o turno, ou o turno simplesmente acaba; o contexto é revogado e a
+próxima escrita falha com `RUNTIME_CONTEXT_INACTIVE`, longe do agente. Por isso o
+comando não passa pelo wrapper e o hook o mantém em primeiro plano
+(`run_in_background: false`, `timeout` de pelo menos 600 s). O comando tem prazo
+próprio, então segurar o turno é honesto. Padrão geral: **comando que depende da
+vida do turno não pode ser destacado do turno**; entra na lista quem reautoriza o
+contexto durante a execução.
+
 Quem decide autorizar continua sendo o gate de permissão, e ele vê **o comando
 original**, nunca o wrapper. A reescrita é aplicada depois da autorização.
 
@@ -77,6 +89,7 @@ original**, nunca o wrapper. A reescrita é aplicada depois da autorização.
 - Nenhum job nasce com pid de processo que não seja o dono real do comando.
 - Entregar o desfecho é idempotente: tópico, reconcile e kill não duplicam.
 - Falha do detach nunca derruba a tool call: sem wrapper, o comando roda igual.
+- Comando preso ao turno nunca vira job nem background do provider.
 
 ## Interruptores
 

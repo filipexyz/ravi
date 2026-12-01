@@ -44,3 +44,4 @@
   and names. An already host-authorized writer can write settings.
 - A ZIP may contain settings as inert members, but its own destination cannot
   overwrite provider settings without the required host authority.
+- `bun test src/runtime/delegated-requester.test.ts` ("Page reads in a thread the person asked for"): a thread the owner asked into reads a private Page as the owner's contact, a member's thread as that member, and a thread no person asked into stays public-only.
