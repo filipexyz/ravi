@@ -71,12 +71,23 @@ if [ "$fail" != 0 ]; then
 fi
 
 mkdir -p "$tmp/x"
-tar -xzf "$tgz" -C "$tmp/x" "package/$sidecar"
+tar -xzf "$tgz" -C "$tmp/x" "package/$sidecar" "package/package.json"
 (
   cd "$tmp/x/package/$sidecar"
   if command -v sha256sum >/dev/null 2>&1; then sha256sum -c SHA256SUMS > /dev/null; else shasum -a 256 -c SHA256SUMS > /dev/null; fi
 )
 echo "checksums match after extraction"
+
+# The runner finds the sidecar from where its own module sits: dist/bundle/index.js in the installed package. A fixed
+# count of `..` from there landed one directory above the package and the binary was never found, so check the path the
+# runner computes for the installed layout against the package that was just packed.
+bundle_url="file://$tmp/x/package/dist/bundle/index.js"
+runner_root="$(bun -e 'import { packageRootFrom } from "./src/channels/whatsapp/protocol/package-root.ts"; console.log(packageRootFrom(process.argv[1]))' "$bundle_url")"
+if [ "$runner_root" != "$(cd "$tmp/x/package" && pwd -P)" ] && [ "$runner_root" != "$tmp/x/package" ]; then
+  echo "the runner would look for the sidecar under $runner_root, not under the package root $tmp/x/package" >&2
+  exit 1
+fi
+echo "the runner resolves the package root from dist/bundle/index.js"
 
 case "$(uname -s)" in Darwin) host_os=darwin ;; Linux) host_os=linux ;; *) host_os="" ;; esac
 case "$(uname -m)" in arm64 | aarch64) host_arch=arm64 ;; x86_64 | amd64) host_arch=amd64 ;; *) host_arch="" ;; esac
