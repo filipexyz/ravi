@@ -31,11 +31,17 @@ export interface ProviderTurnInactivityDeadline {
 export function resolveProviderTurnInactivityDeadline(input: {
   liveness?: RuntimeTurnLivenessCapabilities;
   modelOutputSeen: boolean;
+  /**
+   * A permission card is waiting on a person. The model already asked for a tool (that is what the
+   * card gates), so the silence is the person's, not a dead stream: keep the idle window.
+   */
+  awaitingApproval?: boolean;
   idleTimeoutMs: number;
 }): ProviderTurnInactivityDeadline {
   const firstOutput = input.liveness?.firstOutputTimeoutMs;
   if (
     !input.modelOutputSeen &&
+    input.awaitingApproval !== true &&
     typeof firstOutput === "number" &&
     firstOutput > 0 &&
     firstOutput < input.idleTimeoutMs

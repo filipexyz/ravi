@@ -39,9 +39,13 @@ export function resolveRuntimeToolEffectFence(
 ): RuntimeToolEffectFence {
   // Codex currently advertises ravi-host permissions, but normal threads run
   // with approvalPolicy=never and its provider hook has no durable attempt ACK.
-  // Pi now gates tools through a Ravi extension before execution, but tool
-  // start events remain asynchronous and there is no Claude-style PreToolUse
-  // durable ACK yet. Keep Pi conservative until that ACK is proven.
+  // Pi gates every tool through a Ravi extension on its agent-level
+  // beforeToolCall, and the host marks the attempt `startedTool` durably before
+  // it answers allow (installCrashRecoveryApprovalFences). That ACK is what
+  // `turnLiveness.toolGate: "durable_before_execute"` declares, and it is used
+  // only to re-run a turn the inactivity watchdog killed (turn-liveness.ts).
+  // Crash recovery and superseded turns keep Pi conservative here until they
+  // are reviewed against the same proof.
   if (provider === "codex" || provider === "pi") {
     return "provider_event_only";
   }

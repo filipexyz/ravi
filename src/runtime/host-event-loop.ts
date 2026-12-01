@@ -1525,9 +1525,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     Number(process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS) || 3 * 60 * 1000,
   );
   const PROVIDER_TURN_INACTIVITY_TIMEOUT_MS = Math.max(1_000, resolveRuntimeTurnInactivityMs());
+  // Check often enough for the shortest window this provider can be held to.
   const PROVIDER_TURN_INACTIVITY_CHECK_MS = Math.min(
     30_000,
-    Math.max(1_000, Math.floor(PROVIDER_TURN_INACTIVITY_TIMEOUT_MS / 10)),
+    Math.max(
+      1_000,
+      Math.floor(
+        Math.min(
+          PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+          runtimeCapabilities.turnLiveness?.firstOutputTimeoutMs ?? PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+        ) / 10,
+      ),
+    ),
   );
   const IDLE_SESSION_TTL_MS = resolveRuntimeIdleSessionTtlMs();
   const BACKGROUND_TASK_TTL_MS = resolveRuntimeBackgroundTaskTtlMs();
@@ -2597,6 +2606,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       type: "provider.inactive",
       reason: PROVIDER_TURN_INACTIVITY_REASON,
       timeoutMs,
+      phase: watch.phase,
       idleMs,
       sessionName,
       turnId: currentTurnId,
@@ -2644,6 +2654,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       recoverable: true,
       reason: PROVIDER_TURN_INACTIVITY_REASON,
       timeoutMs,
+      phase: watch.phase,
       idleMs,
       // The same input runs again as a new turn: whoever waits for this turn's outcome (a cron run)
       // must wait for that turn instead of recording this one.
@@ -3323,6 +3334,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           liveness: runtimeCapabilities.turnLiveness,
           modelOutputSeen:
             modelOutputTurnId !== undefined && modelOutputTurnId === (streaming.currentTraceTurnId ?? null),
+          awaitingApproval: approvalWaits.pending() > 0,
           idleTimeoutMs: PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
         });
         if (idleMs < deadline.timeoutMs) return;
@@ -3340,15 +3352,23 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           volatileInputMutated: streaming.currentTurnInputMutated === true,
           priorReplays: countSilentTurnReplays(streaming),
         });
+        const currentTurnIds = new Set(streaming.currentTurnPendingIds ?? []);
         const stashedCount = stashOwnedPendingMessages({
           crashRecovery,
           reconcileCurrentTurn,
           replaySilentTurn: replayDecision.replay,
         });
+        // The turn is re-run only if its own input made it into the stash: a superseded turn stashes
+        // only its successors, and whoever waits on this turn (a cron run) must not wait on theirs.
+        const stashed = stashedMessages.get(sessionName) ?? [];
+        const currentTurnStashed =
+          currentTurnIds.size === 0
+            ? stashedCount > 0
+            : stashed.some((message) => message.pendingId !== undefined && currentTurnIds.has(message.pendingId));
         recordProviderTurnInactivityTimeout(idleMs, stashedCount > 0, {
           timeoutMs: deadline.timeoutMs,
           phase: deadline.phase,
-          turnReplayed: replayDecision.replay && stashedCount > 0,
+          turnReplayed: replayDecision.replay && currentTurnStashed,
         });
         if (stashedCount > 0) {
           restartStashedReason = PROVIDER_TURN_INACTIVITY_REASON;

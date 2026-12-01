@@ -40,6 +40,17 @@ describe("resolveProviderTurnInactivityDeadline", () => {
     });
   });
 
+  it("keeps the idle window while a permission card waits on a person", () => {
+    expect(
+      resolveProviderTurnInactivityDeadline({
+        liveness: PI_LIVENESS,
+        modelOutputSeen: false,
+        awaitingApproval: true,
+        idleTimeoutMs: IDLE,
+      }),
+    ).toEqual({ timeoutMs: IDLE, phase: "idle" });
+  });
+
   it("never lengthens the idle window", () => {
     expect(
       resolveProviderTurnInactivityDeadline({

@@ -6794,6 +6794,112 @@ describe("runtime session trace instrumentation", () => {
     expect(getSessionTurn("turn-provider-inactive")?.status).toBe("timeout");
   });
 
+  describe("first-output window of a provider with a liveness contract", () => {
+    // 01/12 01:00Z: the journal cron's Pi turn got no model output for 15 min, died, and its input was lost.
+    const livenessCapabilities: RuntimeCapabilities = {
+      ...capabilities,
+      turnLiveness: { firstOutputTimeoutMs: 1_000, toolGate: "durable_before_execute" },
+    };
+
+    async function runSilentTurn(input: {
+      turnId: string;
+      priorReplays?: number;
+      idleMs: string;
+      beforeLoop?: (streaming: RuntimeHostStreamingSession) => void;
+    }) {
+      const previousTimeout = process.env.RAVI_RUNTIME_TURN_INACTIVITY_MS;
+      process.env.RAVI_RUNTIME_TURN_INACTIVITY_MS = input.idleMs;
+      const queued = createQueuedRuntimeUserMessage({
+        prompt: "[cron] Journal Check-in Diário",
+        deliveryBarrier: "after_task",
+        source,
+        _agentId: AGENT_ID,
+      });
+      if (input.priorReplays) queued.silentTurnReplays = input.priorReplays;
+      const streaming = makeStreamingSession({
+        pendingMessages: [queued],
+        currentTurnPendingIds: queued.pendingId ? [queued.pendingId] : [],
+        lastActivity: Date.now() - 2_000,
+        toolEffectFence: "provider_event_only",
+      });
+      seedAdapterTrace(streaming, input.turnId);
+      const stashedMessages = new Map<string, RuntimeUserMessage[]>();
+      const emitted: Array<{ topic: string; data: Record<string, unknown> }> = [];
+      const startedAt = Date.now();
+      input.beforeLoop?.(streaming);
+      try {
+        await runTraceLoop(streaming, makeNeverEndingRuntimeSession(), {
+          runtimeCapabilities: livenessCapabilities,
+          stashedMessages,
+          restartStashedSession: async () => {},
+          safeEmit: async (topic, data) => {
+            emitted.push({ topic, data });
+          },
+        });
+      } finally {
+        if (previousTimeout === undefined) {
+          delete process.env.RAVI_RUNTIME_TURN_INACTIVITY_MS;
+        } else {
+          process.env.RAVI_RUNTIME_TURN_INACTIVITY_MS = previousTimeout;
+        }
+      }
+      const terminal = listSessionEventsForTest(SESSION_KEY).find(
+        (event) => event.eventType === "turn.failed" && event.turnId === input.turnId,
+      );
+      return { stashedMessages, emitted, terminal, elapsedMs: Date.now() - startedAt };
+    }
+
+    it("cuts a silent turn at the first-output window and re-runs its input once", async () => {
+      const { stashedMessages, emitted, terminal } = await runSilentTurn({
+        turnId: "turn-silent-first-output",
+        idleMs: "60000",
+      });
+
+      const stashed = stashedMessages.get(SESSION_NAME) ?? [];
+      expect(stashed.map((message) => message.message.content)).toEqual(["[cron] Journal Check-in Diário"]);
+      expect(stashed[0]?.silentTurnReplays).toBe(1);
+      expect(terminal?.payloadJson).toMatchObject({ cause: "Provider produced no model output for 1000ms." });
+      const inactive = emitted.find((event) => event.data.type === "provider.inactive");
+      expect(inactive?.data).toMatchObject({ phase: "first_output" });
+      const failed = emitted.find((event) => event.data.type === "turn.failed");
+      expect(failed?.data).toMatchObject({ phase: "first_output", timeoutMs: 1_000, turnReplayed: true });
+    });
+
+    it("does not re-run the same input after a second silent death", async () => {
+      const { stashedMessages, emitted, terminal } = await runSilentTurn({
+        turnId: "turn-silent-second-death",
+        idleMs: "60000",
+        priorReplays: 1,
+      });
+
+      expect((stashedMessages.get(SESSION_NAME) ?? []).map((message) => message.message.content)).not.toContain(
+        "[cron] Journal Check-in Diário",
+      );
+      expect(terminal?.payloadJson).toMatchObject({ cause: "Provider produced no model output for 1000ms." });
+      const failed = emitted.find((event) => event.data.type === "turn.failed");
+      expect(failed?.data).toMatchObject({ phase: "first_output" });
+      expect(failed?.data.turnReplayed).toBeUndefined();
+    });
+
+    it("keeps the idle window while a permission card waits on a person", async () => {
+      // The model asked for a tool and the host is waiting on a person: silence is not a dead stream.
+      const { emitted } = await runSilentTurn({
+        turnId: "turn-silent-awaiting-approval",
+        idleMs: "4000",
+        beforeLoop: (streaming) => {
+          const opened = setInterval(() => {
+            if (!streaming.externalApprovalWait) return;
+            streaming.externalApprovalWait.begin();
+            clearInterval(opened);
+          }, 5);
+        },
+      });
+
+      const failed = emitted.find((event) => event.data.type === "turn.failed");
+      expect(failed?.data).toMatchObject({ phase: "idle", timeoutMs: 4_000 });
+    });
+  });
+
   it("does not restart an inactive provider turn after durable output", async () => {
     const previousTimeout = process.env.RAVI_RUNTIME_TURN_INACTIVITY_MS;
     process.env.RAVI_RUNTIME_TURN_INACTIVITY_MS = "1000";
