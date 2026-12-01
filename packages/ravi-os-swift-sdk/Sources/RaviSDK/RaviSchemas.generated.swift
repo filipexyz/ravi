@@ -134856,6 +134856,11 @@ public enum RaviSchemas {
   {
     "additionalProperties": false,
     "properties": {
+      "delivery": {
+        "additionalProperties": {},
+        "properties": {},
+        "type": "object"
+      },
       "event": {
         "additionalProperties": {},
         "properties": {},
@@ -134902,7 +134907,6 @@ public enum RaviSchemas {
         "type": "object"
       },
       "topic": {
-        "const": "ravi.stickers.send",
         "type": "string"
       }
     },

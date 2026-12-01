@@ -45,7 +45,20 @@ mock.module("../../nats.js", () => ({
   },
 }));
 
+// The native route is `sendStickerThroughNativeChannel` (tested in media-send.test.ts and the e2e); here only the
+// command's use of it: `null` is an account that keeps the event path.
+type NativeStickerInput = { filePath: string; filename?: string; target: Record<string, unknown> };
+const nativeStickerCalls: NativeStickerInput[] = [];
+let nativeSticker: ((input: NativeStickerInput) => Promise<unknown>) | null = null;
+mock.module("../media-send.js", () => ({
+  sendStickerThroughNativeChannel: async (input: NativeStickerInput) => {
+    nativeStickerCalls.push(input);
+    return nativeSticker ? nativeSticker(input) : null;
+  },
+}));
+
 const { StickerCommands } = await import("./stickers.js");
+const { NativeMediaSendError } = await import("../media-send-native-error.js");
 const { ContractError } = await import("../agent-contract.js");
 
 type ContractErrorInstance = InstanceType<typeof ContractError>;
@@ -77,6 +90,8 @@ beforeEach(() => {
     chatId: "5511999999999",
   };
   emittedEvents.length = 0;
+  nativeStickerCalls.length = 0;
+  nativeSticker = null;
 });
 
 afterEach(() => {
@@ -184,6 +199,109 @@ describe("StickerCommands", () => {
         },
       },
     ]);
+  });
+
+  it("an account the native channel owns is sent through the runner: no event, the receipt in the answer", async () => {
+    const sticker = seedSticker();
+    nativeSticker = async () => ({
+      filePath: sticker.media.path,
+      filename: "wave.webp",
+      mimeType: "image/webp",
+      type: "sticker",
+      delivery: {
+        transport: "channel-outbound",
+        provider: "whatsapp",
+        success: true,
+        status: "delivered",
+        jobId: "media:1",
+      },
+    });
+
+    const { output } = await captureConsole(() =>
+      new StickerCommands().send("wave", undefined, undefined, undefined, undefined, true, true),
+    );
+    const payload = JSON.parse(output);
+
+    expect(emittedEvents).toHaveLength(0);
+    expect(nativeStickerCalls).toEqual([
+      {
+        filePath: sticker.media.path,
+        filename: "wave.webp",
+        target: { channel: "whatsapp", accountId: "main", chatId: "5511999999999" },
+      },
+    ]);
+    expect(payload).toMatchObject({
+      success: true,
+      topic: "channel-outbound",
+      sticker: { id: "wave" },
+      delivery: { status: "delivered", jobId: "media:1" },
+    });
+  });
+
+  it("says queued, not sent, when the runner has not confirmed in time", async () => {
+    seedSticker();
+    nativeSticker = async () => ({
+      delivery: { transport: "channel-outbound", status: "queued", note: "waiting for the runner" },
+    });
+
+    const { output } = await captureConsole(() =>
+      new StickerCommands().send("wave", undefined, undefined, undefined, undefined, false, true),
+    );
+
+    expect(output).toContain("Sticker queued");
+    expect(output).toContain("not confirmed yet");
+    expect(output).not.toContain("Sticker sent");
+  });
+
+  it("a sticker the channel refuses fails the command with a contract error and sends no event", async () => {
+    seedSticker();
+    nativeSticker = async () => {
+      throw new NativeMediaSendError(
+        "invalid_media",
+        "the sticker must be a WebP image (convert it to WebP first)",
+        false,
+      );
+    };
+
+    const error = await expectContractError(
+      () => new StickerCommands().send("wave", undefined, undefined, undefined, undefined, true, true),
+      "INVALID_MEDIA",
+      1,
+    );
+
+    expect(error.message).toContain("WebP");
+    expect(emittedEvents).toHaveLength(0);
+  });
+
+  it("a failure the runner reports for good is MEDIA_DELIVERY_FAILED, never 'queued'", async () => {
+    seedSticker();
+    nativeSticker = async () => {
+      throw new NativeMediaSendError("delivery_failed", "The channel could not send the media (invalid_media).", false);
+    };
+
+    await expectContractError(
+      () => new StickerCommands().send("wave", undefined, undefined, undefined, undefined, true, true),
+      "MEDIA_DELIVERY_FAILED",
+      1,
+    );
+    expect(emittedEvents).toHaveLength(0);
+  });
+
+  it("an account that keeps the event path still emits the same event, and the dry-run asks nobody", async () => {
+    seedSticker();
+    await expectContractError(
+      () => new StickerCommands().send("wave", undefined, undefined, undefined, undefined, true, undefined),
+      "WRITE_REQUIRES_EXECUTE",
+      3,
+    );
+    expect(nativeStickerCalls).toHaveLength(0);
+
+    await captureConsole(() =>
+      new StickerCommands().send("wave", undefined, undefined, undefined, undefined, true, true),
+    );
+
+    expect(nativeStickerCalls).toHaveLength(1);
+    expect(emittedEvents.map((event) => event.topic)).toEqual(["ravi.stickers.send"]);
   });
 
   it("rejects sticker sends on channels without sticker capability", async () => {

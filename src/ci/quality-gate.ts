@@ -97,6 +97,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/outbound-media-router.test.ts",
     "src/channels/outbound-outcome-wait.test.ts",
     "src/channels/whatsapp/outbound-media-router.e2e.test.ts",
+    // The sticker of the same path: its shared rules, and its request against the real sidecar binary (skipped where none is installed).
+    "src/channels/outbound-sticker.test.ts",
+    "src/channels/whatsapp/outbound-sticker.real-sidecar.test.ts",
     "src/channels/runtime-events.test.ts",
     "src/channels/runner.test.ts",
     "src/channels/session-prompt.test.ts",

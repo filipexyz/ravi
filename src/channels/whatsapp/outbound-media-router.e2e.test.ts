@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sendMediaWithOmniCli } from "../../cli/media-send.js";
+import { sendMediaWithOmniCli, sendStickerThroughNativeChannel } from "../../cli/media-send.js";
+import { tinyWebp } from "../../test/webp.js";
 import type { NativeChannelDriverRuntime } from "../native/driver.js";
 import type { NativeChannelDriverHostLease } from "../native/host.js";
 import { processChannelOutboundJobAndCleanUp as processChannelOutboundJob } from "../outbound-consumer.js";
@@ -237,5 +238,90 @@ describe("ravi media send, CLI function to transport, for a native account", () 
 
     expect(failure).toMatchObject({ name: "NativeMediaSendError", code: "delivery_failed" });
     expect(fake.calls.filter((call) => call.op === "sendMedia")).toHaveLength(0);
+  });
+});
+
+describe("ravi stickers send, CLI function to transport, for a native account", () => {
+  const target = { channel: "whatsapp", accountId: "main", chatId: CHAT };
+
+  it("a sticker: the transport gets kind sticker, image/webp, the staged file, and neither caption nor display name; the command says delivered", async () => {
+    const { runtime, fake } = await startRuntime();
+    const wiring = wire(runtime);
+    const file = join(work, "wave.webp");
+    writeFileSync(file, tinyWebp(300));
+
+    const result = await sendStickerThroughNativeChannel(
+      { filePath: file, filename: "wave.webp", target },
+      sendOptions(wiring),
+    );
+
+    expect(result?.delivery).toMatchObject({ transport: "channel-outbound", status: "delivered" });
+    const sent = fake.sent.filter((entry) => entry.op === "sendMedia");
+    expect(sent).toHaveLength(1);
+    const args = sent[0]!.args as unknown as Record<string, unknown>;
+    // Exactly what the real sidecar accepts for a sticker (sidecars/whatsapp/media.go): no caption, no fileName.
+    expect(Object.keys(args).sort()).toEqual(["clientId", "kind", "mimeType", "path", "to"]);
+    expect(args).toMatchObject({ to: CHAT, kind: "sticker", mimeType: "image/webp" });
+    // The path is a link inside the sidecar's media directory, never the catalog's file, and it is gone afterwards.
+    expect(String(args.path).startsWith(`${sidecarMediaDir()}/out-`)).toBe(true);
+    expect(String(args.path)).not.toBe(file);
+    expect(readdirSync(sidecarMediaDir())).toEqual([]);
+    // The catalog's file is untouched; the staged copy is removed after the acknowledgement.
+    expect(existsSync(file)).toBe(true);
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("a file that is not WebP never reaches the transport: the command fails before copying anything", async () => {
+    const { runtime, fake } = await startRuntime();
+    const wiring = wire(runtime);
+    const file = join(work, "wave.webp");
+    writeFileSync(file, Buffer.from("\x89PNG\r\n\x1a\n\0\0\0\rIHDR"));
+
+    const failure = await sendStickerThroughNativeChannel({ filePath: file, target }, sendOptions(wiring)).then(
+      () => null,
+      (error: unknown) => error as Error & { code?: string },
+    );
+
+    expect(failure).toMatchObject({ name: "NativeMediaSendError", code: "invalid_media" });
+    expect(wiring.published).toHaveLength(0);
+    expect(fake.calls.filter((call) => call.op === "sendMedia")).toHaveLength(0);
+  });
+
+  it("a sticker swapped after it was queued is refused by the runner and the command says failed", async () => {
+    const { runtime, fake } = await startRuntime();
+    const wiring = wire(runtime);
+    const file = join(work, "wave.webp");
+    writeFileSync(file, tinyWebp(300));
+    const originalPublish = wiring.enqueueDependencies.publish;
+    wiring.enqueueDependencies.publish = async (job: ChannelOutboundJob) => {
+      const content = job.request.content;
+      if (content.type === "media") writeFileSync(join(root, content.media.stagedRef), tinyWebp(301));
+      return originalPublish(job);
+    };
+
+    const failure = await sendStickerThroughNativeChannel({ filePath: file, target }, sendOptions(wiring)).then(
+      () => null,
+      (error: unknown) => error as Error & { code?: string },
+    );
+
+    expect(failure).toMatchObject({ name: "NativeMediaSendError", code: "delivery_failed" });
+    expect(fake.calls.filter((call) => call.op === "sendMedia")).toHaveLength(0);
+  });
+
+  it("an account the native channel does not own is left to the event path (null), so nothing changes for it", async () => {
+    const wiring = wire((await startRuntime()).runtime);
+    const file = join(work, "wave.webp");
+    writeFileSync(file, tinyWebp(300));
+
+    const result = await sendStickerThroughNativeChannel(
+      { filePath: file, target },
+      {
+        ...sendOptions(wiring),
+        routeMedia: () => ({ kind: "omni", accountId: "main", instanceId: "11111111-1111-1111-1111-111111111111" }),
+      },
+    );
+
+    expect(result).toBeNull();
+    expect(wiring.published).toHaveLength(0);
   });
 });
