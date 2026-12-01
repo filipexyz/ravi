@@ -11,7 +11,7 @@ import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorato
 import { getContext } from "../context.js";
 import { contractDryRun, contractFail } from "../agent-contract.js";
 import { looseObjectSchema } from "../return-schemas.js";
-import { inferMediaMimeType, inferMediaType, sendMediaWithOmniCli } from "../media-send.js";
+import { NativeMediaSendError, inferMediaMimeType, inferMediaType, sendMediaWithOmniCli } from "../media-send.js";
 import { MEDIA_SEND_COMMAND_ACCESS } from "../media-send-access.js";
 import {
   FILE_NOT_FOUND_CODE,
@@ -147,13 +147,41 @@ export class MediaCommands {
 
       if (asJson) {
         console.log(JSON.stringify(payload, null, 2));
+      } else if (sent.delivery.transport === "channel-outbound" && sent.delivery.status === "queued") {
+        console.log(`… ${sent.type} queued: ${sent.filename} (not confirmed yet: ${sent.delivery.note ?? "waiting"})`);
       } else {
         const deliverySuffix = sent.delivery.messageId ? ` (${sent.delivery.messageId})` : "";
         console.log(`✓ ${sent.type} sent: ${sent.filename}${deliverySuffix}`);
       }
+      if (!asJson && sent.delivery.transport === "channel-outbound") {
+        for (const warning of sent.delivery.warnings) console.log(`! ${warning}`);
+      }
 
       return payload;
     } catch (error) {
+      if (error instanceof NativeMediaSendError) {
+        const code =
+          error.code === "invalid_media"
+            ? "INVALID_MEDIA"
+            : error.code === "queue_error"
+              ? "MEDIA_QUEUE_ERROR"
+              : "MEDIA_DELIVERY_FAILED";
+        contractFail("media send", code, error.message, {
+          asJson,
+          diagnostic: errorDiagnostic(error, {
+            operation: "media send",
+            provider: "channel-outbound",
+            code: error.code,
+          }),
+          details: {
+            retryable: error.retryable,
+            suggestedAction:
+              error.code === "invalid_media"
+                ? "Check the file (it must be a regular file outside the Ravi state directory, within the size limit) and re-run"
+                : "Check the channel status (ravi channels status) and re-run",
+          },
+        });
+      }
       const mapped = mapMediaSendFailure(
         error,
         (channel ?? source?.channel)?.toLowerCase() === "slack" ? "slack" : "omni",

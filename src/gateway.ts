@@ -55,7 +55,8 @@ import {
 } from "./channels/account-resolution.js";
 import { assertChannelSupportsStickers } from "./channels/capabilities.js";
 import type { ChannelChatActionContent } from "./channels/chat-actions.js";
-import { publishChannelOutboundJobDurably } from "./channels/outbound-publish-outbox.js";
+import { enqueueNativeMedia } from "./channels/outbound-media-router.js";
+import { getChannelOutboundPublishJob, publishChannelOutboundJobDurably } from "./channels/outbound-publish-outbox.js";
 import { warnIfNativeOutboundUndeliverable } from "./channels/native-readiness.js";
 import { buildChannelChatActionJob, buildChannelOutboundJobFromResponse } from "./channels/outbound-stream.js";
 import { subjectForChannelPresence } from "./channels/presence-consumer.js";
@@ -1859,6 +1860,61 @@ export class Gateway {
         return;
       }
 
+      if (this.deliversNatively(channel, target.accountId)) {
+        // The same rule that decides the text of the account: a native channel that owns it sends its media too. The
+        // file is copied into the outbound media area before this resolves, so the generated original can go.
+        if (media.idempotencyKey && getChannelOutboundPublishJob(media.idempotencyKey)) {
+          // A response redelivered after the file was queued (and its generated original deleted): the job exists.
+          await emitDelivery({ status: "dropped", reason: "duplicate_media", target, durationMs: Date.now() - t0 });
+          await this.cleanupResponseMediaFile(media);
+          return;
+        }
+        // A file the producer refuses (outside the media rules, missing, too big) throws: the catch below reports it
+        // as a failed delivery with the producer's message.
+        const queued = await enqueueNativeMedia({
+          sessionName,
+          target,
+          filePath: media.filePath,
+          kind: media.type,
+          filename: media.filename,
+          ...(media.mimeType ? { mimeType: media.mimeType } : {}),
+          ...(media.caption ? { caption: media.caption } : {}),
+          ...(media.voiceNote ? { voiceNote: true } : {}),
+          ...(media.idempotencyKey ? { idempotencyKey: media.idempotencyKey } : {}),
+          ...(response._emitId ? { emitId: response._emitId } : {}),
+        });
+        const warning = queued.warnings[0];
+        if (queued.publish.ok && queued.publish.disposition === "suppressed") {
+          await emitDelivery({
+            status: "dropped",
+            reason: queued.publish.record.suppressionReason ?? "outbound_policy",
+            policyDisposition: "suppressed",
+            jobId: queued.job.jobId,
+            target,
+          });
+        } else if (queued.publish.ok) {
+          await emitDelivery({
+            status: "queued",
+            reason: "native_channel_outbound",
+            jobId: queued.job.jobId,
+            target,
+            ...(warning ? { warning } : {}),
+          });
+        } else {
+          await emitDelivery({
+            status: "failed",
+            reason: "queue_error",
+            jobId: queued.job.jobId,
+            target,
+            error: queued.publish.error instanceof Error ? queued.publish.error.message : String(queued.publish.error),
+            retryable: true,
+            nextAttemptAt: queued.publish.nextAttemptAt,
+          });
+        }
+        await this.cleanupResponseMediaFile(media);
+        return;
+      }
+
       const instanceId = resolveTargetInstanceId(target);
       if (!instanceId) {
         await emitDelivery({ status: "dropped", reason: "missing_instance", target });
@@ -2919,7 +2975,32 @@ export class Gateway {
       if (data.caption) data = { ...data, caption: guardTextForChat(data.channel, data.chatId, data.caption).text };
       const resolved = resolveOutboundAccount(data.accountId, { channel: data.channel });
       if (resolved.kind === "native") {
-        if (resolved.provider !== "slack" || !resolved.credentialConfigured) return;
+        if (resolved.provider !== "slack") {
+          // A native channel that owns the account sends the file through the channel runner; this used to be dropped
+          // without a word.
+          const queued = await enqueueNativeMedia({
+            target: {
+              channel: resolved.provider,
+              accountId: data.accountId,
+              instanceId: resolved.instanceId,
+              chatId: data.chatId,
+            },
+            filePath: data.filePath,
+            kind: data.type,
+            filename: data.filename,
+            ...(data.mimetype ? { mimeType: data.mimetype } : {}),
+            ...(data.caption ? { caption: data.caption } : {}),
+            ...(data.voiceNote ? { voiceNote: true } : {}),
+          });
+          log.info("Native media queued", {
+            chatId: data.chatId,
+            type: data.type,
+            filename: data.filename,
+            jobId: queued.job.jobId,
+          });
+          return;
+        }
+        if (!resolved.credentialConfigured) return;
         await sendSlackMedia(
           {
             accountId: data.accountId,

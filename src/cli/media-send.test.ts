@@ -1,16 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// The router reads the account table through `getConfig`: a case sets `routerConfig` to decide who owns the account.
+let routerConfig: Record<string, unknown> = { channels: {}, instances: {}, instanceToAccount: {} };
 mock.module("../config-store.js", () => ({
   configStore: {
     resolveInstanceId: (accountId: string) => (accountId === "hana-slack" ? undefined : accountId),
+    getConfig: () => routerConfig,
   },
 }));
 
 import { runWithContext } from "./context.js";
 import { mapMediaSendFailure, MediaSendAuthError } from "./media-send-auth.js";
+import { stageOutboundMedia } from "../channels/outbound-media-staging.js";
+import type { ChannelOutboundJob } from "../channels/outbound-stream.js";
 
 const { sendMediaWithOmniCli, resolveMediaSendTarget } = await import("./media-send.js");
 
@@ -36,6 +41,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  routerConfig = { channels: {}, instances: {}, instanceToAccount: {} };
   process.env.PATH = ORIGINAL_PATH;
   if (ORIGINAL_OMNI_CLI_PATH === undefined) delete process.env.OMNI_CLI_PATH;
   else process.env.OMNI_CLI_PATH = ORIGINAL_OMNI_CLI_PATH;
@@ -396,5 +402,222 @@ exit 1
       fileId: "F123",
       messageId: "1784000000.000100",
     });
+  });
+});
+
+describe("sendMediaWithOmniCli: an account a native channel owns", () => {
+  const OMNI_UUID = "11111111-1111-1111-1111-111111111111";
+  const CHAT = "5511900000001@s.whatsapp.net";
+  const target = { channel: "whatsapp", accountId: "main", chatId: CHAT };
+
+  function ownedBy(mode: "active" | "shadow" | undefined): void {
+    routerConfig = {
+      channels: mode
+        ? { main: { name: "main", provider: "whatsapp", enabled: true, mode, createdAt: 1, updatedAt: 1 } }
+        : {},
+      instances: {
+        main: {
+          name: "main",
+          instanceId: OMNI_UUID,
+          channel: "whatsapp",
+          dmPolicy: "open",
+          groupPolicy: "open",
+          contactIntakeMode: "off",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+      instanceToAccount: { [OMNI_UUID]: "main" },
+    };
+  }
+
+  /** An `omni` on the PATH that leaves a marker when it runs, so a test can prove the Omni was (not) called. */
+  function omniWithMarker(dir: string): string {
+    const marker = join(dir, "omni-was-called");
+    const omniPath = join(dir, "omni");
+    writeFileSync(
+      omniPath,
+      `#!/bin/sh
+printf '%s\n' "$@" > "${marker}"
+printf '{"success":true,"message":"Media sent","data":{"messageId":"msg-omni","status":"sent"}}\n'
+`,
+    );
+    chmodSync(omniPath, 0o755);
+    process.env.PATH = `${dir}:${ORIGINAL_PATH}`;
+    return marker;
+  }
+
+  function fixture() {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-media-send-native-"));
+    tempDirs.push(dir);
+    const root = join(dir, "staging");
+    const mediaPath = join(dir, "sample.png");
+    writeFileSync(mediaPath, "image-bytes");
+    const published: ChannelOutboundJob[] = [];
+    const enqueueDependencies = {
+      stage: (input: Parameters<typeof stageOutboundMedia>[0]) => stageOutboundMedia({ ...input, root }),
+      publish: async (job: ChannelOutboundJob) => {
+        published.push(job);
+        return { ok: true, disposition: "published" } as never;
+      },
+    };
+    return { dir, root, mediaPath, published, enqueueDependencies };
+  }
+
+  it("an active native account publishes a media job and never calls the Omni", async () => {
+    ownedBy("active");
+    const { dir, mediaPath, published, enqueueDependencies } = fixture();
+    const marker = omniWithMarker(dir);
+
+    const result = await sendMediaWithOmniCli(
+      { filePath: mediaPath, caption: "segue", target },
+      { enqueueDependencies, waitForOutcome: async () => ({ status: "delivered", messageId: "m-1" }) },
+    );
+
+    expect(existsSync(marker)).toBe(false);
+    expect(published).toHaveLength(1);
+    const content = published[0]!.request.content;
+    expect(content.type).toBe("media");
+    if (content.type !== "media") throw new Error("not media");
+    expect(content.media).toMatchObject({
+      kind: "image",
+      filename: "sample.png",
+      mimeType: "image/png",
+      caption: "segue",
+    });
+    expect(published[0]!.request).toMatchObject({ accountId: "main", targetChatId: CHAT, channelId: "whatsapp" });
+    expect(result.delivery).toMatchObject({ transport: "channel-outbound", status: "delivered", messageId: "m-1" });
+  });
+
+  it("answers queued when the runner reports nothing in time, with the job id", async () => {
+    ownedBy("active");
+    const { mediaPath, published, enqueueDependencies } = fixture();
+
+    const result = await sendMediaWithOmniCli(
+      { filePath: mediaPath, target },
+      { enqueueDependencies, waitForOutcome: async () => ({ status: "pending" }) },
+    );
+
+    expect(result.delivery).toMatchObject({
+      transport: "channel-outbound",
+      status: "queued",
+      jobId: published[0]!.jobId,
+    });
+    expect((result.delivery as { note?: string }).note).toContain("not confirmed");
+  });
+
+  it("answers failed (an error the command prints) when the runner reports a final failure", async () => {
+    ownedBy("active");
+    const { mediaPath, enqueueDependencies } = fixture();
+
+    const failure = await sendMediaWithOmniCli(
+      { filePath: mediaPath, target },
+      {
+        enqueueDependencies,
+        waitForOutcome: async () => ({ status: "failed", reason: "invalid_media", error: "unsupported" }),
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error as Error & { code?: string; retryable?: boolean },
+    );
+
+    expect(failure?.name).toBe("NativeMediaSendError");
+    expect(failure).toMatchObject({ code: "delivery_failed", retryable: false });
+    expect(failure?.message).toContain("invalid_media");
+  });
+
+  it("warns the agent that the caption of an audio file is ignored", async () => {
+    ownedBy("active");
+    const { dir, published, enqueueDependencies } = fixture();
+    const audio = join(dir, "nota.ogg");
+    writeFileSync(audio, "ogg");
+
+    const result = await sendMediaWithOmniCli(
+      { filePath: audio, caption: "olha", voiceNote: true, target },
+      { enqueueDependencies, waitForOutcome: async () => ({ status: "delivered" }) },
+    );
+
+    expect((result.delivery as { warnings: string[] }).warnings.join(" ")).toContain("caption");
+    const content = published[0]!.request.content;
+    if (content.type !== "media") throw new Error("not media");
+    expect(content.media.voiceNote).toBe(true);
+  });
+
+  it("refuses a file from the state directory before anything is queued", async () => {
+    ownedBy("active");
+    const { published, enqueueDependencies } = fixture();
+    const stateDir = join(process.env.RAVI_STATE_DIR as string, "media-send-guard");
+    mkdirSync(stateDir, { recursive: true });
+    tempDirs.push(stateDir);
+    const secret = join(stateDir, "device.db");
+    writeFileSync(secret, "SECRET");
+
+    const failure = await sendMediaWithOmniCli({ filePath: secret, target }, { enqueueDependencies }).then(
+      () => null,
+      (error: unknown) => error as Error & { code?: string },
+    );
+
+    expect(failure).toMatchObject({ name: "NativeMediaSendError", code: "invalid_media" });
+    expect(published).toHaveLength(0);
+  });
+
+  it("a shadow native account stays on the Omni, with the same arguments as before", async () => {
+    ownedBy("shadow");
+    const { dir, mediaPath, published, enqueueDependencies } = fixture();
+    const marker = omniWithMarker(dir);
+
+    const result = await sendMediaWithOmniCli({ filePath: mediaPath, target }, { enqueueDependencies });
+
+    expect(published).toHaveLength(0);
+    expect(result.delivery.transport).toBe("omni-send");
+    expect(readFileSync(marker, "utf-8").trim().split("\n")).toEqual([
+      "send",
+      "--instance",
+      "main",
+      "--to",
+      CHAT,
+      "--media",
+      mediaPath,
+    ]);
+  });
+
+  it("an account without a native row stays on the Omni", async () => {
+    ownedBy(undefined);
+    const { dir, mediaPath, published, enqueueDependencies } = fixture();
+    omniWithMarker(dir);
+
+    const result = await sendMediaWithOmniCli({ filePath: mediaPath, target }, { enqueueDependencies });
+
+    expect(published).toHaveLength(0);
+    expect(result.delivery.transport).toBe("omni-send");
+  });
+
+  it("a Slack target never reaches the router", async () => {
+    ownedBy("active");
+    const { mediaPath, published, enqueueDependencies } = fixture();
+    let routed = false;
+
+    await sendMediaWithOmniCli(
+      { filePath: mediaPath, target: { channel: "slack", accountId: "hana-slack", chatId: "C123" } },
+      {
+        enqueueDependencies,
+        routeMedia: (() => {
+          routed = true;
+          throw new Error("must not be asked");
+        }) as never,
+        sendSlackMedia: async () => ({
+          transport: "slack-native",
+          provider: "slack",
+          success: true,
+          status: "sent",
+          fileId: "F1",
+          messageId: "1",
+          raw: {},
+        }),
+      },
+    );
+
+    expect(routed).toBe(false);
+    expect(published).toHaveLength(0);
   });
 });

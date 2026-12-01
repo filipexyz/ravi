@@ -6,6 +6,13 @@ import { getContext } from "./context.js";
 import { configStore } from "../config-store.js";
 import { sendSlackMedia, type SlackMediaSendInput, type SlackNativeMediaDelivery } from "../channels/slack/media.js";
 import { buildOmniCliAuthEnv, materializeOmniCliAuthConfig, resolveOmniConnection } from "../omni-config.js";
+import {
+  type EnqueueNativeMediaDependencies,
+  OutboundMediaRouteError,
+  enqueueNativeMedia,
+  routeOutboundMedia,
+} from "../channels/outbound-media-router.js";
+import { waitForChannelOutboundOutcome } from "../channels/outbound-outcome-wait.js";
 import { isOmniCliAuthFailure, MediaSendAuthError } from "./media-send-auth.js";
 import { omniChildPath, omniNotFoundMessage, resolveOmniExecutable } from "./omni-executable.js";
 
@@ -54,10 +61,51 @@ export interface OmniSendExecution {
   raw?: unknown;
 }
 
-export type MediaSendExecution = OmniSendExecution | SlackNativeMediaDelivery;
+/**
+ * A file handed to the channel runner of a native account (`CHANNEL_OUTBOUND`). `delivered` means the runner reported
+ * the send; `queued` means the job is saved and nothing final came back in time (the runner may be down or retrying).
+ */
+export interface NativeMediaDelivery {
+  transport: "channel-outbound";
+  provider: string;
+  success: true;
+  status: "delivered" | "queued";
+  jobId: string;
+  requestId: string;
+  idempotencyKey: string;
+  messageId?: string;
+  /** The job is saved but its publication is still pending (the queue was unavailable). */
+  publishPending?: boolean;
+  /** What the sender should know: a caption that the kind of media cannot show. */
+  warnings: string[];
+  note?: string;
+}
+
+export type MediaSendExecution = OmniSendExecution | SlackNativeMediaDelivery | NativeMediaDelivery;
 
 export interface MediaSendDependencies {
   sendSlackMedia?: (input: SlackMediaSendInput) => Promise<SlackNativeMediaDelivery>;
+  routeMedia?: typeof routeOutboundMedia;
+  enqueueMedia?: typeof enqueueNativeMedia;
+  enqueueDependencies?: EnqueueNativeMediaDependencies;
+  waitForOutcome?: typeof waitForChannelOutboundOutcome;
+  /** How long the command waits for the channel runner to report the send. */
+  outcomeTimeoutMs?: number;
+}
+
+export type NativeMediaSendErrorCode = "invalid_media" | "delivery_failed" | "queue_error";
+
+/** A file for a native account that was refused or that the channel runner failed for good. */
+export class NativeMediaSendError extends Error {
+  constructor(
+    readonly code: NativeMediaSendErrorCode,
+    message: string,
+    readonly retryable: boolean,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "NativeMediaSendError";
+  }
 }
 
 function parseJsonObject(text: string): Record<string, unknown> | null {
@@ -154,6 +202,19 @@ export async function sendMediaWithOmniCli(
   const mimeType = inferMediaMimeType(absPath);
   const type = args.type ?? inferMediaType(mimeType);
   const filename = args.filename ?? basename(absPath);
+
+  const source = getContext()?.source;
+  const channelHint = args.target?.channel ?? source?.channel;
+  const accountHint = args.target?.accountId ?? source?.accountId;
+  if (accountHint && channelHint?.toLowerCase() !== "slack") {
+    const route = (dependencies.routeMedia ?? routeOutboundMedia)(accountHint, {
+      ...(channelHint ? { channel: channelHint } : {}),
+    });
+    if (route.kind === "native") {
+      return sendNativeMedia({ args, absPath, filename, mimeType, type, route, source, dependencies });
+    }
+  }
+
   const target = resolveMediaSendTarget(args.target);
 
   if (target.channel?.toLowerCase() === "slack") {
@@ -293,4 +354,115 @@ export async function sendMediaWithOmniCli(
       rmSync(authDir, { recursive: true, force: true });
     }
   }
+}
+
+async function sendNativeMedia(input: {
+  args: Parameters<typeof sendMediaWithOmniCli>[0];
+  absPath: string;
+  filename: string;
+  mimeType: string;
+  type: MediaType;
+  route: Extract<ReturnType<typeof routeOutboundMedia>, { kind: "native" }>;
+  source: NonNullable<ReturnType<typeof getContext>>["source"];
+  dependencies: MediaSendDependencies;
+}): Promise<{
+  filePath: string;
+  filename: string;
+  mimeType: string;
+  type: MediaType;
+  target: ResolvedMediaSendTarget;
+  delivery: MediaSendExecution;
+}> {
+  const { args, absPath, filename, mimeType, type, route, source, dependencies } = input;
+  const chatId = args.target?.chatId ?? source?.chatId;
+  if (!chatId) {
+    throw new Error("No target context available — use --account and --to, or run from a chat session.");
+  }
+  const threadId = args.target?.threadId ?? source?.threadId;
+  const context = getContext();
+  const sessionName = context?.sessionName ?? context?.sessionKey;
+  const target: ResolvedMediaSendTarget = {
+    channel: route.provider,
+    accountId: route.accountId,
+    instanceId: route.instanceId,
+    chatId,
+    ...(threadId ? { threadId } : {}),
+  };
+
+  const enqueue = dependencies.enqueueMedia ?? enqueueNativeMedia;
+  let queued: Awaited<ReturnType<typeof enqueueNativeMedia>>;
+  try {
+    queued = await enqueue(
+      {
+        ...(sessionName ? { sessionName } : {}),
+        target: {
+          channel: route.provider,
+          accountId: route.accountId,
+          instanceId: route.instanceId,
+          chatId,
+          ...(threadId ? { threadId } : {}),
+        },
+        filePath: absPath,
+        kind: type,
+        filename,
+        mimeType,
+        ...(args.caption ? { caption: args.caption } : {}),
+        ...(args.voiceNote === true ? { voiceNote: true } : {}),
+      },
+      dependencies.enqueueDependencies,
+    );
+  } catch (error) {
+    if (error instanceof OutboundMediaRouteError) {
+      throw new NativeMediaSendError(error.code, error.message, error.retryable, { cause: error });
+    }
+    throw error;
+  }
+
+  const base = {
+    transport: "channel-outbound" as const,
+    provider: route.provider,
+    success: true as const,
+    jobId: queued.job.jobId,
+    requestId: queued.job.request.requestId,
+    idempotencyKey: queued.job.request.idempotencyKey,
+    warnings: [...queued.warnings],
+  };
+  const publishPending = !queued.publish.ok;
+  if (queued.publish.ok && queued.publish.disposition === "suppressed") {
+    throw new NativeMediaSendError(
+      "delivery_failed",
+      `The media was not sent: ${queued.publish.record.suppressionReason ?? "outbound policy"}.`,
+      false,
+    );
+  }
+
+  const wait = dependencies.waitForOutcome ?? waitForChannelOutboundOutcome;
+  const outcome = await wait({
+    sessionName: queued.job.request.origin.sessionName,
+    jobId: queued.job.jobId,
+    idempotencyKey: queued.job.request.idempotencyKey,
+    ...(dependencies.outcomeTimeoutMs !== undefined ? { timeoutMs: dependencies.outcomeTimeoutMs } : {}),
+  });
+
+  if (outcome.status === "failed") {
+    throw new NativeMediaSendError(
+      "delivery_failed",
+      `The channel could not send the media${outcome.reason ? ` (${outcome.reason})` : ""}${outcome.error ? `: ${outcome.error}` : ""}.`,
+      false,
+    );
+  }
+  const delivery: NativeMediaDelivery =
+    outcome.status === "delivered"
+      ? {
+          ...base,
+          status: "delivered",
+          ...(outcome.messageId ? { messageId: outcome.messageId } : {}),
+        }
+      : {
+          ...base,
+          status: "queued",
+          ...(publishPending ? { publishPending: true } : {}),
+          note: "The media is saved and waiting for the channel runner; delivery was not confirmed in time.",
+        };
+  return { filePath: absPath, filename, mimeType, type, target, delivery };
 }
