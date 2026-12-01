@@ -21918,7 +21918,6 @@ export type SessionsRetainedListReturn = {
     offset: number;
     returned: number;
     total: number;
-    [k: string]: unknown;
   };
   total: number;
   ttlMinutes: number;

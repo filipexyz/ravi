@@ -3,7 +3,7 @@ import { z } from "zod";
 import { Arg, Command, CommandAccess, Group, Option, Returns, Scope } from "../decorators.js";
 import { contractDryRun, contractFail } from "../agent-contract.js";
 import { buildCliOffsetPagination, parseCliListLimit, parseCliListOffset } from "../pagination.js";
-import { offsetPaginationReturnSchema } from "./operational-return-schemas.js";
+import { strictOffsetPaginationReturnSchema } from "./operational-return-schemas.js";
 import { latestLocalInboxEventOf, markLocalInboxItem, peekLocalInboxItem } from "../../inbox/local-db.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { publishSessionPrompt } from "../../omni/session-stream.js";
@@ -65,7 +65,7 @@ const retainedStartReturnSchema = z.object({
 const retainedListReturnSchema = z.object({
   ttlMinutes: z.number(),
   total: z.number(),
-  pagination: offsetPaginationReturnSchema,
+  pagination: strictOffsetPaginationReturnSchema,
   items: z.array(retainedStartReturnSchema),
 });
 

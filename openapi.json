@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "6f26f8974651cc60"
+    "version": "e4826a5efb124341"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -129326,7 +129326,7 @@
                       "type": "array"
                     },
                     "pagination": {
-                      "additionalProperties": {},
+                      "additionalProperties": false,
                       "properties": {
                         "hasMore": {
                           "type": "boolean"
@@ -129432,7 +129432,7 @@
                     "type": "boolean"
                   },
                   "force": {
-                    "description": "Resume even if the session was served later or the request expired",
+                    "description": "Resume even if the session was served later or the request expired (also after the daemon closed it)",
                     "type": "boolean"
                   },
                   "item": {

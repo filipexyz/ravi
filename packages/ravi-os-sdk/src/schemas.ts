@@ -112972,7 +112972,7 @@ export const SessionsRetainedListReturnSchema = {
       "type": "array"
     },
     "pagination": {
-      "additionalProperties": {},
+      "additionalProperties": false,
       "properties": {
         "hasMore": {
           "type": "boolean"
@@ -113046,7 +113046,7 @@ export const SessionsRetainedResumeInputSchema = {
       "type": "boolean"
     },
     "force": {
-      "description": "Resume even if the session was served later or the request expired",
+      "description": "Resume even if the session was served later or the request expired (also after the daemon closed it)",
       "type": "boolean"
     },
     "item": {
