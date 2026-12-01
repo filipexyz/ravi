@@ -116,6 +116,7 @@ export function createWhatsAppNativeChannelDriver(
           ...(options.inbound?.shadowSink ? { shadowSink: options.inbound.shadowSink } : {}),
           ...(options.inbound?.deps ? { deps: options.inbound.deps } : {}),
           ...(options.inbound?.guardEffects ? { guardEffects: options.inbound.guardEffects } : {}),
+          markRead: ({ chat, messageId }) => transport.markRead({ chat, messageIds: [messageId] }),
           sendReply: (chat, text, idempotencyKey) =>
             lanes.run(chat, () =>
               transport.sendText({ to: chat, text, clientId: clientIdForIdempotencyKey(idempotencyKey) }),

@@ -226,6 +226,8 @@ export interface WhatsAppInboundHandlerOptions {
   readonly guardEffects?: WhatsAppInboundGuardEffects;
   /** Sends a text to a chat (a guard's private answer). `idempotencyKey` makes a redelivery answer once. */
   readonly sendReply?: (chatJid: string, text: string, idempotencyKey: string) => Promise<unknown>;
+  /** Marks the accepted message as read on WhatsApp. Best effort: a failure never changes the ack. */
+  readonly markRead?: (target: { chat: string; messageId: string }) => Promise<unknown>;
   readonly now?: () => number;
 }
 
@@ -342,6 +344,26 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
   const dispatcher = options.dispatcher ?? unavailableInboundDispatcher;
   const shadowSink = options.shadowSink ?? new InMemoryShadowSink();
   const effects: Required<WhatsAppInboundGuardEffects> = { ...defaultGuardEffects, ...options.guardEffects };
+
+  /**
+   * The read receipt is an effect of entry, not of the ack: it runs after the message was accepted in `active` mode, never
+   * waits for the transport, and a failure only reaches the debug log with a stable reason. It does not go through the
+   * chat send lane (`markRead` is not an ordered operation) and shadow never reaches it (the Omni path answers there).
+   */
+  const readReceiptFailed = (error: unknown): void =>
+    log.debug("WhatsApp read receipt failed", {
+      instance,
+      reason: "mark_read_failed",
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+  const markAccepted = (target: { chat: string; messageId: string }): void => {
+    if (!options.markRead) return;
+    try {
+      options.markRead(target).catch((error: unknown) => readReceiptFailed(error));
+    } catch (error) {
+      readReceiptFailed(error);
+    }
+  };
 
   return async (event: WhatsAppTransportEvent) => {
     if (event.name !== "message") {
@@ -484,6 +506,9 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
         if (outcome?.status === "accepted") claims.complete(dedupKey);
         else claims.release(dedupKey);
       }
+    }
+    if (outcome?.status === "accepted" && !message.isFromMe) {
+      markAccepted({ chat: chatJid, messageId: message.messageId });
     }
     return outcome;
 
