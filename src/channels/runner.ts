@@ -35,7 +35,13 @@ import {
   type NativeInboundChannelActionHandler,
   type NativeChannelDriverRuntime,
 } from "./native/driver.js";
-import type { NativeChatActionDelivery, NativePresenceDelivery, NativeTextDelivery } from "./native/types.js";
+import type {
+  NativeChatActionDelivery,
+  NativeMediaDelivery,
+  NativePresenceDelivery,
+  NativeTextDelivery,
+} from "./native/types.js";
+import { sweepOutboundMediaStaging } from "./outbound-media-staging.js";
 import { ChannelOutboundConsumer } from "./outbound-consumer.js";
 import {
   ChannelOutboundPublishReconciler,
@@ -79,15 +85,17 @@ const log = logger.child("channels:runner");
 export const CHANNEL_OUTBOUND_RECEIPT_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 
 export function collectNativeRuntimeDeliveries(
-  runtimes: readonly Pick<NativeChannelDriverRuntime, "delivery" | "actions" | "presence">[],
+  runtimes: readonly Pick<NativeChannelDriverRuntime, "delivery" | "actions" | "media" | "presence">[],
 ): {
   deliveries: NativeTextDelivery[];
   actionDeliveries: NativeChatActionDelivery[];
+  mediaDeliveries: NativeMediaDelivery[];
   presenceDeliveries: NativePresenceDelivery[];
 } {
   return {
     deliveries: runtimes.flatMap((runtime) => (runtime.delivery ? [runtime.delivery] : [])),
     actionDeliveries: runtimes.flatMap((runtime) => (runtime.actions ? [runtime.actions] : [])),
+    mediaDeliveries: runtimes.flatMap((runtime) => (runtime.media ? [runtime.media] : [])),
     presenceDeliveries: runtimes.flatMap((runtime) => (runtime.presence ? [runtime.presence] : [])),
   };
 }
@@ -167,6 +175,7 @@ export class ChannelRunner {
   private presenceConsumer: ChannelPresenceConsumer | null = null;
   private deliveries: NativeTextDelivery[] = [];
   private actionDeliveries: NativeChatActionDelivery[] = [];
+  private mediaDeliveries: NativeMediaDelivery[] = [];
   private presenceDeliveries: NativePresenceDelivery[] = [];
   private nativeChannelManager: NativeChannelDriverManager | null = null;
   private inboundActionResponder: NativeInboundChannelActionResponder | null = null;
@@ -271,9 +280,21 @@ export class ChannelRunner {
       });
       this.outboundPublishReconciler.start();
 
+      // Staged outbound media older than the stream's retention (plus a day) has no job left that could send it; the
+      // area must not grow forever. A younger file can still belong to a job in retry and is left alone.
+      try {
+        const removed = sweepOutboundMediaStaging();
+        if (removed > 0) log.info("Swept expired staged outbound media", { removed });
+      } catch (error) {
+        log.warn("Staged outbound media sweep failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+
       this.outboundConsumer = new ChannelOutboundConsumer({
         deliveries: this.deliveries,
         actionDeliveries: this.actionDeliveries,
+        mediaDeliveries: this.mediaDeliveries,
         isRunning: () => this.running,
       });
       this.outboundConsumer.start();
@@ -362,6 +383,7 @@ export class ChannelRunner {
     this.nativeChannelManager = null;
     this.deliveries = [];
     this.actionDeliveries = [];
+    this.mediaDeliveries = [];
     this.presenceDeliveries = [];
     this.outboundInfrastructureReady = false;
     this.startedAt = null;
@@ -429,6 +451,7 @@ export class ChannelRunner {
     });
     this.deliveries.push(...this.nativeChannelManager.deliveries());
     this.actionDeliveries.push(...this.nativeChannelManager.actionDeliveries());
+    this.mediaDeliveries.push(...this.nativeChannelManager.mediaDeliveries());
     this.presenceDeliveries.push(...this.nativeChannelManager.presenceDeliveries());
   }
 
