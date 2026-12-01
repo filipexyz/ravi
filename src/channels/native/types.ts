@@ -60,6 +60,13 @@ export interface NativeMediaDeliveryRequest {
   readonly type: NativeMediaKind;
   /** Absolute path of the local file to send. The adapter checks it before sending. */
   readonly filePath: string;
+  /**
+   * The SHA-256 (hex) and size the file had when the core verified it. An adapter that has to put the file somewhere
+   * its transport can read (a link or a copy in a directory the transport is confined to) checks them again on what it
+   * hands over, so the file that is sent is the file that was checked.
+   */
+  readonly sha256?: string;
+  readonly size?: number;
   readonly filename?: string;
   readonly mimeType?: string;
   /**
