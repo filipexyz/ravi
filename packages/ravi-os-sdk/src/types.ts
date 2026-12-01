@@ -15050,6 +15050,22 @@ export type InvitesRevokeReturn = {
   success: true;
 };
 
+/** Input shape for `jobs.finish`. */
+export type JobsFinishInput = {
+  exit?: string;
+  id?: string;
+  silent?: boolean;
+};
+
+/** Return shape for `jobs.finish`. */
+export type JobsFinishReturn = {
+  exitCode: number | null;
+  id: string;
+  notified: boolean;
+  signal: string | null;
+  status: string;
+};
+
 /** Input shape for `jobs.kill`. */
 export type JobsKillInput = {
   id: string;
@@ -15097,6 +15113,27 @@ export type JobsListReturn = {
     total: number;
   };
   total: number;
+};
+
+/** Input shape for `jobs.register`. */
+export type JobsRegisterInput = {
+  agent?: string;
+  command?: string;
+  cwd?: string;
+  exit?: string;
+  id?: string;
+  log?: string;
+  pid?: string;
+  session?: string;
+};
+
+/** Return shape for `jobs.register`. */
+export type JobsRegisterReturn = {
+  id: string;
+  logPath: string;
+  origin: string;
+  pid: number | null;
+  status: string;
 };
 
 /** Input shape for `jobs.run`. */

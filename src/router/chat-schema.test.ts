@@ -34,6 +34,7 @@ import {
   dbListChatMessagesPageByContactId,
   dbMarkChatMessageDeleted,
   dbMarkChatMessageEdited,
+  dbRecordChatMessageDeliveredPlatformId,
   dbUpsertChatMessage,
   dbUpsertChatParticipant,
   dbUpsertSessionParticipant,
@@ -732,6 +733,37 @@ describe("identity chat schema", () => {
     expect(
       dbFindAgentChatMessageByRef({ agentId: "dev", messageRef: "outbound-edit-1", chatIds: [chat.id] })?.content,
     ).toMatchObject({ text: "texto novo" });
+  });
+
+  it("records the delivered platform id in provenance without changing the semantic provider id", () => {
+    const chat = dbUpsertChat({
+      channel: "slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C555",
+      chatType: "channel",
+    });
+    const own = dbUpsertChatMessage({
+      chatId: chat.id,
+      channel: "slack",
+      instanceId: "ravi-slack",
+      providerMessageId: "channel_runtime_assistant_abc",
+      rawChatId: "C555",
+      actorType: "agent",
+      agentId: "dev",
+      messageType: "text",
+      content: { blocks: [{ type: "text", text: "resposta final" }] },
+      rawProvenance: { source: "channel.runtime", turnId: "turn-1" },
+    }).message;
+
+    const recorded = dbRecordChatMessageDeliveredPlatformId(own.id, "1796137630.316709");
+    expect(recorded?.providerMessageId).toBe("channel_runtime_assistant_abc");
+    expect(recorded?.rawProvenance).toMatchObject({
+      source: "channel.runtime",
+      turnId: "turn-1",
+      deliveredPlatformMessageId: "1796137630.316709",
+    });
+    expect(dbRecordChatMessageDeliveredPlatformId(own.id, "  ")).toBeNull();
+    expect(dbRecordChatMessageDeliveredPlatformId("cm_missing", "1796137630.316709")).toBeNull();
   });
 
   it("scopes mutable own messages to their origin session and fails closed on an empty chat scope", () => {

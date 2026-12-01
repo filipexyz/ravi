@@ -280,3 +280,13 @@ test identity and platform evidence, not only totals.
   leaves the chat attached is `DETACH_NOT_APPLIED`; `bun test src/hooks/gh-pr-publish.test.ts -t "names"`
   proves the publication checks name each mismatched field. Removing any of
   the guards makes its test fail.
+- Turn-side commands: `bun test src/jobs/register-through-gateway.test.ts src/jobs/detach-wrapper.test.ts`
+  proves `jobs register`/`jobs finish` are routed by the gateway (not
+  `@CliOnly()`), that a remote register refuses a log outside
+  `<state>/jobs/runs/run_<n>_<n>/log` (symlink included), a run whose `job_id`
+  is not the registered id, a pid that is not the runner the run recorded, a
+  runner whose command line does not END with that run's fixed arguments (a
+  session naming another run's log in its own command text is refused), a log
+  or id owned by another job, and that `--exit` records no unchecked pid; and
+  that the real wrapper's run passes those checks. Re-adding `@CliOnly()` or
+  removing any check makes a test fail.
