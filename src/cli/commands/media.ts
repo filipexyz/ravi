@@ -11,7 +11,8 @@ import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorato
 import { getContext } from "../context.js";
 import { contractDryRun, contractFail } from "../agent-contract.js";
 import { looseObjectSchema } from "../return-schemas.js";
-import { NativeMediaSendError, inferMediaMimeType, inferMediaType, sendMediaWithOmniCli } from "../media-send.js";
+import { inferMediaMimeType, inferMediaType, sendMediaWithOmniCli } from "../media-send.js";
+import { NativeMediaSendError } from "../media-send-native-error.js";
 import { MEDIA_SEND_COMMAND_ACCESS } from "../media-send-access.js";
 import {
   FILE_NOT_FOUND_CODE,
