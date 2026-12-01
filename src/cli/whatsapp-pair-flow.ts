@@ -83,14 +83,17 @@ export async function runWhatsAppPair(
       "Enable it, restart the channel runner, and pair again.",
     );
   }
+  // The QR and the code are drawn on this terminal: without one (an agent's shell has no TTY, even with its runtime
+  // variables removed) nobody should be reading them. From a turn, pairing is `ravi whatsapp link`.
+  if (!deps.isInteractive()) {
+    fail(
+      "TERMINAL_REQUIRED",
+      "ravi whatsapp pair draws the pairing secret on an interactive terminal, and this process has none (stdin or stderr is not a TTY); nothing was opened.",
+      `Run it in the host terminal, or from an agent turn ask for ravi whatsapp link ${input.account} --phone <digits>.`,
+      CONTRACT_EXIT_USAGE,
+    );
+  }
   if (input.relink === true) {
-    if (!deps.isInteractive()) {
-      fail(
-        "CONFIRMATION_REQUIRED",
-        "--relink unlinks the phone from this account and needs an interactive terminal to confirm.",
-        "Run it from a terminal and type the account name when asked.",
-      );
-    }
     const typed = await deps.ask(
       `This unlinks the phone currently paired to '${input.account}' and deletes its device data. Type the account name to continue: `,
     );

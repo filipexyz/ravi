@@ -103,7 +103,7 @@ function productionDependencies(account: string): WhatsAppPairDependencies {
         rl.close();
       }
     },
-    isInteractive: () => Boolean(process.stdin.isTTY),
+    isInteractive: () => Boolean(process.stdin.isTTY && process.stderr.isTTY),
   };
 }
 

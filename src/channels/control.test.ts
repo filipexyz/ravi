@@ -411,7 +411,7 @@ describe("local CLI helper", () => {
     }
     const refusal = (() => {
       try {
-        assertLocalOperator("whatsapp pair", { RAVI_CONTEXT_KEY: "rctx_secret_value_123" } as NodeJS.ProcessEnv);
+        assertLocalOperator("whatsapp pair", { RAVI_CONTEXT_KEY: "plainsecretvalue123" } as NodeJS.ProcessEnv);
       } catch (error) {
         return error as ContractError;
       }
@@ -422,7 +422,7 @@ describe("local CLI helper", () => {
     const envelope = JSON.stringify(refusal.envelope());
     expect(envelope).toContain("RAVI_CONTEXT_KEY is set in this process");
     expect(envelope).toContain("ravi whatsapp link");
-    expect(envelope).not.toContain("rctx_secret_value_123");
+    expect(envelope).not.toContain("plainsecretvalue123");
   });
 
   it("refuses a runtime turn before touching the bus", async () => {

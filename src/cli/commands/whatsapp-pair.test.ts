@@ -118,7 +118,7 @@ describe("ravi whatsapp pair", () => {
   it("--relink needs an interactive terminal and the account name typed back; otherwise nothing is asked of the runner", async () => {
     const nonInteractive = harness({ interactive: false });
     expect((await failure(runWhatsAppPair({ account: "main", relink: true }, nonInteractive.deps))).code).toBe(
-      "CONFIRMATION_REQUIRED",
+      "TERMINAL_REQUIRED",
     );
     expect(nonInteractive.requests).toEqual([]);
 
@@ -133,6 +133,20 @@ describe("ravi whatsapp pair", () => {
     });
     await runWhatsAppPair({ account: "main", relink: true }, right.deps);
     expect(right.requests[0]).toEqual({ action: "whatsapp.pair.start", args: { relink: true } });
+  });
+
+  it("opens no window without an interactive terminal: an agent shell with its runtime variables removed has no TTY", async () => {
+    const { deps, requests, drawn, said } = harness({
+      interactive: false,
+      polls: [{ result: { state: "waiting", seq: 1 }, secret: QR_1 }],
+    });
+    const error = await failure(runWhatsAppPair({ account: "main" }, deps));
+    expect(error.code).toBe("TERMINAL_REQUIRED");
+    expect(error.exitCode).toBe(2);
+    expect(error.message).not.toContain(QR_1);
+    expect(requests).toEqual([]);
+    expect(drawn).toEqual([]);
+    expect(said).toEqual([]);
   });
 
   it("an answer that is already final needs no polling", async () => {
