@@ -141,6 +141,29 @@ describe("Slack credential config", () => {
     });
   });
 
+  it("forwards the write's approval-card target to the broker, and only when set", async () => {
+    const resolveSecret = mock(async () => ({
+      secret: JSON.stringify({ appToken: "xapp-test", botToken: "xoxb-test" }),
+    }));
+    const channel = slackChannel({ name: "test-slack", credentialConnection: "test-connection" });
+    const target = { where: "C1", item: "message 1.2", preview: "novo texto" };
+
+    await resolveSlackCredentialConfigFromEnv({}, { channel, resolveSecret, action: "chat.update", target });
+    expect(resolveSecret).toHaveBeenLastCalledWith({
+      provider: "slack",
+      connection: "test-connection",
+      action: "chat.update",
+      target,
+    });
+
+    await resolveSlackCredentialConfigFromEnv({}, { channel, resolveSecret, action: "chat.update" });
+    expect(resolveSecret).toHaveBeenLastCalledWith({
+      provider: "slack",
+      connection: "test-connection",
+      action: "chat.update",
+    });
+  });
+
   it("uses the channel credential connection when configured", async () => {
     const resolveSecret = mock(async () => ({
       secret: JSON.stringify({
