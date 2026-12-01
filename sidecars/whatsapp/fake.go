@@ -17,10 +17,14 @@ type FakeTransport struct {
 	clients map[string]Sent
 	seq     int
 
-	Sent        []SendTextArgs
-	Typing      []TypingArgs
-	Reads       []MarkReadArgs
-	Closed      bool
+	Sent   []SendTextArgs
+	Typing []TypingArgs
+	Reads  []MarkReadArgs
+	Closed bool
+	// Groups answers groupInfo; GroupErr, when set, is returned instead.
+	Groups      map[string]GroupInfoResult
+	GroupErr    error
+	GroupAsked  []string
 	ConnectErr  error
 	SendErr     error
 	PairStarted []PairArgs
@@ -148,6 +152,23 @@ func (f *FakeTransport) MarkRead(ctx context.Context, a MarkReadArgs) error {
 	defer f.mu.Unlock()
 	f.Reads = append(f.Reads, a)
 	return nil
+}
+
+func (f *FakeTransport) GroupInfo(ctx context.Context, a GroupInfoArgs) (GroupInfoResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.GroupAsked = append(f.GroupAsked, a.Group)
+	if f.GroupErr != nil {
+		return GroupInfoResult{}, f.GroupErr
+	}
+	if f.state != StateConnected {
+		return GroupInfoResult{}, newErr(CodeNotConnected, true, "client is not connected")
+	}
+	g, ok := f.Groups[a.Group]
+	if !ok {
+		return GroupInfoResult{}, newErr(CodeInvalidArgs, false, "group not found or this account is not a member")
+	}
+	return g, nil
 }
 
 func (f *FakeTransport) Close() {

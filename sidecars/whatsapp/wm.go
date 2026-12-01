@@ -422,6 +422,10 @@ func (t *WMTransport) handle(raw any) bool {
 			data["platform"] = evt.Platform
 		}
 		t.emit("pairing.success", "", data)
+	case *events.GroupInfo:
+		t.onGroupInfo(evt)
+	case *events.JoinedGroup:
+		t.onJoinedGroup(evt)
 	case *events.Message:
 		return t.onMessage(evt)
 	case *events.UndecryptableMessage:
