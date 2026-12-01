@@ -280,8 +280,8 @@ export class ChannelRunner {
       });
       this.outboundPublishReconciler.start();
 
-      // Staged outbound media older than a day has no job left that could send it (the stream keeps jobs for 7 days but
-      // a media job older than the staging window is already past its useful life); the area must not grow forever.
+      // Staged outbound media older than the stream's retention (plus a day) has no job left that could send it; the
+      // area must not grow forever. A younger file can still belong to a job in retry and is left alone.
       try {
         const removed = sweepOutboundMediaStaging();
         if (removed > 0) log.info("Swept expired staged outbound media", { removed });

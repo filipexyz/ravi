@@ -14,7 +14,9 @@ export const CHANNEL_OUTBOUND_STREAM = "CHANNEL_OUTBOUND";
 export const CHANNEL_OUTBOUND_SUBJECT_FILTER = "ravi.channel.outbound.*";
 export const CHANNEL_OUTBOUND_CONSUMER = "ravi-channel-outbound";
 
-const MAX_AGE_NS = 7 * 24 * 60 * 60 * 1_000_000_000;
+/** How long the stream keeps a job (and so how long a job can still be redelivered). */
+export const CHANNEL_OUTBOUND_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
+const MAX_AGE_NS = CHANNEL_OUTBOUND_MAX_AGE_MS * 1_000_000;
 const MAX_BYTES = 256 * 1024 * 1024;
 const PUBLISH_ACK_TIMEOUT_MS = 10_000;
 const PUBLISH_RETRY_ATTEMPTS = 3;

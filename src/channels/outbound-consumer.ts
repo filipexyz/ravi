@@ -790,7 +790,7 @@ export async function processChannelOutboundJob(
 /**
  * Processes one job (see `processChannelOutboundJob`) and, for a media job that reached a terminal acknowledgement
  * (delivered, dropped or failed for good), removes its file from the outbound media area. A negative acknowledgement
- * keeps the file: the retry needs it. A file a job left behind is removed by the boot sweep after 24 hours.
+ * keeps the file: the retry needs it. A file a job left behind is removed by the boot sweep once it is older than the stream's retention.
  */
 export async function processChannelOutboundJobAndCleanUp(
   inputJob: ChannelOutboundJob,

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -12,10 +13,13 @@ import {
   symlinkSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CHANNEL_OUTBOUND_MAX_AGE_MS } from "./outbound-stream.js";
 import {
+  OUTBOUND_MEDIA_MAX_AGE_MS,
   OutboundMediaStagingError,
   isValidStagedRef,
   outboundMediaRoot,
@@ -131,6 +135,40 @@ describe("outbound media staging: copy", () => {
     expect(sanitizeMediaFilename("..")).toBe("file");
     expect(sanitizeMediaFilename("")).toBe("file");
     expect(sanitizeMediaFilename(undefined, "fallback")).toBe("fallback");
+  });
+
+  it("a FIFO as the source is refused at once instead of waiting for a writer", () => {
+    const fifo = join(work, "pipe");
+    const made = spawnSync("mkfifo", [fifo]);
+    expect(made.status).toBe(0);
+    // In a child process with a deadline: a copy that blocked on the open would hang this test, not fail it.
+    const script = `
+      const { stageOutboundMedia, OutboundMediaStagingError } = await import(${JSON.stringify(join(import.meta.dir, "outbound-media-staging.ts"))});
+      try {
+        stageOutboundMedia({ sourcePath: ${JSON.stringify(fifo)}, root: ${JSON.stringify(root)} });
+        process.exit(2);
+      } catch (error) {
+        process.exit(error instanceof OutboundMediaStagingError ? 0 : 3);
+      }
+    `;
+    const child = spawnSync("bun", ["-e", script], { timeout: 10_000 });
+    // A deadline kill leaves `status` null: only a clean refusal exits 0.
+    expect(child.status).toBe(0);
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("removes the partial copy of a failed attempt at once, even a few seconds old", () => {
+    const path = source("big.bin", Buffer.alloc(200 * 1024, 7));
+    let writes = 0;
+    const failing = ((fd: number, buffer: Uint8Array, offset: number, length: number) => {
+      writes += 1;
+      if (writes === 2) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      return writeSync(fd, buffer, offset, length);
+    }) as typeof writeSync;
+    expect(() => stageOutboundMedia({ sourcePath: path, root }, { write: failing })).toThrow("no space left");
+    expect(writes).toBe(2);
+    // The partial was seconds old: the age-based sweep would have kept it. Nothing is left.
+    expect(readdirSync(root)).toEqual([]);
   });
 
   it("defaults the area to <state>/channels/outbound-media", () => {
@@ -259,7 +297,7 @@ describe("outbound media staging: removal and sweep", () => {
     writeFileSync(partial, "half");
     const stranger = join(root, "not-a-staged-name");
     writeFileSync(stranger, "keep");
-    const longAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    const longAgo = new Date(Date.now() - OUTBOUND_MEDIA_MAX_AGE_MS - 60 * 60 * 1000);
     utimesSync(join(root, old.stagedRef), longAgo, longAgo);
     utimesSync(partial, longAgo, longAgo);
 
@@ -268,6 +306,16 @@ describe("outbound media staging: removal and sweep", () => {
     expect(existsSync(partial)).toBe(false);
     expect(existsSync(join(root, fresh.stagedRef))).toBe(true);
     expect(existsSync(stranger)).toBe(true);
+  });
+
+  it("a staged file outlives every job that can still reference it: the window is longer than the stream's retention", () => {
+    expect(OUTBOUND_MEDIA_MAX_AGE_MS).toBeGreaterThan(CHANNEL_OUTBOUND_MAX_AGE_MS);
+    // Eight days old is a job still on the stream (retention 7 days) or one that just left it: not swept at 24 hours.
+    const staged = stageOutboundMedia({ sourcePath: source("w.bin", "waiting"), root });
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    utimesSync(join(root, staged.stagedRef), twoDaysAgo, twoDaysAgo);
+    expect(sweepOutboundMediaStaging({ root })).toBe(0);
+    expect(existsSync(join(root, staged.stagedRef))).toBe(true);
   });
 
   it("the sweep of an area that does not exist is a no-op", () => {

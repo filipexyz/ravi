@@ -203,7 +203,8 @@ describe("native media delivery, job to transport", () => {
     });
     // The first attempt dies before the acknowledgement (the file is still there); the queue redelivers.
     const opts = options(runtime);
-    await processChannelOutboundJob(job, opts);
+    const first = await processChannelOutboundJob(job, opts);
+    expect(first).toMatchObject({ disposition: "ack", status: "delivered" });
     // Stage the same bytes again under the same job to simulate a redelivery that finds the file.
     const again = stageOutboundMedia({ sourcePath: join(work, "foto.png"), filename: staged.filename, root });
     const redelivered = buildChannelMediaOutboundJob({
@@ -213,10 +214,12 @@ describe("native media delivery, job to transport", () => {
       idempotencyKey: job.request.idempotencyKey,
       media: { ...mediaOf(job), stagedRef: again.stagedRef },
     });
-    await processChannelOutboundJob(redelivered, opts);
+    const second = await processChannelOutboundJob(redelivered, opts);
+    expect(second).toMatchObject({ disposition: "ack", status: "delivered" });
 
+    // Both attempts reached the transport (a redelivery that failed before it would leave one call), with one client id.
     const sent = fake.calls.filter((call) => call.op === "sendMedia");
-    expect(sent.length).toBeGreaterThanOrEqual(1);
+    expect(sent).toHaveLength(2);
     const ids = new Set(sent.map((call) => (call.args as { clientId: string }).clientId));
     expect(ids.size).toBe(1);
     // The fake transport honours the client id: a repeat is not sent twice.
