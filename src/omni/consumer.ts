@@ -51,13 +51,7 @@ import {
   saveAccountPending,
   upsertAgentPlatformIdentity,
 } from "../contacts.js";
-import {
-  dbFindChat,
-  dbGetMessageMeta,
-  dbSaveMessageMeta,
-  dbUpsertChatMessage,
-  dbUpsertSessionParticipant,
-} from "../router/router-db.js";
+import { dbGetMessageMeta, dbSaveMessageMeta, dbUpsertSessionParticipant } from "../router/router-db.js";
 import { resetSession } from "../router/sessions.js";
 import {
   recordChannelMessageReceivedTrace,
@@ -75,12 +69,7 @@ import {
   resolveGroupName,
   resolveMentionDisplayName,
 } from "../channels/whatsapp/semantics/group-labels.js";
-import {
-  resolveRoutePeer,
-  resolveSenderPhone,
-  resolveSenderPlatformIdentity,
-  stripJid,
-} from "../channels/whatsapp/semantics/identity.js";
+import { resolveRoutePeer, resolveSenderPhone, stripJid } from "../channels/whatsapp/semantics/identity.js";
 import {
   buildSourceActor,
   recordInboundLedger,
@@ -95,12 +84,22 @@ import {
   type InboundMediaResult,
 } from "../channels/whatsapp/semantics/inbound-media.js";
 import {
+  extractMessageEditInfo,
+  resolveEditedMessageActorMetadata,
+  type MessageEditInfo,
+} from "../channels/whatsapp/semantics/inbound-edit.js";
+import {
+  reactionDedupKey,
+  reactionTimestampMs,
+  recordInboundReaction,
+} from "../channels/whatsapp/semantics/inbound-reaction.js";
+import {
   cloudChatInterceptInput,
   grantQuoteReplyAnnouncement,
   inboundDedupKey,
   linkingDirectMessage,
 } from "../channels/whatsapp/semantics/inbound-guards.js";
-import { cleanString, rawPayloadString } from "../channels/whatsapp/semantics/raw-payload.js";
+import { rawPayloadString } from "../channels/whatsapp/semantics/raw-payload.js";
 import type {
   MessageActorMetadata,
   MessageContext,
@@ -108,7 +107,6 @@ import type {
   RaviCommandPromptMetadata,
 } from "../runtime/message-types.js";
 import {
-  actorMetadataFromMessageMetadata,
   buildRuntimeMessageEditRebasePlan,
   renderRuntimeMessageEditRebasePrompt,
   summarizeRuntimeMessageEditRebasePlan,
@@ -194,14 +192,6 @@ interface MessageReceivedPayload {
   rawPayload?: Record<string, unknown>;
 }
 
-interface MessageEditInfo {
-  editedMessageId: string;
-  editEventId: string;
-  newText: string;
-  editedAt?: number;
-  source: "content-edit" | "raw-is-edited";
-}
-
 /** Omni instance.qr_code payload */
 interface InstanceQrCodePayload {
   instanceId: string;
@@ -256,14 +246,6 @@ function isUrgentInboundText(text: string): boolean {
     normalized.startsWith("urgente:") ||
     normalized.startsWith("p0:")
   );
-}
-
-function rawPayloadNumber(rawPayload: Record<string, unknown> | undefined, key: string): number | undefined {
-  const value = rawPayload?.[key];
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value !== "string") return undefined;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 function resolveMessageProviderTimestampMs(payload: MessageReceivedPayload, envelopeTimestamp: number): number {
@@ -673,7 +655,7 @@ export class OmniConsumer {
     // The provider telling us the linked account sent this is a strong echo
     // signal. It must not depend on us resolving the agent identity first.
     const providerSelfEcho = isProviderSelfEcho(rawPayload);
-    let editInfo = this.extractMessageEditInfo(payload, rawPayload);
+    let editInfo = extractMessageEditInfo(payload, rawPayload);
     const normalizedMentionText = normalizeInboundMentionText({
       text: editInfo?.newText ?? payload.content?.text,
       rawPayload,
@@ -818,7 +800,7 @@ export class OmniConsumer {
       provenance,
     });
     const editOriginalMessageMeta = editInfo ? dbGetMessageMeta(editInfo.editedMessageId) : null;
-    const effectiveActorMetadata = this.resolveEditedMessageActorMetadata(sourceActorMetadata, editOriginalMessageMeta);
+    const effectiveActorMetadata = resolveEditedMessageActorMetadata(sourceActorMetadata, editOriginalMessageMeta);
     const {
       actorType: effectiveActorType,
       actorAgentId: effectiveActorAgentId,
@@ -1839,51 +1821,6 @@ export class OmniConsumer {
       });
   }
 
-  private extractMessageEditInfo(
-    payload: MessageReceivedPayload,
-    rawPayload: Record<string, unknown> | undefined,
-  ): MessageEditInfo | null {
-    const editedMessageId =
-      rawPayloadString(rawPayload, "editedMessageId") ??
-      rawPayloadString(rawPayload, "targetMessageId") ??
-      rawPayloadString(rawPayload, "messageId");
-    const editedAt = rawPayloadNumber(rawPayload, "editedAt") ?? rawPayloadNumber(rawPayload, "editDate");
-
-    if (payload.content?.type === "edit") {
-      const newText =
-        cleanString(payload.content.text) ??
-        rawPayloadString(rawPayload, "newText") ??
-        rawPayloadString(rawPayload, "editedText");
-      const targetMessageId = editedMessageId ?? payload.replyToId;
-      if (!targetMessageId || !newText) return null;
-      return {
-        editedMessageId: targetMessageId,
-        editEventId: payload.externalId,
-        newText,
-        ...(editedAt ? { editedAt } : {}),
-        source: "content-edit",
-      };
-    }
-
-    if (rawPayload?.isEdited === true) {
-      const newText =
-        cleanString(payload.content?.text) ??
-        rawPayloadString(rawPayload, "newText") ??
-        rawPayloadString(rawPayload, "editedText");
-      const targetMessageId = editedMessageId ?? payload.externalId;
-      if (!targetMessageId || !newText) return null;
-      return {
-        editedMessageId: targetMessageId,
-        editEventId: payload.externalId,
-        newText,
-        ...(editedAt ? { editedAt } : {}),
-        source: "raw-is-edited",
-      };
-    }
-
-    return null;
-  }
-
   private async prepareEditedMessageRestart(input: {
     sessionName: string;
     sessionKey: string;
@@ -1959,31 +1896,6 @@ export class OmniConsumer {
 
   private async inspectWorkspaceChanges(cwd: string): Promise<WorkspaceChangeInspection> {
     return inspectAgentWorkspaceChanges(cwd);
-  }
-
-  private resolveEditedMessageActorMetadata(
-    current: MessageActorMetadata,
-    originalMessageMeta: ReturnType<typeof dbGetMessageMeta>,
-  ): MessageActorMetadata {
-    const inherited = actorMetadataFromMessageMetadata(originalMessageMeta);
-    if (!inherited || (!inherited.contactId && !inherited.actorAgentId && inherited.actorType === "unknown")) {
-      return current;
-    }
-
-    return {
-      ...current,
-      ...inherited,
-      canonicalChatId: current.canonicalChatId ?? inherited.canonicalChatId,
-      identityProvenance: {
-        ...(inherited.identityProvenance ?? {}),
-        inheritedFromEditedMessageId: originalMessageMeta?.messageId,
-        editEventActor: {
-          actorType: current.actorType ?? null,
-          rawSenderId: current.rawSenderId ?? null,
-          normalizedSenderId: current.normalizedSenderId ?? null,
-        },
-      },
-    };
   }
 
   private recordInboundContactInteraction(actorMetadata: MessageActorMetadata): void {
@@ -2124,14 +2036,14 @@ export class OmniConsumer {
     if (event.type !== "reaction.received") return;
 
     // Skip old reactions (before this daemon started)
-    const reactionTs = event.timestamp > 1e12 ? event.timestamp : event.timestamp * 1000;
+    const reactionTs = reactionTimestampMs(event.timestamp);
     if (reactionTs < this.startedAt - 5_000) return;
 
     const payload = event.payload as ReactionReceivedPayload;
     const senderId = stripJid(payload.from);
 
     // Dedup: omni publishes duplicate events with different IDs for the same reaction
-    const dedupKey = `${payload.messageId}:${payload.emoji}:${senderId}`;
+    const dedupKey = reactionDedupKey(payload.messageId, payload.emoji, senderId);
     if (this.processedEvents.has(dedupKey)) return;
     this.rememberProcessedEvent(dedupKey);
 
@@ -2183,67 +2095,17 @@ export class OmniConsumer {
         return;
       }
 
-      const chat = dbFindChat({ channel: sessionChannel, instanceId, platformChatId: payload.chatId });
-      if (!chat) {
-        log.debug("Reaction accounting skipped: chat not found", {
-          chatId: payload.chatId,
-          instanceId,
-          channel: sessionChannel,
-        });
-        return;
-      }
-
-      const senderPlatformIdentity = resolveSenderPlatformIdentity({
+      recordInboundReaction({
         channel: sessionChannel,
         instanceId,
-        normalizedSenderId: senderId,
-        rawSenderId: senderId,
-        rawProviderSenderId: payload.from,
-      });
-      const senderContact =
-        senderPlatformIdentity?.ownerType === "contact" && senderPlatformIdentity.ownerId
-          ? getContact(senderPlatformIdentity.ownerId)
-          : getContact(senderId);
-      const actorType = senderPlatformIdentity?.ownerType === "agent" ? "agent" : senderContact ? "contact" : "unknown";
-      const contactId = actorType === "contact" ? (senderContact?.id ?? null) : null;
-      const agentId =
-        actorType === "agent" && senderPlatformIdentity?.ownerType === "agent"
-          ? (senderPlatformIdentity.ownerId ?? null)
-          : null;
-
-      const providerMessageId = `reaction:${payload.messageId}:${payload.emoji}:${senderId}`;
-
-      dbUpsertChatMessage({
-        chatId: chat.id,
-        channel: sessionChannel,
-        instanceId,
-        providerMessageId,
-        rawChatId: payload.chatId,
-        rawSenderId: payload.from,
-        normalizedSenderId: senderId,
-        actorType,
-        contactId,
-        agentId,
-        platformIdentityId: senderPlatformIdentity?.id ?? null,
-        messageType: "reaction",
-        content: {
-          type: "reaction",
-          targetMessageId: payload.messageId,
-          emoji: payload.emoji,
-          senderId,
-        },
-        rawProvenance: {
-          source: "omni.reaction.received",
-          eventId: event.id,
-          subject,
-          channelType,
-          instanceId,
-          accountId: effectiveAccountId,
-          chatId: payload.chatId,
-          from: payload.from,
-        },
-        providerTimestamp: reactionTs,
-        ingestedAt: Date.now(),
+        accountId: effectiveAccountId,
+        chatId: payload.chatId,
+        from: payload.from,
+        senderId,
+        messageId: payload.messageId,
+        emoji: payload.emoji,
+        reactionTs,
+        provenance: { source: "omni.reaction.received", eventId: event.id, subject, channelType },
       });
     } catch (err) {
       log.warn("Reaction accounting failed", {
