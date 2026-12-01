@@ -471,7 +471,7 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 		if e := strictDecode(raw, &a); e != nil {
 			return nil, e
 		}
-		if a.MediaRef == "" || len(a.MediaRef) > 8192 || !filepath.IsAbs(a.DestPath) {
+		if a.MediaRef == "" || len(a.MediaRef) > 8192 || !filepath.IsAbs(a.DestPath) || filepath.Clean(a.DestPath) != a.DestPath {
 			return nil, newErr(CodeInvalidArgs, false, "downloadMedia needs a mediaRef of 1 to 8192 characters and an absolute destPath")
 		}
 		out, err := s.tr.DownloadMedia(ctx, a)
