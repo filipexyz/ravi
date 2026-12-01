@@ -145,7 +145,30 @@ export interface InboundDispatchPorts<TGroupMetadata extends { name?: string | n
   sendText(chatId: string, text: string): Promise<void>;
   /** Aborts the running turn of a session; true when a runtime was active. */
   abortRuntimeSession?: (sessionName: string, provenance: RuntimeAbortProvenance) => boolean;
+  /**
+   * Whether a quote reply answers a question Ravi asked this person and still waits on. Such a
+   * reply is the answer, not a request to the agent: it is still announced, and its prompt is
+   * recorded without a turn, as a `!!` message is. Asked before the caller announces the reply,
+   * which is what closes the question. Without this port no reply is treated as an answer.
+   */
+  answersPersonQuestion?: (reply: InboundReplyAnnouncement) => boolean;
 }
+
+/** A quote reply announced to the approval and question flows (`ravi.inbound.reply`). */
+export type InboundReplyAnnouncement = {
+  targetMessageId: string;
+  text: string;
+  senderId: string;
+  senderJid: string;
+  instanceId: string;
+  accountId: string;
+  /**
+   * Marked only when true: a person-bound question lives in a direct chat without a thread, and
+   * a message id is not unique across chats on every platform.
+   */
+  isGroup?: true;
+  threadId?: string;
+};
 
 /** The text a message becomes for an agent, and the delivery flags the publisher reads. */
 export interface InboundPromptPayload {
@@ -175,14 +198,7 @@ export type InboundDispatchResult =
       /** The target an active delivery opens its turn on. */
       source: MessageTarget | null;
       /** Announce a quote reply to the approval flow (`ravi.inbound.reply`). */
-      replyAnnouncement: {
-        targetMessageId: string;
-        text: string;
-        senderId: string;
-        senderJid: string;
-        instanceId: string;
-        accountId: string;
-      } | null;
+      replyAnnouncement: InboundReplyAnnouncement | null;
     };
 
 export async function dispatchInbound<TGroupMetadata extends { name?: string | null }>(
@@ -450,7 +466,7 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
       : envelope;
 
   // A quote reply is announced to the approval/poll flow, unless it already was before routing.
-  const replyAnnouncement =
+  const replyAnnouncement: InboundReplyAnnouncement | null =
     !input.quoteReplyAnnounced && payload.replyToId && payload.content.text
       ? {
           targetMessageId: payload.replyToId,
@@ -459,8 +475,13 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
           senderJid: payload.from,
           instanceId,
           accountId: effectiveAccountId,
+          ...(isGroup ? { isGroup: true as const } : {}),
+          ...(threadId ? { threadId } : {}),
         }
       : null;
+  // An edit keeps its own path: its restart is already prepared by now.
+  const answersPersonQuestion =
+    replyAnnouncement !== null && !editInfo && ports.answersPersonQuestion?.(replyAnnouncement) === true;
 
   return {
     kind: "publish",
@@ -476,6 +497,7 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
       _humanUrgent: humanUrgent || Boolean(editInfo),
       context,
       ...prefixDelivery,
+      ...(answersPersonQuestion ? { _skipTurn: true as const } : {}),
     },
   };
 }

@@ -3767,7 +3767,8 @@
           "senderId": "5511999990001",
           "senderJid": "5511999990001@s.whatsapp.net",
           "instanceId": "instance-1",
-          "accountId": "main"
+          "accountId": "main",
+          "isGroup": true
         }
       ],
       [
@@ -14700,6 +14701,7 @@
           "senderId": "5511999990001",
           "senderJid": "5511999990001@s.whatsapp.net",
           "instanceId": "instance-1",
+          "isGroup": true,
           "accountId": "main"
         }
       ],
