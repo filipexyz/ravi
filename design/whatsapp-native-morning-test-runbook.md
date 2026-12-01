@@ -54,13 +54,13 @@ ravi channels create luis --provider whatsapp --mode shadow
 ravi channels show luis --json
 ```
 
-- `--mode shadow` tem de vir **explícito**, nas duas versões do padrão:
-  - Release **sem** a #1156 (A1c, ainda aberta): sem a flag o `create` nasce `active` e tira a conta do Omni na hora.
-    Se esqueceu: `ravi channels set luis mode shadow` e confira o `show`.
-  - Release **com** a #1156 `(depende da #1156)`: sem a flag o `create` nasce `shadow` para o WhatsApp. Aí o número
-    pareado **não responde nada** (o Omni entrega, o nativo só observa) até você rodar
-    `ravi channels set luis mode active`. Parece "o nativo não funciona", é o padrão. Por isso o `--mode shadow`
-    explícito continua valendo: o resultado é o mesmo nas duas versões e o `show` mostra o que você pediu.
+- `--mode shadow` tem de vir **explícito**, mesmo que o padrão já seja `shadow`. Com a #1156 (A1c, em `dev`; confira
+  que a release instalada a traz) um `create` sem `--mode` já nasce `shadow` para o WhatsApp; numa release sem ela nasce
+  `active` e tira a conta do Omni na hora. O `--mode shadow` explícito dá o mesmo resultado nas duas, e o `show` mostra
+  o que você pediu. Se esqueceu e a conta saiu do Omni: `ravi channels set luis mode shadow`.
+- Depois de parear, a conta **só responde por esta linha** quando você rodar `ravi channels set luis mode active`
+  (seção 5), com o veredito PASSA da sombra quando a A3 existir. Em `shadow` o número pareado "não responde nada" pelo
+  nativo: quem responde é o Omni. Isso é o padrão, não defeito.
 - `show` deve mostrar `provider: whatsapp`, `enabled: true`, `mode: shadow`.
 - Em `shadow` o Omni segue entregando tudo; o nativo só **observa**. Nada muda para quem manda mensagem.
 
