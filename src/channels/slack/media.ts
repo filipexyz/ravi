@@ -87,6 +87,15 @@ export async function sendSlackMedia(
     channels,
     resolveSecret: dependencies.resolveSecret,
     authority: dependencies.authority,
+    // The upload completes into exactly this chat and thread (below), so the
+    // broker can tell a delivery into the turn's own conversation from one
+    // anywhere else.
+    destination: {
+      channel: "slack",
+      accountId: input.accountId,
+      chatId: input.chatId,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+    },
   });
   if (!credentials) {
     throw new Error(`Slack credentials not configured for channel "${channel.name}".`);

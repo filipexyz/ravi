@@ -37,8 +37,12 @@ import {
 } from "./media-send-auth.js";
 import {
   CALLER_CWD_HEADER,
+  cliOnlyCommandError,
+  gatewayTransportFailureError,
   dispatchRemote,
   gatewayRequiredError,
+  isProviderSandboxBlockingGateway,
+  resolveAutoHostCliGateway,
   remoteNextStepLine,
   getRemoteGatewayConfig,
   requiresRemoteGateway,
@@ -160,6 +164,127 @@ describe("remote gateway configuration", () => {
       }),
     ).resolves.toBeNull();
   });
+
+  it("keeps the gateway when the socket exists but the daemon is only slow to accept", async () => {
+    const config = await resolveRemoteGatewayConfig({ RAVI_CONTEXT_KEY: "rctx_test" }, "pages published", {
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({ ok: false, reason: "timeout" }),
+    });
+
+    // The real request decides; a slow accept never becomes "no gateway".
+    expect(config).toEqual({
+      url: "unix:///home/user/.ravi/cli-gateway.sock",
+      source: "host-socket",
+      socketPath: "/home/user/.ravi/cli-gateway.sock",
+    });
+  });
+
+  it("does not hand an operator CLI to a slow gateway: its local path must stay reachable", async () => {
+    const config = await resolveRemoteGatewayConfig({}, "context credentials add", {
+      installedOperator: true,
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({ ok: false, reason: "timeout" }),
+    });
+
+    expect(config).toBeNull();
+  });
+
+  it("stays fail-closed when the socket is missing or refuses, and says which", async () => {
+    const env = { RAVI_CONTEXT_KEY: "rctx_test" };
+    const missing = await resolveRemoteGatewayConfig(env, "pages published", {
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({ ok: false, reason: "missing" }),
+    });
+    expect(missing).toBeNull();
+    expect(gatewayRequiredError("pages published").message).toContain("socket ausente");
+
+    const refused = await resolveRemoteGatewayConfig(env, "pages published", {
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({
+        ok: false,
+        reason: "refused",
+        code: "ECONNREFUSED",
+        attempts: 3,
+        elapsedMs: 312,
+      }),
+    });
+    expect(refused).toBeNull();
+    const error = gatewayRequiredError("pages published");
+    expect(error.code).toBe("GATEWAY_REQUIRED");
+    expect(error.message).toContain("conexão recusada");
+    expect(error.message).toContain("3 tentativa(s) em 312 ms");
+    expect(requiresRemoteGateway(env)).toBe(true);
+  });
+
+  it("says a provider sandbox blocked the gateway, as a failure retrying will not fix", async () => {
+    const env = { RAVI_CONTEXT_KEY: "rctx_test" };
+    const sandboxed = { CODEX_SANDBOX_NETWORK_DISABLED: "1" };
+    await resolveRemoteGatewayConfig(env, "pages published", {
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({ ok: false, reason: "refused", code: "ECONNREFUSED", attempts: 3 }),
+    });
+    const blocked = gatewayRequiredError("pages published", false, sandboxed);
+    expect(blocked.code).toBe("GATEWAY_REQUIRED");
+    expect(blocked.message).toContain("provider sandbox blocked");
+    // Text mode (no --json) prints the message, not suggestedAction: the instruction must be in it.
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(blocked, false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).toContain("escalated permissions");
+    expect(lines.join("\n")).toContain("do not repeat");
+    expect(lines.join("\n")).not.toContain("retry the command");
+    const details = blocked.details as Record<string, unknown>;
+    expect(details.transient).toBe(false);
+    expect(details.retryable).toBe(false);
+    expect(String(details.suggestedAction)).toContain("escalated permissions");
+    expect(String(details.suggestedAction)).toContain("absolute path");
+    expect(String(details.suggestedAction)).toContain("do not repeat");
+
+    // Outside a sandbox the same refusal stays a transient daemon failure.
+    const plain = gatewayRequiredError("pages published", false, {});
+    expect((plain.details as Record<string, unknown>).transient).toBe(true);
+
+    // A missing socket is never blamed on the sandbox.
+    await resolveRemoteGatewayConfig(env, "pages published", {
+      stateDir: "/home/user/.ravi",
+      probeSocketDetailed: async () => ({ ok: false, reason: "missing" }),
+    });
+    expect(
+      (gatewayRequiredError("pages published", false, sandboxed).details as Record<string, unknown>).transient,
+    ).toBe(true);
+  });
+
+  for (const [reason, code, blocked] of [
+    ["error", "EPERM", true],
+    ["error", "EACCES", true],
+    ["error", "ECONNREFUSED", true],
+    ["error", "ETIMEDOUT", false],
+    ["error", undefined, false],
+    ["timeout", undefined, false],
+  ] as const)
+    it(`blames the sandbox for a ${reason}${code ? ` ${code}` : ""} only when connect is refused outright`, async () => {
+      // installedOperator keeps a timeout as a recorded failure (a context key would hand it to the transport).
+      await resolveAutoHostCliGateway(
+        {},
+        {
+          installedOperator: true,
+          stateDir: "/home/user/.ravi",
+          probeSocketDetailed: async () => ({ ok: false, reason, ...(code ? { code } : {}) }),
+        },
+      );
+      expect(isProviderSandboxBlockingGateway({ CODEX_SANDBOX_NETWORK_DISABLED: "1" })).toBe(blocked);
+      expect(isProviderSandboxBlockingGateway({})).toBe(false);
+      const details = gatewayRequiredError("pages published", true, { CODEX_SANDBOX_NETWORK_DISABLED: "1" })
+        .details as Record<string, unknown>;
+      expect(details.transient).toBe(!blocked);
+    });
 
   it("treats a throwing socket probe as unreachable instead of crashing the CLI", async () => {
     await expect(
@@ -2370,7 +2495,94 @@ describe("gateway requirement for runtime context keys", () => {
     expect(error.code).toBe("GATEWAY_REQUIRED");
     expect(error.exitCode).toBe(1);
     expect(error.details.retryable).toBe(true);
+    expect(error.details.transient).toBe(true);
+    expect(error.details.suggestedAction).toStartWith("Retry the command; nothing was run.");
     expect(error.message).not.toContain("rctx_");
+  });
+
+  it("tells an agent reading text output that GATEWAY_REQUIRED is transient, not a restriction", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayRequiredError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    const text = lines.join("\n");
+    expect(text).toContain("GATEWAY_REQUIRED: transient Ravi failure. Nothing was run: retry the command.");
+    expect(text).toContain("It is not a permission, read-only mode or unavailable service.");
+  });
+
+  it("says nothing was run only for GATEWAY_REQUIRED, which fails before the request is sent", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayRequiredError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).toContain("Nothing was run: retry the command.");
+    expect(lines.join("\n")).not.toContain("may have run");
+  });
+
+  it("marks a gateway transport failure as possibly run: check the state before repeating a write", () => {
+    const error = gatewayTransportFailureError("pr publish", new Error("gateway response timed out after 30000ms"));
+    expect(error.code).toBe("SERVER_UNAVAILABLE");
+    expect(error.details.retryable).toBe(true);
+    expect(error.details.transient).toBe(true);
+    expect(error.details.mayHaveRun).toBe(true);
+    expect(error.details.suggestedAction).not.toContain("nothing was run");
+
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(error, false);
+    } finally {
+      console.error = original;
+    }
+    const text = lines.join("\n");
+    expect(text).toContain("SERVER_UNAVAILABLE: transient Ravi failure. The command may have run");
+    expect(text).toContain("check the state before repeating it");
+    expect(text).not.toContain("Nothing was run");
+  });
+
+  it("carries mayHaveRun into the JSON envelope", () => {
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(gatewayTransportFailureError("pr publish", new Error("socket reset")), true);
+    } finally {
+      console.log = original;
+    }
+    const envelope = JSON.parse(lines.join("\n"));
+    expect(envelope.error.transient).toBe(true);
+    expect(envelope.error.mayHaveRun).toBe(true);
+  });
+
+  it("does not print the transient notice for an error that is not transient", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      renderContractError(cliOnlyCommandError("pages published"), false);
+    } finally {
+      console.error = original;
+    }
+    expect(lines.join("\n")).not.toContain("transient Ravi failure");
   });
 
   it("probes only the account home, never $HOME", async () => {
@@ -2568,6 +2780,32 @@ describe("pages read refusals over the gateway", () => {
     // The relay sanitizes the message again (the URL reads as a path); the rule that decided stays.
     expect(remote?.message).toContain("This turn is not the operator's own: the operator relayed this turn");
     expect(remote?.message).not.toBe("Remote command was blocked by policy.");
+  });
+});
+
+describe("pages read refusals for the person of the turn over the gateway", () => {
+  it("keeps the person's case (turn) and the next step on an exit 1 refusal", async () => {
+    const message =
+      "The person asking has no access to https://acme.ravi.page/weekly (their own Console access, through their `ravi link`).";
+    const local = new ContractError("pages read", "PAGE_ACCESS_DENIED", message, 1, {
+      ...errorDiagnostic(message, { operation: "pages read" }),
+      ...{
+        reason: "project_forbidden",
+        turn: "no_page_access",
+        suggestedAction: "The person can ask the page's managers for access: ravi access request <url> --execute",
+      },
+    });
+    const response = contractErrorResponse(local);
+    const remote = remoteGatewayErrorToContractError(
+      "pages read",
+      result({ status: response.status, body: await response.text() }),
+    );
+    expect(remote).toMatchObject({
+      code: "PAGE_ACCESS_DENIED",
+      exitCode: 1,
+      details: { turn: "no_page_access" },
+    });
+    expect(String(remote?.details.suggestedAction)).toContain("ravi access request");
   });
 });
 
@@ -2978,6 +3216,28 @@ describe("thread command remote relay", () => {
     expect(remote?.details.suggestedAction).toContain("ravi triggers set <id> replySession <parent-session>");
     expect(remote?.details.cause).toBe("Active triggers prevent thread closure; token=[redacted:token]");
     expect(JSON.stringify(remote?.envelope())).not.toMatch(/PRIVATE|bad;command/);
+  });
+
+  it("renders THREAD_CLOSED per command: new work for thread-send, an undelivered return for close-thread", async () => {
+    const relayed = (op: string, code: string) =>
+      relay(
+        op,
+        new ContractError(op, code, "Thread refused; token=PRIVATE_THREAD_TOKEN_1104", 1, {
+          ...errorDiagnostic("Thread refused; token=PRIVATE_THREAD_TOKEN_1104", { operation: op }),
+        }),
+      );
+    const send = await relayed("sessions thread-send", "THREAD_CLOSED");
+    expect(send?.message).toContain("New work goes to a new thread");
+    expect(send?.details.suggestedAction).toContain("--from <thread>");
+    expect(send?.details.suggestedAction).toContain("--continue");
+    const stale = await relayed("sessions thread-send", "THREAD_STALE");
+    expect(stale?.message).toContain("no activity for days");
+
+    const close = await relayed("sessions close-thread", "THREAD_CLOSED");
+    expect(close?.message).toContain("this return was not delivered");
+    expect(close?.details.suggestedAction).toContain("ravi sessions report --session");
+    expect(close?.details.suggestedAction).not.toContain("--from");
+    for (const remote of [send, stale, close]) expect(JSON.stringify(remote?.envelope())).not.toContain("PRIVATE");
   });
 
   it("relays decision errors and pending closure with safe local guidance", async () => {

@@ -5478,6 +5478,10 @@ export const AgentsPermissionsInputSchema = {
       "description": "Remove explicit capabilities while preserving profile",
       "type": "boolean"
     },
+    "contactSandbox": {
+      "description": "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: operator terminal only",
+      "type": "string"
+    },
     "execute": {
       "description": "Actually change the runtime permission profile; default is a dry-run that only shows the plan (exit 3)",
       "type": "boolean"
@@ -7889,8 +7893,16 @@ export const AgentsSessionReturnSchema = {
 export const AgentsSetInputSchema = {
   "additionalProperties": false,
   "properties": {
+    "clearSessionOverrides": {
+      "description": "Clear every session's provider/model override so all sessions adopt the agent config",
+      "type": "boolean"
+    },
+    "dryRun": {
+      "description": "Show which sessions would be cleared, kept and rematerialized; write nothing (exit 3)",
+      "type": "boolean"
+    },
     "force": {
-      "description": "Clear session provider/model overrides so those sessions adopt the agent config",
+      "description": "Clear only the session overrides the new defaults would leave unable to run; others are kept",
       "type": "boolean"
     },
     "id": {
@@ -14817,6 +14829,483 @@ export const AudioVoicesReturnSchema = {
     "generatedAt",
     "hasMore",
     "voices"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `authority.parity`. */
+export const AuthorityParityInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "days": {
+      "description": "How many days back counts as active (default 30)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `authority.parity`. */
+export const AuthorityParityReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "days": {
+      "type": "number"
+    },
+    "document": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "epoch": {
+              "type": "number"
+            },
+            "installationId": {
+              "type": "string"
+            },
+            "people": {
+              "type": "number"
+            },
+            "version": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "installationId",
+            "version",
+            "epoch",
+            "people"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "documentError": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generatedAt": {
+      "type": "number"
+    },
+    "jobs": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "cron",
+              "trigger"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "enum": [
+              "linked_owner",
+              "operator",
+              "owner_not_linked",
+              "no_owner",
+              "owner_not_a_person"
+            ],
+            "type": "string"
+          },
+          "runsAfterCut": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "enabled",
+          "owner",
+          "runsAfterCut",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "rows": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "chatId": {
+            "type": "string"
+          },
+          "consoleUserId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contactId": {
+            "type": "string"
+          },
+          "contactName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lastSeenAt": {
+            "type": "number"
+          },
+          "linked": {
+            "type": "boolean"
+          },
+          "losses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "const": "vinculado",
+            "type": "string"
+          },
+          "next": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "today": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "contactId",
+          "contactName",
+          "agentId",
+          "chatId",
+          "lastSeenAt",
+          "linked",
+          "consoleUserId",
+          "actions",
+          "mode",
+          "today",
+          "next",
+          "gains",
+          "losses"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "sessionsWithoutChat": {
+      "type": "number"
+    },
+    "summary": {
+      "additionalProperties": false,
+      "properties": {
+        "jobsStopping": {
+          "type": "number"
+        },
+        "linkedPeople": {
+          "type": "number"
+        },
+        "people": {
+          "type": "number"
+        },
+        "rows": {
+          "type": "number"
+        },
+        "rowsWithGains": {
+          "type": "number"
+        },
+        "rowsWithLosses": {
+          "type": "number"
+        },
+        "unlinkedPeople": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows",
+        "people",
+        "linkedPeople",
+        "unlinkedPeople",
+        "rowsWithGains",
+        "rowsWithLosses",
+        "jobsStopping"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "generatedAt",
+    "days",
+    "document",
+    "documentError",
+    "rows",
+    "sessionsWithoutChat",
+    "jobs",
+    "summary"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `authority.status`. */
+export const AuthorityStatusInputSchema = {
+  "additionalProperties": false,
+  "properties": {},
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `authority.status`. */
+export const AuthorityStatusReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "expiresInSeconds": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "record": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "consecutiveFailures": {
+              "type": "number"
+            },
+            "document": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agents": {
+                      "type": "number"
+                    },
+                    "epoch": {
+                      "type": "number"
+                    },
+                    "expiresAt": {
+                      "type": "number"
+                    },
+                    "issuedAt": {
+                      "type": "number"
+                    },
+                    "kid": {
+                      "type": "string"
+                    },
+                    "organizationId": {
+                      "type": "string"
+                    },
+                    "people": {
+                      "type": "number"
+                    },
+                    "surfaces": {
+                      "type": "number"
+                    },
+                    "version": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "epoch",
+                    "issuedAt",
+                    "expiresAt",
+                    "kid",
+                    "organizationId",
+                    "people",
+                    "agents",
+                    "surfaces"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "held": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "epoch": {
+                      "type": "number"
+                    },
+                    "expiresAt": {
+                      "type": "number"
+                    },
+                    "version": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "epoch",
+                    "expiresAt"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "installationId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastAttemptAt": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastError": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastSuccessAt": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "v": {
+              "const": 1,
+              "type": "number"
+            },
+            "writtenAt": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "v",
+            "writtenAt",
+            "installationId",
+            "document",
+            "held",
+            "lastAttemptAt",
+            "lastSuccessAt",
+            "consecutiveFailures",
+            "lastError"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "enum": [
+        "current",
+        "expiring",
+        "no_document",
+        "no_login",
+        "not_reading"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "expiresInSeconds",
+    "record"
   ],
   "type": "object"
 } as const satisfies SdkJsonSchema;
@@ -35008,6 +35497,18 @@ export const ChannelsCreateInputSchema = {
       "description": "Credential Manager connection id",
       "type": "string"
     },
+    "execute": {
+      "description": "Apply a --force switch (without it --force only previews)",
+      "type": "boolean"
+    },
+    "force": {
+      "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+      "type": "boolean"
+    },
+    "mode": {
+      "description": "active (the native channel owns the account) or shadow (it observes, the reference path delivers). Default: shadow, except for a provider with no other path (slack), which is active",
+      "type": "string"
+    },
     "name": {
       "description": "Channel config name",
       "type": "string"
@@ -35090,6 +35591,16 @@ export const ChannelsCreateReturnSchema = {
         },
         "enabled": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "active",
+            "shadow"
+          ],
+          "type": "string"
+        },
+        "modeSince": {
+          "type": "number"
         },
         "name": {
           "type": "string"
@@ -35211,6 +35722,16 @@ export const ChannelsListReturnSchema = {
           "enabled": {
             "type": "boolean"
           },
+          "mode": {
+            "enum": [
+              "active",
+              "shadow"
+            ],
+            "type": "string"
+          },
+          "modeSince": {
+            "type": "number"
+          },
           "name": {
             "type": "string"
           },
@@ -35255,6 +35776,16 @@ export const ChannelsListReturnSchema = {
           },
           "enabled": {
             "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "active",
+              "shadow"
+            ],
+            "type": "string"
+          },
+          "modeSince": {
+            "type": "number"
           },
           "name": {
             "type": "string"
@@ -36326,8 +36857,16 @@ export const ChannelsRestartReturnSchema = {
 export const ChannelsSetInputSchema = {
   "additionalProperties": false,
   "properties": {
+    "execute": {
+      "description": "Apply a --force switch (without it --force only previews)",
+      "type": "boolean"
+    },
+    "force": {
+      "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+      "type": "boolean"
+    },
     "key": {
-      "description": "Property key: provider|enabled|credentialConnection|defaults",
+      "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
       "type": "string"
     },
     "name": {
@@ -36415,6 +36954,16 @@ export const ChannelsSetReturnSchema = {
         "enabled": {
           "type": "boolean"
         },
+        "mode": {
+          "enum": [
+            "active",
+            "shadow"
+          ],
+          "type": "string"
+        },
+        "modeSince": {
+          "type": "number"
+        },
         "name": {
           "type": "string"
         },
@@ -36441,6 +36990,187 @@ export const ChannelsSetReturnSchema = {
     "status",
     "channel",
     "changedCount"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `channels.shadow-report`. */
+export const ChannelsShadowReportInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "minGroups": {
+      "description": "Groups with a LID participant required to pass (default 1; lower it only if groups are not supported yet)",
+      "type": "string"
+    },
+    "minMessages": {
+      "description": "Matched messages required to pass (default 50)",
+      "type": "string"
+    },
+    "name": {
+      "description": "Channel config name (the account being compared)",
+      "type": "string"
+    },
+    "since": {
+      "description": "Only compare observations from this far back, e.g. 2h or 7d (default: everything kept, 7d)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `channels.shadow-report`. */
+export const ChannelsShadowReportReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "report": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "counts": {
+          "additionalProperties": false,
+          "properties": {
+            "divergent": {
+              "type": "number"
+            },
+            "groupsWithLid": {
+              "type": "number"
+            },
+            "history": {
+              "type": "number"
+            },
+            "identical": {
+              "type": "number"
+            },
+            "matched": {
+              "type": "number"
+            },
+            "onlyNative": {
+              "type": "number"
+            },
+            "onlyReference": {
+              "type": "number"
+            },
+            "pending": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "matched",
+            "identical",
+            "divergent",
+            "onlyNative",
+            "onlyReference",
+            "pending",
+            "groupsWithLid",
+            "history"
+          ],
+          "type": "object"
+        },
+        "divergences": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "blocking": {
+                "type": "boolean"
+              },
+              "fields": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "messageKey": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "messageKey",
+              "fields",
+              "blocking"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "generatedAt": {
+          "type": "number"
+        },
+        "onlyNative": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "onlyReference": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "thresholds": {
+          "additionalProperties": false,
+          "properties": {
+            "minGroups": {
+              "type": "number"
+            },
+            "minMessages": {
+              "type": "number"
+            },
+            "toleranceMs": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "minMessages",
+            "minGroups",
+            "toleranceMs"
+          ],
+          "type": "object"
+        },
+        "verdict": {
+          "enum": [
+            "PASSA",
+            "NAO_PASSA"
+          ],
+          "type": "string"
+        },
+        "windowStart": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "account",
+        "generatedAt",
+        "windowStart",
+        "verdict",
+        "reasons",
+        "thresholds",
+        "counts",
+        "divergences",
+        "onlyNative",
+        "onlyReference"
+      ],
+      "type": "object"
+    },
+    "status": {
+      "const": "ok",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "report"
   ],
   "type": "object"
 } as const satisfies SdkJsonSchema;
@@ -36521,6 +37251,16 @@ export const ChannelsShowReturnSchema = {
     },
     "enabled": {
       "type": "boolean"
+    },
+    "mode": {
+      "enum": [
+        "active",
+        "shadow"
+      ],
+      "type": "string"
+    },
+    "modeSince": {
+      "type": "number"
     },
     "name": {
       "type": "string"
@@ -68384,6 +69124,101 @@ export const DaemonUninstallReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `daemon.update`. */
+export const DaemonUpdateInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "expectedIntegrity": {
+      "description": "Require the npm sha512 SRI for an exact release",
+      "type": "string"
+    },
+    "next": {
+      "description": "Switch to dev builds (npm @next tag)",
+      "type": "boolean"
+    },
+    "runningRelease": {
+      "description": "The release the running daemon was started with, when it wrote no boot record",
+      "type": "string"
+    },
+    "stable": {
+      "description": "Switch to stable releases (npm @latest tag)",
+      "type": "boolean"
+    },
+    "version": {
+      "description": "Install one exact Ravi release",
+      "type": "string"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `daemon.update`. */
+export const DaemonUpdateReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "const": "update",
+      "type": "string"
+    },
+    "changed": {
+      "const": true,
+      "type": "boolean"
+    },
+    "logPath": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "mode": {
+      "const": "handoff",
+      "type": "string"
+    },
+    "origin": {
+      "additionalProperties": false,
+      "properties": {
+        "sessionName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionName"
+      ],
+      "type": "object"
+    },
+    "package": {
+      "type": "string"
+    },
+    "requested": {
+      "type": "string"
+    },
+    "resultPath": {
+      "type": "string"
+    },
+    "runId": {
+      "type": "string"
+    },
+    "success": {
+      "const": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "action",
+    "changed",
+    "success",
+    "mode",
+    "package",
+    "requested",
+    "runId",
+    "logPath",
+    "resultPath",
+    "message",
+    "origin"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `decisions.answer`. */
 export const DecisionsAnswerInputSchema = {
   "additionalProperties": false,
@@ -86975,6 +87810,3246 @@ export const MailThreadsReadReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `mcp.add`. */
+export const McpAddInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Attach to this agent with audience operator (repeatable)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "arg": {
+      "description": "Argument of the stdio command (repeatable)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "auth": {
+      "description": "none (default), bearer or oauth (http only)",
+      "type": "string"
+    },
+    "command": {
+      "description": "Command of a stdio server",
+      "type": "string"
+    },
+    "env": {
+      "description": "Environment key of the stdio command; values come from stdin",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "execute": {
+      "description": "Actually register the server; default is a dry-run that only shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "name": {
+      "description": "Server name: lowercase letters, digits and hyphens",
+      "type": "string"
+    },
+    "protocol": {
+      "description": "auto (default), 2026-07-28 or legacy",
+      "type": "string"
+    },
+    "url": {
+      "description": "https URL of an http server (no token in it)",
+      "type": "string"
+    },
+    "urlStdin": {
+      "description": "Read the server URL from stdin (a URL that carries a token)",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.add`. */
+export const McpAddReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "attached": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "secretStored": {
+      "type": "boolean"
+    },
+    "server": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "type": "string"
+              },
+              "audience": {
+                "enum": [
+                  "operator",
+                  "any"
+                ],
+                "type": "string"
+              },
+              "uploads": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "agentId",
+              "audience",
+              "uploads"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "authKind": {
+          "enum": [
+            "none",
+            "bearer",
+            "oauth"
+          ],
+          "type": "string"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "droppedCount": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "era": {
+          "anyOf": [
+            {
+              "enum": [
+                "modern",
+                "legacy"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "protocol": {
+          "enum": [
+            "auto",
+            "2026-07-28",
+            "legacy"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "unknown",
+            "ok",
+            "needs_login",
+            "error"
+          ],
+          "type": "string"
+        },
+        "toolCount": {
+          "type": "number"
+        },
+        "transport": {
+          "enum": [
+            "http",
+            "stdio"
+          ],
+          "type": "string"
+        },
+        "urlDisplay": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "transport",
+        "urlDisplay",
+        "command",
+        "authKind",
+        "protocol",
+        "enabled",
+        "origin",
+        "status",
+        "era",
+        "toolCount",
+        "droppedCount",
+        "attachments"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "server",
+    "attached",
+    "secretStored"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.attach`. */
+export const McpAttachInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Agent id",
+      "type": "string"
+    },
+    "execute": {
+      "description": "Actually attach; default is a dry-run that only shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "name": {
+      "description": "Server name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "agent",
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.attach`. */
+export const McpAttachReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agentId": {
+      "type": "string"
+    },
+    "audience": {
+      "enum": [
+        "operator",
+        "any"
+      ],
+      "type": "string"
+    },
+    "created": {
+      "type": "boolean"
+    },
+    "server": {
+      "type": "string"
+    },
+    "uploads": {
+      "type": "boolean"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "server",
+    "agentId",
+    "audience",
+    "uploads",
+    "created",
+    "warnings"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.call`. */
+export const McpCallInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "The agent, only when the context belongs to none",
+      "type": "string"
+    },
+    "execute": {
+      "description": "Actually call the tool; default is a dry-run that only shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "input": {
+      "description": "Tool arguments as one JSON object (default {})",
+      "type": "string"
+    },
+    "server": {
+      "description": "Server name",
+      "type": "string"
+    },
+    "tool": {
+      "description": "Tool name (remote name, or mcp__<server>__<tool>)",
+      "type": "string"
+    },
+    "wait": {
+      "description": "Seconds to wait for the result (default 45, at most 110)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "server",
+    "tool"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.call`. */
+export const McpCallReturnSchema = {
+  "$defs": {
+    "__schema0": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "bytes": {
+      "type": "number"
+    },
+    "callId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "content": {
+      "items": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "const": "text",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bytes": {
+                "type": "number"
+              },
+              "contentType": {
+                "type": "string"
+              },
+              "mimeType": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "omitted",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "contentType",
+              "mimeType",
+              "bytes"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "type": "array"
+    },
+    "era": {
+      "enum": [
+        "modern",
+        "legacy"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "ok",
+        "tool_error",
+        "detached"
+      ],
+      "type": "string"
+    },
+    "server": {
+      "type": "string"
+    },
+    "structuredContent": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tool": {
+      "type": "string"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "waitSeconds": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "server",
+    "tool",
+    "name",
+    "outcome",
+    "callId",
+    "content",
+    "structuredContent",
+    "bytes",
+    "truncated",
+    "era",
+    "waitSeconds"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.calls.cancel`. */
+export const McpCallsCancelInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Call id (mc_...)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.calls.cancel`. */
+export const McpCallsCancelReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "call": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "cancelRequestedAt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "deliveredAt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detachReason": {
+          "enum": [
+            "task",
+            "budget"
+          ],
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastError": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "enum": [
+                "ok",
+                "tool_error",
+                "error",
+                "cancelled",
+                "expired",
+                "lost",
+                "discarded"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server": {
+          "type": "string"
+        },
+        "sessionName": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "task",
+            "delivering",
+            "delivered",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "taskStatus": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "server",
+        "tool",
+        "agentId",
+        "sessionName",
+        "state",
+        "outcome",
+        "detachReason",
+        "taskStatus",
+        "cancelRequestedAt",
+        "lastError",
+        "createdAt",
+        "updatedAt",
+        "expiresAt",
+        "deliveredAt"
+      ],
+      "type": "object"
+    },
+    "cancelRequested": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "call",
+    "cancelRequested"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.calls.list`. */
+export const McpCallsListInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "limit": {
+      "default": "50",
+      "description": "Page size",
+      "type": "string"
+    },
+    "offset": {
+      "default": "0",
+      "description": "Offset",
+      "type": "string"
+    },
+    "server": {
+      "description": "Only calls of this server",
+      "type": "string"
+    },
+    "session": {
+      "description": "Only calls of this session (operator only)",
+      "type": "string"
+    },
+    "state": {
+      "description": "open, running, task, delivering, delivered or failed",
+      "type": "string"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.calls.list`. */
+export const McpCallsListReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "calls": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "cancelRequestedAt": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "number"
+          },
+          "deliveredAt": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detachReason": {
+            "enum": [
+              "task",
+              "budget"
+            ],
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ok",
+                  "tool_error",
+                  "error",
+                  "cancelled",
+                  "expired",
+                  "lost",
+                  "discarded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "server": {
+            "type": "string"
+          },
+          "sessionName": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "task",
+              "delivering",
+              "delivered",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "taskStatus": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tool": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "server",
+          "tool",
+          "agentId",
+          "sessionName",
+          "state",
+          "outcome",
+          "detachReason",
+          "taskStatus",
+          "cancelRequestedAt",
+          "lastError",
+          "createdAt",
+          "updatedAt",
+          "expiresAt",
+          "deliveredAt"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "pagination": {
+      "additionalProperties": false,
+      "properties": {
+        "hasMore": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "nextCommand": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextOffset": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "type": "number"
+        },
+        "returned": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "limit",
+        "offset",
+        "returned",
+        "total",
+        "hasMore",
+        "nextOffset",
+        "nextCommand"
+      ],
+      "type": "object"
+    },
+    "scope": {
+      "enum": [
+        "all",
+        "session"
+      ],
+      "type": "string"
+    },
+    "total": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "scope",
+    "total",
+    "calls",
+    "pagination"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.detach`. */
+export const McpDetachInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Agent id",
+      "type": "string"
+    },
+    "name": {
+      "description": "Server name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "agent",
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.detach`. */
+export const McpDetachReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agentId": {
+      "type": "string"
+    },
+    "detached": {
+      "type": "boolean"
+    },
+    "server": {
+      "type": "string"
+    },
+    "skillPinsDropped": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "server",
+    "agentId",
+    "detached",
+    "skillPinsDropped"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.disable`. */
+export const McpDisableInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "description": "Server name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.disable`. */
+export const McpDisableReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "type": "boolean"
+    },
+    "server": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "type": "string"
+              },
+              "audience": {
+                "enum": [
+                  "operator",
+                  "any"
+                ],
+                "type": "string"
+              },
+              "uploads": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "agentId",
+              "audience",
+              "uploads"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "authKind": {
+          "enum": [
+            "none",
+            "bearer",
+            "oauth"
+          ],
+          "type": "string"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "droppedCount": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "era": {
+          "anyOf": [
+            {
+              "enum": [
+                "modern",
+                "legacy"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "protocol": {
+          "enum": [
+            "auto",
+            "2026-07-28",
+            "legacy"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "unknown",
+            "ok",
+            "needs_login",
+            "error"
+          ],
+          "type": "string"
+        },
+        "toolCount": {
+          "type": "number"
+        },
+        "transport": {
+          "enum": [
+            "http",
+            "stdio"
+          ],
+          "type": "string"
+        },
+        "urlDisplay": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "transport",
+        "urlDisplay",
+        "command",
+        "authKind",
+        "protocol",
+        "enabled",
+        "origin",
+        "status",
+        "era",
+        "toolCount",
+        "droppedCount",
+        "attachments"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "server",
+    "changed"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.enable`. */
+export const McpEnableInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Actually enable; default is a dry-run that only shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "name": {
+      "description": "Server name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.enable`. */
+export const McpEnableReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "type": "boolean"
+    },
+    "server": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "type": "string"
+              },
+              "audience": {
+                "enum": [
+                  "operator",
+                  "any"
+                ],
+                "type": "string"
+              },
+              "uploads": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "agentId",
+              "audience",
+              "uploads"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "authKind": {
+          "enum": [
+            "none",
+            "bearer",
+            "oauth"
+          ],
+          "type": "string"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "droppedCount": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "era": {
+          "anyOf": [
+            {
+              "enum": [
+                "modern",
+                "legacy"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "protocol": {
+          "enum": [
+            "auto",
+            "2026-07-28",
+            "legacy"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "unknown",
+            "ok",
+            "needs_login",
+            "error"
+          ],
+          "type": "string"
+        },
+        "toolCount": {
+          "type": "number"
+        },
+        "transport": {
+          "enum": [
+            "http",
+            "stdio"
+          ],
+          "type": "string"
+        },
+        "urlDisplay": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "transport",
+        "urlDisplay",
+        "command",
+        "authKind",
+        "protocol",
+        "enabled",
+        "origin",
+        "status",
+        "era",
+        "toolCount",
+        "droppedCount",
+        "attachments"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "server",
+    "changed"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.list`. */
+export const McpListInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Only servers attached to this agent",
+      "type": "string"
+    },
+    "limit": {
+      "default": "50",
+      "description": "Page size",
+      "type": "string"
+    },
+    "offset": {
+      "default": "0",
+      "description": "Offset",
+      "type": "string"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.list`. */
+export const McpListReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "attachments": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                },
+                "audience": {
+                  "enum": [
+                    "operator",
+                    "any"
+                  ],
+                  "type": "string"
+                },
+                "uploads": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agentId",
+                "audience",
+                "uploads"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "authKind": {
+            "enum": [
+              "none",
+              "bearer",
+              "oauth"
+            ],
+            "type": "string"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "droppedCount": {
+            "type": "number"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "era": {
+            "anyOf": [
+              {
+                "enum": [
+                  "modern",
+                  "legacy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "protocol": {
+            "enum": [
+              "auto",
+              "2026-07-28",
+              "legacy"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "unknown",
+              "ok",
+              "needs_login",
+              "error"
+            ],
+            "type": "string"
+          },
+          "toolCount": {
+            "type": "number"
+          },
+          "transport": {
+            "enum": [
+              "http",
+              "stdio"
+            ],
+            "type": "string"
+          },
+          "urlDisplay": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "transport",
+          "urlDisplay",
+          "command",
+          "authKind",
+          "protocol",
+          "enabled",
+          "origin",
+          "status",
+          "era",
+          "toolCount",
+          "droppedCount",
+          "attachments"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "pagination": {
+      "additionalProperties": false,
+      "properties": {
+        "hasMore": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "nextCommand": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextOffset": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "type": "number"
+        },
+        "returned": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "limit",
+        "offset",
+        "returned",
+        "total",
+        "hasMore",
+        "nextOffset",
+        "nextCommand"
+      ],
+      "type": "object"
+    },
+    "total": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "total",
+    "pagination",
+    "items"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.logout`. */
+export const McpLogoutInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "description": "Server name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.logout`. */
+export const McpLogoutReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "removed": {
+      "type": "boolean"
+    },
+    "revocation": {
+      "enum": [
+        "revoked",
+        "not_confirmed",
+        "not_offered"
+      ],
+      "type": "string"
+    },
+    "server": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "unknown",
+        "ok",
+        "needs_login",
+        "error"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "server",
+    "removed",
+    "revocation",
+    "status"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.remove`. */
+export const McpRemoveInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "description": "Server name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.remove`. */
+export const McpRemoveReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "callsCancelled": {
+      "type": "number"
+    },
+    "detachedAgents": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "removed": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "type": "string"
+              },
+              "audience": {
+                "enum": [
+                  "operator",
+                  "any"
+                ],
+                "type": "string"
+              },
+              "uploads": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "agentId",
+              "audience",
+              "uploads"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "authKind": {
+          "enum": [
+            "none",
+            "bearer",
+            "oauth"
+          ],
+          "type": "string"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "droppedCount": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "era": {
+          "anyOf": [
+            {
+              "enum": [
+                "modern",
+                "legacy"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "protocol": {
+          "enum": [
+            "auto",
+            "2026-07-28",
+            "legacy"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "unknown",
+            "ok",
+            "needs_login",
+            "error"
+          ],
+          "type": "string"
+        },
+        "toolCount": {
+          "type": "number"
+        },
+        "transport": {
+          "enum": [
+            "http",
+            "stdio"
+          ],
+          "type": "string"
+        },
+        "urlDisplay": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "transport",
+        "urlDisplay",
+        "command",
+        "authKind",
+        "protocol",
+        "enabled",
+        "origin",
+        "status",
+        "era",
+        "toolCount",
+        "droppedCount",
+        "attachments"
+      ],
+      "type": "object"
+    },
+    "secretDeleteFailed": {
+      "type": "boolean"
+    },
+    "secretDeleted": {
+      "type": "boolean"
+    },
+    "skillPinsDropped": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "removed",
+    "detachedAgents",
+    "callsCancelled",
+    "skillPinsDropped",
+    "secretDeleted",
+    "secretDeleteFailed"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.set`. */
+export const McpSetInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Only this agent's attachment",
+      "type": "string"
+    },
+    "audience": {
+      "description": "operator (narrow) or any (widen)",
+      "type": "string"
+    },
+    "execute": {
+      "description": "Actually widen; default is a dry-run that only shows the plan (exit 3). Narrowing applies at once",
+      "type": "boolean"
+    },
+    "name": {
+      "description": "Server name",
+      "type": "string"
+    },
+    "protocol": {
+      "description": "auto, 2026-07-28 or legacy (braked)",
+      "type": "string"
+    },
+    "uploads": {
+      "description": "on (widen, needs --agent) or off (narrow)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.set`. */
+export const McpSetReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "attachments": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "audience": {
+            "enum": [
+              "operator",
+              "any"
+            ],
+            "type": "string"
+          },
+          "uploads": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agentId",
+          "audience",
+          "uploads"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "protocol": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "enum": [
+                "auto",
+                "2026-07-28",
+                "legacy"
+              ],
+              "type": "string"
+            },
+            "to": {
+              "enum": [
+                "auto",
+                "2026-07-28",
+                "legacy"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "server": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "type": "string"
+              },
+              "audience": {
+                "enum": [
+                  "operator",
+                  "any"
+                ],
+                "type": "string"
+              },
+              "uploads": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "agentId",
+              "audience",
+              "uploads"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "authKind": {
+          "enum": [
+            "none",
+            "bearer",
+            "oauth"
+          ],
+          "type": "string"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "droppedCount": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "era": {
+          "anyOf": [
+            {
+              "enum": [
+                "modern",
+                "legacy"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "protocol": {
+          "enum": [
+            "auto",
+            "2026-07-28",
+            "legacy"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "unknown",
+            "ok",
+            "needs_login",
+            "error"
+          ],
+          "type": "string"
+        },
+        "toolCount": {
+          "type": "number"
+        },
+        "transport": {
+          "enum": [
+            "http",
+            "stdio"
+          ],
+          "type": "string"
+        },
+        "urlDisplay": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "transport",
+        "urlDisplay",
+        "command",
+        "authKind",
+        "protocol",
+        "enabled",
+        "origin",
+        "status",
+        "era",
+        "toolCount",
+        "droppedCount",
+        "attachments"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "server",
+    "changed",
+    "protocol",
+    "attachments"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.show`. */
+export const McpShowInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "description": "Server name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.show`. */
+export const McpShowReturnSchema = {
+  "$defs": {
+    "__schema0": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "calls": {
+      "additionalProperties": false,
+      "properties": {
+        "lastRateLimitedAt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "open": {
+          "type": "number"
+        },
+        "rateLimitedMethod": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rateLimitedUntil": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "open",
+        "lastRateLimitedAt",
+        "rateLimitedUntil",
+        "rateLimitedMethod"
+      ],
+      "type": "object"
+    },
+    "server": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attachments": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "type": "string"
+              },
+              "audience": {
+                "enum": [
+                  "operator",
+                  "any"
+                ],
+                "type": "string"
+              },
+              "uploads": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "agentId",
+              "audience",
+              "uploads"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "authKind": {
+          "enum": [
+            "none",
+            "bearer",
+            "oauth"
+          ],
+          "type": "string"
+        },
+        "catalogFingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checkedAt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "createdBy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dropped": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "droppedCount": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "envKeys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "era": {
+          "anyOf": [
+            {
+              "enum": [
+                "modern",
+                "legacy"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "extensions": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/__schema0"
+              },
+              "propertyNames": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "login": {
+          "enum": [
+            "not_needed",
+            "logged_in",
+            "needs_login",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "loginExpiresAt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "loginRenews": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "protocol": {
+          "enum": [
+            "auto",
+            "2026-07-28",
+            "legacy"
+          ],
+          "type": "string"
+        },
+        "secretStored": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "unknown",
+            "ok",
+            "needs_login",
+            "error"
+          ],
+          "type": "string"
+        },
+        "statusDetail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toolCount": {
+          "type": "number"
+        },
+        "tools": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "exposedName": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "exposedName"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "transport": {
+          "enum": [
+            "http",
+            "stdio"
+          ],
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "urlDisplay": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "transport",
+        "urlDisplay",
+        "command",
+        "authKind",
+        "protocol",
+        "enabled",
+        "origin",
+        "status",
+        "era",
+        "toolCount",
+        "droppedCount",
+        "attachments",
+        "args",
+        "envKeys",
+        "statusDetail",
+        "extensions",
+        "tools",
+        "dropped",
+        "catalogFingerprint",
+        "checkedAt",
+        "createdBy",
+        "createdAt",
+        "updatedAt",
+        "secretStored",
+        "login",
+        "loginExpiresAt",
+        "loginRenews"
+      ],
+      "type": "object"
+    },
+    "skills": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "externalAllowed": {
+            "type": "boolean"
+          },
+          "skillId": {
+            "type": "string"
+          },
+          "skillName": {
+            "type": "string"
+          },
+          "staleReason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "manifest_changed",
+                  "digest_mismatch",
+                  "dynamic",
+                  "gone"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "active",
+              "stale"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "skillId",
+          "skillName",
+          "state",
+          "staleReason",
+          "externalAllowed"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "uploadCatalog": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "dropped": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "tools": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "exposedName": {
+                    "type": "string"
+                  },
+                  "fileArguments": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "exposedName",
+                  "fileArguments"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "tools",
+            "dropped"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "server",
+    "calls",
+    "skills",
+    "uploadCatalog",
+    "warnings"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.skills.list`. */
+export const McpSkillsListInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "The agent, only when the context belongs to none",
+      "type": "string"
+    },
+    "limit": {
+      "default": "50",
+      "description": "Page size (1 to 500)",
+      "type": "string"
+    },
+    "offset": {
+      "default": "0",
+      "description": "Offset",
+      "type": "string"
+    },
+    "server": {
+      "description": "Server name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "server"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.skills.list`. */
+export const McpSkillsListReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agentId": {
+      "type": "string"
+    },
+    "invalid": {
+      "type": "number"
+    },
+    "pagination": {
+      "additionalProperties": false,
+      "properties": {
+        "hasMore": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "nextCommand": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextOffset": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "type": "number"
+        },
+        "returned": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "limit",
+        "offset",
+        "returned",
+        "total",
+        "hasMore",
+        "nextOffset",
+        "nextCommand"
+      ],
+      "type": "object"
+    },
+    "pinCheck": {
+      "enum": [
+        "done",
+        "empty_listing",
+        "scope_missing"
+      ],
+      "type": "string"
+    },
+    "restoredPins": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "scopeMissing": {
+      "type": "boolean"
+    },
+    "server": {
+      "type": "string"
+    },
+    "skills": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "dynamic": {
+            "type": "boolean"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "libraryRef": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifestDigest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "pins": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "agent": {
+                  "type": "string"
+                },
+                "externalAllowed": {
+                  "type": "boolean"
+                },
+                "skill": {
+                  "type": "string"
+                },
+                "staleReason": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "manifest_changed",
+                        "digest_mismatch",
+                        "dynamic",
+                        "gone"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "active",
+                    "stale"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent",
+                "skill",
+                "state",
+                "staleReason",
+                "externalAllowed"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "id",
+          "name",
+          "description",
+          "dynamic",
+          "files",
+          "bytes",
+          "manifestDigest",
+          "libraryRef",
+          "pins"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "stalePins": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "manifest_changed",
+              "digest_mismatch",
+              "dynamic",
+              "gone"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "id",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "suggestedAction": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supported": {
+      "type": "boolean"
+    },
+    "total": {
+      "type": "number"
+    },
+    "unlistedPins": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "externalAllowed": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "skill": {
+            "type": "string"
+          },
+          "staleReason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "manifest_changed",
+                  "digest_mismatch",
+                  "dynamic",
+                  "gone"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "active",
+              "stale"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "skill",
+          "state",
+          "staleReason",
+          "externalAllowed",
+          "id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "server",
+    "agentId",
+    "supported",
+    "total",
+    "pagination",
+    "skills",
+    "invalid",
+    "stalePins",
+    "restoredPins",
+    "unlistedPins",
+    "pinCheck",
+    "scopeMissing",
+    "suggestedAction"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.skills.pin`. */
+export const McpSkillsPinInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "The agent to pin it to (needed when the context has none)",
+      "type": "string"
+    },
+    "digest": {
+      "description": "Pin only if the manifest still has this digest (the one the dry run showed)",
+      "type": "string"
+    },
+    "execute": {
+      "description": "Actually pin it; default is a dry-run that only shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "external": {
+      "description": "Also load it in turns with people outside the organization",
+      "type": "boolean"
+    },
+    "server": {
+      "description": "Server name",
+      "type": "string"
+    },
+    "skill": {
+      "description": "Skill id (mcp:<server>:<path>), URI or path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "server",
+    "skill"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.skills.pin`. */
+export const McpSkillsPinReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "created": {
+      "type": "boolean"
+    },
+    "externalAllowed": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string"
+    },
+    "manifestDigest": {
+      "type": "string"
+    },
+    "pinned": {
+      "const": true,
+      "type": "boolean"
+    },
+    "pluginRebuilt": {
+      "type": "boolean"
+    },
+    "skill": {
+      "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "pinned",
+    "created",
+    "id",
+    "agent",
+    "skill",
+    "manifestDigest",
+    "externalAllowed",
+    "pluginRebuilt",
+    "warnings"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.skills.read`. */
+export const McpSkillsReadInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "The agent, only when the context belongs to none",
+      "type": "string"
+    },
+    "file": {
+      "description": "A file of the skill, relative to its root (default SKILL.md)",
+      "type": "string"
+    },
+    "id": {
+      "description": "Skill id (mcp:<server>:<path>)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.skills.read`. */
+export const McpSkillsReadReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "binary": {
+      "type": "boolean"
+    },
+    "cached": {
+      "type": "boolean"
+    },
+    "digest": {
+      "type": "string"
+    },
+    "file": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "mimeType": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "server": {
+      "type": "string"
+    },
+    "size": {
+      "type": "number"
+    },
+    "text": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "uri": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "server",
+    "uri",
+    "file",
+    "digest",
+    "size",
+    "cached",
+    "mimeType",
+    "text",
+    "truncated",
+    "binary"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.skills.unpin`. */
+export const McpSkillsUnpinInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "The agent to unpin it from",
+      "type": "string"
+    },
+    "id": {
+      "description": "Skill id (mcp:<server>:<path>)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.skills.unpin`. */
+export const McpSkillsUnpinReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "pluginRebuilt": {
+      "type": "boolean"
+    },
+    "removed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "removed",
+    "id",
+    "agent",
+    "pluginRebuilt"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `mcp.tools`. */
+export const McpToolsInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "The agent, only when the context belongs to none",
+      "type": "string"
+    },
+    "query": {
+      "description": "Only tools whose name or description holds this text",
+      "type": "string"
+    },
+    "server": {
+      "description": "Only this server",
+      "type": "string"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `mcp.tools`. */
+export const McpToolsReturnSchema = {
+  "$defs": {
+    "__schema0": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "propertyNames": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "agentId": {
+      "type": "string"
+    },
+    "note": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "omitted": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "number"
+          },
+          "server": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "count"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "query": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "server": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tools": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inputSchema": {
+            "additionalProperties": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "name",
+          "tool",
+          "description",
+          "inputSchema"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "total": {
+      "type": "number"
+    },
+    "unavailable": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "no_turn",
+              "not_registered",
+              "disabled",
+              "not_attached",
+              "audience",
+              "audience_legacy",
+              "capability",
+              "needs_login",
+              "invalid_request",
+              "error"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "code",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "agentId",
+    "server",
+    "query",
+    "total",
+    "tools",
+    "omitted",
+    "note",
+    "unavailable"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `media.send`. */
 export const MediaSendInputSchema = {
   "additionalProperties": false,
@@ -104305,6 +108380,10 @@ export const SessionsCloseThreadInputSchema = {
     "session": {
       "description": "Explicit Slack thread session (defaults to current session)",
       "type": "string"
+    },
+    "thread": {
+      "description": "Slack thread session to close (same as --session; defaults to the current session)",
+      "type": "string"
     }
   },
   "type": "object"
@@ -106052,6 +110131,10 @@ export const SessionsCreateThreadInputSchema = {
   "properties": {
     "effort": {
       "description": "Reasoning effort for the child session: none|minimal|low|medium|high|xhigh|max|ultra",
+      "type": "string"
+    },
+    "from": {
+      "description": "Earlier thread of this session that the new one follows from: its title and the command to read its result are added to the first message as context (session name, request id or Slack thread ts)",
       "type": "string"
     },
     "idempotencyKey": {
@@ -111993,6 +116076,61 @@ export const SessionsThreadConfigureReturnSchema = {
         },
         "updatedAt": {
           "type": "number"
+        },
+        "wait": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "deadlineAt": {
+                  "type": "number"
+                },
+                "kind": {
+                  "enum": [
+                    "ci",
+                    "task",
+                    "review",
+                    "decision",
+                    "merge",
+                    "dispatch",
+                    "instruction"
+                  ],
+                  "type": "string"
+                },
+                "parentInformed": {
+                  "type": "boolean"
+                },
+                "rechecks": {
+                  "type": "number"
+                },
+                "ref": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "since": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "ref",
+                "since",
+                "deadlineAt",
+                "rechecks",
+                "parentInformed"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -112037,6 +116175,14 @@ export const SessionsThreadSendInputSchema = {
       "description": "Delivery barrier: followup|steer|p0|p1|p2|p3 (default followup: queued behind the thread's current turn)",
       "type": "string"
     },
+    "continue": {
+      "description": "The message continues this thread's own objective. Needed to send to a closed thread (it reopens) or one idle for 72 h; new work goes to a new thread (create-thread --from)",
+      "type": "boolean"
+    },
+    "idempotencyKey": {
+      "description": "Makes a repeated send safe: the same key for the same thread queues the instruction once (default: the message content, within 60 s)",
+      "type": "string"
+    },
     "immediate": {
       "description": "Interrupt the thread's active turn now instead of queueing behind it",
       "type": "boolean"
@@ -112072,6 +116218,9 @@ export const SessionsThreadSendReturnSchema = {
     "actionId": {
       "const": "thread.send",
       "type": "string"
+    },
+    "continued": {
+      "type": "boolean"
     },
     "delivery": {
       "additionalProperties": false,
@@ -112121,6 +116270,51 @@ export const SessionsThreadSendReturnSchema = {
         "type": "object"
       },
       "type": "array"
+    },
+    "receipt": {
+      "additionalProperties": false,
+      "properties": {
+        "dedupeWindowSeconds": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "deduplicatedBy": {
+          "enum": [
+            "key",
+            "content"
+          ],
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "duplicate"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "messageId",
+        "deduplicatedBy",
+        "idempotencyKey",
+        "dedupeWindowSeconds"
+      ],
+      "type": "object"
     },
     "reopened": {
       "type": "boolean"
@@ -112443,6 +116637,61 @@ export const SessionsThreadSendReturnSchema = {
         },
         "updatedAt": {
           "type": "number"
+        },
+        "wait": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "deadlineAt": {
+                  "type": "number"
+                },
+                "kind": {
+                  "enum": [
+                    "ci",
+                    "task",
+                    "review",
+                    "decision",
+                    "merge",
+                    "dispatch",
+                    "instruction"
+                  ],
+                  "type": "string"
+                },
+                "parentInformed": {
+                  "type": "boolean"
+                },
+                "rechecks": {
+                  "type": "number"
+                },
+                "ref": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "since": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "ref",
+                "since",
+                "deadlineAt",
+                "rechecks",
+                "parentInformed"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -112829,6 +117078,61 @@ export const SessionsThreadsReturnSchema = {
           },
           "updatedAt": {
             "type": "number"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineAt": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "enum": [
+                      "ci",
+                      "task",
+                      "review",
+                      "decision",
+                      "merge",
+                      "dispatch",
+                      "instruction"
+                    ],
+                    "type": "string"
+                  },
+                  "parentInformed": {
+                    "type": "boolean"
+                  },
+                  "rechecks": {
+                    "type": "number"
+                  },
+                  "ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "since": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ref",
+                  "since",
+                  "deadlineAt",
+                  "rechecks",
+                  "parentInformed"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -138486,6 +142790,48 @@ export const VideoAnalyzeReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `voice.calls.activity`. */
+export const VoiceCallsActivityInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "call": {
+      "description": "Call id",
+      "type": "string"
+    },
+    "state": {
+      "description": "speaking or quiet",
+      "enum": [
+        "speaking",
+        "quiet"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "call",
+    "state"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `voice.calls.activity`. */
+export const VoiceCallsActivityReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "callId": {
+      "type": "string"
+    },
+    "speaking": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "callId",
+    "speaking"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `voice.calls.approve`. */
 export const VoiceCallsApproveInputSchema = {
   "additionalProperties": false,
@@ -139010,6 +143356,24 @@ export const VoiceCallsListReturnSchema = {
             ],
             "type": "string"
           },
+          "overrides": {
+            "additionalProperties": false,
+            "properties": {
+              "language": {
+                "type": "string"
+              },
+              "liveVoice": {
+                "type": "string"
+              },
+              "ttsModel": {
+                "type": "string"
+              },
+              "voice": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "profileId": {
             "type": "string"
           },
@@ -139335,6 +143699,24 @@ export const VoiceCallsShowReturnSchema = {
           ],
           "type": "string"
         },
+        "overrides": {
+          "additionalProperties": false,
+          "properties": {
+            "language": {
+              "type": "string"
+            },
+            "liveVoice": {
+              "type": "string"
+            },
+            "ttsModel": {
+              "type": "string"
+            },
+            "voice": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
         "profileId": {
           "type": "string"
         },
@@ -139616,6 +143998,14 @@ export const VoiceCallsSilenceReturnSchema = {
 export const VoiceCallsStartInputSchema = {
   "additionalProperties": false,
   "properties": {
+    "language": {
+      "description": "This call's language, if the profile allows it",
+      "type": "string"
+    },
+    "liveVoice": {
+      "description": "This call's GPT-Live voice, if the profile allows it",
+      "type": "string"
+    },
     "mode": {
       "description": "push|live|handsfree|mock (default: the profile's)",
       "type": "string"
@@ -139630,6 +144020,14 @@ export const VoiceCallsStartInputSchema = {
     },
     "session": {
       "description": "Session name or key",
+      "type": "string"
+    },
+    "ttsModel": {
+      "description": "This call's ElevenLabs model, if the profile allows it",
+      "type": "string"
+    },
+    "voice": {
+      "description": "This call's ElevenLabs voice, if the profile allows it",
       "type": "string"
     }
   },
@@ -139696,6 +144094,24 @@ export const VoiceCallsStartReturnSchema = {
         "mock"
       ],
       "type": "string"
+    },
+    "overrides": {
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "liveVoice": {
+          "type": "string"
+        },
+        "ttsModel": {
+          "type": "string"
+        },
+        "voice": {
+          "type": "string"
+        }
+      },
+      "type": "object"
     },
     "profileId": {
       "type": "string"
@@ -139858,6 +144274,12 @@ export const VoiceDevicesListReturnSchema = {
               "lastSeenAt": {
                 "type": "string"
               },
+              "profiles": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "revoked": {
                 "type": "boolean"
               },
@@ -139873,6 +144295,7 @@ export const VoiceDevicesListReturnSchema = {
               "label",
               "contactId",
               "sessions",
+              "profiles",
               "createdAt",
               "expiresAt",
               "revoked"
@@ -139961,6 +144384,10 @@ export const VoiceDevicesPairInputSchema = {
       "description": "Device name, e.g. 'iPhone'",
       "type": "string"
     },
+    "profiles": {
+      "description": "Voice profiles it may start calls with (comma-separated; default '*', any)",
+      "type": "string"
+    },
     "session": {
       "description": "Sessions it may call (comma-separated; '*' only for the owner)",
       "type": "string"
@@ -140003,6 +144430,12 @@ export const VoiceDevicesPairReturnSchema = {
             "lastSeenAt": {
               "type": "string"
             },
+            "profiles": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "revoked": {
               "type": "boolean"
             },
@@ -140018,6 +144451,7 @@ export const VoiceDevicesPairReturnSchema = {
             "label",
             "contactId",
             "sessions",
+            "profiles",
             "createdAt",
             "expiresAt",
             "revoked"
@@ -140084,6 +144518,12 @@ export const VoiceDevicesRevokeReturnSchema = {
             "lastSeenAt": {
               "type": "string"
             },
+            "profiles": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "revoked": {
               "type": "boolean"
             },
@@ -140099,6 +144539,7 @@ export const VoiceDevicesRevokeReturnSchema = {
             "label",
             "contactId",
             "sessions",
+            "profiles",
             "createdAt",
             "expiresAt",
             "revoked"
@@ -140337,6 +144778,48 @@ export const VoiceEnginesListReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `voice.profiles.bind`. */
+export const VoiceProfilesBindInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Profile id",
+      "type": "string"
+    },
+    "session": {
+      "description": "Session name or key",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "session"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `voice.profiles.bind`. */
+export const VoiceProfilesBindReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "profileId": {
+      "type": "string"
+    },
+    "sessionKey": {
+      "type": "string"
+    },
+    "sessionName": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "profileId",
+    "sessionKey",
+    "sessionName"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `voice.profiles.create`. */
 export const VoiceProfilesCreateInputSchema = {
   "additionalProperties": false,
@@ -140344,6 +144827,10 @@ export const VoiceProfilesCreateInputSchema = {
     "allowGuests": {
       "description": "Accept third-party speakers (speech only, never control)",
       "type": "boolean"
+    },
+    "allowedVoices": {
+      "description": "Voices a call may pick when it overrides one ('*' clears)",
+      "type": "string"
     },
     "delivery": {
       "description": "speak|when_idle|silent",
@@ -140385,6 +144872,22 @@ export const VoiceProfilesCreateInputSchema = {
       "description": "push|live|handsfree|mock",
       "type": "string"
     },
+    "overridable": {
+      "description": "Fields a call may change at start: voice,language,ttsModel,liveVoice (none clears)",
+      "type": "string"
+    },
+    "sttLanguage": {
+      "description": "Transcription language when not --language (empty clears)",
+      "type": "string"
+    },
+    "sttModel": {
+      "description": "Transcription model (empty clears)",
+      "type": "string"
+    },
+    "sttProvider": {
+      "description": "Push transcription provider: auto|groq|openai",
+      "type": "string"
+    },
     "ttsModel": {
       "description": "ElevenLabs model id",
       "type": "string"
@@ -140409,6 +144912,12 @@ export const VoiceProfilesCreateReturnSchema = {
       "properties": {
         "allowGuests": {
           "type": "boolean"
+        },
+        "allowedVoices": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "createdAt": {
           "type": "number"
@@ -140451,6 +144960,31 @@ export const VoiceProfilesCreateReturnSchema = {
             "live",
             "handsfree",
             "mock"
+          ],
+          "type": "string"
+        },
+        "overridable": {
+          "items": {
+            "enum": [
+              "voice",
+              "language",
+              "ttsModel",
+              "liveVoice"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sttLanguage": {
+          "type": "string"
+        },
+        "sttModel": {
+          "type": "string"
+        },
+        "sttProvider": {
+          "enum": [
+            "groq",
+            "openai"
           ],
           "type": "string"
         },
@@ -140594,6 +145128,12 @@ export const VoiceProfilesListReturnSchema = {
           "allowGuests": {
             "type": "boolean"
           },
+          "allowedVoices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "createdAt": {
             "type": "number"
           },
@@ -140635,6 +145175,31 @@ export const VoiceProfilesListReturnSchema = {
               "live",
               "handsfree",
               "mock"
+            ],
+            "type": "string"
+          },
+          "overridable": {
+            "items": {
+              "enum": [
+                "voice",
+                "language",
+                "ttsModel",
+                "liveVoice"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sttLanguage": {
+            "type": "string"
+          },
+          "sttModel": {
+            "type": "string"
+          },
+          "sttProvider": {
+            "enum": [
+              "groq",
+              "openai"
             ],
             "type": "string"
           },
@@ -140702,6 +145267,12 @@ export const VoiceProfilesShowReturnSchema = {
         "allowGuests": {
           "type": "boolean"
         },
+        "allowedVoices": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "createdAt": {
           "type": "number"
         },
@@ -140746,6 +145317,31 @@ export const VoiceProfilesShowReturnSchema = {
           ],
           "type": "string"
         },
+        "overridable": {
+          "items": {
+            "enum": [
+              "voice",
+              "language",
+              "ttsModel",
+              "liveVoice"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sttLanguage": {
+          "type": "string"
+        },
+        "sttModel": {
+          "type": "string"
+        },
+        "sttProvider": {
+          "enum": [
+            "groq",
+            "openai"
+          ],
+          "type": "string"
+        },
         "ttsModel": {
           "type": "string"
         },
@@ -140778,6 +145374,39 @@ export const VoiceProfilesShowReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `voice.profiles.unbind`. */
+export const VoiceProfilesUnbindInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "session": {
+      "description": "Session name or key",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `voice.profiles.unbind`. */
+export const VoiceProfilesUnbindReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "sessionKey": {
+      "type": "string"
+    },
+    "unbound": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "sessionKey",
+    "unbound"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `voice.profiles.update`. */
 export const VoiceProfilesUpdateInputSchema = {
   "additionalProperties": false,
@@ -140785,6 +145414,10 @@ export const VoiceProfilesUpdateInputSchema = {
     "allowGuests": {
       "description": "Accept third-party speakers",
       "type": "boolean"
+    },
+    "allowedVoices": {
+      "description": "Voices a call may pick when it overrides one ('*' clears)",
+      "type": "string"
     },
     "delivery": {
       "description": "speak|when_idle|silent",
@@ -140831,6 +145464,22 @@ export const VoiceProfilesUpdateInputSchema = {
       "description": "Stop accepting third-party speakers",
       "type": "boolean"
     },
+    "overridable": {
+      "description": "Fields a call may change at start: voice,language,ttsModel,liveVoice (none clears)",
+      "type": "string"
+    },
+    "sttLanguage": {
+      "description": "Transcription language when not --language (empty clears)",
+      "type": "string"
+    },
+    "sttModel": {
+      "description": "Transcription model (empty clears)",
+      "type": "string"
+    },
+    "sttProvider": {
+      "description": "Push transcription provider: auto|groq|openai",
+      "type": "string"
+    },
     "ttsModel": {
       "description": "ElevenLabs model id",
       "type": "string"
@@ -140855,6 +145504,12 @@ export const VoiceProfilesUpdateReturnSchema = {
       "properties": {
         "allowGuests": {
           "type": "boolean"
+        },
+        "allowedVoices": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "createdAt": {
           "type": "number"
@@ -140897,6 +145552,31 @@ export const VoiceProfilesUpdateReturnSchema = {
             "live",
             "handsfree",
             "mock"
+          ],
+          "type": "string"
+        },
+        "overridable": {
+          "items": {
+            "enum": [
+              "voice",
+              "language",
+              "ttsModel",
+              "liveVoice"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sttLanguage": {
+          "type": "string"
+        },
+        "sttModel": {
+          "type": "string"
+        },
+        "sttProvider": {
+          "enum": [
+            "groq",
+            "openai"
           ],
           "type": "string"
         },

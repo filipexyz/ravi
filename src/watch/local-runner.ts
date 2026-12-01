@@ -13,6 +13,7 @@
 
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { latestConsoleWatchItemAt } from "../inbox/inbox-db.js";
 import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
@@ -69,6 +70,12 @@ export interface LocalWatchRunnerOptions {
   publish?: (subject: string, payload: WatchNatsPayload) => Promise<void>;
   /** Injetável para teste: sem fake, o teste escreveria no banco de verdade. */
   markEventDelivered?: (watchId: string) => void;
+  /**
+   * Última entrega comprovada de um watch do Console (epoch ms). Injetável para
+   * teste; o padrão lê o espelho local do inbox do Console.
+   */
+  lastConsoleDeliveryAt?: (watchId: string) => number | null;
+  now?: () => number;
   stateDir?: string;
 }
 
@@ -79,6 +86,9 @@ interface GhPullRequest {
   isDraft?: boolean;
   headRefOid?: string;
   headRefName?: string;
+  mergeable?: string;
+  baseRefName?: string;
+  baseRefOid?: string;
 }
 
 interface GhWorkflowRun {
@@ -197,7 +207,8 @@ export function createGhLocalWatchSource(runner: (args: string[]) => string): Lo
             "--limit",
             String(MAX_PULL_REQUESTS),
             "--json",
-            "number,title,url,isDraft,headRefOid,headRefName",
+            // Mergeability rides on the same call: no webhook reports a conflict.
+            "number,title,url,isDraft,headRefOid,headRefName,mergeable,baseRefName,baseRefOid",
           ]),
         ) ?? [];
       const runs =
@@ -224,6 +235,10 @@ export function createGhLocalWatchSource(runner: (args: string[]) => string): Lo
           draft: pr.isDraft === true,
           ...(pr.headRefOid ? { headSha: pr.headRefOid } : {}),
           ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
+          // `UNKNOWN` (still computing) is not stored: the last known state carries over.
+          ...(pr.mergeable === "MERGEABLE" || pr.mergeable === "CONFLICTING" ? { mergeable: pr.mergeable } : {}),
+          ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}),
+          ...(pr.baseRefOid ? { baseSha: pr.baseRefOid } : {}),
         };
       }
 
@@ -244,7 +259,7 @@ export function createGhLocalWatchSource(runner: (args: string[]) => string): Lo
         };
       }
 
-      return { version: 1, pullRequests, workflowRuns };
+      return { version: 1, pullRequests, workflowRuns, mergeableTracked: true };
     },
 
     readComments(repo: string, openPullRequests: number[]) {
@@ -282,21 +297,55 @@ function parseJson<T>(raw: string): T | null {
 }
 
 /**
- * Eventos que o Console já entrega para este repo.
+ * Janela em que uma entrega do Console prova que ele está entregando.
+ *
+ * Um watch do Console só tira eventos do local se entregou algo nesta janela.
+ * Watch do Console que declara o evento mas não entrega (caso real: os watches do
+ * Console de filipexyz/ravi ficaram mudos de 19/10 a 01/12) não pode calar o local:
+ * evento perdido é pior que evento duplicado.
+ */
+export const CONSOLE_DELIVERY_PROOF_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface ConsoleCoverageProof {
+  now: number;
+  lastConsoleDeliveryAt: (watchId: string) => number | null;
+  windowMs?: number;
+}
+
+function consoleWatchProvenDelivering(watch: WatchRecord, proof: ConsoleCoverageProof): boolean {
+  const fromRecord = watch.lastEventAt ? Date.parse(watch.lastEventAt) : Number.NaN;
+  const fromInbox = proof.lastConsoleDeliveryAt(watch.id);
+  const candidates = [fromRecord, fromInbox ?? Number.NaN].filter((value) => Number.isFinite(value));
+  if (candidates.length === 0) return false;
+  const last = Math.max(...candidates);
+  return proof.now - last <= (proof.windowMs ?? CONSOLE_DELIVERY_PROOF_WINDOW_MS);
+}
+
+/**
+ * Eventos que o Console comprovadamente entrega para este repo.
  *
  * Console e local podem observar o mesmo repo, e aí o mesmo evento sairia duas
  * vezes: o webhook chega na hora, o poll chega até um minuto depois, e o cooldown
- * do trigger não cobre essa distância. Regra: **onde o Console cobre, o local não
- * publica**. O local existe para preencher o que o Console não entrega — CI, hoje.
+ * do trigger não cobre essa distância. Regra: **onde o Console entrega, o local não
+ * publica**. Declarar o evento não basta: o watch do Console precisa ter entregado
+ * algo dentro de `CONSOLE_DELIVERY_PROOF_WINDOW_MS` (pelo `lastEventAt` do registro
+ * ou pelo espelho local do inbox). Sem prova, o local publica.
  *
  * Os eventTypes do Console vêm prefixados (`watch.github.pull_request.opened`); os
  * do local são bare.
  */
-export function consoleCoveredEventTypes(watches: WatchRecord[], provider: string, resourceRef: string): Set<string> {
+export function consoleCoveredEventTypes(
+  watches: WatchRecord[],
+  provider: string,
+  resourceRef: string,
+  proof: ConsoleCoverageProof,
+): Set<string> {
   const prefix = `watch.${provider}.`;
   const covered = new Set<string>();
   for (const watch of watches) {
     if (watch.placement !== "console" || watch.provider !== provider || watch.resourceRef !== resourceRef) continue;
+    if (watch.status !== "active") continue;
+    if (!consoleWatchProvenDelivering(watch, proof)) continue;
     for (const eventType of watch.eventTypes) {
       covered.add(eventType.startsWith(prefix) ? eventType.slice(prefix.length) : eventType);
     }
@@ -330,6 +379,8 @@ export class LocalWatchRunner {
   private readonly listLocalWatches: () => WatchRecord[];
   private readonly publish: (subject: string, payload: WatchNatsPayload) => Promise<void>;
   private readonly markEventDelivered: (watchId: string) => void;
+  private readonly lastConsoleDeliveryAt: (watchId: string) => number | null;
+  private readonly now: () => number;
   private readonly stateDir: string;
 
   constructor(options: LocalWatchRunnerOptions = {}) {
@@ -339,6 +390,8 @@ export class LocalWatchRunner {
       options.listLocalWatches ?? (() => listWatches({ provider: "github", status: "active" }).items);
     this.publish = options.publish ?? ((subject, payload) => nats.emit(subject, { ...payload }));
     this.markEventDelivered = options.markEventDelivered ?? markWatchEventDelivered;
+    this.lastConsoleDeliveryAt = options.lastConsoleDeliveryAt ?? latestConsoleWatchItemAt;
+    this.now = options.now ?? Date.now;
     this.stateDir = join(options.stateDir ?? getRaviStateDir(), "watch-local");
   }
 
@@ -370,7 +423,10 @@ export class LocalWatchRunner {
         if (watch.placement !== "local" || watch.provider !== "github") continue;
         result.watchesScanned += 1;
         try {
-          const consoleCovered = consoleCoveredEventTypes(watches, watch.provider, watch.resourceRef);
+          const consoleCovered = consoleCoveredEventTypes(watches, watch.provider, watch.resourceRef, {
+            now: this.now(),
+            lastConsoleDeliveryAt: this.lastConsoleDeliveryAt,
+          });
           result.eventsPublished += await this.pollWatch(watch, consoleCovered);
         } catch (error) {
           result.errors += 1;

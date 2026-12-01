@@ -31,6 +31,8 @@ A decision owns a question, owner, immutable answer and audit history. Tasks and
 ## Identity and authority
 
 - Every decision MUST have exactly one origin: `task` with a task id, or `thread` with a managed thread lifecycle id. A thread MUST additionally pin its canonical chat id and waiting session key; neither a display name nor a raw Slack timestamp is its semantic identity.
+
+  > Superseded by `tasks/attempts` (draft target model, 29/11/2026): origin becomes `task` only, plus the attempt that asked (`asked_in_attempt`); a thread's question goes to its implicit task, which already exists, so no task is created merely for the question. Existing `thread` origins (`slack-thread:<uuid>` lifecycle ids) migrate to tasks keeping the old id as provenance, never as a key (phase 3). This rule and the "MUST NOT create a task merely to store a thread's question" sentence in Intent stand until phase 3 lands.
 - Read and mutation authorization MUST be inherited from the origin. Unknown and inaccessible origins MUST be indistinguishable. A decisions command grant alone MUST NOT grant access to another task/session.
 - Task authority MUST retain the existing creator/assignee/dispatcher/explicit-task-grant policy and agent-owner answering relationship. Thread authority MUST require access/modify of the child session or its recorded parent relationship. Siblings MUST NOT gain access merely by sharing an agent.
 - The command namespace is independently gated. This release MUST NOT automatically grant `execute:group:decisions`, change permission ceilings, or reinterpret `owner`/`--by` as authenticated human approval.

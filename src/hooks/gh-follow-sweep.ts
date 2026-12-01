@@ -32,10 +32,12 @@ import {
   ensureGhWatchFollow,
   ensureFollowWatchProducer,
   ghFollowFilter,
+  ghFollowMessage,
   ghFollowDeliveryPatch,
   ghFollowReplyTargetPatch,
   isGhFollowManagedWatch,
   isSupersededGhFollowFilter,
+  isSupersededGhFollowMessage,
 } from "./gh-watch.js";
 import {
   addPendingGhFollow,
@@ -150,6 +152,23 @@ export function selectGhFollowFilterRepairs(triggers: Trigger[]): Array<{ trigge
       !validateFilter(trigger.filter).ok || isSupersededGhFollowFilter(trigger.filter, parsed.repo, parsed.prNumber);
     if (!stale) continue;
     repairs.push({ trigger, filter: ghFollowFilter(parsed.repo, parsed.prNumber) });
+  }
+  return repairs;
+}
+
+/**
+ * Follows still carrying the canonical message of an earlier release. Like the
+ * filter, a message nobody customised is moved to the current text, so an existing
+ * follow learns what a new event (a merge conflict) asks of its owner. A message
+ * that matches no known generation is somebody's own and stays.
+ */
+export function selectGhFollowMessageRepairs(triggers: Trigger[]): Array<{ trigger: Trigger; message: string }> {
+  const repairs: Array<{ trigger: Trigger; message: string }> = [];
+  for (const trigger of triggers) {
+    const parsed = parseGhFollowTriggerName(trigger.name ?? "");
+    if (!parsed) continue;
+    if (!isSupersededGhFollowMessage(trigger.message, parsed.repo, parsed.prNumber)) continue;
+    repairs.push({ trigger, message: ghFollowMessage(parsed.repo, parsed.prNumber) });
   }
   return repairs;
 }
@@ -307,11 +326,16 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
     const filterRepairs = new Map(
       selectGhFollowFilterRepairs(alive).map(({ trigger, filter }) => [trigger.id, filter]),
     );
+    const messageRepairs = new Map(
+      selectGhFollowMessageRepairs(alive).map(({ trigger, message }) => [trigger.id, message]),
+    );
     for (const trigger of alive) {
       try {
         const patch = { ...ghFollowDeliveryPatch(trigger), ...ghFollowReplyTargetPatch(trigger) };
         const filter = filterRepairs.get(trigger.id);
         if (filter) patch.filter = filter;
+        const message = messageRepairs.get(trigger.id);
+        if (message) patch.message = message;
         if (Object.keys(patch).length === 0) continue;
         updateTrigger(trigger.id, patch);
         result.triggersRepaired += 1;

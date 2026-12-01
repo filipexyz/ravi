@@ -8,14 +8,17 @@ import { VOICE_DEVICE_CAPABILITIES, VOICE_DEVICE_CONTEXT_KIND } from "./authorit
 import { VoiceDoorService, type VoiceDoorDeps } from "./door.js";
 import type { ClipSpeechEngine } from "./engines/types.js";
 import {
+  addVoiceDailyUsage,
   appendVoiceEvent,
   getVoiceCall,
   getVoiceDailyUsage,
+  getVoiceProfileDailyUsage,
   insertVoiceCall,
   listVoiceEvents,
   listVoiceTurns,
   saveVoiceProfile,
   defaultVoiceProfile,
+  deleteVoiceProfile,
   updateOpenVoiceCall,
   endOpenVoiceCall,
   updateVoiceCall,
@@ -126,6 +129,7 @@ function harness(
     noTurnStarted?: boolean;
     /** An isolated prompt queued earlier runs as its own turn between the in-flight turn and this one. */
     otherPromptQueues?: boolean;
+    whenIdleMaxWaitMs?: number;
   } = {},
 ) {
   let sessionChain: Promise<void> = Promise.resolve();
@@ -195,6 +199,7 @@ function harness(
       },
     },
     transcriptWaitMs: 200,
+    ...(options.whenIdleMaxWaitMs ? { whenIdleMaxWaitMs: options.whenIdleMaxWaitMs } : {}),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
   };
   return { hub, history, prompts, door: new VoiceDoorService(deps) };
@@ -605,6 +610,234 @@ describe("voice door", () => {
     await until(() => getVoiceCall(call.id)?.state === "ended", "ended by limit");
     expect(getVoiceCall(call.id)?.endedReason).toBe("limit");
     expect(getVoiceDailyUsage().costUsd).toBeGreaterThan(0);
+  });
+
+  it("meters the daily limit per profile: another profile's spend neither blocks nor ends a call", async () => {
+    addVoiceDailyUsage("busy", 5, 60);
+    saveVoiceProfile({ ...defaultVoiceProfile(), id: "quiet", maxDailyCostUsd: 1 });
+    const { door } = harness();
+    const call = makeCall("push", { profileId: "quiet" });
+    await door.handleControl({
+      op: "utterance",
+      callId: call.id,
+      turnId: "vt_q",
+      text: "oi",
+      speaker: { kind: "operator", id: "operator" },
+    });
+    await until(() => listVoiceTurns(call.id)[0]?.state === "done", "turn done");
+    await until(() => getVoiceProfileDailyUsage("quiet").costUsd > 0, "quiet metered");
+    expect(getVoiceCall(call.id)?.state).not.toBe("ended");
+    expect(listVoiceEvents(call.id).some((event) => event.data.limit === "max_daily_cost")).toBe(false);
+    expect(getVoiceProfileDailyUsage("busy").costUsd).toBe(5);
+    expect(getVoiceDailyUsage().costUsd).toBeCloseTo(5 + getVoiceProfileDailyUsage("quiet").costUsd, 5);
+  });
+
+  it("a call whose profile was deleted spends and is limited on the default profile", async () => {
+    saveVoiceProfile({ ...defaultVoiceProfile(), maxCallCostUsd: 100, maxDailyCostUsd: 0.005 });
+    saveVoiceProfile({ ...defaultVoiceProfile(), id: "gone", maxCallCostUsd: 100, maxDailyCostUsd: 100 });
+    const { door } = harness();
+    const call = makeCall("push", { profileId: "gone" });
+    deleteVoiceProfile("gone");
+    await door.handleControl({
+      op: "utterance",
+      callId: call.id,
+      turnId: "vt_g",
+      text: "oi",
+      speaker: { kind: "operator", id: "operator" },
+    });
+    await until(() => getVoiceCall(call.id)?.state === "ended", "ended by the default daily limit");
+    expect(listVoiceEvents(call.id).some((event) => event.data.limit === "max_daily_cost")).toBe(true);
+    expect(getVoiceProfileDailyUsage("default").costUsd).toBeGreaterThan(0);
+    expect(getVoiceProfileDailyUsage("gone").costUsd).toBe(0);
+  });
+
+  it("ends the call when its own profile reaches the daily limit", async () => {
+    saveVoiceProfile({ ...defaultVoiceProfile(), id: "tight", maxCallCostUsd: 100, maxDailyCostUsd: 0.005 });
+    const { door } = harness();
+    const call = makeCall("push", { profileId: "tight" });
+    await door.handleControl({
+      op: "utterance",
+      callId: call.id,
+      turnId: "vt_t",
+      text: "oi",
+      speaker: { kind: "operator", id: "operator" },
+    });
+    await until(() => getVoiceCall(call.id)?.state === "ended", "ended by daily limit");
+    expect(getVoiceCall(call.id)?.endedReason).toBe("limit");
+    expect(listVoiceEvents(call.id).some((event) => event.data.limit === "max_daily_cost")).toBe(true);
+  });
+
+  describe("when_idle delivery", () => {
+    const spoke = (callId: string) => listVoiceEvents(callId).some((event) => event.type === "agent.transcript");
+    const say = (door: VoiceDoorService, callId: string, turnId: string) =>
+      door.handleControl({
+        op: "utterance",
+        callId,
+        turnId,
+        text: "oi",
+        speaker: { kind: "operator", id: "operator" },
+      });
+
+    it("holds the reply while the person talks and speaks it once they stop", async () => {
+      saveVoiceProfile({ ...defaultVoiceProfile(), id: "idle", delivery: "when_idle" });
+      const { door } = harness({ whenIdleMaxWaitMs: 60_000 });
+      const call = makeCall("push", { profileId: "idle" });
+      await door.handleControl({ op: "activity", callId: call.id, speaking: true });
+      await say(door, call.id, "vt_i1");
+      await until(() => getVoiceProfileDailyUsage("idle").costUsd === 0 && listVoiceTurns(call.id).length > 0, "turn");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(spoke(call.id)).toBe(false);
+      await door.handleControl({ op: "activity", callId: call.id, speaking: false });
+      await until(() => spoke(call.id), "spoken after the person stopped");
+      const transcript = listVoiceEvents(call.id).find((event) => event.type === "agent.transcript");
+      expect(transcript?.data.delivery).toBe("when_idle");
+    });
+
+    it("speaks at the ceiling when the stop never comes, not before", async () => {
+      saveVoiceProfile({ ...defaultVoiceProfile(), id: "idle", delivery: "when_idle" });
+      const { door } = harness({ whenIdleMaxWaitMs: 600 });
+      const call = makeCall("push", { profileId: "idle" });
+      const startedAt = Date.now();
+      await door.handleControl({ op: "activity", callId: call.id, speaking: true });
+      await say(door, call.id, "vt_i2");
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(spoke(call.id)).toBe(false);
+      await until(() => spoke(call.id), "spoken at the ceiling");
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(550);
+    });
+
+    it("a person who has talked longer than the ceiling still holds a new reply, shown as listening", async () => {
+      saveVoiceProfile({ ...defaultVoiceProfile(), id: "idle", delivery: "when_idle" });
+      const { door } = harness({ whenIdleMaxWaitMs: 300 });
+      const call = makeCall("push", { profileId: "idle" });
+      await door.handleControl({ op: "activity", callId: call.id, speaking: true });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await say(door, call.id, "vt_i8");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(spoke(call.id)).toBe(false);
+      expect(getVoiceCall(call.id)?.agentState).toBe("listening");
+      await door.handleControl({ op: "activity", callId: call.id, speaking: false });
+      await until(() => spoke(call.id), "spoken once the person stopped");
+    });
+
+    it("a ceiling reached with no quiet drops the stale signal, so the next reply is not held again", async () => {
+      saveVoiceProfile({ ...defaultVoiceProfile(), id: "idle", delivery: "when_idle" });
+      const { door } = harness({ whenIdleMaxWaitMs: 250 });
+      const call = makeCall("push", { profileId: "idle" });
+      await door.handleControl({ op: "activity", callId: call.id, speaking: true });
+      await say(door, call.id, "vt_s1");
+      await until(() => spoke(call.id), "first reply spoken at the ceiling");
+      const firstCount = listVoiceEvents(call.id).filter((event) => event.type === "agent.transcript").length;
+      const startedAt = Date.now();
+      await say(door, call.id, "vt_s2");
+      await until(
+        () => listVoiceEvents(call.id).filter((event) => event.type === "agent.transcript").length > firstCount,
+        "second reply spoken",
+      );
+      expect(Date.now() - startedAt).toBeLessThan(220);
+    });
+
+    it("a call that changes its language transcribes in it too", async () => {
+      const { effectiveVoiceProfile } = await import("./types.js");
+      const profile = { ...defaultVoiceProfile(), language: "pt", sttLanguage: "pt" };
+      expect(effectiveVoiceProfile(profile, { language: "en" })).toMatchObject({ language: "en" });
+      expect(effectiveVoiceProfile(profile, { language: "en" }).sttLanguage).toBeUndefined();
+      expect(effectiveVoiceProfile(profile, { voice: "v" }).sttLanguage).toBe("pt");
+    });
+
+    it("one reply gets one ceiling, even when it waits before and after synthesis", async () => {
+      saveVoiceProfile({ ...defaultVoiceProfile(), id: "idle", delivery: "when_idle" });
+      const { door } = harness({
+        whenIdleMaxWaitMs: 400,
+        clip: {
+          transcribe: async () => ({ text: "", durationSec: 0, provider: "test" }),
+          synthesize: async ({ text }) => {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            return {
+              bytes: new Uint8Array([1]),
+              mime: "audio/mpeg",
+              characters: text.length,
+              costUsd: 0,
+              durationSec: 1,
+            };
+          },
+        },
+      });
+      const call = makeCall("push", { profileId: "idle" });
+      await door.handleControl({ op: "activity", callId: call.id, speaking: true });
+      const startedAt = Date.now();
+      await say(door, call.id, "vt_i9");
+      await until(() => spoke(call.id), "spoken");
+      // 400 ms hold + 150 ms synthesis; a second full ceiling would push it past 950 ms.
+      expect(Date.now() - startedAt).toBeLessThan(850);
+    });
+
+    it("a person who starts talking while the clip is synthesized still holds it", async () => {
+      saveVoiceProfile({ ...defaultVoiceProfile(), id: "idle", delivery: "when_idle" });
+      let releaseSynthesis: () => void = () => {};
+      let synthesizing: () => void = () => {};
+      const inSynthesis = new Promise<void>((resolve) => {
+        synthesizing = resolve;
+      });
+      const { door } = harness({
+        whenIdleMaxWaitMs: 60_000,
+        clip: {
+          transcribe: async () => ({ text: "", durationSec: 0, provider: "test" }),
+          synthesize: async ({ text }) => {
+            synthesizing();
+            await new Promise<void>((resolve) => {
+              releaseSynthesis = resolve;
+            });
+            return {
+              bytes: new Uint8Array([1]),
+              mime: "audio/mpeg",
+              characters: text.length,
+              costUsd: 0,
+              durationSec: 1,
+            };
+          },
+        },
+      });
+      const call = makeCall("push", { profileId: "idle" });
+      await say(door, call.id, "vt_i7");
+      await inSynthesis;
+      await door.handleControl({ op: "activity", callId: call.id, speaking: true });
+      releaseSynthesis();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(spoke(call.id)).toBe(false);
+      await door.handleControl({ op: "activity", callId: call.id, speaking: false });
+      await until(() => spoke(call.id), "spoken once the person stopped");
+    });
+
+    it("speaks at once when nobody is talking, and speak delivery never waits", async () => {
+      saveVoiceProfile({ ...defaultVoiceProfile(), id: "idle", delivery: "when_idle" });
+      const quiet = harness({ whenIdleMaxWaitMs: 60_000 });
+      const idleCall = makeCall("push", { profileId: "idle" });
+      await say(quiet.door, idleCall.id, "vt_i3");
+      await until(() => spoke(idleCall.id), "spoken with nobody talking");
+
+      const talking = harness({ whenIdleMaxWaitMs: 60_000 });
+      const speakCall = makeCall("push", { speaker: { kind: "operator", id: "other" } });
+      await talking.door.handleControl({ op: "activity", callId: speakCall.id, speaking: true });
+      await say(talking.door, speakCall.id, "vt_i4");
+      await until(() => spoke(speakCall.id), "speak delivery ignores the person talking");
+    });
+
+    it("ending the call releases held speech without speaking it", async () => {
+      saveVoiceProfile({ ...defaultVoiceProfile(), id: "idle", delivery: "when_idle" });
+      const { door } = harness({ whenIdleMaxWaitMs: 60_000 });
+      const call = makeCall("push", { profileId: "idle" });
+      await door.handleControl({ op: "activity", callId: call.id, speaking: true });
+      await say(door, call.id, "vt_i5");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await door.handleControl({ op: "end", callId: call.id, reason: "ended" });
+      await until(() => listVoiceTurns(call.id)[0]?.state === "done", "turn settles after the call ended");
+      expect(spoke(call.id)).toBe(false);
+      // The held reply no longer blocks the session: the next call's turn on it speaks right away.
+      const next = makeCall("push", { speaker: { kind: "operator", id: "next" } });
+      await say(door, next.id, "vt_i6");
+      await until(() => spoke(next.id), "the next call on the session is not stuck behind the held reply");
+    });
   });
 
   it("live calls end on restart; other calls survive and in-flight turns fail", async () => {

@@ -42,6 +42,39 @@ An agent is not a human user, contact, chat, route, or permission profile.
 - Agent `effort` is a fallback default for sessions without
   `session.effortOverride` and for task/profile gaps; it MUST NOT override
   task, dispatch, or profile runtime settings.
+- `ravi agents set <id> defaults <json>` MUST apply the JSON as a patch: keys
+  absent from it are kept and a key set to `null` is removed. The read of the
+  current row, the merge and the write MUST happen in one IMMEDIATE write
+  transaction, so a concurrent writer in another process cannot lose an
+  update. Writers that build a whole defaults object from an earlier read
+  (`agents permissions`, `agents model-broker`, a Library profile, the
+  capability provider) MUST land only what they changed, applied over the
+  stored row in one transaction (`dbRebaseAgentDefaults`). The merge is deep:
+  when nobody else wrote, the writer's value stands as built; otherwise objects
+  merge key by key at any depth and arrays merge as sets (added elements
+  appended, removed elements dropped). `runtimePermissions.capabilities`
+  entries are compared by canonical identity (`permission:objectType:objectId`
+  string and object forms are the same capability), so a revocation applies
+  whatever format another writer stored. Two writers that touch
+  different entries of the same top-level key (two capabilities granted
+  concurrently) both land. The break-glass check of that write MUST judge the
+  transition from the row as stored inside the transaction, not the copy the
+  caller read earlier (the `dbUpdateAgent` sink guard runs inside it).
+  `agents set defaults` MUST refuse any change to `runtimePermissions`; only
+  `ravi agents permissions <id>` writes it, for agents and the operator alike.
+- Every write to `agents` that changes something MUST leave one `audit_log` row
+  (`agent.updated`) with the caller and the changed fields/defaults keys, and
+  only the old value of changed or removed keys in `detail.previous` (named
+  `previousDefaults`, holding the whole object, before #1057), with
+  secret-looking key names redacted at any depth; never the whole previous
+  object. The audit write fails open: a
+  failure is logged as a warning and the agent write still lands, because the
+  audit exists to say who wrote, not to gate writes.
+- A client that edits part of an agent's defaults MUST send only the keys it
+  edits (a patch), never a copy of the rest of the object: a copied value would
+  replay over a concurrent edit. It MUST NOT locate the agent through a
+  paginated list (27/11: the WhatsApp overlay missed `main` in a paginated list
+  and erased its defaults) and MUST NOT write when the agent cannot be read by id.
 - Agent grants are a ceiling for what the executor can possibly do.
 - Agent grants MUST NOT become ambient authority for every contact or chat that
   can speak to the agent.
@@ -112,5 +145,32 @@ be one write. `agents set <id> provider <p> --model <m>` validates the pair
 together and replaces both in one update; like any direct `model` write it also
 drops a referenced preset instead of keeping a reference the new provider could
 not run. `agents set <id> model clear` removes the direct `model` without
-validating it. With `--force`, the paired write also clears session model
-overrides, because the agent's model default changed with the provider.
+validating it.
+
+### Session pins on a runtime switch
+
+A session pinned to its own provider/model (a thread created with
+`--provider`/`--model`, a DM moved to another runtime) is a decision about that
+session, not drift. An agent runtime write MUST keep every pin the session can
+still run. Two flags clear pins, and they MUST NOT be confused:
+
+- `--force` clears only the overrides the new defaults would strand (see
+  `runtime/defaults`): the model override of a session that follows the agent
+  provider, or the provider override of a session that would inherit a model
+  its provider cannot run. Each stranded session loses exactly that one
+  override; every other pin, on any provider, is kept. The refusal without
+  `--force` MUST name the exact number it would clear.
+- `--clear-session-overrides` clears the provider/model override of every
+  session of the agent so all of them adopt the agent config. It is the only
+  way to do that and is never implied by `--force`.
+
+`--dry-run` (provider, model and modelPreset only) runs the same session sync
+against the planned agent config, writes nothing, and exits 3 with a plan that
+lists the sessions it would clear, keep and rematerialize, with counts. The
+preview and the write share one code path, so the preview cannot under-report
+the write. Human output after a write lists what was cleared (with a restore
+command) and what was kept.
+
+Incident, 30/11/2026: switching `main` from pi to claude with `--force`, after
+a refusal that promised to clear 6 incompatible overrides, cleared about 600
+session pins, including every open thread's model.

@@ -401,6 +401,8 @@ use a native HTTP client with the same REST semantics instead of shelling out to
 | `pull_request.ready_for_review` | pulls list | cached draft true -> false | `derived` |
 | `pull_request.converted_to_draft` | pulls list | cached draft false -> true | `derived` |
 | `pull_request.synchronize` | pulls list | cached head sha changed | `derived` |
+| `pull_request.conflict` | `gh pr list --json mergeable,baseRefName,baseRefOid` (same call as the PR snapshot) | last known `mergeable` -> `CONFLICTING`; `UNKNOWN` keeps the last known state | `derived` |
+| `pull_request.conflict_resolved` | same call | last known `CONFLICTING` -> `MERGEABLE` | `derived` |
 | `pull_request.review_requested` | pulls list + requested reviewers snapshot | reviewer/team added | `best_effort` |
 | `pull_request.closed` | pulls list | cached state open -> closed, `merged_at` null | `derived` |
 | `pull_request.merged` | pulls list | cached state open -> closed, `merged_at` set | `derived` |
@@ -471,6 +473,25 @@ Dedupe keys SHOULD use stable GitHub ids when available:
 Webhook delivery ids MUST be stored as delivery evidence when available, but
 semantic dedupe MUST be based on provider object identity and event type so
 replayed webhook deliveries do not create duplicate trigger firings.
+
+## Console And Local On The Same Repo
+
+When a Console watch and a local watch observe the same repo, the local poller
+MUST NOT publish the event types the Console watch delivers, to avoid the same
+event firing twice (webhook now, poll up to a minute later).
+
+Declaring an event type is not proof of delivery. The local poller MUST only
+step aside for an active Console watch that delivered something within the proof
+window (`CONSOLE_DELIVERY_PROOF_WINDOW_MS`, 24 h), read from the watch record's
+`lastEventAt` or from the local Console inbox mirror (`dedupe_key` prefix
+`watch:<watchId>:`). Without that proof, the local poller publishes.
+
+Pattern (incident 2026-12-01): the Console watches of `filipexyz/ravi` declared
+`pull_request.merged|closed|opened` and delivered nothing from 2026-10-19; the
+local `gh-follow` watch suppressed exactly those types, so merge handoffs never
+closed (404 of 406 closed by hand) and `gh-follow` never woke a thread on merge.
+A guard that trusts a declaration without reconciling it with live evidence
+silences the fallback. A lost event is worse than a duplicate.
 
 ## Payload
 

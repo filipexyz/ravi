@@ -75,6 +75,7 @@ import { TURN_REPLY_TARGET_METADATA_KEY, type TurnReplyTarget } from "./turn-rep
 import { isRuntimeContextLive } from "./context-liveness.js";
 import { isWorkHandoff, resolveHumanRequestCaller } from "./human-request.js";
 import { resolvePersonCredentialCaller } from "./person-credential.js";
+import { MCP_CALL_ID_PATTERN } from "../mcp/calls-db.js";
 
 export interface RuntimeRequestContextOptions {
   dbSessionKey: string;
@@ -567,6 +568,7 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
 }): {
   capabilities: ContextCapability[];
   metadata: Record<string, unknown>;
+  agentIdentityCapabilities: ContextCapability[];
 } {
   const actorMetadata = resolveAuthorityActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
   const actorPrincipal = resolveActorPrincipal(actorMetadata);
@@ -595,6 +597,38 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
     consoleBinding,
     userOverlay,
   });
+}
+
+/**
+ * For the authority parity report (spec cloud/authority), which decides nothing: what a turn of `contactId` in the
+ * Ravi chat `chatId` gets from `agentId` today, computed as a live turn from that person is (agent identity, their chat
+ * grants, owner authority, break-glass), with no relay, automation or observation; and the agent identity's own
+ * capabilities there, the ceiling any person's power is cut by.
+ */
+export function contactTurnAuthority(input: {
+  agentId: string;
+  contactId: string;
+  chatId: string;
+  channel?: string;
+  accountId?: string;
+}): { today: ContextCapability[]; ceiling: ContextCapability[] } {
+  const prompt: RuntimeLaunchPrompt = {
+    prompt: "",
+    source: {
+      channel: input.channel ?? "",
+      accountId: input.accountId ?? "",
+      chatId: input.chatId,
+      canonicalChatId: input.chatId,
+      actorType: "contact",
+      contactId: input.contactId,
+    },
+  };
+  const result = buildAgentIdentityRuntimeContextInputForPrompt({
+    agentId: input.agentId,
+    prompt,
+    capabilities: buildRuntimeContextCapabilities(input.agentId),
+  });
+  return { today: result.capabilities, ceiling: result.agentIdentityCapabilities };
 }
 
 /**
@@ -640,6 +674,8 @@ function buildAgentIdentityRuntimeContextInput(options: {
 }): {
   capabilities: ContextCapability[];
   metadata: Record<string, unknown>;
+  /** The agent identity's own capabilities in this compartment: the ceiling a person's power is cut by. */
+  agentIdentityCapabilities: ContextCapability[];
 } {
   const observationCapabilities = parseObservationPermissionGrants(options.prompt._observation?.permissionGrants);
   const compartment = resolveAgentIdentityCompartment(options.prompt, options.actorPrincipal, options.surfacePrincipal);
@@ -723,6 +759,7 @@ function buildAgentIdentityRuntimeContextInput(options: {
 
   return {
     capabilities: turnScopedCapabilities,
+    agentIdentityCapabilities,
     metadata: {
       authorityMode: AGENT_IDENTITY_AUTHORITY_MODE,
       authorityResolver: AGENT_IDENTITY_AUTHORITY_RESOLVER,
@@ -1310,6 +1347,15 @@ function resolveAutomationPromptPrincipal(
       subjectId: "session-followup",
     };
   }
+  if (prompt._mcpCall) {
+    // A background MCP call's outcome: its own automation principal, never the
+    // operator or the person who started the call. A malformed id fails closed.
+    const callId = typeof prompt._mcpCall.id === "string" ? prompt._mcpCall.id : "";
+    return {
+      subjectType: "automation",
+      subjectId: MCP_CALL_ID_PATTERN.test(callId) ? `mcp-call:${callId}` : "mcp-call:invalid",
+    };
+  }
   if (prompt._heartbeat) {
     return { subjectType: "automation", subjectId: "heartbeat" };
   }
@@ -1386,6 +1432,14 @@ function buildAutomationIdentityProvenance(prompt: RuntimeLaunchPrompt): Record<
       source: "session-followup",
       ...(prompt._sessionFollowupCadenceId ? { cadenceId: prompt._sessionFollowupCadenceId } : {}),
       ...(prompt._sessionFollowupRunId ? { runId: prompt._sessionFollowupRunId } : {}),
+    };
+  }
+  if (prompt._mcpCall) {
+    return {
+      source: "mcp-call",
+      ...(typeof prompt._mcpCall.id === "string" && MCP_CALL_ID_PATTERN.test(prompt._mcpCall.id)
+        ? { callId: prompt._mcpCall.id }
+        : {}),
     };
   }
   if (prompt._heartbeat) return { source: "heartbeat" };

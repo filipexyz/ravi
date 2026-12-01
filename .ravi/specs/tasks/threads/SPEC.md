@@ -24,6 +24,8 @@ normative: true
 
 # Channel-independent task threads
 
+> Superseded in part by `tasks/attempts` (draft target model, 29/11/2026). The task-owned `threads` record becomes the task's journal and stops carrying its own status (phase 6). The assignment and its admission receipt become the attempt (phase 2). New executors use `agent:<agent>:attempt:<attempt-id>` keys (phase 8); existing keys stay. The phase 2 of this spec (destination-scoped bindings, per-message correlation) is absorbed by Rule 0 of `tasks/attempts`. Every rule below stands until the phase that replaces it lands.
+
 ## Phase 1 boundary
 
 A task MUST materialize exactly one exclusive canonical `threads` record. No channel, chat,

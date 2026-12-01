@@ -39,6 +39,10 @@ public final class RaviClient {
     AudioNamespace(transport: transport)
   }
 
+  public var authority: AuthorityNamespace {
+    AuthorityNamespace(transport: transport)
+  }
+
   public var bases: BasesNamespace {
     BasesNamespace(transport: transport)
   }
@@ -165,6 +169,10 @@ public final class RaviClient {
 
   public var mail: MailNamespace {
     MailNamespace(transport: transport)
+  }
+
+  public var mcp: McpNamespace {
+    McpNamespace(transport: transport)
   }
 
   public var media: MediaNamespace {
@@ -894,6 +902,25 @@ public struct AudioNamespace: Sendable {
   }
 }
 
+public struct AuthorityNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func parity(_ options: AuthorityParityOptions = .init()) async throws -> AuthorityParityReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["authority"], command: "parity", body: requestBody, as: AuthorityParityReturn.self)
+  }
+
+  public func status() async throws -> AuthorityStatusReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["authority"], command: "status", body: requestBody, as: AuthorityStatusReturn.self)
+  }
+}
+
 public struct BasesNamespace: Sendable {
   private let transport: any RaviTransport
 
@@ -1483,12 +1510,20 @@ public struct ChannelsNamespace: Sendable {
     return try await transport.call(groupSegments: ["channels"], command: "restart", body: requestBody, as: ChannelsRestartReturn.self)
   }
 
-  public func set(_ name: String, _ key: String, _ value: String) async throws -> ChannelsSetReturn {
+  public func set(_ name: String, _ key: String, _ value: String, _ options: ChannelsSetOptions = .init()) async throws -> ChannelsSetReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["name"] = try RaviJSON.fromEncodable(name)
     requestBody["key"] = try RaviJSON.fromEncodable(key)
     requestBody["value"] = try RaviJSON.fromEncodable(value)
+    try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["channels"], command: "set", body: requestBody, as: ChannelsSetReturn.self)
+  }
+
+  public func shadowReport(_ name: String, _ options: ChannelsShadowReportOptions = .init()) async throws -> ChannelsShadowReportReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["channels"], command: "shadow-report", body: requestBody, as: ChannelsShadowReportReturn.self)
   }
 
   public func show(_ name: String) async throws -> ChannelsShowReturn {
@@ -3289,6 +3324,12 @@ public struct DaemonNamespace: Sendable {
     let requestBody: [String: RaviJSON] = [:]
     return try await transport.call(groupSegments: ["daemon"], command: "uninstall", body: requestBody, as: DaemonUninstallReturn.self)
   }
+
+  public func update(_ options: DaemonUpdateOptions = .init()) async throws -> DaemonUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["daemon"], command: "update", body: requestBody, as: DaemonUpdateReturn.self)
+  }
 }
 
 public struct DecisionsNamespace: Sendable {
@@ -4417,6 +4458,162 @@ public struct MailThreadsNamespace: Sendable {
     requestBody["thread"] = try RaviJSON.fromEncodable(thread)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["mail","threads"], command: "read", body: requestBody, as: MailThreadsReadReturn.self)
+  }
+}
+
+public struct McpNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public var calls: McpCallsNamespace {
+    McpCallsNamespace(transport: transport)
+  }
+
+  public var skills: McpSkillsNamespace {
+    McpSkillsNamespace(transport: transport)
+  }
+
+  public func add(_ name: String, _ options: McpAddOptions = .init()) async throws -> McpAddReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "add", body: requestBody, as: McpAddReturn.self)
+  }
+
+  public func attach(_ name: String, _ agent: String, _ options: McpAttachOptions = .init()) async throws -> McpAttachReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "attach", body: requestBody, as: McpAttachReturn.self)
+  }
+
+  public func call(_ server: String, _ tool: String, _ options: McpCallOptions = .init()) async throws -> McpCallReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["server"] = try RaviJSON.fromEncodable(server)
+    requestBody["tool"] = try RaviJSON.fromEncodable(tool)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "call", body: requestBody, as: McpCallReturn.self)
+  }
+
+  public func detach(_ name: String, _ agent: String) async throws -> McpDetachReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    return try await transport.call(groupSegments: ["mcp"], command: "detach", body: requestBody, as: McpDetachReturn.self)
+  }
+
+  public func disable(_ name: String) async throws -> McpDisableReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    return try await transport.call(groupSegments: ["mcp"], command: "disable", body: requestBody, as: McpDisableReturn.self)
+  }
+
+  public func enable(_ name: String, _ options: McpEnableOptions = .init()) async throws -> McpEnableReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "enable", body: requestBody, as: McpEnableReturn.self)
+  }
+
+  public func list(_ options: McpListOptions = .init()) async throws -> McpListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "list", body: requestBody, as: McpListReturn.self)
+  }
+
+  public func logout(_ name: String) async throws -> McpLogoutReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    return try await transport.call(groupSegments: ["mcp"], command: "logout", body: requestBody, as: McpLogoutReturn.self)
+  }
+
+  public func remove(_ name: String) async throws -> McpRemoveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    return try await transport.call(groupSegments: ["mcp"], command: "remove", body: requestBody, as: McpRemoveReturn.self)
+  }
+
+  public func set(_ name: String, _ options: McpSetOptions = .init()) async throws -> McpSetReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "set", body: requestBody, as: McpSetReturn.self)
+  }
+
+  public func show(_ name: String) async throws -> McpShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    return try await transport.call(groupSegments: ["mcp"], command: "show", body: requestBody, as: McpShowReturn.self)
+  }
+
+  public func tools(_ server: String? = nil, _ options: McpToolsOptions = .init()) async throws -> McpToolsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let server {
+      requestBody["server"] = try RaviJSON.fromEncodable(server)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "tools", body: requestBody, as: McpToolsReturn.self)
+  }
+}
+
+public struct McpCallsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func cancel(_ id: String) async throws -> McpCallsCancelReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["mcp","calls"], command: "cancel", body: requestBody, as: McpCallsCancelReturn.self)
+  }
+
+  public func list(_ options: McpCallsListOptions = .init()) async throws -> McpCallsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","calls"], command: "list", body: requestBody, as: McpCallsListReturn.self)
+  }
+}
+
+public struct McpSkillsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ server: String, _ options: McpSkillsListOptions = .init()) async throws -> McpSkillsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["server"] = try RaviJSON.fromEncodable(server)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","skills"], command: "list", body: requestBody, as: McpSkillsListReturn.self)
+  }
+
+  public func pin(_ server: String, _ skill: String, _ options: McpSkillsPinOptions = .init()) async throws -> McpSkillsPinReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["server"] = try RaviJSON.fromEncodable(server)
+    requestBody["skill"] = try RaviJSON.fromEncodable(skill)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","skills"], command: "pin", body: requestBody, as: McpSkillsPinReturn.self)
+  }
+
+  public func read(_ id: String, _ options: McpSkillsReadOptions = .init()) async throws -> McpSkillsReadReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","skills"], command: "read", body: requestBody, as: McpSkillsReadReturn.self)
+  }
+
+  public func unpin(_ id: String, _ options: McpSkillsUnpinOptions = .init()) async throws -> McpSkillsUnpinReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","skills"], command: "unpin", body: requestBody, as: McpSkillsUnpinReturn.self)
   }
 }
 
@@ -5822,8 +6019,11 @@ public struct SessionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["sessions"], command: "clone", body: requestBody, as: SessionsCloneReturn.self)
   }
 
-  public func closeThread(_ options: SessionsCloseThreadOptions = .init()) async throws -> SessionsCloseThreadReturn {
+  public func closeThread(_ thread: String? = nil, _ options: SessionsCloseThreadOptions = .init()) async throws -> SessionsCloseThreadReturn {
     var requestBody: [String: RaviJSON] = [:]
+    if let thread {
+      requestBody["thread"] = try RaviJSON.fromEncodable(thread)
+    }
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["sessions"], command: "close-thread", body: requestBody, as: SessionsCloseThreadReturn.self)
   }
@@ -7730,6 +7930,13 @@ public struct VoiceCallsNamespace: Sendable {
     self.transport = transport
   }
 
+  public func activity(_ call: String, _ state: String) async throws -> VoiceCallsActivityReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    requestBody["state"] = try RaviJSON.fromEncodable(state)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "activity", body: requestBody, as: VoiceCallsActivityReturn.self)
+  }
+
   public func approve(_ call: String, _ approval: String, _ options: VoiceCallsApproveOptions = .init()) async throws -> VoiceCallsApproveReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["call"] = try RaviJSON.fromEncodable(call)
@@ -7879,6 +8086,13 @@ public struct VoiceProfilesNamespace: Sendable {
     self.transport = transport
   }
 
+  public func bind(_ id: String, _ session: String) async throws -> VoiceProfilesBindReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    requestBody["session"] = try RaviJSON.fromEncodable(session)
+    return try await transport.call(groupSegments: ["voice","profiles"], command: "bind", body: requestBody, as: VoiceProfilesBindReturn.self)
+  }
+
   public func create(_ id: String, _ options: VoiceProfilesCreateOptions = .init()) async throws -> VoiceProfilesCreateReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
@@ -7902,6 +8116,12 @@ public struct VoiceProfilesNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
     return try await transport.call(groupSegments: ["voice","profiles"], command: "show", body: requestBody, as: VoiceProfilesShowReturn.self)
+  }
+
+  public func unbind(_ session: String) async throws -> VoiceProfilesUnbindReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["session"] = try RaviJSON.fromEncodable(session)
+    return try await transport.call(groupSegments: ["voice","profiles"], command: "unbind", body: requestBody, as: VoiceProfilesUnbindReturn.self)
   }
 
   public func update(_ id: String, _ options: VoiceProfilesUpdateOptions = .init()) async throws -> VoiceProfilesUpdateReturn {

@@ -10,6 +10,11 @@ import { configStore } from "../config-store.js";
 import { logger, type LogLevel } from "../utils/logger.js";
 import { reportErrorDiagnostic } from "../utils/error-reporting.js";
 import {
+  startNativeChannelControlResponder,
+  type NativeChannelControlResponder,
+  type NativeChannelControlResponderConnection,
+} from "./control.js";
+import {
   startNativeInboundChannelActionResponder,
   type NativeInboundChannelActionResponder,
   type NativeInboundChannelActionResponderConnection,
@@ -26,6 +31,7 @@ import {
   NativeChannelDriverRegistry,
   loadNativeChannelDriverModules,
   parseNativeChannelDriverModuleConfigs,
+  type NativeChannelControlRoute,
   type NativeInboundChannelActionHandler,
   type NativeChannelDriverRuntime,
 } from "./native/driver.js";
@@ -65,6 +71,7 @@ import {
 } from "./backend-egress.js";
 import { startChannelBackendPublicationReconciler } from "./backend.js";
 import { createSlackNativeChannelDriver, slackNativeRuntimeHealth } from "./slack/driver.js";
+import { createWhatsAppNativeChannelDriver } from "./whatsapp/driver.js";
 import type { SlackSocketModeStatus } from "./slack/index.js";
 
 const log = logger.child("channels:runner");
@@ -94,6 +101,18 @@ export function startChannelRunnerInboundActionResponder(options: {
   return (options.startResponder ?? startNativeInboundChannelActionResponder)({
     connection: options.connection,
     handlers: options.handlers,
+  });
+}
+
+/** Listens once the native manager is up, even with no native runtime: a request for a channel this runner does not run answers `CHANNEL_NOT_RUNNING` instead of timing out. */
+export function startChannelRunnerControlResponder(options: {
+  connection: NativeChannelControlResponderConnection;
+  routes: readonly NativeChannelControlRoute[];
+  startResponder?: typeof startNativeChannelControlResponder;
+}): NativeChannelControlResponder {
+  return (options.startResponder ?? startNativeChannelControlResponder)({
+    connection: options.connection,
+    routes: options.routes,
   });
 }
 
@@ -151,6 +170,7 @@ export class ChannelRunner {
   private presenceDeliveries: NativePresenceDelivery[] = [];
   private nativeChannelManager: NativeChannelDriverManager | null = null;
   private inboundActionResponder: NativeInboundChannelActionResponder | null = null;
+  private controlResponder: NativeChannelControlResponder | null = null;
   private adapterStatuses = new Map<string, AdapterStatus>();
   private releaseGuard: RunnerReleaseGuard | null = null;
   private stopReceiptPruner: (() => void) | null = null;
@@ -307,6 +327,7 @@ export class ChannelRunner {
             () => this.presenceConsumer?.stop(),
             () => this.backendEgressResponder?.stop(),
             () => this.inboundActionResponder?.stop(),
+            () => this.controlResponder?.stop(),
             () => this.nativeChannelManager?.stop({ requireDrain: true }),
           ];
           const results = await Promise.allSettled([...stops.map(async (stop) => stop()), this.startupTask]);
@@ -337,6 +358,7 @@ export class ChannelRunner {
     this.presenceConsumer = null;
     this.backendEgressResponder = null;
     this.inboundActionResponder = null;
+    this.controlResponder = null;
     this.nativeChannelManager = null;
     this.deliveries = [];
     this.actionDeliveries = [];
@@ -372,8 +394,7 @@ export class ChannelRunner {
   }
 
   private async startNativeChannels(env: NodeJS.ProcessEnv): Promise<void> {
-    const registry = new NativeChannelDriverRegistry();
-    registry.register(createSlackNativeChannelDriver(env));
+    const registry = createBuiltInNativeChannelDriverRegistry(env);
 
     try {
       const moduleConfigs = parseNativeChannelDriverModuleConfigs(env.RAVI_NATIVE_CHANNEL_DRIVERS);
@@ -401,6 +422,10 @@ export class ChannelRunner {
     this.inboundActionResponder = startChannelRunnerInboundActionResponder({
       connection: getNats(),
       handlers: this.nativeChannelManager.inboundActionHandlers(),
+    });
+    this.controlResponder = startChannelRunnerControlResponder({
+      connection: getNats(),
+      routes: this.nativeChannelManager.controlRoutes(),
     });
     this.deliveries.push(...this.nativeChannelManager.deliveries());
     this.actionDeliveries.push(...this.nativeChannelManager.actionDeliveries());
@@ -442,6 +467,17 @@ export class ChannelRunner {
       ...(reason ? { reason } : {}),
     });
   }
+}
+
+/**
+ * The drivers that ship with Ravi. The `whatsapp` driver is inert: it only runs for a channel configured with provider
+ * `whatsapp`, and WhatsApp instances still go through the Omni path until their per-instance cutover.
+ */
+export function createBuiltInNativeChannelDriverRegistry(env: NodeJS.ProcessEnv): NativeChannelDriverRegistry {
+  const registry = new NativeChannelDriverRegistry();
+  registry.register(createSlackNativeChannelDriver(env));
+  registry.register(createWhatsAppNativeChannelDriver({ env }));
+  return registry;
 }
 
 export function slackAdapterHealth(accountId: string, status: SlackSocketModeStatus): ChannelAdapterHealth {

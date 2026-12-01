@@ -89,7 +89,11 @@ instead of inventing local suggestions that would require extra remote calls.
    such a process classifies as that principal, and a session relay it sends
    (`ravi sessions send|ask`) is attributed to that automation, never to
    `automation:operator:local` or `agent:bootstrap`. A context key, when
-   present, wins over the marker.
+   present, wins over the marker. A registered stdio MCP server's child
+   carries `RAVI_AUTOMATION_PRINCIPAL=automation:mcp-server:<name>`, set after
+   its declared keys (spec `mcp`, Gateway). The readers do not name that
+   kind: a connector call in such a process is a runtime with no record
+   (`unknown`, blocked), never the terminal.
 3. The table below is normative. "Allowed" means: use the active session.
    "Blocked" means: throw a CloudAuthError that exits `3` before any remote
    call. It is the whole table for `connect`, `list`, `show`, `revoke` and
@@ -580,7 +584,10 @@ ser a minha escolha". The owner's own verified message (a resolved contact
 linked to the login's Console user) is the operator's turn in any chat: their
 direct chat in any session, shared (`agent:<id>:main`) or not, a thread inside
 it (`agent:<id>:main:thread:<ts>`), and a group.
-No confirmation is asked. Anyone else's message never starts a private read.
+No confirmation is asked. Anyone else's message never starts a private read
+with the operator's login; `pages read` reads a private route for that person
+only with their own Console access through their `ravi link` (spec
+`pages/read`).
 
 - Residual risk, accepted by the owner: what a read returns stays in that
   session's context, so anyone who can write into that session (another

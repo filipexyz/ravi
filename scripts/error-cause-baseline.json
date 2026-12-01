@@ -2439,13 +2439,6 @@
       "count": 1
     },
     {
-      "id": "src/isolation/execution-plane.ts:1e00435bc427d26e062804f2",
-      "file": "src/isolation/execution-plane.ts",
-      "boundary": "isolation",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/jobs/detach-script.ts:55fc73ecc04df177cb3133ff",
       "file": "src/jobs/detach-script.ts",
       "boundary": "jobs",
@@ -3279,20 +3272,6 @@
       "count": 1
     },
     {
-      "id": "src/library/turn.ts:551b02bbe90b77bd11f8894b",
-      "file": "src/library/turn.ts",
-      "boundary": "library",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/library/turn.ts:f3c4010f26f7b30c1eeb6454",
-      "file": "src/library/turn.ts",
-      "boundary": "library",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/link/client.ts:142fcfbb7c9568d5686e81a3",
       "file": "src/link/client.ts",
       "boundary": "link",
@@ -3567,13 +3546,6 @@
     },
     {
       "id": "src/omni/consumer.ts:70dda4cd4a752f2c5660b799",
-      "file": "src/omni/consumer.ts",
-      "boundary": "omni",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/omni/consumer.ts:a06d73f089a30555b058cc70",
       "file": "src/omni/consumer.ts",
       "boundary": "omni",
       "rule": "catch-without-binding",
@@ -5723,7 +5695,7 @@
     }
   ],
   "totals": {
-    "violations": 856,
+    "violations": 852,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5763,7 +5735,6 @@
       "src/image": 1,
       "src/inbox": 3,
       "src/insights": 1,
-      "src/isolation": 1,
       "src/jobs": 7,
       "src/knowledge": 13,
       "src/knowledge/curator": 13,
@@ -5775,12 +5746,12 @@
       "src/knowledge/store": 6,
       "src/knowledge/turn": 5,
       "src/leader": 4,
-      "src/library": 51,
+      "src/library": 49,
       "src/link": 20,
       "src/mailbox": 2,
       "src/meetings": 4,
       "src/meetings/google-meet": 2,
-      "src/omni": 12,
+      "src/omni": 11,
       "src/pages": 14,
       "src/permissions": 20,
       "src/plugins": 1,

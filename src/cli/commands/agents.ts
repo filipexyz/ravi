@@ -74,6 +74,8 @@ import {
 import { formatCliRuntimeTarget, getCliRuntimeMismatchMessage, inspectCliRuntimeTarget } from "../runtime-target.js";
 import type { AgentConfig, AgentUpdateInput } from "../../router/types.js";
 import { mergeAgentDefaultsPatch } from "../../router/agent-defaults-patch.js";
+// Namespace import: tests that mock router/config partially must still load this module.
+import * as routerConfig from "../../router/config.js";
 import { filterItemsByCanonicalTag } from "../../tags/helpers.js";
 import { searchTagBindingsForSelector } from "../../tags/service.js";
 import type { TagBinding } from "../../tags/types.js";
@@ -200,25 +202,79 @@ function isAgentRuntimeSyncKey(key: string): boolean {
 function syncAgentSetSessions(input: {
   agent: AgentConfig;
   key: string;
+  /** --force: clear only the overrides the new defaults would leave unable to run. */
   force?: boolean;
+  /** --clear-session-overrides: every session drops its provider/model and adopts the agent config. */
+  clearSessionOverrides?: boolean;
   /** `provider ... --model`: the write replaced the model default too, so session model overrides are stale. */
   pairedModel?: boolean;
+  dryRun?: boolean;
 }): AgentSessionRuntimeSyncResult {
   const rematerialize = isAgentRuntimeSyncKey(input.key);
-  const force = rematerialize && input.force === true;
+  // "Adopt the agent config" means both axes, on every runtime key.
+  const clearAll = rematerialize && input.clearSessionOverrides === true;
   return syncAgentSessionsToAgentRuntime({
     agent: input.agent,
     rematerialize,
-    force: force && input.key === "modelPreset",
-    clearProviderOverrides: force && (input.key === "provider" || input.key === "modelPreset"),
-    clearModelOverrides:
-      force &&
-      (input.key === "model" ||
-        input.key === "modelPreset" ||
-        (input.key === "provider" && input.pairedModel === true)),
-    // A forced provider switch also drops the session model overrides the new provider cannot run.
-    clearIncompatibleModelOverrides: force && input.key === "provider",
+    dryRun: input.dryRun,
+    clearProviderOverrides: clearAll,
+    clearModelOverrides: clearAll,
+    clearStrandedOverrides: rematerialize && input.force === true,
+    inheritedModel: agentInheritedModel(input.agent),
   });
+}
+
+/**
+ * The model a session without its own model override inherits: the preset's, the direct model, or the
+ * global default. The built-in runtime default is exempt: the launcher remaps it to each provider's own
+ * default model (runtime/defaults), so it never strands a session.
+ */
+function agentInheritedModel(agent: AgentConfig): string | null {
+  const defaults = resolveRuntimeDefaults();
+  const effective = resolveEffectiveAgentModel(agent, defaults.model.value, {
+    globalDefaultSource: defaults.model.source,
+  });
+  if (!effective.effectiveModel || effective.modelSource === "runtime_default") return null;
+  return effective.effectiveModel;
+}
+
+/**
+ * Refuse a clear write (`model clear`, `modelPreset clear`) that would leave a provider-pinned session
+ * inheriting a model its provider cannot run (e.g. the configured global default after the preset goes),
+ * unless --force/--clear-session-overrides will fix those sessions or --dry-run only previews.
+ */
+function refuseClearThatStrandsSessions(input: {
+  id: string;
+  planned: AgentConfig;
+  what: string;
+  force?: boolean;
+  clearSessionOverrides?: boolean;
+  dryRun?: boolean;
+}): void {
+  const plannedProvider = resolveRequestedRuntimeProvider({ agent: input.planned }).value;
+  const inherited = agentInheritedModel(input.planned);
+  // The agent itself must stay runnable: clearing a session pin can only make a session follow the
+  // agent, so no flag can fix an agent whose fallback pair does not run.
+  if (inherited) {
+    validateAgentModelValue(
+      plannedProvider,
+      inherited,
+      `${input.what} would leave agent ${input.id} on ${plannedProvider} with '${inherited}'. Set a model its provider runs first: ravi agents set ${input.id} model <model>`,
+    );
+  }
+  if (input.force === true || input.clearSessionOverrides === true || input.dryRun === true) return;
+  // A session that follows the agent provider can be stranded by a provider change alone (its own model
+  // override), even when the inherited model is the built-in default the launcher remaps.
+  const stranded = findSessionsStrandedByAgentDefaults({
+    provider: plannedProvider,
+    ...(inherited ? { model: inherited } : {}),
+    sessions: getSessionsByAgent(input.id),
+  });
+  if (stranded.length === 0) return;
+  const names = stranded.map((session) => session.name?.trim() || session.sessionKey).join(", ");
+  fail(
+    `${input.what} would leave ${stranded.length} session(s) of ${input.id} on a provider/model pair they cannot run: ${names}. Re-run with --force to clear only those ${stranded.length} overrides (every other session keeps its own provider/model; preview with --dry-run), or change them first: ravi sessions set-provider <session> <provider|clear>.`,
+  );
 }
 
 function buildAgentSetMutationPayload(input: {
@@ -227,6 +283,7 @@ function buildAgentSetMutationPayload(input: {
   key: string;
   value: unknown;
   force?: boolean;
+  clearSessionOverrides?: boolean;
   pairedModel?: boolean;
 }): AgentSetMutationPayload {
   const updatedAgent = getAgent(input.agentId) ?? input.before;
@@ -234,6 +291,7 @@ function buildAgentSetMutationPayload(input: {
     agent: updatedAgent,
     key: input.key,
     force: input.force,
+    clearSessionOverrides: input.clearSessionOverrides,
     pairedModel: input.pairedModel,
   });
   return {
@@ -247,6 +305,61 @@ function buildAgentSetMutationPayload(input: {
     rematerializedSessions: sync.rematerializedSessions,
     forcedClearedOverrides: sync.forcedClearedOverrides,
   };
+}
+
+/**
+ * `agents set ... --dry-run`: run the same session sync against the planned agent config without
+ * writing anything, so the preview lists exactly the sessions the real write would clear, keep and
+ * rematerialize. Exits 3 (policy) like every other write brake.
+ */
+function failAgentSetDryRun(input: {
+  before: AgentConfig;
+  planned: AgentConfig;
+  key: string;
+  value: unknown;
+  force?: boolean;
+  clearSessionOverrides?: boolean;
+  pairedModel?: boolean;
+  asJson?: boolean;
+}): never {
+  const sync = syncAgentSetSessions({
+    agent: input.planned,
+    key: input.key,
+    force: input.force,
+    clearSessionOverrides: input.clearSessionOverrides,
+    pairedModel: input.pairedModel,
+    dryRun: true,
+  });
+  const runtimeOf = (agent: AgentConfig) => ({
+    provider: agent.provider ?? null,
+    model: agent.model ?? null,
+    modelPresetId: agent.modelPresetId ?? null,
+  });
+  contractDryRun(
+    "agents set",
+    {
+      agentId: input.before.id,
+      key: input.key,
+      value: input.value ?? null,
+      before: runtimeOf(input.before),
+      after: runtimeOf(input.planned),
+      counts: {
+        sessionsCleared: sync.forcedClearedOverrides.length,
+        sessionsKept: sync.sessionOverrides.length,
+        sessionsRematerialized: sync.rematerializedSessions.length,
+      },
+      sessionsCleared: sync.forcedClearedOverrides,
+      sessionsKept: sync.sessionOverrides,
+      sessionsRematerialized: sync.rematerializedSessions.map((session) => session.sessionName),
+    },
+    {
+      asJson: input.asJson,
+      rerun: {
+        message: "Re-run without --dry-run to perform the write.",
+        suggestedAction: "Re-run 'agents set' without --dry-run to perform the write",
+      },
+    },
+  );
 }
 
 function formatSessionOverrideFields(session: AgentSessionOverrideReport): string {
@@ -273,11 +386,12 @@ function printAgentSessionRuntimeSync(
 
   if (payload.forcedClearedOverrides.length > 0) {
     const subject = payload.forcedClearedOverrides.length === 1 ? "session override" : "session overrides";
-    console.log(`Cleared ${payload.forcedClearedOverrides.length} ${subject} with --force:`);
+    console.log(`Cleared ${payload.forcedClearedOverrides.length} ${subject}:`);
     for (const session of payload.forcedClearedOverrides) {
       const fields = formatSessionOverrideFields(session);
       console.log(`  - ${session.sessionName}: ${fields || session.reasons.join(", ")}`);
     }
+    console.log("  To restore one: ravi sessions set-provider <session> <provider> --model <model>");
   }
 
   if (payload.sessionOverrides.length === 0) {
@@ -285,14 +399,16 @@ function printAgentSessionRuntimeSync(
     return;
   }
 
-  const subject = payload.sessionOverrides.length === 1 ? "session has" : "sessions have";
-  console.log(`Warning: ${payload.sessionOverrides.length} ${subject} runtime overrides:`);
+  const subject = payload.sessionOverrides.length === 1 ? "session keeps its" : "sessions keep their";
+  console.log(`Kept: ${payload.sessionOverrides.length} ${subject} own runtime overrides:`);
   for (const session of payload.sessionOverrides) {
     const fields = formatSessionOverrideFields(session);
     console.log(`  - ${session.sessionName}: ${fields || session.reasons.join(", ")}`);
   }
   if (isAgentRuntimeSyncKey(payload.key)) {
-    console.log("  Re-run with --force to clear those overrides and adopt the agent config.");
+    console.log(
+      "  To make every one of them adopt the agent config instead: re-run with --clear-session-overrides (preview with --dry-run).",
+    );
   }
 }
 
@@ -433,6 +549,10 @@ function expandsRuntimePermissionAuthority(
   if (after?.profile === "chat-only") {
     return false;
   }
+  // A contact turn moving into the agent's own sandbox gains the agent's disk.
+  if (after?.contactSandbox === "agent" && before?.contactSandbox !== "agent") {
+    return true;
+  }
   if (before?.profile === "chat-only") {
     return true;
   }
@@ -469,6 +589,7 @@ function describeRuntimePermissionConfig(config: AgentRuntimePermissionsConfig |
   if (config.capabilities?.length) {
     parts.push(`${config.capabilities.length} explicit`);
   }
+  if (config.contactSandbox === "agent") parts.push("contact turns in the agent sandbox");
   return parts.join(" + ");
 }
 
@@ -1228,8 +1349,15 @@ DO NOT USE
 
 RULES
   Sessions with runtime_provider_override or model_override stay as-is and are
-  listed with reasons. --force clears those overrides and rematerializes them.
+  listed as kept. A thread pinned to its own provider/model keeps it.
+  --force clears only the overrides the new defaults would leave unable to run
+  (a session following the agent provider with a model that provider cannot
+  run, or a session pinning a provider that cannot run the inherited model).
+  --clear-session-overrides clears every session's provider/model override so
+  all of them adopt the agent config. Preview either with --dry-run (exit 3,
+  nothing written): it lists the sessions cleared, kept and rematerialized.
   Last-used runtime_provider without an override is drift and is rematerialized.
+  Changing overrides is configuration, not activity: session recency is unchanged.
 
   description is what the Library directory shows for this agent (at most 300
   characters; "clear" removes it). It is reported with the next pin sync.
@@ -1247,6 +1375,7 @@ EXAMPLES
   ravi agents set ravi-console model clear
   ravi agents set ravi-console model deepseek/deepseek-flash
   ravi agents set ravi-console provider pi --force --json
+  ravi agents set ravi-console provider claude --model sonnet --force --dry-run
 
 ON ERROR
   Invalid key/value: correct the property and rerun.
@@ -1273,7 +1402,7 @@ SOURCES
     asJson?: boolean,
     @Option({
       flags: "--force",
-      description: "Clear session provider/model overrides so those sessions adopt the agent config",
+      description: "Clear only the session overrides the new defaults would leave unable to run; others are kept",
     })
     force?: boolean,
     @Option({
@@ -1281,6 +1410,16 @@ SOURCES
       description: "With key=provider: set the model in the same write, so the pair is validated together",
     })
     pairedModel?: string,
+    @Option({
+      flags: "--clear-session-overrides",
+      description: "Clear every session's provider/model override so all sessions adopt the agent config",
+    })
+    clearSessionOverrides?: boolean,
+    @Option({
+      flags: "--dry-run",
+      description: "Show which sessions would be cleared, kept and rematerialized; write nothing (exit 3)",
+    })
+    dryRun?: boolean,
   ) {
     const agent = getAgent(id);
     if (!agent) {
@@ -1302,6 +1441,17 @@ SOURCES
         `--model cannot be 'clear': it names the model to set with the provider. To clear the model: ravi agents set ${id} model clear`,
         asJson,
       );
+    }
+
+    // The session flags only mean something where sessions follow the agent runtime.
+    if ((dryRun === true || clearSessionOverrides === true) && !isAgentRuntimeSyncKey(key)) {
+      const message = `${dryRun === true ? "--dry-run" : "--clear-session-overrides"} applies to provider, model and modelPreset only`;
+      contractFail("agents set", "USAGE_ERROR", message, {
+        asJson,
+        exitCode: 2,
+        details: { suggestedAction: `Drop the flag to set ${key}` },
+        diagnostic: errorDiagnostic(message, { operation: "agents set" }),
+      });
     }
 
     if (key === "description") return setAgentLibraryDescription(agent.id, value, asJson);
@@ -1334,6 +1484,25 @@ SOURCES
     if (key === "modelPreset") {
       const cleared = value === "clear" || value === "null" || value === "";
       if (cleared) {
+        refuseClearThatStrandsSessions({
+          id,
+          planned: { ...agent, modelPresetId: undefined },
+          what: "Clearing the preset",
+          force,
+          clearSessionOverrides,
+          dryRun,
+        });
+        if (dryRun === true) {
+          failAgentSetDryRun({
+            before: agent,
+            planned: { ...agent, modelPresetId: undefined },
+            key,
+            value: null,
+            force,
+            clearSessionOverrides,
+            asJson,
+          });
+        }
         try {
           updateAgent(id, { modelPresetId: null });
         } catch (err) {
@@ -1352,6 +1521,29 @@ SOURCES
             `Agent provider '${agent.provider}' is incompatible with preset provider '${preset.provider}'. Clear the agent provider or choose a matching preset.`,
           );
         }
+        // Same stranding rule as a provider/model write: the preset moves provider and model together.
+        const strandedByPreset = findSessionsStrandedByAgentDefaults({
+          provider: preset.provider,
+          model: preset.model,
+          sessions: getSessionsByAgent(agent.id),
+        });
+        if (strandedByPreset.length > 0 && force !== true && clearSessionOverrides !== true && dryRun !== true) {
+          const names = strandedByPreset.map((session) => session.name?.trim() || session.sessionKey).join(", ");
+          fail(
+            `Preset '${preset.id}' would leave ${strandedByPreset.length} session(s) of ${id} on a provider/model pair they cannot run: ${names}. Re-run with --force to clear only those ${strandedByPreset.length} overrides (every other session keeps its own provider/model; preview with --dry-run), or change them first: ravi sessions set-provider <session> <provider|clear>.`,
+          );
+        }
+        if (dryRun === true) {
+          failAgentSetDryRun({
+            before: agent,
+            planned: { ...agent, modelPresetId: preset.id, model: undefined },
+            key,
+            value,
+            force,
+            clearSessionOverrides,
+            asJson,
+          });
+        }
         try {
           updateAgent(id, { modelPresetId: preset.id, model: null });
         } catch (err) {
@@ -1364,6 +1556,7 @@ SOURCES
         key,
         value: cleared ? null : value,
         force,
+        clearSessionOverrides,
       });
       if (asJson) {
         printJson(presetPayload);
@@ -1397,6 +1590,7 @@ SOURCES
           key,
           value: parsed === 0 ? null : parsed,
           force,
+          clearSessionOverrides,
         });
         if (asJson) {
           printJson(debouncePayload);
@@ -1434,18 +1628,29 @@ SOURCES
     // Provider ids are intentionally open; runtime registration decides whether an id can execute.
     // `model clear` removes the stored model without validating it, which is the way out of a
     // provider/model pair that no single write can fix.
+    if (modelCleared) {
+      refuseClearThatStrandsSessions({
+        id,
+        planned: { ...agent, model: undefined },
+        what: "Clearing the model",
+        force,
+        clearSessionOverrides,
+        dryRun,
+      });
+    }
     if (key === "model" && !modelCleared) {
       // Sessions with their own provider and no model override inherit the agent model: refuse when the
-      // new model is not one of theirs (--force does not touch provider overrides on a model write).
+      // new model is not one of theirs. --force clears exactly those provider pins (they then follow the
+      // agent provider), --clear-session-overrides clears every pin, --dry-run previews either.
       const inheritingSessions = findSessionsStrandedByAgentDefaults({
         provider: agent.provider ?? resolveRequestedRuntimeProvider({ agent: {} }).value,
         model: value,
         sessions: getSessionsByAgent(agent.id).filter((session) => !session.modelOverride?.trim()),
       });
-      if (inheritingSessions.length > 0) {
+      if (inheritingSessions.length > 0 && force !== true && clearSessionOverrides !== true && dryRun !== true) {
         const names = inheritingSessions.map((session) => session.name?.trim() || session.sessionKey).join(", ");
         fail(
-          `Model '${value}' would leave ${inheritingSessions.length} session(s) of ${id} on a provider that cannot run it: ${names}. Change their provider first: ravi sessions set-provider <session> <provider|clear>.`,
+          `Model '${value}' would leave ${inheritingSessions.length} session(s) of ${id} on a provider that cannot run it: ${names}. Re-run with --force to clear only those ${inheritingSessions.length} provider pins (every other session keeps its own provider/model; preview with --dry-run), or change their provider first: ravi sessions set-provider <session> <provider|clear>.`,
         );
       }
       validateAgentModelValue(
@@ -1472,10 +1677,10 @@ SOURCES
         ...(pairedModel !== undefined ? { model: pairedModel.trim() } : {}),
         sessions: getSessionsByAgent(agent.id),
       });
-      if (strandedSessions.length > 0 && force !== true) {
+      if (strandedSessions.length > 0 && force !== true && clearSessionOverrides !== true && dryRun !== true) {
         const names = strandedSessions.map((session) => session.name?.trim() || session.sessionKey).join(", ");
         fail(
-          `This change would leave ${strandedSessions.length} session(s) of ${id} on a provider/model pair they cannot run: ${names}. Re-run with --force to clear their incompatible overrides, or change them first: ravi sessions set-model <session> <model|clear>.`,
+          `This change would leave ${strandedSessions.length} session(s) of ${id} on a provider/model pair they cannot run: ${names}. Re-run with --force to clear only those ${strandedSessions.length} overrides (every other session keeps its own provider/model; preview with --dry-run), or change them first: ravi sessions set-model <session> <model|clear>.`,
         );
       }
       // A provider write must stay compatible with any selected preset.
@@ -1564,13 +1769,17 @@ SOURCES
         fail(`defaults must be valid JSON object, e.g. '{"tts_voice":"abc","image_mode":"fast"}'`);
       }
     }
+    let defaultsPatch: Record<string, unknown> | null = null;
     if (key === "defaults") {
       // Merge per key, never replace: a caller holding a stale or partial copy
       // (27/11: the WhatsApp overlay read a paginated agent list, missed the
       // agent and wrote only its TTS keys) must not erase keys it never saw.
       // `null` removes a key. runtimePermissions only changes through
       // `ravi agents permissions`, which owns the break-glass and revocation flow.
-      parsedValue = mergeAgentDefaultsPatch(id, agent.defaults, parsedValue as Record<string, unknown>);
+      // Validated here for an early, typed refusal; the write below re-merges
+      // inside one DB transaction (patchAgentDefaults) against the current row.
+      defaultsPatch = parsedValue as Record<string, unknown>;
+      parsedValue = mergeAgentDefaultsPatch(id, agent.defaults, defaultsPatch);
     }
     if (key === "defaults") {
       // defaults carries runtimePermissions: the same break-glass rule as `agents permissions`.
@@ -1581,6 +1790,30 @@ SOURCES
         getAgentRuntimePermissionsConfigFromDefaults(parsedValue as Record<string, unknown>),
         { warnOperator: false },
       );
+    }
+
+    if (dryRun === true) {
+      const planned: AgentConfig = modelCleared
+        ? { ...agent, model: undefined }
+        : key === "model"
+          ? { ...agent, model: parsedValue as string, modelPresetId: undefined }
+          : key === "provider"
+            ? {
+                ...agent,
+                provider: providerValue as AgentConfig["provider"],
+                ...(pairedModel !== undefined ? { model: pairedModel.trim(), modelPresetId: undefined } : {}),
+              }
+            : agent;
+      failAgentSetDryRun({
+        before: agent,
+        planned,
+        key,
+        value: modelCleared ? null : parsedValue,
+        force,
+        clearSessionOverrides,
+        pairedModel: key === "provider" && pairedModel !== undefined,
+        asJson,
+      });
     }
 
     try {
@@ -1601,7 +1834,8 @@ SOURCES
       } else {
         updates = { [key]: parsedValue };
       }
-      updateAgent(id, updates);
+      if (defaultsPatch) routerConfig.patchAgentDefaults(id, defaultsPatch);
+      else updateAgent(id, updates);
       if (key === "cwd" || key === "provider") {
         ensureAgentDirs(loadRouterConfig());
       }
@@ -1611,6 +1845,7 @@ SOURCES
         key,
         value: modelCleared ? null : parsedValue,
         force,
+        clearSessionOverrides,
         pairedModel: key === "provider" && pairedModel !== undefined,
       });
       if (asJson) {
@@ -1666,6 +1901,12 @@ SOURCES
     })
     clearCapabilities?: boolean,
     @Option({
+      flags: "--contact-sandbox <mode>",
+      description:
+        "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: operator terminal only",
+    })
+    contactSandboxInput?: string,
+    @Option({
       flags: "--execute",
       description:
         "Actually change the runtime permission profile; default is a dry-run that only shows the plan (exit 3)",
@@ -1683,7 +1924,16 @@ SOURCES
     }
     const explicitCapabilities = clearCapabilities ? [] : parseRuntimePermissionCapabilities(capabilitiesInput);
 
-    if (profile === undefined && explicitCapabilities === undefined) {
+    let contactSandbox: "agent" | "restricted" | undefined;
+    if (contactSandboxInput !== undefined) {
+      const mode = contactSandboxInput.trim().toLowerCase();
+      if (mode !== "agent" && mode !== "restricted") {
+        fail(`Invalid --contact-sandbox: ${contactSandboxInput}. Valid values: restricted, agent`);
+      }
+      contactSandbox = mode;
+    }
+
+    if (profile === undefined && explicitCapabilities === undefined && contactSandbox === undefined) {
       const payload = {
         action: "permissions" as const,
         changed: false as const,
@@ -1741,6 +1991,13 @@ SOURCES
         delete nextConfig.capabilities;
       }
     }
+    if (nextConfig && contactSandbox !== undefined) {
+      if (contactSandbox === "agent") {
+        nextConfig.contactSandbox = "agent";
+      } else {
+        delete nextConfig.contactSandbox;
+      }
+    }
     const after: AgentRuntimePermissionsConfig | null =
       nextConfig && Object.keys(nextConfig).length > 0 ? nextConfig : null;
 
@@ -1771,16 +2028,21 @@ SOURCES
     // Sweep again after the write to catch a context issued concurrently from
     // the old configuration while the mutation was in progress.
     revokeLiveRuntimeContextsForAgent(id);
-    updateAgent(id, { defaults: nextDefaults });
+    // dbUpdateAgent's break-glass sink guard runs again inside the write
+    // transaction, against the row as stored there.
+    routerConfig.rebaseAgentDefaults(id, agent.defaults, nextDefaults);
     revokeLiveRuntimeContextsForAgent(id);
     const updated = getAgent(id) ?? { ...agent, defaults: nextDefaults };
+    // Report what was stored: the rebase may have kept a grant another writer
+    // landed between this command's read and its write.
+    const storedAfter = getAgentRuntimePermissionsConfigFromDefaults(updated.defaults);
     const payload = {
       action: "permissions" as const,
       changed: true as const,
       agentId: id,
       before,
-      after,
-      defaults: nextDefaults ?? null,
+      after: storedAfter,
+      defaults: updated.defaults ?? null,
       inspectCommand: buildAgentPermissionsInspectCommand(id),
       recurringAccessCommand: buildAgentPermissionsRecurringAccessCommand(id),
       authorityLayer: "agent-defaults" as const,
@@ -1791,7 +2053,7 @@ SOURCES
     if (asJson) {
       printJson(payload);
     } else {
-      console.log(`\u2713 Agent runtime defaults updated: ${id} -> ${describeRuntimePermissionConfig(after)}`);
+      console.log(`\u2713 Agent runtime defaults updated: ${id} -> ${describeRuntimePermissionConfig(storedAfter)}`);
       printAgentRuntimeDefaultsGuidance(id);
       if (after?.profile === "full-access") {
         console.log(
@@ -1954,7 +2216,7 @@ SOURCES
         );
       }
     }
-    updateAgent(id, { defaults: nextDefaults });
+    routerConfig.rebaseAgentDefaults(id, agent.defaults, nextDefaults);
     const updated = getAgent(id) ?? { ...agent, defaults: nextDefaults };
     const next = readRuntimeModelBrokerSelection(updated);
     const payload = {

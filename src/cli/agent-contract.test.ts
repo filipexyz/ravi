@@ -1,3 +1,4 @@
+import { SchemaLockBusyError } from "../db/schema-lock.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { describe, expect, it } from "bun:test";
 import { Command } from "commander";
@@ -464,6 +465,22 @@ describe("expectedErrorToContractError", () => {
       suggestedAction: "Replace the api_key=[redacted:api_key]",
     });
     expect(JSON.stringify(unsafe?.envelope())).not.toContain("opaque");
+  });
+});
+
+describe("state schema held by another process", () => {
+  it("reports STATE_SCHEMA_BUSY with the stop-the-daemon advice, not as an internal failure", () => {
+    for (const error of [new SchemaLockBusyError(), new Error("lookup failed", { cause: new SchemaLockBusyError() })]) {
+      const contract = mapExecutionErrorToContractError("daemon init-admin-key", error);
+      const envelope = contract.envelope();
+      expect(envelope).toMatchObject({
+        success: false,
+        op: "daemon init-admin-key",
+        error: { code: "STATE_SCHEMA_BUSY", retryable: true },
+      });
+      expect(envelope.error.message).not.toContain("failed internally");
+      expect(String(envelope.error.suggestedAction)).toContain("ravi daemon stop");
+    }
   });
 });
 

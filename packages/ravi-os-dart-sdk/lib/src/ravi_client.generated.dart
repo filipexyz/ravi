@@ -18,6 +18,7 @@ class RaviClient {
   AppsNamespace get apps => AppsNamespace(_transport);
   ArtifactsNamespace get artifacts => ArtifactsNamespace(_transport);
   AudioNamespace get audio => AudioNamespace(_transport);
+  AuthorityNamespace get authority => AuthorityNamespace(_transport);
   BasesNamespace get bases => BasesNamespace(_transport);
   BridgesNamespace get bridges => BridgesNamespace(_transport);
   BugNamespace get bug => BugNamespace(_transport);
@@ -50,6 +51,7 @@ class RaviClient {
   JobsNamespace get jobs => JobsNamespace(_transport);
   KnowledgeNamespace get knowledge => KnowledgeNamespace(_transport);
   MailNamespace get mail => MailNamespace(_transport);
+  McpNamespace get mcp => McpNamespace(_transport);
   MediaNamespace get media => MediaNamespace(_transport);
   MeetingsNamespace get meetings => MeetingsNamespace(_transport);
   MetricsNamespace get metrics => MetricsNamespace(_transport);
@@ -968,6 +970,33 @@ class AudioNamespace {
   }
 }
 
+class AuthorityNamespace {
+  const AuthorityNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<AuthorityParityReturn> parity([AuthorityParityOptions options = const AuthorityParityOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["authority"],
+      command: "parity",
+      body: requestBody,
+      decode: authorityParityReturnFromJson,
+    );
+  }
+
+  Future<AuthorityStatusReturn> status() async {
+    final requestBody = <String, RaviJson>{};
+    return _transport.callJson(
+      groupSegments: const ["authority"],
+      command: "status",
+      body: requestBody,
+      decode: authorityStatusReturnFromJson,
+    );
+  }
+}
+
 class BasesNamespace {
   const BasesNamespace(this._transport);
 
@@ -1860,16 +1889,29 @@ class ChannelsNamespace {
     );
   }
 
-  Future<ChannelsSetReturn> set_(String name, String key, String value) async {
+  Future<ChannelsSetReturn> set_(String name, String key, String value, [ChannelsSetOptions options = const ChannelsSetOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["name"] = RaviJson.from(name);
     requestBody["key"] = RaviJson.from(key);
     requestBody["value"] = RaviJson.from(value);
+    options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["channels"],
       command: "set",
       body: requestBody,
       decode: channelsSetReturnFromJson,
+    );
+  }
+
+  Future<ChannelsShadowReportReturn> shadowReport(String name, [ChannelsShadowReportOptions options = const ChannelsShadowReportOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["channels"],
+      command: "shadow-report",
+      body: requestBody,
+      decode: channelsShadowReportReturnFromJson,
     );
   }
 
@@ -4518,6 +4560,17 @@ class DaemonNamespace {
       decode: daemonUninstallReturnFromJson,
     );
   }
+
+  Future<DaemonUpdateReturn> update([DaemonUpdateOptions options = const DaemonUpdateOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["daemon"],
+      command: "update",
+      body: requestBody,
+      decode: daemonUpdateReturnFromJson,
+    );
+  }
 }
 
 class DecisionsNamespace {
@@ -6178,6 +6231,242 @@ class MailThreadsNamespace {
       command: "read",
       body: requestBody,
       decode: mailThreadsReadReturnFromJson,
+    );
+  }
+}
+
+class McpNamespace {
+  const McpNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  McpCallsNamespace get calls => McpCallsNamespace(_transport);
+
+  McpSkillsNamespace get skills => McpSkillsNamespace(_transport);
+
+  Future<McpAddReturn> add(String name, [McpAddOptions options = const McpAddOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "add",
+      body: requestBody,
+      decode: mcpAddReturnFromJson,
+    );
+  }
+
+  Future<McpAttachReturn> attach(String name, String agent, [McpAttachOptions options = const McpAttachOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    requestBody["agent"] = RaviJson.from(agent);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "attach",
+      body: requestBody,
+      decode: mcpAttachReturnFromJson,
+    );
+  }
+
+  Future<McpCallReturn> call(String server, String tool, [McpCallOptions options = const McpCallOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["server"] = RaviJson.from(server);
+    requestBody["tool"] = RaviJson.from(tool);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "call",
+      body: requestBody,
+      decode: mcpCallReturnFromJson,
+    );
+  }
+
+  Future<McpDetachReturn> detach(String name, String agent) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    requestBody["agent"] = RaviJson.from(agent);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "detach",
+      body: requestBody,
+      decode: mcpDetachReturnFromJson,
+    );
+  }
+
+  Future<McpDisableReturn> disable(String name) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "disable",
+      body: requestBody,
+      decode: mcpDisableReturnFromJson,
+    );
+  }
+
+  Future<McpEnableReturn> enable(String name, [McpEnableOptions options = const McpEnableOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "enable",
+      body: requestBody,
+      decode: mcpEnableReturnFromJson,
+    );
+  }
+
+  Future<McpListReturn> list([McpListOptions options = const McpListOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "list",
+      body: requestBody,
+      decode: mcpListReturnFromJson,
+    );
+  }
+
+  Future<McpLogoutReturn> logout(String name) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "logout",
+      body: requestBody,
+      decode: mcpLogoutReturnFromJson,
+    );
+  }
+
+  Future<McpRemoveReturn> remove(String name) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "remove",
+      body: requestBody,
+      decode: mcpRemoveReturnFromJson,
+    );
+  }
+
+  Future<McpSetReturn> set_(String name, [McpSetOptions options = const McpSetOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "set",
+      body: requestBody,
+      decode: mcpSetReturnFromJson,
+    );
+  }
+
+  Future<McpShowReturn> show(String name) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["name"] = RaviJson.from(name);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "show",
+      body: requestBody,
+      decode: mcpShowReturnFromJson,
+    );
+  }
+
+  Future<McpToolsReturn> tools([String? server, McpToolsOptions options = const McpToolsOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    if (server != null) {
+      requestBody["server"] = RaviJson.from(server);
+    }
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp"],
+      command: "tools",
+      body: requestBody,
+      decode: mcpToolsReturnFromJson,
+    );
+  }
+}
+
+class McpCallsNamespace {
+  const McpCallsNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<McpCallsCancelReturn> cancel(String id) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    return _transport.callJson(
+      groupSegments: const ["mcp", "calls"],
+      command: "cancel",
+      body: requestBody,
+      decode: mcpCallsCancelReturnFromJson,
+    );
+  }
+
+  Future<McpCallsListReturn> list([McpCallsListOptions options = const McpCallsListOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp", "calls"],
+      command: "list",
+      body: requestBody,
+      decode: mcpCallsListReturnFromJson,
+    );
+  }
+}
+
+class McpSkillsNamespace {
+  const McpSkillsNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<McpSkillsListReturn> list(String server, [McpSkillsListOptions options = const McpSkillsListOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["server"] = RaviJson.from(server);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp", "skills"],
+      command: "list",
+      body: requestBody,
+      decode: mcpSkillsListReturnFromJson,
+    );
+  }
+
+  Future<McpSkillsPinReturn> pin(String server, String skill, [McpSkillsPinOptions options = const McpSkillsPinOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["server"] = RaviJson.from(server);
+    requestBody["skill"] = RaviJson.from(skill);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp", "skills"],
+      command: "pin",
+      body: requestBody,
+      decode: mcpSkillsPinReturnFromJson,
+    );
+  }
+
+  Future<McpSkillsReadReturn> read(String id, [McpSkillsReadOptions options = const McpSkillsReadOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp", "skills"],
+      command: "read",
+      body: requestBody,
+      decode: mcpSkillsReadReturnFromJson,
+    );
+  }
+
+  Future<McpSkillsUnpinReturn> unpin(String id, [McpSkillsUnpinOptions options = const McpSkillsUnpinOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["mcp", "skills"],
+      command: "unpin",
+      body: requestBody,
+      decode: mcpSkillsUnpinReturnFromJson,
     );
   }
 }
@@ -8175,8 +8464,11 @@ class SessionsNamespace {
     );
   }
 
-  Future<SessionsCloseThreadReturn> closeThread([SessionsCloseThreadOptions options = const SessionsCloseThreadOptions()]) async {
+  Future<SessionsCloseThreadReturn> closeThread([String? thread, SessionsCloseThreadOptions options = const SessionsCloseThreadOptions()]) async {
     final requestBody = <String, RaviJson>{};
+    if (thread != null) {
+      requestBody["thread"] = RaviJson.from(thread);
+    }
     options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["sessions"],
@@ -11190,6 +11482,18 @@ class VoiceCallsNamespace {
 
   final RaviTransport _transport;
 
+  Future<VoiceCallsActivityReturn> activity(String call, String state) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["call"] = RaviJson.from(call);
+    requestBody["state"] = RaviJson.from(state);
+    return _transport.callJson(
+      groupSegments: const ["voice", "calls"],
+      command: "activity",
+      body: requestBody,
+      decode: voiceCallsActivityReturnFromJson,
+    );
+  }
+
   Future<VoiceCallsApproveReturn> approve(String call, String approval, [VoiceCallsApproveOptions options = const VoiceCallsApproveOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["call"] = RaviJson.from(call);
@@ -11428,6 +11732,18 @@ class VoiceProfilesNamespace {
 
   final RaviTransport _transport;
 
+  Future<VoiceProfilesBindReturn> bind(String id, String session) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    requestBody["session"] = RaviJson.from(session);
+    return _transport.callJson(
+      groupSegments: const ["voice", "profiles"],
+      command: "bind",
+      body: requestBody,
+      decode: voiceProfilesBindReturnFromJson,
+    );
+  }
+
   Future<VoiceProfilesCreateReturn> create(String id, [VoiceProfilesCreateOptions options = const VoiceProfilesCreateOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);
@@ -11470,6 +11786,17 @@ class VoiceProfilesNamespace {
       command: "show",
       body: requestBody,
       decode: voiceProfilesShowReturnFromJson,
+    );
+  }
+
+  Future<VoiceProfilesUnbindReturn> unbind(String session) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["session"] = RaviJson.from(session);
+    return _transport.callJson(
+      groupSegments: const ["voice", "profiles"],
+      command: "unbind",
+      body: requestBody,
+      decode: voiceProfilesUnbindReturnFromJson,
     );
   }
 

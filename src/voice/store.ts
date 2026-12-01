@@ -16,6 +16,7 @@ import {
   emptyVoiceUsage,
   type VoiceAgentState,
   type VoiceCall,
+  type VoiceCallOverrides,
   type VoiceCallState,
   type VoiceDevice,
   type VoiceEvent,
@@ -132,6 +133,14 @@ function migrateVoiceSchema(): void {
       cost_usd REAL NOT NULL DEFAULT 0,
       seconds REAL NOT NULL DEFAULT 0
     );
+    -- The daily limit is a field of the profile, so it is metered per profile. voice_usage_daily keeps the total.
+    CREATE TABLE IF NOT EXISTS voice_usage_daily_profile (
+      day TEXT NOT NULL,
+      profile_id TEXT NOT NULL,
+      cost_usd REAL NOT NULL DEFAULT 0,
+      seconds REAL NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, profile_id)
+    );
     CREATE TABLE IF NOT EXISTS voice_audio (
       call_id TEXT NOT NULL REFERENCES voice_calls(id) ON DELETE CASCADE,
       item_id TEXT NOT NULL,
@@ -140,7 +149,22 @@ function migrateVoiceSchema(): void {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (call_id, item_id)
     );
+    -- The profile a session's calls use when the caller names none.
+    CREATE TABLE IF NOT EXISTS voice_session_profiles (
+      session_key TEXT PRIMARY KEY,
+      profile_id TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
+  const callColumns = getVoiceDb().prepare("PRAGMA table_info(voice_calls)").all() as Array<{ name: string }>;
+  if (!callColumns.some((column) => column.name === "overrides_json")) {
+    getVoiceDb().exec("ALTER TABLE voice_calls ADD COLUMN overrides_json TEXT");
+  }
+  const deviceColumns = getVoiceDb().prepare("PRAGMA table_info(voice_devices)").all() as Array<{ name: string }>;
+  if (!deviceColumns.some((column) => column.name === "profiles_json")) {
+    // Devices paired before profile lists keep every profile (`["*"]`), as they had.
+    getVoiceDb().exec("ALTER TABLE voice_devices ADD COLUMN profiles_json TEXT");
+  }
 }
 
 function store(): Database {
@@ -170,6 +194,7 @@ interface CallRow {
   mode: string;
   engine: string;
   profile_id: string;
+  overrides_json: string | null;
   state: string;
   agent_state: string;
   speaker_json: string;
@@ -193,6 +218,7 @@ function rowToCall(row: CallRow): VoiceCall {
     mode: row.mode as VoiceCall["mode"],
     engine: row.engine as VoiceCall["engine"],
     profileId: row.profile_id,
+    ...(row.overrides_json ? { overrides: parseJson<VoiceCallOverrides>(row.overrides_json, {}) } : {}),
     state: row.state as VoiceCallState,
     agentState: row.agent_state as VoiceAgentState,
     speaker: parseJson<VoiceSpeaker>(row.speaker_json, { kind: "operator", id: "operator" }),
@@ -221,8 +247,8 @@ export function insertVoiceCall(call: VoiceCall): VoiceCall {
         .prepare(
           `INSERT INTO voice_calls (id, session_key, session_name, agent_id, mode, engine, profile_id, state, agent_state,
             speaker_json, caller_context_id, turn_origin_json, connection_kind, provider_ref, usage_json, ended_reason,
-            created_at, updated_at, ended_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            created_at, updated_at, ended_at, overrides_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           call.id,
@@ -244,6 +270,7 @@ export function insertVoiceCall(call: VoiceCall): VoiceCall {
           call.createdAt,
           call.updatedAt,
           call.endedAt ?? null,
+          call.overrides && Object.keys(call.overrides).length > 0 ? JSON.stringify(call.overrides) : null,
         );
     },
     { label: "voice:insertCall" },
@@ -585,9 +612,44 @@ export function saveVoiceProfile(profile: VoiceProfile): VoiceProfile {
 
 export function deleteVoiceProfile(id: string): boolean {
   const database = store();
-  return executeWrite(database, () => database.prepare("DELETE FROM voice_profiles WHERE id = ?").run(id).changes > 0, {
-    label: "voice:deleteProfile",
-  });
+  return executeWrite(
+    database,
+    () => {
+      database.prepare("DELETE FROM voice_session_profiles WHERE profile_id = ?").run(id);
+      return database.prepare("DELETE FROM voice_profiles WHERE id = ?").run(id).changes > 0;
+    },
+    { label: "voice:deleteProfile" },
+  );
+}
+
+/** The profile bound to a session, used when a call names none. */
+export function getVoiceSessionProfile(sessionKey: string): string | null {
+  const row = store()
+    .prepare("SELECT profile_id FROM voice_session_profiles WHERE session_key = ?")
+    .get(sessionKey) as { profile_id: string } | null;
+  return row?.profile_id ?? null;
+}
+
+/** Bind a profile to a session (`null` unbinds). Returns whether anything changed. */
+export function setVoiceSessionProfile(sessionKey: string, profileId: string | null, now = Date.now()): boolean {
+  const database = store();
+  return executeWrite(
+    database,
+    () => {
+      if (profileId === null) {
+        return database.prepare("DELETE FROM voice_session_profiles WHERE session_key = ?").run(sessionKey).changes > 0;
+      }
+      return (
+        database
+          .prepare(
+            `INSERT INTO voice_session_profiles (session_key, profile_id, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(session_key) DO UPDATE SET profile_id = excluded.profile_id, updated_at = excluded.updated_at`,
+          )
+          .run(sessionKey, profileId, now).changes > 0
+      );
+    },
+    { label: "voice:setSessionProfile" },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -599,6 +661,7 @@ interface DeviceRow {
   label: string;
   contact_id: string;
   sessions_json: string;
+  profiles_json: string | null;
   context_id: string;
   created_at: number;
   expires_at: number;
@@ -612,6 +675,7 @@ function rowToDevice(row: DeviceRow): VoiceDevice {
     label: row.label,
     contactId: row.contact_id,
     sessions: parseJson<string[]>(row.sessions_json, []),
+    profiles: row.profiles_json ? parseJson<string[]>(row.profiles_json, ["*"]) : ["*"],
     contextId: row.context_id,
     createdAt: row.created_at,
     expiresAt: row.expires_at,
@@ -631,14 +695,15 @@ export function insertVoiceDevice(device: VoiceDevice): VoiceDevice {
     () => {
       database
         .prepare(
-          `INSERT INTO voice_devices (id, label, contact_id, sessions_json, context_id, created_at, expires_at, revoked_at, last_seen_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO voice_devices (id, label, contact_id, sessions_json, profiles_json, context_id, created_at, expires_at, revoked_at, last_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           device.id,
           device.label,
           device.contactId,
           JSON.stringify(device.sessions),
+          JSON.stringify(device.profiles ?? ["*"]),
           device.contextId,
           device.createdAt,
           device.expiresAt,
@@ -701,9 +766,13 @@ export function voiceUsageDay(now = Date.now()): string {
   return new Date(now).toISOString().slice(0, 10);
 }
 
-export function addVoiceDailyUsage(costUsd: number, seconds: number, now = Date.now()): void {
+/** Add usage to the day's total and to the day's meter of the profile the call runs on. */
+export function addVoiceDailyUsage(profileId: string, costUsd: number, seconds: number, now = Date.now()): void {
   if (costUsd <= 0 && seconds <= 0) return;
   const database = store();
+  const day = voiceUsageDay(now);
+  const cost = Math.max(0, costUsd);
+  const secs = Math.max(0, seconds);
   executeWrite(
     database,
     () => {
@@ -712,12 +781,32 @@ export function addVoiceDailyUsage(costUsd: number, seconds: number, now = Date.
           `INSERT INTO voice_usage_daily (day, cost_usd, seconds) VALUES (?, ?, ?)
            ON CONFLICT(day) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd, seconds = seconds + excluded.seconds`,
         )
-        .run(voiceUsageDay(now), Math.max(0, costUsd), Math.max(0, seconds));
+        .run(day, cost, secs);
+      database
+        .prepare(
+          `INSERT INTO voice_usage_daily_profile (day, profile_id, cost_usd, seconds) VALUES (?, ?, ?, ?)
+           ON CONFLICT(day, profile_id) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd,
+             seconds = seconds + excluded.seconds`,
+        )
+        .run(day, profileId, cost, secs);
     },
     { label: "voice:addDailyUsage" },
   );
 }
 
+/** Today's usage of one profile: what its `maxDailyCostUsd` is checked against. */
+export function getVoiceProfileDailyUsage(
+  profileId: string,
+  now = Date.now(),
+): { day: string; profileId: string; costUsd: number; seconds: number } {
+  const day = voiceUsageDay(now);
+  const row = store()
+    .prepare("SELECT cost_usd, seconds FROM voice_usage_daily_profile WHERE day = ? AND profile_id = ?")
+    .get(day, profileId) as { cost_usd: number; seconds: number } | null;
+  return { day, profileId, costUsd: row?.cost_usd ?? 0, seconds: row?.seconds ?? 0 };
+}
+
+/** Today's usage across every profile. Reporting only: no limit reads it. */
 export function getVoiceDailyUsage(now = Date.now()): { day: string; costUsd: number; seconds: number } {
   const day = voiceUsageDay(now);
   const row = store().prepare("SELECT cost_usd, seconds FROM voice_usage_daily WHERE day = ?").get(day) as {

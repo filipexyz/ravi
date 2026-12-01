@@ -51,11 +51,20 @@ async function requestRuntimeHealth(triggerId?: string): Promise<unknown> {
   });
   return JSON.parse(new TextDecoder().decode(response.data));
 }
+/**
+ * Quanto o publish espera o runner carregar o follow recém-gravado. 5 s não bastou
+ * com a máquina carregada (#1122, 30/11: `FOLLOW_RUNTIME_UNAVAILABLE` na fase
+ * `follow`, e repetir o mesmo comando passou). Esperar aqui é barato; devolver um
+ * erro que se resolve sozinho custa um turno do agente.
+ */
+export const FOLLOW_LOAD_WAIT_MS = 20_000;
+
 export async function requireFollowRuntime(
   trigger?: Trigger,
   probe: (triggerId?: string) => Promise<unknown> = requestRuntimeHealth,
+  waitMs: number = FOLLOW_LOAD_WAIT_MS,
 ): Promise<void> {
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + waitMs;
   do {
     try {
       const health = healthSchema.parse(await probe(trigger?.id));
@@ -65,7 +74,7 @@ export async function requireFollowRuntime(
       /* A stopped/old runtime is not a working follow. Never start a replacement runner here. */
     }
     if (!trigger) break;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 250));
   } while (Date.now() < deadline);
   throw prError(
     "FOLLOW_RUNTIME_UNAVAILABLE",

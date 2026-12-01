@@ -1,0 +1,334 @@
+/**
+ * The native driver's own dispatcher: it hands a normalized direct message to the neutral dispatch entry point
+ * (`dispatchInbound`, the route, the gates and the prompt the Omni consumer used to build inline) and publishes what it
+ * decided through the channel backend, the way the Slack driver does.
+ *
+ * It replaces the LEGACY Omni bridge (`legacy-omni-bridge.ts`). Both sit behind `WhatsAppInboundDispatcher`; the driver
+ * picks one per message from the channel row (`channels.defaults`), and it is OFF by default: switching a channel to it
+ * is the cutover's decision, not this file's.
+ *
+ * Ack rules: `accepted` only once the message reached a terminal outcome (published, held for review, or stopped by a
+ * gate); everything transient is `retry`; it never answers `rejected` (a refusal that cannot be retried would lose the
+ * message, and the backend's refusals are not policy refusals of the sender).
+ */
+import { createHash } from "node:crypto";
+import type { ChannelIngressRequest, ChannelIngressResult, ResolvedChannelIngressRequest } from "../backend.js";
+import { configStore } from "../../config-store.js";
+import { nats } from "../../nats.js";
+import type { RouterConfig } from "../../router/types.js";
+import { logger } from "../../utils/logger.js";
+import type { WhatsAppInboundDispatchInput, WhatsAppInboundDispatcher } from "./inbound.js";
+import { InboundMediaLoadError, type InboundMediaLoadRequest } from "./inbound-media-loader.js";
+import type {
+  dispatchInbound,
+  InboundDispatchInput,
+  InboundDispatchPorts,
+  InboundDispatchResult,
+} from "./semantics/inbound-dispatch.js";
+import { acceptEvent, retryEvent, type WhatsAppAckOutcome } from "./transport/port.js";
+
+const log = logger.child("channels:whatsapp:neutral-dispatcher");
+
+// The channel backend's wire constants. They are copied, not imported: the driver is loaded by the CLI registry, and
+// `../backend.js` pulls the whole session stream into every process that reads the registry. The backend schema parses
+// every request in the tests, so a drift fails there.
+const CHANNEL_BACKEND_PROTOCOL = "ravi.channel.backend" as const;
+const CHANNEL_BACKEND_SCHEMA_VERSION = 1 as const;
+
+/** `channels.defaults` key that turns the native dispatcher on for one channel row. */
+export const NEUTRAL_DISPATCH_DEFAULT_KEY = "neutralDispatch" as const;
+
+export function isNeutralDispatchEnabled(channel: { defaults?: Record<string, unknown> | undefined }): boolean {
+  return channel.defaults?.[NEUTRAL_DISPATCH_DEFAULT_KEY] === true;
+}
+
+export interface NeutralDispatcherDeps {
+  readonly readConfig: () => RouterConfig;
+  readonly dispatch: typeof dispatchInbound;
+  /** The resolved form the channel backend takes, built from the dispatch result. */
+  readonly toResolved: (
+    request: ChannelIngressRequest,
+    publish: Extract<InboundDispatchResult, { kind: "publish" }>,
+  ) => ResolvedChannelIngressRequest | Promise<ResolvedChannelIngressRequest>;
+  readonly accept: (request: ResolvedChannelIngressRequest) => Promise<ChannelIngressResult>;
+  /** Publishes the prompt of a sentinel delivery (observed silently, no turn). */
+  readonly publishSentinel: (sessionName: string, payload: Record<string, unknown>) => Promise<unknown>;
+  readonly sessionAgentId: (sessionKey: string) => string | undefined | Promise<string | undefined>;
+  readonly emitQuoteReply: (announcement: Record<string, unknown>) => Promise<unknown> | unknown;
+  readonly now: () => number;
+  /** Where a refusal of the backend is logged (a fake in the tests). */
+  readonly warn: (message: string, fields: Record<string, unknown>) => void;
+}
+
+const defaultDeps: NeutralDispatcherDeps = {
+  readConfig: () => configStore.getConfig(),
+  // Loaded when the first message is dispatched, not when the driver is: the dispatch module pulls in the whole route,
+  // prompt and command graph, and the CLI registry loads the driver in processes that never dispatch.
+  dispatch: async (input, ports) => {
+    const { dispatchInbound } = await import("./semantics/inbound-dispatch.js");
+    return dispatchInbound(input, ports);
+  },
+  toResolved: async (request, publish) => {
+    const { toResolvedChannelIngress } = await import("./semantics/inbound-dispatch.js");
+    return toResolvedChannelIngress(request, publish);
+  },
+  accept: async (request) => {
+    const { acceptResolvedChannelIngress } = await import("../backend.js");
+    return acceptResolvedChannelIngress(request);
+  },
+  publishSentinel: async (sessionName, payload) => {
+    const { publishSessionPrompt } = await import("../../omni/session-stream.js");
+    return publishSessionPrompt(sessionName, payload as never);
+  },
+  sessionAgentId: async (sessionKey) => {
+    const { getSession } = await import("../../router/sessions.js");
+    return getSession(sessionKey)?.agentId;
+  },
+  emitQuoteReply: (announcement) => nats.emit("ravi.inbound.reply", announcement),
+  now: Date.now,
+  warn: (message, fields) => log.warn(message, fields),
+};
+
+/** The media kinds the native dispatch serves: the ones `processInboundMedia` knows (a voice note arrives as `audio`). */
+const SERVED_MEDIA_TYPES: ReadonlySet<string> = new Set(["image", "video", "audio", "document", "sticker"]);
+
+/**
+ * What the transport lends the dispatch: a direct message needs no group data or runtime abort. The media bytes come from
+ * `loadMedia` (the driver's `createInboundMediaLoader`); without it a media message is dispatched without its file.
+ */
+export function directMessagePorts(
+  sendText: (chatId: string, text: string) => Promise<void>,
+  loadMedia?: (request: InboundMediaLoadRequest) => Promise<Buffer | null>,
+): InboundDispatchPorts {
+  return {
+    resolveGroupMetadata: async () => null,
+    formatGroupMembers: () => undefined,
+    loadMedia: loadMedia ? (request) => loadMedia(request) : async () => null,
+    sendText,
+  };
+}
+
+function digest(parts: readonly string[]): string {
+  return createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 32);
+}
+
+/**
+ * An opaque URL-safe id (`[A-Za-z0-9][A-Za-z0-9._~-]*`, at most 128 characters) from a provider id: every other
+ * character becomes `~` and its hex code (`@` is `~40`), so the id is stable, readable and never contains `@`.
+ */
+export function opaqueBackendId(value: string): string {
+  const encoded = value.replace(
+    /[^A-Za-z0-9._-]/g,
+    (character) => `~${character.charCodeAt(0).toString(16).padStart(2, "0")}`,
+  );
+  const safe = /^[A-Za-z0-9]/.test(encoded) ? encoded : `x${encoded}`;
+  return safe.length <= 128 ? safe : `${safe.slice(0, 95)}_${digest([value]).slice(0, 32)}`;
+}
+
+export function buildNativeIngressRequest(input: {
+  readonly message: WhatsAppInboundDispatchInput;
+  readonly agentId: string;
+  readonly receivedAtMs: number;
+}): ChannelIngressRequest {
+  const { message, agentId } = input;
+  const messageDigest = digest([message.instance, message.dedupKey ?? `${message.chatJid}:${message.externalId}`]);
+  const actorKey =
+    message.actor.contactId ?? message.actor.actorAgentId ?? message.actor.normalizedSenderId ?? message.senderPhone;
+  return {
+    protocol: CHANNEL_BACKEND_PROTOCOL,
+    schemaVersion: CHANNEL_BACKEND_SCHEMA_VERSION,
+    // Stable per message: a redelivery after a restart (the in-memory claim is gone) is a duplicate receipt, not a turn.
+    requestId: `whatsapp_request_${messageDigest}`,
+    idempotencyKey: `whatsapp_ingress_${messageDigest}`,
+    localActorId: `whatsapp_actor_${digest([message.instance, String(message.actor.actorType), actorKey, agentId])}`,
+    channelInstanceId: opaqueBackendId(message.instance),
+    agentId,
+    external: {
+      channelKind: "whatsapp",
+      connectionId: opaqueBackendId(message.accountId),
+      conversationId: opaqueBackendId(message.chatJid),
+      senderId: opaqueBackendId(message.from),
+      messageId: opaqueBackendId(message.externalId),
+    },
+    content: [{ type: "text", text: message.text ?? "" }],
+    receivedAt: new Date(input.receivedAtMs).toISOString(),
+  };
+}
+
+export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
+  private readonly deps: NeutralDispatcherDeps;
+
+  constructor(
+    private readonly ports: InboundDispatchPorts,
+    deps: Partial<NeutralDispatcherDeps> = {},
+  ) {
+    this.deps = { ...defaultDeps, ...deps };
+  }
+
+  async dispatch(input: WhatsAppInboundDispatchInput): Promise<WhatsAppAckOutcome> {
+    // Text and the media kinds the neutral block serves go on; anything else (a reaction, an edit, a poll) is held,
+    // never lost, until its own slice.
+    const contentType = input.content.type;
+    if (contentType !== "text" && !(contentType !== undefined && SERVED_MEDIA_TYPES.has(contentType))) {
+      return retryEvent("native_media_unsupported");
+    }
+
+    let result: InboundDispatchResult;
+    try {
+      result = await this.deps.dispatch(this.toDispatchInput(input), this.ports);
+    } catch (error) {
+      if (error instanceof InboundMediaLoadError) {
+        log.warn("The message media could not be loaded; the message will be retried", {
+          instance: input.instance,
+          reason: error.reason,
+        });
+        return retryEvent(error.reason);
+      }
+      log.warn("The native dispatch failed; the message will be retried", {
+        instance: input.instance,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+      return retryEvent("dispatch_failed");
+    }
+
+    switch (result.kind) {
+      // Held for review, or stopped by a gate or a handled `/slash` command: terminal for the message.
+      case "pending":
+      case "ignored":
+        return acceptEvent();
+      case "failed":
+        return retryEvent(result.reason);
+      case "publish":
+        return this.publish(input, result);
+    }
+  }
+
+  private toDispatchInput(input: WhatsAppInboundDispatchInput): InboundDispatchInput {
+    const handlerStartedAt = this.deps.now();
+    return {
+      routerConfig: this.deps.readConfig(),
+      event: {
+        id: input.provenance.eventId ?? input.externalId,
+        subject: "whatsapp.native",
+        type: "message.received",
+        timestamp: input.msgTs,
+      },
+      channelType: "whatsapp",
+      instanceId: input.instance,
+      sessionChannel: "whatsapp",
+      effectiveAccountId: input.accountId,
+      chatJid: input.chatJid,
+      canonicalChatId: input.canonicalChatId,
+      isGroup: false,
+      sessionGroupId: undefined,
+      threadId: undefined,
+      peerKind: undefined,
+      routePhone: input.routePhone,
+      routePhoneAliases: input.routePhoneAliases,
+      senderPhone: input.senderPhone,
+      resolvedSenderPhone: input.resolvedSenderPhone,
+      externalId: input.externalId,
+      rawPayload: input.rawPayload,
+      msgTs: input.msgTs,
+      providerSelfEcho: input.providerSelfEcho,
+      actor: {
+        metadata: input.actorMetadata,
+        type: input.actor.actorType,
+        agentId: input.actor.actorAgentId,
+        contactId: input.actor.contactId,
+        platformIdentityId: input.actor.platformIdentityId,
+        rawSenderId: input.actor.rawSenderId,
+        normalizedSenderId: input.actor.normalizedSenderId,
+      },
+      editedMessageId: null,
+      timing: { pluginReceivedAtMs: null, handlerStartedAt, consumerLagMs: null },
+      message: {
+        externalId: input.externalId,
+        chatId: input.chatJid,
+        from: input.from,
+        content: this.contentOf(input),
+        ...(input.replyToId ? { replyToId: input.replyToId } : {}),
+        rawPayload: input.rawPayload,
+      },
+      editInfo: null,
+      quoteReplyAnnounced: input.announcedQuoteReply,
+    };
+  }
+
+  /** The content the neutral block reads: a media message names its sidecar reference as `mediaUrl`. */
+  private contentOf(input: WhatsAppInboundDispatchInput): InboundDispatchInput["message"]["content"] {
+    const content = input.content as InboundDispatchInput["message"]["content"];
+    if (!content.type || !SERVED_MEDIA_TYPES.has(content.type) || !input.mediaRef) return content;
+    return { ...content, mediaUrl: input.mediaRef };
+  }
+
+  private async publish(
+    input: WhatsAppInboundDispatchInput,
+    result: Extract<InboundDispatchResult, { kind: "publish" }>,
+  ): Promise<WhatsAppAckOutcome> {
+    if (result.replyAnnouncement) this.announceReply(input, result.replyAnnouncement);
+
+    if (result.delivery === "sentinel") {
+      try {
+        await this.deps.publishSentinel(result.session.name, result.payload);
+      } catch (error) {
+        log.warn("The sentinel prompt could not be published; the message will be retried", {
+          instance: input.instance,
+          error: error instanceof Error ? error.name : typeof error,
+        });
+        return retryEvent("publish_failed");
+      }
+      return acceptEvent();
+    }
+
+    // Decision on the review's N1: a sentinel is observed silently and handled above, so it never reaches the channel
+    // backend; an active delivery without the target its turn opens on is held. The neutral builder would turn a missing
+    // source into `{}`, and the backend must never receive an empty one.
+    if (!result.source) return retryEvent("source_unavailable");
+
+    const agentId = await this.deps.sessionAgentId(result.session.key);
+    if (!agentId) return retryEvent("session_unavailable");
+    let ingress: ChannelIngressResult;
+    let request: ChannelIngressRequest;
+    try {
+      request = buildNativeIngressRequest({ message: input, agentId, receivedAtMs: this.deps.now() });
+      ingress = await this.deps.accept(await this.deps.toResolved(request, result));
+    } catch (error) {
+      log.warn("The channel backend did not take the message; it will be retried", {
+        instance: input.instance,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+      return retryEvent("ingress_failed");
+    }
+    // `accepted` and `duplicate` both mean the backend holds the message. A refusal is not the sender's policy: hold it.
+    if (ingress.disposition === "rejected") {
+      // A deterministic refusal (a schema, a missing agent) would hold every message in silence. The log carries the
+      // refusal's code and the request id, never the text or the sender.
+      this.deps.warn("The channel backend refused the message; it is held and will be retried", {
+        instance: input.instance,
+        code: ingress.error?.code ?? "unknown",
+        channelInstanceId: request.channelInstanceId,
+        requestId: ingress.requestId,
+      });
+      return retryEvent(`ingress_${ingress.error?.code.toLowerCase() ?? "rejected"}`);
+    }
+    return acceptEvent();
+  }
+
+  /** Best effort: the quote reply announcement never holds the message. */
+  private announceReply(
+    input: WhatsAppInboundDispatchInput,
+    announcement: NonNullable<Extract<InboundDispatchResult, { kind: "publish" }>["replyAnnouncement"]>,
+  ): void {
+    const failed = (error: unknown): void =>
+      log.warn("Quote reply announcement failed", {
+        instance: input.instance,
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    try {
+      Promise.resolve(this.deps.emitQuoteReply({ ...announcement })).catch((error: unknown) => failed(error));
+    } catch (error) {
+      failed(error);
+    }
+  }
+}

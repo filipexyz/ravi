@@ -832,10 +832,11 @@ class AgentsModelBrokerReturn {
 AgentsModelBrokerReturn agentsModelBrokerReturnFromJson(Object? json) => AgentsModelBrokerReturn.fromJsonValue(json);
 
 class AgentsPermissionsOptions {
-  const AgentsPermissionsOptions({this.capabilities, this.clearCapabilities, this.execute});
+  const AgentsPermissionsOptions({this.capabilities, this.clearCapabilities, this.contactSandbox, this.execute});
 
   final String? capabilities;
   final bool? clearCapabilities;
+  final String? contactSandbox;
   final bool? execute;
 
   void encodeBody(Map<String, RaviJson> into) {
@@ -844,6 +845,9 @@ class AgentsPermissionsOptions {
     }
     if (clearCapabilities != null) {
       into["clearCapabilities"] = RaviJson.from(clearCapabilities);
+    }
+    if (contactSandbox != null) {
+      into["contactSandbox"] = RaviJson.from(contactSandbox);
     }
     if (execute != null) {
       into["execute"] = RaviJson.from(execute);
@@ -1204,12 +1208,20 @@ class AgentsSessionReturn {
 AgentsSessionReturn agentsSessionReturnFromJson(Object? json) => AgentsSessionReturn.fromJsonValue(json);
 
 class AgentsSetOptions {
-  const AgentsSetOptions({this.force, this.model});
+  const AgentsSetOptions({this.clearSessionOverrides, this.dryRun, this.force, this.model});
 
+  final bool? clearSessionOverrides;
+  final bool? dryRun;
   final bool? force;
   final String? model;
 
   void encodeBody(Map<String, RaviJson> into) {
+    if (clearSessionOverrides != null) {
+      into["clearSessionOverrides"] = RaviJson.from(clearSessionOverrides);
+    }
+    if (dryRun != null) {
+      into["dryRun"] = RaviJson.from(dryRun);
+    }
     if (force != null) {
       into["force"] = RaviJson.from(force);
     }
@@ -3016,6 +3028,72 @@ class AudioVoicesReturn {
 }
 
 AudioVoicesReturn audioVoicesReturnFromJson(Object? json) => AudioVoicesReturn.fromJsonValue(json);
+
+class AuthorityParityOptions {
+  const AuthorityParityOptions({this.days});
+
+  final String? days;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (days != null) {
+      into["days"] = RaviJson.from(days);
+    }
+  }
+}
+
+class AuthorityParityReturn {
+  const AuthorityParityReturn({required this.days, required this.document, required this.documentError, required this.generatedAt, required this.jobs, required this.rows, required this.sessionsWithoutChat, required this.summary});
+
+  final double days;
+  final RaviJson document;
+  final RaviJson documentError;
+  final double generatedAt;
+  final List<RaviJson> jobs;
+  final List<RaviJson> rows;
+  final double sessionsWithoutChat;
+  final RaviJson summary;
+
+  factory AuthorityParityReturn.fromJson(Map<String, Object?> json) {
+    return AuthorityParityReturn(
+      days: raviJsonAsDouble(json["days"]),
+      document: RaviJson.from(json["document"]),
+      documentError: RaviJson.from(json["documentError"]),
+      generatedAt: raviJsonAsDouble(json["generatedAt"]),
+      jobs: raviJsonAsList(json["jobs"], RaviJson.from),
+      rows: raviJsonAsList(json["rows"], RaviJson.from),
+      sessionsWithoutChat: raviJsonAsDouble(json["sessionsWithoutChat"]),
+      summary: RaviJson.from(json["summary"]),
+    );
+  }
+
+  static AuthorityParityReturn fromJsonValue(Object? json) {
+    return AuthorityParityReturn.fromJson(raviJsonObject(json, "AuthorityParityReturn"));
+  }
+}
+
+AuthorityParityReturn authorityParityReturnFromJson(Object? json) => AuthorityParityReturn.fromJsonValue(json);
+
+class AuthorityStatusReturn {
+  const AuthorityStatusReturn({required this.expiresInSeconds, required this.record, required this.state});
+
+  final RaviJson expiresInSeconds;
+  final RaviJson record;
+  final String state;
+
+  factory AuthorityStatusReturn.fromJson(Map<String, Object?> json) {
+    return AuthorityStatusReturn(
+      expiresInSeconds: RaviJson.from(json["expiresInSeconds"]),
+      record: RaviJson.from(json["record"]),
+      state: raviJsonAsString(json["state"]),
+    );
+  }
+
+  static AuthorityStatusReturn fromJsonValue(Object? json) {
+    return AuthorityStatusReturn.fromJson(raviJsonObject(json, "AuthorityStatusReturn"));
+  }
+}
+
+AuthorityStatusReturn authorityStatusReturnFromJson(Object? json) => AuthorityStatusReturn.fromJsonValue(json);
 
 class BasesAggregateOptions {
   const BasesAggregateOptions({this.agg, this.console, this.filter, this.groupBy, this.project});
@@ -6760,14 +6838,26 @@ class ChannelsBackendRuntimeReadbackReturn {
 ChannelsBackendRuntimeReadbackReturn channelsBackendRuntimeReadbackReturnFromJson(Object? json) => ChannelsBackendRuntimeReadbackReturn.fromJsonValue(json);
 
 class ChannelsCreateOptions {
-  const ChannelsCreateOptions({this.credentialConnection, this.provider});
+  const ChannelsCreateOptions({this.credentialConnection, this.execute, this.force, this.mode, this.provider});
 
   final String? credentialConnection;
+  final bool? execute;
+  final bool? force;
+  final String? mode;
   final String? provider;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (credentialConnection != null) {
       into["credentialConnection"] = RaviJson.from(credentialConnection);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (force != null) {
+      into["force"] = RaviJson.from(force);
+    }
+    if (mode != null) {
+      into["mode"] = RaviJson.from(mode);
     }
     if (provider != null) {
       into["provider"] = RaviJson.from(provider);
@@ -6915,6 +7005,22 @@ class ChannelsRestartReturn {
 
 ChannelsRestartReturn channelsRestartReturnFromJson(Object? json) => ChannelsRestartReturn.fromJsonValue(json);
 
+class ChannelsSetOptions {
+  const ChannelsSetOptions({this.execute, this.force});
+
+  final bool? execute;
+  final bool? force;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (force != null) {
+      into["force"] = RaviJson.from(force);
+    }
+  }
+}
+
 class ChannelsSetReturn {
   const ChannelsSetReturn({required this.changedCount, required this.channel, required this.status});
 
@@ -6937,14 +7043,56 @@ class ChannelsSetReturn {
 
 ChannelsSetReturn channelsSetReturnFromJson(Object? json) => ChannelsSetReturn.fromJsonValue(json);
 
+class ChannelsShadowReportOptions {
+  const ChannelsShadowReportOptions({this.minGroups, this.minMessages, this.since});
+
+  final String? minGroups;
+  final String? minMessages;
+  final String? since;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (minGroups != null) {
+      into["minGroups"] = RaviJson.from(minGroups);
+    }
+    if (minMessages != null) {
+      into["minMessages"] = RaviJson.from(minMessages);
+    }
+    if (since != null) {
+      into["since"] = RaviJson.from(since);
+    }
+  }
+}
+
+class ChannelsShadowReportReturn {
+  const ChannelsShadowReportReturn({required this.report, required this.status});
+
+  final RaviJson report;
+  final String status;
+
+  factory ChannelsShadowReportReturn.fromJson(Map<String, Object?> json) {
+    return ChannelsShadowReportReturn(
+      report: RaviJson.from(json["report"]),
+      status: raviJsonAsString(json["status"]),
+    );
+  }
+
+  static ChannelsShadowReportReturn fromJsonValue(Object? json) {
+    return ChannelsShadowReportReturn.fromJson(raviJsonObject(json, "ChannelsShadowReportReturn"));
+  }
+}
+
+ChannelsShadowReportReturn channelsShadowReportReturnFromJson(Object? json) => ChannelsShadowReportReturn.fromJsonValue(json);
+
 class ChannelsShowReturn {
-  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, required this.name, required this.provider, required this.updatedAt});
+  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, this.mode, this.modeSince, required this.name, required this.provider, required this.updatedAt});
 
   final double createdAt;
   final String? credentialConnection;
   final Map<String, RaviJson>? defaults;
   final double? deletedAt;
   final bool? enabled;
+  final String? mode;
+  final double? modeSince;
   final String name;
   final String provider;
   final double updatedAt;
@@ -6956,6 +7104,8 @@ class ChannelsShowReturn {
       defaults: json["defaults"] == null ? null : raviJsonAsRaviJsonMap(json["defaults"]),
       deletedAt: json["deletedAt"] == null ? null : raviJsonAsDouble(json["deletedAt"]),
       enabled: json["enabled"] == null ? null : raviJsonAsBool(json["enabled"]),
+      mode: json["mode"] == null ? null : raviJsonAsString(json["mode"]),
+      modeSince: json["modeSince"] == null ? null : raviJsonAsDouble(json["modeSince"]),
       name: raviJsonAsString(json["name"]),
       provider: raviJsonAsString(json["provider"]),
       updatedAt: raviJsonAsDouble(json["updatedAt"]),
@@ -13905,6 +14055,72 @@ class DaemonUninstallReturn {
 
 DaemonUninstallReturn daemonUninstallReturnFromJson(Object? json) => DaemonUninstallReturn.fromJsonValue(json);
 
+class DaemonUpdateOptions {
+  const DaemonUpdateOptions({this.expectedIntegrity, this.next, this.runningRelease, this.stable, this.version});
+
+  final String? expectedIntegrity;
+  final bool? next;
+  final String? runningRelease;
+  final bool? stable;
+  final String? version;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (expectedIntegrity != null) {
+      into["expectedIntegrity"] = RaviJson.from(expectedIntegrity);
+    }
+    if (next != null) {
+      into["next"] = RaviJson.from(next);
+    }
+    if (runningRelease != null) {
+      into["runningRelease"] = RaviJson.from(runningRelease);
+    }
+    if (stable != null) {
+      into["stable"] = RaviJson.from(stable);
+    }
+    if (version != null) {
+      into["version"] = RaviJson.from(version);
+    }
+  }
+}
+
+class DaemonUpdateReturn {
+  const DaemonUpdateReturn({required this.action, required this.changed, required this.logPath, required this.message, required this.mode, required this.origin, required this.package, required this.requested, required this.resultPath, required this.runId, required this.success});
+
+  final String action;
+  final bool changed;
+  final String logPath;
+  final String message;
+  final String mode;
+  final RaviJson origin;
+  final String package;
+  final String requested;
+  final String resultPath;
+  final String runId;
+  final bool success;
+
+  factory DaemonUpdateReturn.fromJson(Map<String, Object?> json) {
+    return DaemonUpdateReturn(
+      action: raviJsonAsString(json["action"]),
+      changed: raviJsonAsBool(json["changed"]),
+      logPath: raviJsonAsString(json["logPath"]),
+      message: raviJsonAsString(json["message"]),
+      mode: raviJsonAsString(json["mode"]),
+      origin: RaviJson.from(json["origin"]),
+      package: raviJsonAsString(json["package"]),
+      requested: raviJsonAsString(json["requested"]),
+      resultPath: raviJsonAsString(json["resultPath"]),
+      runId: raviJsonAsString(json["runId"]),
+      success: raviJsonAsBool(json["success"]),
+    );
+  }
+
+  static DaemonUpdateReturn fromJsonValue(Object? json) {
+    return DaemonUpdateReturn.fromJson(raviJsonObject(json, "DaemonUpdateReturn"));
+  }
+}
+
+DaemonUpdateReturn daemonUpdateReturnFromJson(Object? json) => DaemonUpdateReturn.fromJsonValue(json);
+
 class DecisionsAnswerOptions {
   const DecisionsAnswerOptions({this.by, this.execute, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
 
@@ -18190,6 +18406,752 @@ class MailThreadsReadReturn {
 }
 
 MailThreadsReadReturn mailThreadsReadReturnFromJson(Object? json) => MailThreadsReadReturn.fromJsonValue(json);
+
+class McpAddOptions {
+  const McpAddOptions({this.agent, this.arg, this.auth, this.command, this.env, this.execute, this.protocol, this.url, this.urlStdin});
+
+  final List<String>? agent;
+  final List<String>? arg;
+  final String? auth;
+  final String? command;
+  final List<String>? env;
+  final bool? execute;
+  final String? protocol;
+  final String? url;
+  final bool? urlStdin;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (arg != null) {
+      into["arg"] = RaviJson.from(arg);
+    }
+    if (auth != null) {
+      into["auth"] = RaviJson.from(auth);
+    }
+    if (command != null) {
+      into["command"] = RaviJson.from(command);
+    }
+    if (env != null) {
+      into["env"] = RaviJson.from(env);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (protocol != null) {
+      into["protocol"] = RaviJson.from(protocol);
+    }
+    if (url != null) {
+      into["url"] = RaviJson.from(url);
+    }
+    if (urlStdin != null) {
+      into["urlStdin"] = RaviJson.from(urlStdin);
+    }
+  }
+}
+
+class McpAddReturn {
+  const McpAddReturn({required this.attached, required this.secretStored, required this.server});
+
+  final List<String> attached;
+  final bool secretStored;
+  final RaviJson server;
+
+  factory McpAddReturn.fromJson(Map<String, Object?> json) {
+    return McpAddReturn(
+      attached: raviJsonAsList(json["attached"], raviJsonAsString),
+      secretStored: raviJsonAsBool(json["secretStored"]),
+      server: RaviJson.from(json["server"]),
+    );
+  }
+
+  static McpAddReturn fromJsonValue(Object? json) {
+    return McpAddReturn.fromJson(raviJsonObject(json, "McpAddReturn"));
+  }
+}
+
+McpAddReturn mcpAddReturnFromJson(Object? json) => McpAddReturn.fromJsonValue(json);
+
+class McpAttachOptions {
+  const McpAttachOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+class McpAttachReturn {
+  const McpAttachReturn({required this.agentId, required this.audience, required this.created, required this.server, required this.uploads, required this.warnings});
+
+  final String agentId;
+  final String audience;
+  final bool created;
+  final String server;
+  final bool uploads;
+  final List<String> warnings;
+
+  factory McpAttachReturn.fromJson(Map<String, Object?> json) {
+    return McpAttachReturn(
+      agentId: raviJsonAsString(json["agentId"]),
+      audience: raviJsonAsString(json["audience"]),
+      created: raviJsonAsBool(json["created"]),
+      server: raviJsonAsString(json["server"]),
+      uploads: raviJsonAsBool(json["uploads"]),
+      warnings: raviJsonAsList(json["warnings"], raviJsonAsString),
+    );
+  }
+
+  static McpAttachReturn fromJsonValue(Object? json) {
+    return McpAttachReturn.fromJson(raviJsonObject(json, "McpAttachReturn"));
+  }
+}
+
+McpAttachReturn mcpAttachReturnFromJson(Object? json) => McpAttachReturn.fromJsonValue(json);
+
+class McpCallOptions {
+  const McpCallOptions({this.agent, this.execute, this.input, this.wait});
+
+  final String? agent;
+  final bool? execute;
+  final String? input;
+  final String? wait;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (input != null) {
+      into["input"] = RaviJson.from(input);
+    }
+    if (wait != null) {
+      into["wait"] = RaviJson.from(wait);
+    }
+  }
+}
+
+class McpCallReturn {
+  const McpCallReturn({required this.bytes, required this.callId, required this.content, required this.era, required this.name, required this.outcome, required this.server, required this.structuredContent, required this.tool, required this.truncated, required this.waitSeconds});
+
+  final double bytes;
+  final RaviJson callId;
+  final List<RaviJson> content;
+  final String era;
+  final String name;
+  final String outcome;
+  final String server;
+  final RaviJson structuredContent;
+  final String tool;
+  final bool truncated;
+  final double waitSeconds;
+
+  factory McpCallReturn.fromJson(Map<String, Object?> json) {
+    return McpCallReturn(
+      bytes: raviJsonAsDouble(json["bytes"]),
+      callId: RaviJson.from(json["callId"]),
+      content: raviJsonAsList(json["content"], RaviJson.from),
+      era: raviJsonAsString(json["era"]),
+      name: raviJsonAsString(json["name"]),
+      outcome: raviJsonAsString(json["outcome"]),
+      server: raviJsonAsString(json["server"]),
+      structuredContent: RaviJson.from(json["structuredContent"]),
+      tool: raviJsonAsString(json["tool"]),
+      truncated: raviJsonAsBool(json["truncated"]),
+      waitSeconds: raviJsonAsDouble(json["waitSeconds"]),
+    );
+  }
+
+  static McpCallReturn fromJsonValue(Object? json) {
+    return McpCallReturn.fromJson(raviJsonObject(json, "McpCallReturn"));
+  }
+}
+
+McpCallReturn mcpCallReturnFromJson(Object? json) => McpCallReturn.fromJsonValue(json);
+
+class McpCallsCancelReturn {
+  const McpCallsCancelReturn({required this.call, required this.cancelRequested});
+
+  final RaviJson call;
+  final bool cancelRequested;
+
+  factory McpCallsCancelReturn.fromJson(Map<String, Object?> json) {
+    return McpCallsCancelReturn(
+      call: RaviJson.from(json["call"]),
+      cancelRequested: raviJsonAsBool(json["cancelRequested"]),
+    );
+  }
+
+  static McpCallsCancelReturn fromJsonValue(Object? json) {
+    return McpCallsCancelReturn.fromJson(raviJsonObject(json, "McpCallsCancelReturn"));
+  }
+}
+
+McpCallsCancelReturn mcpCallsCancelReturnFromJson(Object? json) => McpCallsCancelReturn.fromJsonValue(json);
+
+class McpCallsListOptions {
+  const McpCallsListOptions({this.limit, this.offset, this.server, this.session, this.state});
+
+  final String? limit;
+  final String? offset;
+  final String? server;
+  final String? session;
+  final String? state;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+    if (offset != null) {
+      into["offset"] = RaviJson.from(offset);
+    }
+    if (server != null) {
+      into["server"] = RaviJson.from(server);
+    }
+    if (session != null) {
+      into["session"] = RaviJson.from(session);
+    }
+    if (state != null) {
+      into["state"] = RaviJson.from(state);
+    }
+  }
+}
+
+class McpCallsListReturn {
+  const McpCallsListReturn({required this.calls, required this.pagination, required this.scope, required this.total});
+
+  final List<RaviJson> calls;
+  final RaviJson pagination;
+  final String scope;
+  final double total;
+
+  factory McpCallsListReturn.fromJson(Map<String, Object?> json) {
+    return McpCallsListReturn(
+      calls: raviJsonAsList(json["calls"], RaviJson.from),
+      pagination: RaviJson.from(json["pagination"]),
+      scope: raviJsonAsString(json["scope"]),
+      total: raviJsonAsDouble(json["total"]),
+    );
+  }
+
+  static McpCallsListReturn fromJsonValue(Object? json) {
+    return McpCallsListReturn.fromJson(raviJsonObject(json, "McpCallsListReturn"));
+  }
+}
+
+McpCallsListReturn mcpCallsListReturnFromJson(Object? json) => McpCallsListReturn.fromJsonValue(json);
+
+class McpDetachReturn {
+  const McpDetachReturn({required this.agentId, required this.detached, required this.server, required this.skillPinsDropped});
+
+  final String agentId;
+  final bool detached;
+  final String server;
+  final double skillPinsDropped;
+
+  factory McpDetachReturn.fromJson(Map<String, Object?> json) {
+    return McpDetachReturn(
+      agentId: raviJsonAsString(json["agentId"]),
+      detached: raviJsonAsBool(json["detached"]),
+      server: raviJsonAsString(json["server"]),
+      skillPinsDropped: raviJsonAsDouble(json["skillPinsDropped"]),
+    );
+  }
+
+  static McpDetachReturn fromJsonValue(Object? json) {
+    return McpDetachReturn.fromJson(raviJsonObject(json, "McpDetachReturn"));
+  }
+}
+
+McpDetachReturn mcpDetachReturnFromJson(Object? json) => McpDetachReturn.fromJsonValue(json);
+
+class McpDisableReturn {
+  const McpDisableReturn({required this.changed, required this.server});
+
+  final bool changed;
+  final RaviJson server;
+
+  factory McpDisableReturn.fromJson(Map<String, Object?> json) {
+    return McpDisableReturn(
+      changed: raviJsonAsBool(json["changed"]),
+      server: RaviJson.from(json["server"]),
+    );
+  }
+
+  static McpDisableReturn fromJsonValue(Object? json) {
+    return McpDisableReturn.fromJson(raviJsonObject(json, "McpDisableReturn"));
+  }
+}
+
+McpDisableReturn mcpDisableReturnFromJson(Object? json) => McpDisableReturn.fromJsonValue(json);
+
+class McpEnableOptions {
+  const McpEnableOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+class McpEnableReturn {
+  const McpEnableReturn({required this.changed, required this.server});
+
+  final bool changed;
+  final RaviJson server;
+
+  factory McpEnableReturn.fromJson(Map<String, Object?> json) {
+    return McpEnableReturn(
+      changed: raviJsonAsBool(json["changed"]),
+      server: RaviJson.from(json["server"]),
+    );
+  }
+
+  static McpEnableReturn fromJsonValue(Object? json) {
+    return McpEnableReturn.fromJson(raviJsonObject(json, "McpEnableReturn"));
+  }
+}
+
+McpEnableReturn mcpEnableReturnFromJson(Object? json) => McpEnableReturn.fromJsonValue(json);
+
+class McpListOptions {
+  const McpListOptions({this.agent, this.limit, this.offset});
+
+  final String? agent;
+  final String? limit;
+  final String? offset;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+    if (offset != null) {
+      into["offset"] = RaviJson.from(offset);
+    }
+  }
+}
+
+class McpListReturn {
+  const McpListReturn({required this.items, required this.pagination, required this.total});
+
+  final List<RaviJson> items;
+  final RaviJson pagination;
+  final double total;
+
+  factory McpListReturn.fromJson(Map<String, Object?> json) {
+    return McpListReturn(
+      items: raviJsonAsList(json["items"], RaviJson.from),
+      pagination: RaviJson.from(json["pagination"]),
+      total: raviJsonAsDouble(json["total"]),
+    );
+  }
+
+  static McpListReturn fromJsonValue(Object? json) {
+    return McpListReturn.fromJson(raviJsonObject(json, "McpListReturn"));
+  }
+}
+
+McpListReturn mcpListReturnFromJson(Object? json) => McpListReturn.fromJsonValue(json);
+
+class McpLogoutReturn {
+  const McpLogoutReturn({required this.removed, required this.revocation, required this.server, required this.status});
+
+  final bool removed;
+  final String revocation;
+  final String server;
+  final String status;
+
+  factory McpLogoutReturn.fromJson(Map<String, Object?> json) {
+    return McpLogoutReturn(
+      removed: raviJsonAsBool(json["removed"]),
+      revocation: raviJsonAsString(json["revocation"]),
+      server: raviJsonAsString(json["server"]),
+      status: raviJsonAsString(json["status"]),
+    );
+  }
+
+  static McpLogoutReturn fromJsonValue(Object? json) {
+    return McpLogoutReturn.fromJson(raviJsonObject(json, "McpLogoutReturn"));
+  }
+}
+
+McpLogoutReturn mcpLogoutReturnFromJson(Object? json) => McpLogoutReturn.fromJsonValue(json);
+
+class McpRemoveReturn {
+  const McpRemoveReturn({required this.callsCancelled, required this.detachedAgents, required this.removed, required this.secretDeleteFailed, required this.secretDeleted, required this.skillPinsDropped});
+
+  final double callsCancelled;
+  final List<String> detachedAgents;
+  final RaviJson removed;
+  final bool secretDeleteFailed;
+  final bool secretDeleted;
+  final double skillPinsDropped;
+
+  factory McpRemoveReturn.fromJson(Map<String, Object?> json) {
+    return McpRemoveReturn(
+      callsCancelled: raviJsonAsDouble(json["callsCancelled"]),
+      detachedAgents: raviJsonAsList(json["detachedAgents"], raviJsonAsString),
+      removed: RaviJson.from(json["removed"]),
+      secretDeleteFailed: raviJsonAsBool(json["secretDeleteFailed"]),
+      secretDeleted: raviJsonAsBool(json["secretDeleted"]),
+      skillPinsDropped: raviJsonAsDouble(json["skillPinsDropped"]),
+    );
+  }
+
+  static McpRemoveReturn fromJsonValue(Object? json) {
+    return McpRemoveReturn.fromJson(raviJsonObject(json, "McpRemoveReturn"));
+  }
+}
+
+McpRemoveReturn mcpRemoveReturnFromJson(Object? json) => McpRemoveReturn.fromJsonValue(json);
+
+class McpSetOptions {
+  const McpSetOptions({this.agent, this.audience, this.execute, this.protocol, this.uploads});
+
+  final String? agent;
+  final String? audience;
+  final bool? execute;
+  final String? protocol;
+  final String? uploads;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (audience != null) {
+      into["audience"] = RaviJson.from(audience);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (protocol != null) {
+      into["protocol"] = RaviJson.from(protocol);
+    }
+    if (uploads != null) {
+      into["uploads"] = RaviJson.from(uploads);
+    }
+  }
+}
+
+class McpSetReturn {
+  const McpSetReturn({required this.attachments, required this.changed, required this.protocol, required this.server});
+
+  final List<RaviJson> attachments;
+  final bool changed;
+  final RaviJson protocol;
+  final RaviJson server;
+
+  factory McpSetReturn.fromJson(Map<String, Object?> json) {
+    return McpSetReturn(
+      attachments: raviJsonAsList(json["attachments"], RaviJson.from),
+      changed: raviJsonAsBool(json["changed"]),
+      protocol: RaviJson.from(json["protocol"]),
+      server: RaviJson.from(json["server"]),
+    );
+  }
+
+  static McpSetReturn fromJsonValue(Object? json) {
+    return McpSetReturn.fromJson(raviJsonObject(json, "McpSetReturn"));
+  }
+}
+
+McpSetReturn mcpSetReturnFromJson(Object? json) => McpSetReturn.fromJsonValue(json);
+
+class McpShowReturn {
+  const McpShowReturn({required this.calls, required this.server, required this.skills, required this.uploadCatalog, required this.warnings});
+
+  final RaviJson calls;
+  final RaviJson server;
+  final List<RaviJson> skills;
+  final RaviJson uploadCatalog;
+  final List<String> warnings;
+
+  factory McpShowReturn.fromJson(Map<String, Object?> json) {
+    return McpShowReturn(
+      calls: RaviJson.from(json["calls"]),
+      server: RaviJson.from(json["server"]),
+      skills: raviJsonAsList(json["skills"], RaviJson.from),
+      uploadCatalog: RaviJson.from(json["uploadCatalog"]),
+      warnings: raviJsonAsList(json["warnings"], raviJsonAsString),
+    );
+  }
+
+  static McpShowReturn fromJsonValue(Object? json) {
+    return McpShowReturn.fromJson(raviJsonObject(json, "McpShowReturn"));
+  }
+}
+
+McpShowReturn mcpShowReturnFromJson(Object? json) => McpShowReturn.fromJsonValue(json);
+
+class McpSkillsListOptions {
+  const McpSkillsListOptions({this.agent, this.limit, this.offset});
+
+  final String? agent;
+  final String? limit;
+  final String? offset;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+    if (offset != null) {
+      into["offset"] = RaviJson.from(offset);
+    }
+  }
+}
+
+class McpSkillsListReturn {
+  const McpSkillsListReturn({required this.agentId, required this.invalid, required this.pagination, required this.pinCheck, required this.restoredPins, required this.scopeMissing, required this.server, required this.skills, required this.stalePins, required this.suggestedAction, required this.supported, required this.total, required this.unlistedPins});
+
+  final String agentId;
+  final double invalid;
+  final RaviJson pagination;
+  final String pinCheck;
+  final List<RaviJson> restoredPins;
+  final bool scopeMissing;
+  final String server;
+  final List<RaviJson> skills;
+  final List<RaviJson> stalePins;
+  final RaviJson suggestedAction;
+  final bool supported;
+  final double total;
+  final List<RaviJson> unlistedPins;
+
+  factory McpSkillsListReturn.fromJson(Map<String, Object?> json) {
+    return McpSkillsListReturn(
+      agentId: raviJsonAsString(json["agentId"]),
+      invalid: raviJsonAsDouble(json["invalid"]),
+      pagination: RaviJson.from(json["pagination"]),
+      pinCheck: raviJsonAsString(json["pinCheck"]),
+      restoredPins: raviJsonAsList(json["restoredPins"], RaviJson.from),
+      scopeMissing: raviJsonAsBool(json["scopeMissing"]),
+      server: raviJsonAsString(json["server"]),
+      skills: raviJsonAsList(json["skills"], RaviJson.from),
+      stalePins: raviJsonAsList(json["stalePins"], RaviJson.from),
+      suggestedAction: RaviJson.from(json["suggestedAction"]),
+      supported: raviJsonAsBool(json["supported"]),
+      total: raviJsonAsDouble(json["total"]),
+      unlistedPins: raviJsonAsList(json["unlistedPins"], RaviJson.from),
+    );
+  }
+
+  static McpSkillsListReturn fromJsonValue(Object? json) {
+    return McpSkillsListReturn.fromJson(raviJsonObject(json, "McpSkillsListReturn"));
+  }
+}
+
+McpSkillsListReturn mcpSkillsListReturnFromJson(Object? json) => McpSkillsListReturn.fromJsonValue(json);
+
+class McpSkillsPinOptions {
+  const McpSkillsPinOptions({this.agent, this.digest, this.execute, this.external_});
+
+  final String? agent;
+  final String? digest;
+  final bool? execute;
+  final bool? external_;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (digest != null) {
+      into["digest"] = RaviJson.from(digest);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (external_ != null) {
+      into["external"] = RaviJson.from(external_);
+    }
+  }
+}
+
+class McpSkillsPinReturn {
+  const McpSkillsPinReturn({required this.agent, required this.created, required this.externalAllowed, required this.id, required this.manifestDigest, required this.pinned, required this.pluginRebuilt, required this.skill, required this.warnings});
+
+  final String agent;
+  final bool created;
+  final bool externalAllowed;
+  final String id;
+  final String manifestDigest;
+  final bool pinned;
+  final bool pluginRebuilt;
+  final String skill;
+  final List<String> warnings;
+
+  factory McpSkillsPinReturn.fromJson(Map<String, Object?> json) {
+    return McpSkillsPinReturn(
+      agent: raviJsonAsString(json["agent"]),
+      created: raviJsonAsBool(json["created"]),
+      externalAllowed: raviJsonAsBool(json["externalAllowed"]),
+      id: raviJsonAsString(json["id"]),
+      manifestDigest: raviJsonAsString(json["manifestDigest"]),
+      pinned: raviJsonAsBool(json["pinned"]),
+      pluginRebuilt: raviJsonAsBool(json["pluginRebuilt"]),
+      skill: raviJsonAsString(json["skill"]),
+      warnings: raviJsonAsList(json["warnings"], raviJsonAsString),
+    );
+  }
+
+  static McpSkillsPinReturn fromJsonValue(Object? json) {
+    return McpSkillsPinReturn.fromJson(raviJsonObject(json, "McpSkillsPinReturn"));
+  }
+}
+
+McpSkillsPinReturn mcpSkillsPinReturnFromJson(Object? json) => McpSkillsPinReturn.fromJsonValue(json);
+
+class McpSkillsReadOptions {
+  const McpSkillsReadOptions({this.agent, this.file});
+
+  final String? agent;
+  final String? file;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (file != null) {
+      into["file"] = RaviJson.from(file);
+    }
+  }
+}
+
+class McpSkillsReadReturn {
+  const McpSkillsReadReturn({required this.binary, required this.cached, required this.digest, required this.file, required this.id, required this.mimeType, required this.server, required this.size, required this.text, required this.truncated, required this.uri});
+
+  final bool binary;
+  final bool cached;
+  final String digest;
+  final String file;
+  final String id;
+  final RaviJson mimeType;
+  final String server;
+  final double size;
+  final RaviJson text;
+  final bool truncated;
+  final String uri;
+
+  factory McpSkillsReadReturn.fromJson(Map<String, Object?> json) {
+    return McpSkillsReadReturn(
+      binary: raviJsonAsBool(json["binary"]),
+      cached: raviJsonAsBool(json["cached"]),
+      digest: raviJsonAsString(json["digest"]),
+      file: raviJsonAsString(json["file"]),
+      id: raviJsonAsString(json["id"]),
+      mimeType: RaviJson.from(json["mimeType"]),
+      server: raviJsonAsString(json["server"]),
+      size: raviJsonAsDouble(json["size"]),
+      text: RaviJson.from(json["text"]),
+      truncated: raviJsonAsBool(json["truncated"]),
+      uri: raviJsonAsString(json["uri"]),
+    );
+  }
+
+  static McpSkillsReadReturn fromJsonValue(Object? json) {
+    return McpSkillsReadReturn.fromJson(raviJsonObject(json, "McpSkillsReadReturn"));
+  }
+}
+
+McpSkillsReadReturn mcpSkillsReadReturnFromJson(Object? json) => McpSkillsReadReturn.fromJsonValue(json);
+
+class McpSkillsUnpinOptions {
+  const McpSkillsUnpinOptions({this.agent});
+
+  final String? agent;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+  }
+}
+
+class McpSkillsUnpinReturn {
+  const McpSkillsUnpinReturn({required this.agent, required this.id, required this.pluginRebuilt, required this.removed});
+
+  final String agent;
+  final String id;
+  final bool pluginRebuilt;
+  final bool removed;
+
+  factory McpSkillsUnpinReturn.fromJson(Map<String, Object?> json) {
+    return McpSkillsUnpinReturn(
+      agent: raviJsonAsString(json["agent"]),
+      id: raviJsonAsString(json["id"]),
+      pluginRebuilt: raviJsonAsBool(json["pluginRebuilt"]),
+      removed: raviJsonAsBool(json["removed"]),
+    );
+  }
+
+  static McpSkillsUnpinReturn fromJsonValue(Object? json) {
+    return McpSkillsUnpinReturn.fromJson(raviJsonObject(json, "McpSkillsUnpinReturn"));
+  }
+}
+
+McpSkillsUnpinReturn mcpSkillsUnpinReturnFromJson(Object? json) => McpSkillsUnpinReturn.fromJsonValue(json);
+
+class McpToolsOptions {
+  const McpToolsOptions({this.agent, this.query});
+
+  final String? agent;
+  final String? query;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (query != null) {
+      into["query"] = RaviJson.from(query);
+    }
+  }
+}
+
+class McpToolsReturn {
+  const McpToolsReturn({required this.agentId, required this.note, required this.omitted, required this.query, required this.server, required this.tools, required this.total, required this.unavailable});
+
+  final String agentId;
+  final RaviJson note;
+  final List<RaviJson> omitted;
+  final RaviJson query;
+  final RaviJson server;
+  final List<RaviJson> tools;
+  final double total;
+  final List<RaviJson> unavailable;
+
+  factory McpToolsReturn.fromJson(Map<String, Object?> json) {
+    return McpToolsReturn(
+      agentId: raviJsonAsString(json["agentId"]),
+      note: RaviJson.from(json["note"]),
+      omitted: raviJsonAsList(json["omitted"], RaviJson.from),
+      query: RaviJson.from(json["query"]),
+      server: RaviJson.from(json["server"]),
+      tools: raviJsonAsList(json["tools"], RaviJson.from),
+      total: raviJsonAsDouble(json["total"]),
+      unavailable: raviJsonAsList(json["unavailable"], RaviJson.from),
+    );
+  }
+
+  static McpToolsReturn fromJsonValue(Object? json) {
+    return McpToolsReturn.fromJson(raviJsonObject(json, "McpToolsReturn"));
+  }
+}
+
+McpToolsReturn mcpToolsReturnFromJson(Object? json) => McpToolsReturn.fromJsonValue(json);
 
 class MediaSendOptions {
   const MediaSendOptions({this.account, this.caption, this.channel, this.execute, this.ptt, this.threadId, this.to});
@@ -24436,9 +25398,10 @@ class SessionsConversationsSendReturn {
 SessionsConversationsSendReturn sessionsConversationsSendReturnFromJson(Object? json) => SessionsConversationsSendReturn.fromJsonValue(json);
 
 class SessionsCreateThreadOptions {
-  const SessionsCreateThreadOptions({this.effort, this.idempotencyKey, this.model, this.provider, this.session, this.thinking});
+  const SessionsCreateThreadOptions({this.effort, this.from, this.idempotencyKey, this.model, this.provider, this.session, this.thinking});
 
   final String? effort;
+  final String? from;
   final String? idempotencyKey;
   final String? model;
   final String? provider;
@@ -24448,6 +25411,9 @@ class SessionsCreateThreadOptions {
   void encodeBody(Map<String, RaviJson> into) {
     if (effort != null) {
       into["effort"] = RaviJson.from(effort);
+    }
+    if (from != null) {
+      into["from"] = RaviJson.from(from);
     }
     if (idempotencyKey != null) {
       into["idempotencyKey"] = RaviJson.from(idempotencyKey);
@@ -25984,9 +26950,11 @@ class SessionsThreadConfigureReturn {
 SessionsThreadConfigureReturn sessionsThreadConfigureReturnFromJson(Object? json) => SessionsThreadConfigureReturn.fromJsonValue(json);
 
 class SessionsThreadSendOptions {
-  const SessionsThreadSendOptions({this.barrier, this.immediate, this.session, this.steer});
+  const SessionsThreadSendOptions({this.barrier, this.continue_, this.idempotencyKey, this.immediate, this.session, this.steer});
 
   final String? barrier;
+  final bool? continue_;
+  final String? idempotencyKey;
   final bool? immediate;
   final String? session;
   final bool? steer;
@@ -25994,6 +26962,12 @@ class SessionsThreadSendOptions {
   void encodeBody(Map<String, RaviJson> into) {
     if (barrier != null) {
       into["barrier"] = RaviJson.from(barrier);
+    }
+    if (continue_ != null) {
+      into["continue"] = RaviJson.from(continue_);
+    }
+    if (idempotencyKey != null) {
+      into["idempotencyKey"] = RaviJson.from(idempotencyKey);
     }
     if (immediate != null) {
       into["immediate"] = RaviJson.from(immediate);
@@ -26008,12 +26982,14 @@ class SessionsThreadSendOptions {
 }
 
 class SessionsThreadSendReturn {
-  const SessionsThreadSendReturn({required this.actionId, this.delivery, required this.messageId, this.openDecisionWaits, required this.reopened, required this.requestId, required this.status, required this.thread});
+  const SessionsThreadSendReturn({required this.actionId, this.continued, this.delivery, required this.messageId, this.openDecisionWaits, this.receipt, required this.reopened, required this.requestId, required this.status, required this.thread});
 
   final String actionId;
+  final bool? continued;
   final RaviJson? delivery;
   final String messageId;
   final List<RaviJson>? openDecisionWaits;
+  final RaviJson? receipt;
   final bool reopened;
   final String requestId;
   final String status;
@@ -26022,9 +26998,11 @@ class SessionsThreadSendReturn {
   factory SessionsThreadSendReturn.fromJson(Map<String, Object?> json) {
     return SessionsThreadSendReturn(
       actionId: raviJsonAsString(json["actionId"]),
+      continued: json["continued"] == null ? null : raviJsonAsBool(json["continued"]),
       delivery: json["delivery"] == null ? null : RaviJson.from(json["delivery"]),
       messageId: raviJsonAsString(json["messageId"]),
       openDecisionWaits: json["openDecisionWaits"] == null ? null : raviJsonAsList(json["openDecisionWaits"], RaviJson.from),
+      receipt: json["receipt"] == null ? null : RaviJson.from(json["receipt"]),
       reopened: raviJsonAsBool(json["reopened"]),
       requestId: raviJsonAsString(json["requestId"]),
       status: raviJsonAsString(json["status"]),
@@ -34059,6 +35037,26 @@ class VideoAnalyzeReturn {
 
 VideoAnalyzeReturn videoAnalyzeReturnFromJson(Object? json) => VideoAnalyzeReturn.fromJsonValue(json);
 
+class VoiceCallsActivityReturn {
+  const VoiceCallsActivityReturn({required this.callId, required this.speaking});
+
+  final String callId;
+  final bool speaking;
+
+  factory VoiceCallsActivityReturn.fromJson(Map<String, Object?> json) {
+    return VoiceCallsActivityReturn(
+      callId: raviJsonAsString(json["callId"]),
+      speaking: raviJsonAsBool(json["speaking"]),
+    );
+  }
+
+  static VoiceCallsActivityReturn fromJsonValue(Object? json) {
+    return VoiceCallsActivityReturn.fromJson(raviJsonObject(json, "VoiceCallsActivityReturn"));
+  }
+}
+
+VoiceCallsActivityReturn voiceCallsActivityReturnFromJson(Object? json) => VoiceCallsActivityReturn.fromJsonValue(json);
+
 class VoiceCallsApproveOptions {
   const VoiceCallsApproveOptions({this.digest, this.execute, this.version});
 
@@ -34460,13 +35458,23 @@ class VoiceCallsSilenceReturn {
 VoiceCallsSilenceReturn voiceCallsSilenceReturnFromJson(Object? json) => VoiceCallsSilenceReturn.fromJsonValue(json);
 
 class VoiceCallsStartOptions {
-  const VoiceCallsStartOptions({this.mode, this.offer, this.profile});
+  const VoiceCallsStartOptions({this.language, this.liveVoice, this.mode, this.offer, this.profile, this.ttsModel, this.voice});
 
+  final String? language;
+  final String? liveVoice;
   final String? mode;
   final String? offer;
   final String? profile;
+  final String? ttsModel;
+  final String? voice;
 
   void encodeBody(Map<String, RaviJson> into) {
+    if (language != null) {
+      into["language"] = RaviJson.from(language);
+    }
+    if (liveVoice != null) {
+      into["liveVoice"] = RaviJson.from(liveVoice);
+    }
     if (mode != null) {
       into["mode"] = RaviJson.from(mode);
     }
@@ -34476,17 +35484,24 @@ class VoiceCallsStartOptions {
     if (profile != null) {
       into["profile"] = RaviJson.from(profile);
     }
+    if (ttsModel != null) {
+      into["ttsModel"] = RaviJson.from(ttsModel);
+    }
+    if (voice != null) {
+      into["voice"] = RaviJson.from(voice);
+    }
   }
 }
 
 class VoiceCallsStartReturn {
-  const VoiceCallsStartReturn({required this.callId, required this.capabilities, required this.connectionKind, required this.lastSeq, required this.mode, required this.profileId, required this.roomToken, required this.roomUrl, required this.sdpAnswer, required this.sessionName, required this.state});
+  const VoiceCallsStartReturn({required this.callId, required this.capabilities, required this.connectionKind, required this.lastSeq, required this.mode, this.overrides, required this.profileId, required this.roomToken, required this.roomUrl, required this.sdpAnswer, required this.sessionName, required this.state});
 
   final String callId;
   final RaviJson capabilities;
   final String connectionKind;
   final double lastSeq;
   final String mode;
+  final RaviJson? overrides;
   final String profileId;
   final RaviJson roomToken;
   final RaviJson roomUrl;
@@ -34501,6 +35516,7 @@ class VoiceCallsStartReturn {
       connectionKind: raviJsonAsString(json["connectionKind"]),
       lastSeq: raviJsonAsDouble(json["lastSeq"]),
       mode: raviJsonAsString(json["mode"]),
+      overrides: json["overrides"] == null ? null : RaviJson.from(json["overrides"]),
       profileId: raviJsonAsString(json["profileId"]),
       roomToken: RaviJson.from(json["roomToken"]),
       roomUrl: RaviJson.from(json["roomUrl"]),
@@ -34580,11 +35596,12 @@ class VoiceDevicesListReturn {
 VoiceDevicesListReturn voiceDevicesListReturnFromJson(Object? json) => VoiceDevicesListReturn.fromJsonValue(json);
 
 class VoiceDevicesPairOptions {
-  const VoiceDevicesPairOptions({this.contact, this.execute, this.label, this.session, this.worker});
+  const VoiceDevicesPairOptions({this.contact, this.execute, this.label, this.profiles, this.session, this.worker});
 
   final String? contact;
   final bool? execute;
   final String? label;
+  final String? profiles;
   final String? session;
   final bool? worker;
 
@@ -34597,6 +35614,9 @@ class VoiceDevicesPairOptions {
     }
     if (label != null) {
       into["label"] = RaviJson.from(label);
+    }
+    if (profiles != null) {
+      into["profiles"] = RaviJson.from(profiles);
     }
     if (session != null) {
       into["session"] = RaviJson.from(session);
@@ -34707,10 +35727,33 @@ class VoiceEnginesListReturn {
 
 VoiceEnginesListReturn voiceEnginesListReturnFromJson(Object? json) => VoiceEnginesListReturn.fromJsonValue(json);
 
+class VoiceProfilesBindReturn {
+  const VoiceProfilesBindReturn({required this.profileId, required this.sessionKey, required this.sessionName});
+
+  final String profileId;
+  final String sessionKey;
+  final String sessionName;
+
+  factory VoiceProfilesBindReturn.fromJson(Map<String, Object?> json) {
+    return VoiceProfilesBindReturn(
+      profileId: raviJsonAsString(json["profileId"]),
+      sessionKey: raviJsonAsString(json["sessionKey"]),
+      sessionName: raviJsonAsString(json["sessionName"]),
+    );
+  }
+
+  static VoiceProfilesBindReturn fromJsonValue(Object? json) {
+    return VoiceProfilesBindReturn.fromJson(raviJsonObject(json, "VoiceProfilesBindReturn"));
+  }
+}
+
+VoiceProfilesBindReturn voiceProfilesBindReturnFromJson(Object? json) => VoiceProfilesBindReturn.fromJsonValue(json);
+
 class VoiceProfilesCreateOptions {
-  const VoiceProfilesCreateOptions({this.allowGuests, this.delivery, this.label, this.language, this.liveModel, this.liveVoice, this.maxCallCost, this.maxCallMinutes, this.maxDailyCost, this.mode, this.ttsModel, this.voice});
+  const VoiceProfilesCreateOptions({this.allowGuests, this.allowedVoices, this.delivery, this.label, this.language, this.liveModel, this.liveVoice, this.maxCallCost, this.maxCallMinutes, this.maxDailyCost, this.mode, this.overridable, this.sttLanguage, this.sttModel, this.sttProvider, this.ttsModel, this.voice});
 
   final bool? allowGuests;
+  final String? allowedVoices;
   final String? delivery;
   final String? label;
   final String? language;
@@ -34720,12 +35763,19 @@ class VoiceProfilesCreateOptions {
   final String? maxCallMinutes;
   final String? maxDailyCost;
   final String? mode;
+  final String? overridable;
+  final String? sttLanguage;
+  final String? sttModel;
+  final String? sttProvider;
   final String? ttsModel;
   final String? voice;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (allowGuests != null) {
       into["allowGuests"] = RaviJson.from(allowGuests);
+    }
+    if (allowedVoices != null) {
+      into["allowedVoices"] = RaviJson.from(allowedVoices);
     }
     if (delivery != null) {
       into["delivery"] = RaviJson.from(delivery);
@@ -34753,6 +35803,18 @@ class VoiceProfilesCreateOptions {
     }
     if (mode != null) {
       into["mode"] = RaviJson.from(mode);
+    }
+    if (overridable != null) {
+      into["overridable"] = RaviJson.from(overridable);
+    }
+    if (sttLanguage != null) {
+      into["sttLanguage"] = RaviJson.from(sttLanguage);
+    }
+    if (sttModel != null) {
+      into["sttModel"] = RaviJson.from(sttModel);
+    }
+    if (sttProvider != null) {
+      into["sttProvider"] = RaviJson.from(sttProvider);
     }
     if (ttsModel != null) {
       into["ttsModel"] = RaviJson.from(ttsModel);
@@ -34857,10 +35919,31 @@ class VoiceProfilesShowReturn {
 
 VoiceProfilesShowReturn voiceProfilesShowReturnFromJson(Object? json) => VoiceProfilesShowReturn.fromJsonValue(json);
 
+class VoiceProfilesUnbindReturn {
+  const VoiceProfilesUnbindReturn({required this.sessionKey, required this.unbound});
+
+  final String sessionKey;
+  final bool unbound;
+
+  factory VoiceProfilesUnbindReturn.fromJson(Map<String, Object?> json) {
+    return VoiceProfilesUnbindReturn(
+      sessionKey: raviJsonAsString(json["sessionKey"]),
+      unbound: raviJsonAsBool(json["unbound"]),
+    );
+  }
+
+  static VoiceProfilesUnbindReturn fromJsonValue(Object? json) {
+    return VoiceProfilesUnbindReturn.fromJson(raviJsonObject(json, "VoiceProfilesUnbindReturn"));
+  }
+}
+
+VoiceProfilesUnbindReturn voiceProfilesUnbindReturnFromJson(Object? json) => VoiceProfilesUnbindReturn.fromJsonValue(json);
+
 class VoiceProfilesUpdateOptions {
-  const VoiceProfilesUpdateOptions({this.allowGuests, this.delivery, this.label, this.language, this.liveModel, this.liveVoice, this.maxCallCost, this.maxCallMinutes, this.maxDailyCost, this.mode, this.noGuests, this.ttsModel, this.voice});
+  const VoiceProfilesUpdateOptions({this.allowGuests, this.allowedVoices, this.delivery, this.label, this.language, this.liveModel, this.liveVoice, this.maxCallCost, this.maxCallMinutes, this.maxDailyCost, this.mode, this.noGuests, this.overridable, this.sttLanguage, this.sttModel, this.sttProvider, this.ttsModel, this.voice});
 
   final bool? allowGuests;
+  final String? allowedVoices;
   final String? delivery;
   final String? label;
   final String? language;
@@ -34871,12 +35954,19 @@ class VoiceProfilesUpdateOptions {
   final String? maxDailyCost;
   final String? mode;
   final bool? noGuests;
+  final String? overridable;
+  final String? sttLanguage;
+  final String? sttModel;
+  final String? sttProvider;
   final String? ttsModel;
   final String? voice;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (allowGuests != null) {
       into["allowGuests"] = RaviJson.from(allowGuests);
+    }
+    if (allowedVoices != null) {
+      into["allowedVoices"] = RaviJson.from(allowedVoices);
     }
     if (delivery != null) {
       into["delivery"] = RaviJson.from(delivery);
@@ -34907,6 +35997,18 @@ class VoiceProfilesUpdateOptions {
     }
     if (noGuests != null) {
       into["noGuests"] = RaviJson.from(noGuests);
+    }
+    if (overridable != null) {
+      into["overridable"] = RaviJson.from(overridable);
+    }
+    if (sttLanguage != null) {
+      into["sttLanguage"] = RaviJson.from(sttLanguage);
+    }
+    if (sttModel != null) {
+      into["sttModel"] = RaviJson.from(sttModel);
+    }
+    if (sttProvider != null) {
+      into["sttProvider"] = RaviJson.from(sttProvider);
     }
     if (ttsModel != null) {
       into["ttsModel"] = RaviJson.from(ttsModel);

@@ -31,10 +31,15 @@
   `apiUrl`/`apiKey` `resolveOmniConnection()` would give the Ravi Omni client,
   including writing that key into `servers.list.default` via `OMNI_CONFIG_DIR`
   so a stale server entry cannot win.
+- `media send --execute` MUST run an `omni` that is not on the PATH when
+  `OMNI_CLI_PATH` or the global bun bin holds it, with that binary's directory
+  first on the child's PATH (`src/cli/omni-executable.test.ts`, and the two
+  `sendMediaWithOmniCli` cases in `src/cli/media-send.test.ts`). Reverting the
+  spawn to a bare `omni` with the PATH untouched MUST fail them.
 - The sessions builder `buildCurrentSessionMediaSendCommand` MUST render
   `ravi media send "<file-path>" --execute`.
 - The `sendCommand` field returned by `image generate` and `audio generate`
   MUST include `--execute`.
-- `bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts`
+- `bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/omni-executable.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts`
   SHOULD pass after any change to the media contract, Omni CLI auth wiring, or
   isolated remote projection.

@@ -12,6 +12,7 @@ capabilities:
   - dependencies
   - automations
   - decisions
+  - attempts
 tags:
   - tasks
   - runtime
@@ -46,6 +47,8 @@ A task is a durable lifecycle object. A task profile is the process contract. Ar
 Tasks own:
 
 - task lifecycle: `open`, `dispatched`, `in_progress`, `blocked`, `done`, and `failed`;
+
+  > Superseded by `tasks/attempts` (draft target model, 29/11/2026): task status becomes the commitment's only (`open|blocked|done|failed|cancelled`); `dispatched` and `in_progress` become derived readings of the task's attempts. This enum stands until migration phase 5 lands.
 - assignment, dispatch, comments, archive/unarchive, dependencies, and automations;
 - decisions: pending questions with an owner, a stable key and an answer record;
 - task events and task stream snapshots;
@@ -78,6 +81,8 @@ Tasks do not own:
 
 - Every task MUST own one canonical channel-independent Thread. Creation, assignment admission, atomic completion and import follow `tasks/threads`.
 
+  > Superseded by `tasks/attempts` (draft target model, 29/11/2026): the task-owned Thread becomes the task's journal, with no status of its own; executions become numbered attempts; "thread" stops naming a core object. This rule stands until migration phases 2 and 6 land.
+
 - The task runtime MUST resolve a profile before create or dispatch can apply profile-specific behavior.
 - Unknown profile ids MUST fail early. They MUST NOT silently fall back to `default`.
 - Invalid profile templates, inputs, artifacts, workspace bootstrap, or runtime defaults MUST fail before durable side effects when possible.
@@ -106,6 +111,7 @@ Tasks do not own:
 - Reporting, blocking, completing, and failing a task MUST write through the task runtime so DB state and task events stay authoritative.
 - External channel messages are not the task runtime's primitive. If a task report needs to reach a person or session, it MUST use the explicit report delivery path.
 - A decision is task metadata, not a task status. The task status enum MUST stay `open|dispatched|in_progress|blocked|done|failed`, and a decision command MUST NOT change it. See `tasks/decisions`.
+- The target model for task, attempt, session and surface is `tasks/attempts` (draft). New code MUST NOT add channel columns, a new "thread" core object, or a retry that creates a new task.
 
 ## CLI Surface
 

@@ -17,7 +17,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { createChannelRunnerHealthSnapshot, type ChannelRunnerRuntimeStatus } from "../../channels/health.js";
 import { runnerReleaseGuardAdapter } from "../../channels/runner-release-status.js";
 import { writeRuntimeBootReceipt } from "../../runtime-process-identity.js";
-import { dbGetChannel } from "../../router/router-db.js";
+import { dbDeleteChannel, dbGetChannel, dbSaveShadowVerdict } from "../../router/router-db.js";
 import { buildChannelsPm2StartArgs } from "../../daemon-stdin.js";
 import {
   cleanupIsolatedRaviState,
@@ -39,6 +39,7 @@ mock.module("../context.js", () => ({
 const {
   buildChannelsLiveStatusJson,
   ChannelsCommands,
+  channelConfigReturnSchema,
   classifyChannelRunnerHealth,
   validateChannelRunnerRuntimeTarget,
 } = await import("./channels.js");
@@ -89,6 +90,8 @@ function createFakeChannelsRuntime(prefix: string, channelsEntry: Record<string,
     [
       "#!/bin/sh",
       'printf "%s\\n" "$*" >> "$CHANNELS_TEST_PM2_LOG"',
+      // The PATH each `pm2 start` was given: what the new process will run with.
+      'if [ "$1" = "start" ]; then printf "%s\\n" "$PATH" >> "$CHANNELS_TEST_PM2_LOG.start-path"; fi',
       'if [ "$1" = "jlist" ]; then',
       `  printf '%s\\n' '${JSON.stringify([
         {
@@ -213,6 +216,37 @@ describe("channels runner lifecycle", () => {
     expect(pm2Log).toContain("save --force");
   }, 20_000);
 
+  it("starts the recreated runner with the PATH of the entry it replaces, after the caller's", () => {
+    // An SSH command's environment has no login-shell directories; the old runner was started with them.
+    const runtime = createFakeChannelsRuntime("ravi-channels-path-", {
+      pid: 0,
+      pm2_env: {
+        status: "stopped",
+        pm_exec_path: "/old/bun",
+        pm_cwd: "/old",
+        args: ["/old/index.js", "channels", "run"],
+        env: {},
+        PATH: "/opt/login-only/bin:/usr/bin",
+      },
+    });
+
+    const result = spawnSync("bun", ["src/cli/index.ts", "channels", "restart", "--json"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: runtime.env,
+    });
+    expect(result.status).toBe(0);
+
+    const started = readFileSync(`${runtime.pm2LogPath}.start-path`, "utf8").trim().split("\n");
+    expect(started).toHaveLength(1);
+    const entries = started[0]!.split(delimiter);
+    expect(entries).toContain("/opt/login-only/bin");
+    // Appended: the caller's own directories still come first.
+    const fakeBinDir = join(dirname(runtime.pm2LogPath), "bin");
+    expect(entries.indexOf("/opt/login-only/bin")).toBeGreaterThan(entries.indexOf(fakeBinDir));
+    expect(runtime.env.PATH?.split(delimiter)).not.toContain("/opt/login-only/bin");
+  }, 20_000);
+
   it("refuses a Bun-name collision before deleting the existing channel runner", () => {
     const runtime = createFakeChannelsRuntime("ravi-channels-collision-", ONLINE_CHANNELS_ENTRY);
     const packageRoot = resolve(dirname(runtime.bundlePath), "../..");
@@ -310,6 +344,96 @@ describe("channels config commands", () => {
         },
       ],
     });
+  });
+
+  it("declares the mode_since stamp in the return contract of show, so the gateway does not strip or reject it", () => {
+    const commands = new ChannelsCommands();
+    commands.create("ravi-wa", "whatsapp", undefined, true, "shadow");
+
+    const stamped = commands.show("ravi-wa", true);
+    expect(typeof stamped.modeSince).toBe("number");
+    expect(channelConfigReturnSchema.safeParse(stamped).success).toBe(true);
+    // The stamp moves with the mode and the handover reads it, so the contract has to carry it through `set` too.
+    dbSaveShadowVerdict({ account: "ravi-wa", passed: true, reportJson: "{}", generatedAt: 1 });
+    const switched = commands.set("ravi-wa", "mode", "active", true).channel;
+    expect(channelConfigReturnSchema.safeParse(switched).success).toBe(true);
+    expect(switched.modeSince).toBeGreaterThanOrEqual(stamped.modeSince as number);
+  });
+
+  it("forces a switch to active without a verdict only with --force and --execute, and says so", () => {
+    const commands = new ChannelsCommands();
+    commands.create("ravi-wa-force", "whatsapp", undefined, true, "shadow");
+
+    // Without --execute the force only previews: nothing is written.
+    expect(() => commands.set("ravi-wa-force", "mode", "active", true, true)).toThrow("Dry-run");
+    expect(dbGetChannel("ravi-wa-force")?.mode).toBe("shadow");
+    // Without --force the gate still refuses, even with --execute.
+    expect(() => commands.set("ravi-wa-force", "mode", "active", true, false, true)).toThrow("no shadow report yet");
+    expect(dbGetChannel("ravi-wa-force")?.mode).toBe("shadow");
+
+    const forced = commands.set("ravi-wa-force", "mode", "active", true, true, true);
+    expect(forced).toMatchObject({ status: "updated", forced: true });
+    expect(forced.channel.mode).toBe("active");
+
+    // Creating a row straight to active is gated the same way.
+    expect(() => commands.create("ravi-wa-new", "whatsapp", undefined, true, "active")).toThrow("no shadow report yet");
+    expect(dbGetChannel("ravi-wa-new")).toBeNull();
+    const created = commands.create("ravi-wa-new", "whatsapp", undefined, true, "active", true, true);
+    expect(created).toMatchObject({ status: "created", forced: true });
+    expect(dbGetChannel("ravi-wa-new")?.mode).toBe("active");
+
+    // A normal, passing switch is not marked as forced.
+    commands.create("ravi-wa-ok", "whatsapp", undefined, true, "shadow");
+    dbSaveShadowVerdict({ account: "ravi-wa-ok", passed: true, reportJson: "{}", generatedAt: 1 });
+    expect(commands.set("ravi-wa-ok", "mode", "active", true)).not.toHaveProperty("forced");
+  });
+
+  it("creates a channel in shadow mode, switches its mode, and shows the mode", () => {
+    const commands = new ChannelsCommands();
+
+    const created = commands.create("ravi-wa", "whatsapp", undefined, true, "shadow");
+    expect(created.channel).toMatchObject({ name: "ravi-wa", provider: "whatsapp", mode: "shadow" });
+    expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
+    expect(commands.show("ravi-wa", true).mode).toBe("shadow");
+
+    // A plain create does not flip a stored shadow row back to active.
+    expect(commands.create("ravi-wa", "whatsapp", undefined, true).channel.mode).toBe("shadow");
+
+    // shadow -> active is gated by the last shadow verdict: none, or one that did not pass, refuses it.
+    expect(() => commands.set("ravi-wa", "mode", "active", true)).toThrow("no shadow report yet");
+    dbSaveShadowVerdict({ account: "ravi-wa", passed: false, reportJson: "{}", generatedAt: 1 });
+    expect(() => commands.set("ravi-wa", "mode", "active", true)).toThrow("did not pass");
+    expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
+    dbSaveShadowVerdict({ account: "ravi-wa", passed: true, reportJson: "{}", generatedAt: 2 });
+    expect(commands.set("ravi-wa", "mode", "active", true).channel.mode).toBe("active");
+    expect(commands.set("ravi-wa", "mode", "Shadow", true).channel.mode).toBe("shadow");
+    expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
+
+    expect(commands.create("ravi-slack-default", "slack", undefined, true).channel.mode).toBe("active");
+
+    expect(() => commands.set("ravi-wa", "mode", "paused", true)).toThrow('Invalid mode "paused"');
+    expect(() => commands.set("ravi-wa", "mode", "-", true)).toThrow("mode cannot be cleared");
+    expect(() => commands.create("ravi-bad", "whatsapp", undefined, true, "paused")).toThrow('Invalid mode "paused"');
+    expect(dbGetChannel("ravi-bad")).toBeNull();
+    expect(dbGetChannel("ravi-wa")?.mode).toBe("shadow");
+  });
+
+  it("creates a channel without --mode in the provider's default: shadow for whatsapp, active for slack", () => {
+    const commands = new ChannelsCommands();
+
+    // The mistake this guards: `channels create luis --provider whatsapp` with no --mode must not take the account
+    // away from the reference path.
+    expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true).channel.mode).toBe("shadow");
+    expect(commands.create("ravi-slack-bare", "slack", undefined, true).channel.mode).toBe("active");
+
+    // Operator opt-in still works once the shadow verdict passed, and a deleted row recreated without --mode does not inherit the old mode.
+    expect(() => commands.create("ravi-wa-bare", "whatsapp", undefined, true, "active")).toThrow(
+      "no shadow report yet",
+    );
+    dbSaveShadowVerdict({ account: "ravi-wa-bare", passed: true, reportJson: "{}", generatedAt: 1 });
+    expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true, "active").channel.mode).toBe("active");
+    dbDeleteChannel("ravi-wa-bare");
+    expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true).channel.mode).toBe("shadow");
   });
 
   it("stores provider defaults on channel config", () => {

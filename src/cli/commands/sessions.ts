@@ -88,7 +88,7 @@ import {
   updateSessionEffortOverride,
   updateSessionThinkingLevel,
   updateSessionRuntimeProviderOverride,
-  clearProviderSession,
+  clearProviderSessionForConfigChange,
   setSessionEphemeral,
   extendSession,
   makeSessionPermanent,
@@ -162,6 +162,7 @@ import {
   publishChannelOutboundJobDurably,
 } from "../../channels/outbound-publish-outbox.js";
 import { resolveRouteSeededSlackChat } from "../../channels/slack/route-seeded-chat.js";
+import { buildThreadFromContext, THREAD_SEND_DEDUPE_WINDOW_SECONDS } from "../../sessions/thread-reuse.js";
 import {
   createSlackThreadLifecycle,
   findRecentSlackThreadRequest,
@@ -181,6 +182,7 @@ import {
   closeSlackThreadRecord,
   listSlackThreadsForSession,
   reportSlackThreadProgress,
+  findSlackThreadForParent,
   sendSlackThreadMessage,
   slackThreadError,
   slackThreadParentSessionKey,
@@ -189,6 +191,7 @@ import {
   splitSlackThreadPlatformChatId,
   summarizeSlackThread,
 } from "../../channels/slack/thread-lifecycle.js";
+import { THREAD_WAIT_KINDS } from "../../channels/slack/thread-wait.js";
 import { resolveSlackThreadRequester } from "../../channels/slack/thread-requester.js";
 import {
   closeChildRun,
@@ -678,6 +681,18 @@ const slackThreadSummarySchema = z
       requested: z.boolean(),
       pending: z.boolean(),
     }),
+    wait: z
+      .object({
+        kind: z.enum(THREAD_WAIT_KINDS),
+        ref: z.string().nullable(),
+        since: z.number(),
+        deadlineAt: z.number(),
+        rechecks: z.number(),
+        parentInformed: z.boolean(),
+      })
+      .strict()
+      .nullable()
+      .optional(),
   })
   .strict();
 export const sessionThreadsReturnSchema = z
@@ -801,6 +816,9 @@ export const sessionThreadSendReturnSchema = z
     requestId: z.string(),
     messageId: z.string(),
     reopened: z.boolean(),
+    // Additive: whether the parent continued a closed or idle thread on purpose (`--continue`).
+    // Optional for the same reason as `delivery`: an older daemon does not send it.
+    continued: z.boolean().optional(),
     thread: slackThreadSummarySchema,
     // Additive observation: a daemon that predates it does not send it, and the gateway publishes
     // the instruction before it checks this shape, so an unknown key here would fail every send.
@@ -813,6 +831,19 @@ export const sessionThreadSendReturnSchema = z
       .optional(),
     // Recorded decision waits this message did not close: only `decisions answer` closes them.
     openDecisionWaits: z.array(z.object({ handoffId: z.string(), decisionId: z.string() }).strict()).optional(),
+    // What the sender can rely on after the command: the instruction is in the delivery queue ("queued") or an
+    // identical send already put it there ("duplicate"), and what makes a repeated send safe. Additive: an
+    // older daemon does not send it.
+    receipt: z
+      .object({
+        state: z.enum(["queued", "duplicate"]),
+        messageId: z.string(),
+        deduplicatedBy: z.enum(["key", "content"]),
+        idempotencyKey: z.string().nullable(),
+        dedupeWindowSeconds: z.number().int().positive(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const threadRuntimeOverridesSchema = z
@@ -1109,6 +1140,7 @@ function buildSessionActionToolHints(sessionRef: string): Record<string, Record<
         "Slack threads are siblings; calling this inside a thread does not nest it.",
         "--provider pins the runtime; without it the child inherits the parent's explicit provider override, else the agent default.",
         "--effort and --thinking shape the whole thread; a model from another vendor needs --provider too.",
+        "One thread, one objective: new work, even if it follows from an earlier thread, gets a new thread; --from <thread> points the new thread at that thread's title and result.",
       ],
       promptHint:
         'Use `ravi sessions create-thread "<initial-message>" --model <model>`; omit `--model` when the child should inherit the normal model. Add `--provider`, `--effort` and `--thinking` when the thread needs a different runtime shape than the parent.',
@@ -1150,13 +1182,16 @@ function buildSessionActionToolHints(sessionRef: string): Record<string, Record<
       id: "thread.send",
       tool: "ravi sessions thread-send",
       command: 'ravi sessions thread-send <thread-session> "<instructions>"',
-      useWhen: "Give one of this session's Slack threads new instructions; it answers inside its thread.",
+      useWhen:
+        "Continue the objective one of this session's Slack threads was created for: an instruction, an answer, a review result. New work goes to a new thread.",
       constraints: [
         "Use only from the channel or DM session that owns the thread.",
         "Name the thread by session name, request id or Slack thread ts from `ravi sessions threads`.",
-        "A closed thread reopens.",
+        'A different objective is new work: start it with `ravi sessions create-thread "<request>" --from <thread>` instead of sending it here.',
+        "A closed thread (THREAD_CLOSED) or one idle for 72 h (THREAD_STALE) refuses; add --continue only when the message continues that same objective.",
       ],
-      promptHint: 'Use `ravi sessions thread-send <thread-session> "<instructions>"` to steer a thread.',
+      promptHint:
+        'Use `ravi sessions thread-send <thread-session> "<instructions>"` to continue a thread\'s own work; new work goes to `ravi sessions create-thread "<request>" --from <thread>`.',
     },
     configureThread: {
       id: "thread.configure",
@@ -4225,6 +4260,8 @@ export class SessionCommands {
         oldName: result.oldName,
         newName: result.newName,
         routeReferencesUpdated: result.routeReferencesUpdated,
+        routePatternsUpdated: result.routePatternsUpdated,
+        routePatternsSkipped: result.routePatternsSkipped,
         sessionKeyChanged: false,
       });
       return returnStructuredResult(payload, asJson);
@@ -4238,6 +4275,12 @@ export class SessionCommands {
     console.log(`Renamed session: ${result.oldName ?? s.sessionKey} -> ${result.newName}`);
     if (result.routeReferencesUpdated > 0) {
       console.log(`Updated ${result.routeReferencesUpdated} route session reference(s).`);
+      console.log(`  Routes now forcing "${result.newName}": ${result.routePatternsUpdated.join(", ")}.`);
+    }
+    if (result.routePatternsSkipped.length > 0) {
+      console.log(
+        `Left ${result.routePatternsSkipped.length} route(s) forcing "${result.oldName}" alone (they target another session): ${result.routePatternsSkipped.join(", ")}.`,
+      );
     }
     console.log(`Session key unchanged: ${s.sessionKey}`);
   }
@@ -4396,7 +4439,7 @@ export class SessionCommands {
       if (modelPair) updateSessionModelOverride(s.sessionKey, modelPair);
     });
     if (providerOverride && s.providerSessionId && s.runtimeProvider && s.runtimeProvider !== providerOverride) {
-      clearProviderSession(s.sessionKey);
+      clearProviderSessionForConfigChange(s.sessionKey);
     }
 
     let rematerializedSessions: ReturnType<typeof syncAgentSessionsToAgentRuntime>["rematerializedSessions"] = [];
@@ -7836,6 +7879,16 @@ export class SessionCommands {
       return;
     }
     const result = detachChatFromSession(session.sessionKey, chat.id, session.name);
+    // The promise is "this chat no longer feeds this session", read back from the store, not from the
+    // write's row count: a detach that leaves the chat attached is a failure, not `detached: false`.
+    if (listSessionSubscriptions(session.sessionKey).some((subscription) => subscription.chatId === chat.id)) {
+      throw new CliExpectedError(
+        `Chat ${chat.id} is still attached to ${session.name ?? session.sessionKey} after the detach`,
+        "DETACH_NOT_APPLIED",
+        1,
+        `Inspect ravi sessions subscriptions ${session.name ?? session.sessionKey} --json and retry the detach.`,
+      );
+    }
     if (shouldReturnStructuredResult(asJson)) {
       return returnStructuredResult(result, asJson);
     }
@@ -7970,6 +8023,12 @@ export class SessionCommands {
         "Stable key for this thread request: sending it again returns the request it created instead of creating another thread, whatever state that thread is in now. Without it, the same message and options from the same session within 2 minutes count as a repeat only while that request is still queued, root_delivered, starting or open; one that failed or was closed is not repeated",
     })
     idempotencyKey?: string,
+    @Option({
+      flags: "--from <thread>",
+      description:
+        "Earlier thread of this session that the new one follows from: its title and the command to read its result are added to the first message as context (session name, request id or Slack thread ts)",
+    })
+    from?: string,
   ) {
     const queued = await this.queueThread({
       message,
@@ -7979,6 +8038,7 @@ export class SessionCommands {
       thinking,
       sessionOverride,
       idempotencyKey,
+      from,
     });
     if (!queued) return;
     const { payload } = queued;
@@ -7998,6 +8058,7 @@ export class SessionCommands {
     thinking,
     sessionOverride,
     idempotencyKey,
+    from,
   }: {
     message: string;
     model?: string;
@@ -8006,8 +8067,10 @@ export class SessionCommands {
     thinking?: string;
     sessionOverride?: string;
     idempotencyKey?: string;
+    /** Earlier thread the new one follows from; its context is appended to the first message. */
+    from?: string;
   }) {
-    const initialMessage = decodeLiteralLineBreaks(message).trim();
+    let initialMessage = decodeLiteralLineBreaks(message).trim();
     if (!initialMessage) {
       fail("Initial thread message is required");
       return;
@@ -8036,6 +8099,36 @@ export class SessionCommands {
     }
 
     const creationTarget = resolveSlackThreadCreationTarget(session);
+    // `--from`: the new thread starts knowing which earlier thread it follows, so the follow-up never
+    // has to reopen it. Only a thread of the same parent: its card is in this chat. The appended text
+    // holds only what never changes about the earlier thread, so a retry replays to the same request.
+    const fromRef = from?.trim();
+    if (fromRef) {
+      const parentKey = slackThreadParentSessionKey(creationTarget.parentSession.sessionKey);
+      const earlier = findSlackThreadForParent(parentKey, fromRef);
+      if (!earlier) {
+        throw slackThreadError(
+          "THREAD_NOT_FOUND",
+          `--from: thread not found for this session: ${fromRef}`,
+          "List this session's threads with: ravi sessions threads --all",
+        );
+      }
+      // The context names the earlier thread by its session key, which a thread gets when it opens and
+      // never changes (a rename changes the name, not the key). A thread still being created has none
+      // yet; naming it one way now and another on a retry would change the request text, the replay
+      // identity.
+      if (!earlier.childSessionKey) {
+        throw slackThreadError(
+          "THREAD_NOT_STARTED",
+          `--from: the thread has not started yet: ${fromRef}`,
+          "Retry once it is open: ravi sessions threads --all",
+        );
+      }
+      initialMessage = `${initialMessage}\n\n${buildThreadFromContext({
+        threadRef: earlier.childSessionKey,
+        title: slackThreadTitle(earlier),
+      })}`;
+    }
     const normalizedModel = model?.trim() || undefined;
     const normalizedProvider = provider?.trim().toLowerCase() || undefined;
     if (normalizedProvider && !listRegisteredRuntimeProviderIds().includes(normalizedProvider as RuntimeProviderId)) {
@@ -8240,11 +8333,29 @@ export class SessionCommands {
     sessionOverride?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
+    // Last in the parameter list so callers keep the (return, session, json) order; the registry
+    // delivers by parameter index. Its own name (not `session`) keeps the two values apart in the
+    // flat gateway body, where an arg that shares an option's name would swallow the option.
+    @Arg("thread", {
+      required: false,
+      description: "Slack thread session to close (same as --session; defaults to the current session)",
+    })
+    threadArg?: string,
   ) {
-    const target = sessionOverride?.trim() || resolveCurrentSessionRef();
+    const flagRef = sessionOverride?.trim() || undefined;
+    const positionalRef = threadArg?.trim() || undefined;
+    if (flagRef && positionalRef && flagRef !== positionalRef) {
+      failSessionUsage(
+        "sessions close-thread",
+        `Conflicting thread: "${positionalRef}" as an argument and "${flagRef}" in --session. Pass one.`,
+        "Pass the thread once: ravi sessions close-thread <thread> or --session <thread>.",
+        asJson,
+      );
+    }
+    const target = flagRef ?? positionalRef ?? resolveCurrentSessionRef();
     if (!target) {
       fail(
-        "No current session context found. Use ravi sessions close-thread inside a Slack thread, or pass --session <name> outside one.",
+        "No current session context found. Use ravi sessions close-thread inside a Slack thread, or pass the thread (ravi sessions close-thread <thread>, or --session <name>) outside one.",
       );
       return;
     }
@@ -8277,6 +8388,19 @@ export class SessionCommands {
         : await closeSlackThreadRecord(orphan!, normalizedReturn);
     } catch (error) {
       rethrowSlackThreadError(error);
+    }
+    // Never report a return as delivered when this call dropped it: a thread that was already closed keeps
+    // the return of the close that closed it. Only a retry of that very return is the same close. The same
+    // rule the automation-run path applies above (THREAD_CLOSED). The check is about the `--return` promise
+    // only: by now the close already ran its idempotent side effects (pending-return retry, handoff
+    // acknowledgement), which a repeated close performs the same way.
+    if (normalizedReturn !== undefined && !result.changed && result.record.closeResult !== normalizedReturn) {
+      throw new CliExpectedError(
+        `Thread ${result.record.childSessionName ?? target} was already closed; this return was not delivered to ${result.record.parentSessionName}`,
+        "THREAD_CLOSED",
+        1,
+        `Send it with ravi sessions report --session ${result.record.childSessionName ?? target} "<result>", or ask the parent session to relay it.`,
+      );
     }
     const payload = {
       status: result.record.status,
@@ -8432,11 +8556,14 @@ export class SessionCommands {
         const uncertain = thread.uncertainAnswerCount
           ? ` (${thread.uncertainAnswerCount} ${thread.uncertainAnswerCount === 1 ? "entrega incerta" : "entregas incertas"})`
           : "";
+        const wait = thread.wait
+          ? ` (aguardando ${thread.wait.kind}${thread.wait.ref ? ` ${thread.wait.ref}` : ""}, prazo ${new Date(thread.wait.deadlineAt).toISOString().slice(11, 16)}Z${thread.wait.rechecks ? `, ${thread.wait.rechecks} rechecagens` : ""})`
+          : "";
         const runtime = [thread.runtime.provider, thread.runtime.model, thread.runtime.effort]
           .filter((value): value is string => Boolean(value))
           .join(" · ");
         console.log(
-          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${runtime ? ` (${runtime})` : ""}`,
+          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}`,
         );
       }
     }
@@ -8641,7 +8768,11 @@ export class SessionCommands {
     if (prClosure) {
       reportText = `${reportText}\nA PR ${reviewTarget!.repo}#${reviewTarget!.pr} já está ${prClosure.merged ? "mergeada" : "fechada"}: a espera nasce fechada.`;
     }
-    if (reviewDispatch?.status === "dispatched") {
+    if (reviewDispatch?.status === "dispatched" && reviewDispatch.replayed) {
+      // A repeat report on the same head: the review exists already and no gate was read now, so the
+      // parent is told it is the same review, not shown a second dispatch with a gate it never had.
+      reportText = `${reportText}\nRevisão deste head já tinha sido aberta pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}); nada novo despachado.`;
+    } else if (reviewDispatch?.status === "dispatched") {
       reportText = `${reportText}\nRevisão despachada pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}), ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
     } else if (reviewDispatch) {
       reportText = `${reportText}\nRevisão não despachada pelo runtime: ${reviewDispatch.reason}.`;
@@ -8984,6 +9115,18 @@ export class SessionCommands {
       description: "Interrupt the thread's active turn now instead of queueing behind it",
     })
     immediate?: boolean,
+    @Option({
+      flags: "--continue",
+      description:
+        "The message continues this thread's own objective. Needed to send to a closed thread (it reopens) or one idle for 72 h; new work goes to a new thread (create-thread --from)",
+    })
+    continueThread?: boolean,
+    @Option({
+      flags: "--idempotency-key <key>",
+      description:
+        "Makes a repeated send safe: the same key for the same thread queues the instruction once (default: the message content, within 60 s)",
+    })
+    idempotencyKey?: string,
   ) {
     if (!message.trim()) {
       throw new CliExpectedError("Thread message is required", "USAGE_ERROR", 2);
@@ -9018,6 +9161,8 @@ export class SessionCommands {
         origin: getContext() ?? {},
         deliveryBarrier: delivery.barrier,
         deliveryBarrierSource: delivery.source,
+        ...(continueThread ? { continueRequested: true } : {}),
+        ...(idempotencyKey?.trim() ? { idempotencyKey } : {}),
       });
     } catch (error) {
       rethrowSlackThreadError(error);
@@ -9042,8 +9187,16 @@ export class SessionCommands {
       requestId: result.record.requestId,
       messageId: result.messageId,
       reopened: result.reopened,
+      ...(typeof result.continued === "boolean" ? { continued: result.continued } : {}),
       thread: summarizeSlackThread(result.record),
       delivery: { barrier: delivery.barrier, barrierSource: delivery.source },
+      receipt: {
+        state: result.duplicate ? ("duplicate" as const) : ("queued" as const),
+        messageId: result.messageId,
+        deduplicatedBy: result.deduplicatedBy,
+        idempotencyKey: idempotencyKey?.trim() || null,
+        dedupeWindowSeconds: THREAD_SEND_DEDUPE_WINDOW_SECONDS,
+      },
       ...(openDecisionWaits.length ? { openDecisionWaits } : {}),
     };
     if (asJson) printJson(payload);
@@ -9051,6 +9204,11 @@ export class SessionCommands {
       const name = result.record.childSessionName ?? result.record.requestId;
       const explicitBarrier = delivery.source === "explicit" ? ` (${delivery.barrier})` : "";
       console.log(`Sent to ${name}${result.reopened ? " (reopened)" : ""}${explicitBarrier}`);
+      console.log(
+        result.duplicate
+          ? `Receipt: duplicate. An identical send (same ${result.deduplicatedBy === "key" ? "--idempotency-key" : "message"}) already queued it within the last ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s; nothing new was queued. Message ${result.messageId}`
+          : `Receipt: queued. Message ${result.messageId}. Repeating this exact command within ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s is safe: it reports duplicate instead of queueing it twice.`,
+      );
       for (const wait of openDecisionWaits)
         console.log(
           `Decision ${wait.decisionId} is still open: a message does not answer it. Record the answer with ravi decisions answer ${wait.decisionId} --text "..." --execute`,

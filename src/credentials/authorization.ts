@@ -5,6 +5,7 @@ import { canWithCapabilities } from "../permissions/capability-snapshot.js";
 import type { PermissionProviderRequest } from "../permissions/provider-types.js";
 import { dbGetAgent, dbGetContext, dbGetContextByKey, type ContextRecord } from "../router/router-db.js";
 import { resolveRuntimeContext, resolveRuntimeContextById } from "../runtime/context-registry.js";
+import { runtimeCommandSource } from "../runtime/context-source.js";
 import { CredentialBrokerError } from "./errors.js";
 
 /** Host-only intent, never accepted from command arguments or gateway payloads. */
@@ -14,6 +15,18 @@ export type CredentialBrokerAuthority =
       kind: "internal-service";
       service: "slack-channel-runtime" | "slack-delivery" | "identity-link" | "approval-delivery";
     };
+
+/**
+ * The one conversation a provider action delivers into. Declared by the host
+ * code that performs the delivery, from the same values it sends to the
+ * provider; never read from command arguments or a gateway payload.
+ */
+export interface CredentialDeliveryDestination {
+  channel: string;
+  accountId: string;
+  chatId: string;
+  threadId?: string;
+}
 
 export interface CredentialAuthorization {
   context?: ContextRecord;
@@ -130,6 +143,24 @@ export function authorizeCredentialUse(input: {
   return provenance;
 }
 
+/**
+ * The host's own link message (`ravi link`): Ravi sends the turn's actor their single-use link,
+ * with fixed text, to that actor's own private chat (`identity-link/link-dm.ts`). Nobody else
+ * receives it and no caller chooses its content, so it never needs an approval card. The
+ * authority is host-only intent, never read from command arguments or gateway payloads.
+ */
+export function isIdentityLinkHostMessage(input: {
+  provider: string;
+  action: string;
+  authority?: CredentialBrokerAuthority;
+}): boolean {
+  return (
+    input.authority?.kind === "internal-service" &&
+    input.authority.service === "identity-link" &&
+    validHostIntent(input)
+  );
+}
+
 function validHostIntent(input: { provider: string; action: string; authority?: CredentialBrokerAuthority }): boolean {
   if (input.authority?.kind === "local-operator") return true;
   if (input.authority?.kind !== "internal-service" || input.provider !== "slack") return false;
@@ -140,6 +171,51 @@ function validHostIntent(input: { provider: string; action: string; authority?: 
     "approval-delivery": ["chat.update"],
   };
   return actions[input.authority.service]?.includes(input.action) === true;
+}
+
+/**
+ * The provider actions whose caller may declare a delivery `destination` that
+ * can skip the approval card. Each one is a security decision: the action must
+ * deliver into exactly the destination its host code declares (today the Slack
+ * file upload completes into the `chatId`/`threadId` it declared), and a test
+ * must pin that. Declaring a destination for any other action is ignored, so a
+ * future caller cannot reach this exception by naming a place it does not
+ * deliver into, or for an effect that is not a delivery.
+ */
+const DESTINATION_DELIVERY_ACTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["slack", new Set(["files.getUploadURLExternal"])],
+]);
+
+export function mayDeclareDeliveryDestination(provider: string, action: string): boolean {
+  return DESTINATION_DELIVERY_ACTIONS.get(provider)?.has(action) === true;
+}
+
+/**
+ * An action that only delivers into the conversation the turn came from.
+ *
+ * The agent's plain text reply reaches that conversation without a card, so a
+ * file or message the agent puts there through a provider credential exposes
+ * nothing the reply could not. The card exists for effects outside the
+ * conversation, so it is skipped only when the declared destination is the
+ * turn's own origin: same channel, account and chat, and the same thread (both
+ * absent or equal). A turn without an origin of its own (a relay that only
+ * borrows its caller's origin for cards) has no destination and keeps the card.
+ * It does not depend on who wrote the turn: a system notice, a cron or a
+ * thread report reply to the same place a person's message would.
+ */
+export function deliversToTurnOrigin(
+  context: Pick<ContextRecord, "source" | "metadata">,
+  destination: CredentialDeliveryDestination | undefined,
+): boolean {
+  if (!destination) return false;
+  const origin = runtimeCommandSource(context);
+  if (!origin) return false;
+  return (
+    origin.channel.toLowerCase() === destination.channel.toLowerCase() &&
+    origin.accountId === destination.accountId &&
+    origin.chatId === destination.chatId &&
+    (origin.threadId || undefined) === (destination.threadId || undefined)
+  );
 }
 
 /**

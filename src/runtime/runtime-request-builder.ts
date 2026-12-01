@@ -4,7 +4,7 @@ import { RESTART_RESUME_ATTEMPT_METADATA_KEY } from "./restart-turn-recovery.js"
 import { reopenThreadsForDeliveredInstructions } from "../channels/slack/thread-instruction-delivery.js";
 import { DEFAULT_DELIVERY_BARRIER } from "../delivery-barriers.js";
 import { getSessionByName, type AgentConfig, type SessionEntry } from "../router/index.js";
-import { dbGetChat, dbGetSessionDefaultChatId, dbGetSetting } from "../router/router-db.js";
+import { type ContextRecord, dbGetChat, dbGetSessionDefaultChatId, dbGetSetting } from "../router/router-db.js";
 import { markSessionTriggerOwnerLent, sessionHoldsTriggerOwnerHistory } from "../router/sessions.js";
 import { configStore } from "../config-store.js";
 import { applyProviderModelRule } from "./model-catalog.js";
@@ -13,6 +13,8 @@ import {
   buildRuntimeTracePromptSectionMetadata,
   createSessionTraceTurnId,
   recordAdapterRequestTrace,
+  recordRuntimeMcpNameOverlap,
+  recordRuntimeMcpServersReport,
   recordTerminalTurnTrace,
   recordRuntimeTraceEvent,
   summarizeRuntimeCapabilities,
@@ -89,6 +91,7 @@ import { validateRuntimeSessionState } from "./session-state.js";
 import type { RuntimeResumeDecision } from "./session-resolver.js";
 import { buildRuntimeSystemPrompt } from "./runtime-system-prompt.js";
 import { DECISIONS_SECTION_ID, refreshDecisionsForTurn } from "../decisions/prompt.js";
+import { closedHandoffsBlock } from "../handoffs/freshness.js";
 import {
   MODEL_BROKER_REQUIRED_SETTING,
   MODEL_BROKER_MIN_LEASE_REMAINING_MS,
@@ -120,6 +123,7 @@ import type {
   RuntimeApprovalResult,
   RuntimeCapabilities,
   RuntimeHostServices,
+  RuntimeMcpServerDetail,
   RuntimeProviderId,
   RuntimeDynamicToolCallRequest,
   RuntimeStartRequest,
@@ -877,7 +881,9 @@ async function buildRuntimeStartRequestInternal(
       historyTruncated: recovery?.truncated ?? false,
     },
   });
-  const { mcpServers, hooks, remoteSpawn } = buildRuntimeHostAttachments({
+  // The turn the runtime is running, for the trace of what it reported loading.
+  let currentTraceTurnId: string | null = null;
+  const { mcpServers, gatewayMcpServers, hooks, remoteSpawn } = buildRuntimeHostAttachments({
     runtimeCapabilities,
     agent,
     sessionName,
@@ -886,6 +892,32 @@ async function buildRuntimeStartRequestInternal(
     approvalSource,
     streamingSession,
     crashRecovery,
+    // Refreshed in place before each turn (refreshRuntimeRequestContextForTurn).
+    getTurnContext: () => (toolContext.context as ContextRecord | undefined) ?? runtimeContext,
+    onRuntimeReportedMcpServers: (report) =>
+      recordRuntimeMcpServersReport(
+        {
+          sessionKey: dbSessionKey,
+          sessionName,
+          agentId: agent.id,
+          runId,
+          turnId: currentTraceTurnId,
+          provider: runtimeProviderId,
+        },
+        report,
+      ),
+    onMcpNameOverlap: (names) =>
+      recordRuntimeMcpNameOverlap(
+        {
+          sessionKey: dbSessionKey,
+          sessionName,
+          agentId: agent.id,
+          runId,
+          turnId: currentTraceTurnId,
+          provider: runtimeProviderId,
+        },
+        names,
+      ),
   });
   const { text: systemPromptAppend, sections: systemPromptSections } = await buildRuntimeSystemPrompt({
     agent,
@@ -902,7 +934,15 @@ async function buildRuntimeStartRequestInternal(
     systemPromptSections.find((section) => section.id === DECISIONS_SECTION_ID)?.content ?? null;
   const decisionsInput = { agentId: agent.id, sessionKey: runtimeContext.sessionKey ?? dbSessionKey };
   const pluginNames = runtimePlugins.map((plugin) => plugin.path);
-  const mcpServerNames = Object.keys(mcpServers ?? {});
+  const hostMcpServerNames = Object.keys(mcpServers ?? {});
+  const hostMcpServerDetail: RuntimeMcpServerDetail[] = hostMcpServerNames.map((name) => ({
+    name,
+    kind: "host",
+    transport: "in-process",
+    era: null,
+    toolCount: null,
+    status: "attached",
+  }));
   const toolAccessMode = getRuntimeToolAccessMode(runtimeCapabilities, agent.id, runtimeContext);
   let initialModelBrokerAttemptAvailable = Boolean(modelBroker);
   let pendingModelBrokerTurnId = initialModelBrokerTurnId;
@@ -1062,6 +1102,10 @@ async function buildRuntimeStartRequestInternal(
     }
     bindRuntimeCredentialAttemptTurn(runtimeCredential?.attemptId, turnId);
     markRuntimeCredentialAttemptStarted(runtimeCredential?.attemptId);
+    // The gateway facades of this turn, built on the context record just refreshed for it.
+    const gatewayMcpServerDetail = gatewayMcpServers?.prepareTurn() ?? [];
+    const turnMcpServers = [...hostMcpServerDetail, ...gatewayMcpServerDetail];
+    currentTraceTurnId = turnId;
     const traceTurn = recordAdapterRequestTrace({
       sessionKey: dbSessionKey,
       sessionName,
@@ -1094,7 +1138,8 @@ async function buildRuntimeStartRequestInternal(
       settingSources: agent.settingSources ?? ["project"],
       hasHooks: Boolean(hooks && Object.keys(hooks).length > 0),
       pluginNames,
-      mcpServerNames,
+      mcpServerNames: turnMcpServers.map((server) => server.name),
+      mcpServers: turnMcpServers,
       hasRemoteSpawn: Boolean(remoteSpawn),
       toolAccessMode,
       capabilitySummary: summarizeRuntimeCapabilities(runtimeCapabilities),
@@ -1382,6 +1427,14 @@ async function buildRuntimeStartRequestInternal(
       inboxWiring.endTurn();
     },
     transformTurnPrompt: ({ combinedPrompt, deliverableMessages }) => {
+      // Before the decisions block, so it sits right above the message it describes.
+      // A queued reminder or report may cite waits that closed while it waited: say so, read now.
+      try {
+        const closed = closedHandoffsBlock(combinedPrompt, decisionsInput.sessionKey);
+        if (closed) combinedPrompt = `${closed}\n\n${combinedPrompt}`;
+      } catch (error) {
+        runtimeRequestLog.warn("handoff freshness check failed for turn", { sessionName, error: String(error) });
+      }
       // Deferred notices open the turn that may drain them (runtime/session-inbox). They become
       // part of the current request, so a recovered context still wraps them.
       if (agent.mode !== "sentinel") {
@@ -1490,6 +1543,7 @@ async function buildRuntimeStartRequestInternal(
       env: runtimeEnv,
       // Registered as built: the tool gate exempts exactly these keys.
       ...(mcpServers ? { mcpServers } : {}),
+      ...(gatewayMcpServers ? { gatewayMcpServers } : {}),
       systemPromptAppend,
       settingSources: agent.settingSources ?? ["project"],
       ...(hooks ? { hooks } : {}),

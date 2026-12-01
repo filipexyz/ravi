@@ -8,7 +8,9 @@
 import type { Statement } from "bun:sqlite";
 import { getRecentHistory } from "../db.js";
 import { toPersistedChannelContext, type ChannelContext } from "../channels/context.js";
-import type { SessionEntry } from "./types.js";
+import { getContact } from "../contacts.js";
+import { buildSessionKey } from "./session-key.js";
+import type { DmScope, SessionEntry } from "./types.js";
 import { findOpenThreadIdentity, renameThreadSessionNames } from "./thread-identity.js";
 import {
   dbCreateSessionChatSubscription,
@@ -17,8 +19,11 @@ import {
   dbGetChat,
   dbGetSessionOutputAttachment,
   dbGetInstanceByInstanceId,
+  dbListRoutesBySessionName,
   dbListSessionChatSubscriptions,
-  dbRenameRouteSessionName,
+  dbGetAgent,
+  dbRenameRouteSessionNameForIds,
+  getDefaultDmScope,
   dbSetSessionOutputAttachment,
   getDb,
   getDbChanges,
@@ -295,7 +300,7 @@ function getStatements(): SessionStatements {
       "UPDATE sessions SET runtime_provider = ?, updated_at = ? WHERE session_key = ?",
     ),
     updateRuntimeProviderOverride: db.prepare(
-      "UPDATE sessions SET runtime_provider_override = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1, updated_at = ? WHERE session_key = ?",
+      "UPDATE sessions SET runtime_provider_override = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?",
     ),
     bumpRuntimeProviderConfigRevision: db.prepare(
       "UPDATE sessions SET runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?",
@@ -326,13 +331,13 @@ function getStatements(): SessionStatements {
     updateThreadId: db.prepare("UPDATE sessions SET last_thread_id = ?, updated_at = ? WHERE session_key = ?"),
     updateDisplayName: db.prepare("UPDATE sessions SET display_name = ?, updated_at = ? WHERE session_key = ?"),
     updateContext: db.prepare("UPDATE sessions SET last_context = ?, updated_at = ? WHERE session_key = ?"),
-    updateModelOverride: db.prepare("UPDATE sessions SET model_override = ?, updated_at = ? WHERE session_key = ?"),
-    updateEffortOverride: db.prepare("UPDATE sessions SET effort_override = ?, updated_at = ? WHERE session_key = ?"),
-    updateThinkingLevel: db.prepare("UPDATE sessions SET thinking_level = ?, updated_at = ? WHERE session_key = ?"),
+    updateModelOverride: db.prepare("UPDATE sessions SET model_override = ? WHERE session_key = ?"),
+    updateEffortOverride: db.prepare("UPDATE sessions SET effort_override = ? WHERE session_key = ?"),
+    updateThinkingLevel: db.prepare("UPDATE sessions SET thinking_level = ? WHERE session_key = ?"),
     restoreRuntimeConfigIfOwned: db.prepare(
       `UPDATE sessions SET
         runtime_provider_override = ?, model_override = ?, effort_override = ?, thinking_level = ?,
-        runtime_provider_config_revision = runtime_provider_config_revision + 1, updated_at = ?
+        runtime_provider_config_revision = runtime_provider_config_revision + 1
       WHERE session_key = ? AND runtime_provider_config_revision = ?
         AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
     ),
@@ -342,7 +347,7 @@ function getStatements(): SessionStatements {
         AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
     ),
     clearProviderStateIfRuntimeConfigOwned: db.prepare(
-      `UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL, updated_at = ?
+      `UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL
       WHERE session_key = ? AND runtime_provider_config_revision = ?
         AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
     ),
@@ -604,7 +609,7 @@ export function updateSessionRuntimeProviderOverride(
   runtimeProvider: SessionEntry["runtimeProviderOverride"] | null,
 ): void {
   const s = getStatements();
-  s.updateRuntimeProviderOverride.run(runtimeProvider ?? null, Date.now(), sessionKey);
+  s.updateRuntimeProviderOverride.run(runtimeProvider ?? null, sessionKey);
   log.debug("Updated session runtime provider override", {
     sessionKey,
     runtimeProvider,
@@ -659,6 +664,46 @@ export function clearProviderSession(sessionKey: string): void {
   const s = getStatements();
   s.clearProviderState.run(Date.now(), sessionKey);
   log.debug("Cleared provider session state", { sessionKey });
+}
+
+/**
+ * Drop the stored provider session because the session's runtime configuration changed (a new provider
+ * pin). Configuration is not activity: `updated_at` orders recent sessions and picks a chat's latest
+ * session, so restoring a pin must not move the session to the top.
+ */
+export function clearProviderSessionForConfigChange(sessionKey: string): void {
+  getDb()
+    .prepare(
+      "UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL WHERE session_key = ?",
+    )
+    .run(sessionKey);
+  log.debug("Cleared provider session state for a runtime config change", { sessionKey });
+}
+
+/**
+ * Administrative rematerialize (agents set / --propagate): point a session at the agent's runtime
+ * provider and invalidate prior launch snapshots, optionally dropping the stored provider session.
+ *
+ * Configuration is not activity: `updated_at` orders "recent sessions" and picks the latest session
+ * of a chat, so an admin sweep over hundreds of sessions must not move them to the top or change
+ * which session a chat resolves to.
+ */
+export function rematerializeSessionRuntimeProviderQuietly(
+  sessionKey: string,
+  runtimeProvider: SessionEntry["runtimeProvider"],
+  options: { clearStoredSession: boolean },
+): void {
+  const sql = options.clearStoredSession
+    ? "UPDATE sessions SET sdk_session_id = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL, runtime_provider = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?"
+    : "UPDATE sessions SET runtime_provider = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?";
+  getDb()
+    .prepare(sql)
+    .run(runtimeProvider ?? null, sessionKey);
+  log.debug("Rematerialized session runtime provider", {
+    sessionKey,
+    runtimeProvider,
+    clearedStoredSession: options.clearStoredSession,
+  });
 }
 
 /** The four runtime-config override axes an atomic update owns while its probe runs. */
@@ -721,7 +766,6 @@ export function restoreSessionRuntimeConfigIfOwned(
     restore.modelOverride,
     restore.effortOverride,
     restore.thinkingLevel,
-    Date.now(),
     ...runtimeConfigOwnershipParams(sessionKey, ownedRevision, written),
   );
   const restored = Number(result.changes ?? 0) > 0;
@@ -755,7 +799,6 @@ export function clearProviderSessionIfRuntimeConfigOwned(
   written: SessionRuntimeConfigSnapshot,
 ): boolean {
   const result = getStatements().clearProviderStateIfRuntimeConfigOwned.run(
-    Date.now(),
     ...runtimeConfigOwnershipParams(sessionKey, ownedRevision, written),
   );
   return Number(result.changes ?? 0) > 0;
@@ -1036,7 +1079,7 @@ export function updateSessionContext(sessionKey: string, context: ChannelContext
  */
 export function updateSessionModelOverride(sessionKey: string, model: string | null): void {
   const s = getStatements();
-  s.updateModelOverride.run(model, Date.now(), sessionKey);
+  s.updateModelOverride.run(model, sessionKey);
 }
 
 /**
@@ -1044,7 +1087,7 @@ export function updateSessionModelOverride(sessionKey: string, model: string | n
  */
 export function updateSessionEffortOverride(sessionKey: string, effort: SessionEntry["effortOverride"] | null): void {
   const s = getStatements();
-  s.updateEffortOverride.run(effort, Date.now(), sessionKey);
+  s.updateEffortOverride.run(effort, sessionKey);
 }
 
 /**
@@ -1052,7 +1095,7 @@ export function updateSessionEffortOverride(sessionKey: string, effort: SessionE
  */
 export function updateSessionThinkingLevel(sessionKey: string, level: string | null): void {
   const s = getStatements();
-  s.updateThinkingLevel.run(level, Date.now(), sessionKey);
+  s.updateThinkingLevel.run(level, sessionKey);
 }
 
 export function updateSessionHeartbeat(sessionKey: string, text: string): void {
@@ -1092,6 +1135,43 @@ export function updateSessionName(sessionKey: string, name: string): void {
   s.updateName.run(normalized, Date.now(), sessionKey);
 }
 
+/**
+ * The peer a route's pattern lands on. A WhatsApp LID DM that resolved to a phone
+ * keys its session on the phone (the live path since #1093), so a `lid:` pattern
+ * resolves through its contact to that phone; unresolved, it stays as written.
+ */
+function routePeerIdentity(pattern: string): string {
+  if (!pattern.toLowerCase().startsWith("lid:")) return pattern;
+  const phone = getContact(pattern)?.phone;
+  return phone && /^\d+$/.test(phone) ? phone : pattern;
+}
+
+/**
+ * Does a route's forced session name target THIS session key? Routes force a
+ * session by name, so a name shared with another session's route must not be
+ * dragged along by a rename of this one (29/11: renaming agent:main:main moved
+ * the luis-dm DM routes back to `main`). Only routes whose resolved key equals
+ * the renamed session follow; wildcard/unresolvable patterns do not.
+ */
+function routeResolvesToSession(
+  route: { pattern: string; accountId: string; agent: string; dmScope?: string | null; channel?: string | null },
+  sessionKey: string,
+): boolean {
+  const dmScope = (route.dmScope ?? dbGetAgent(route.agent)?.dmScope ?? getDefaultDmScope()) as DmScope;
+  const isPeerPattern = !route.pattern.includes("*") && !/^(group|thread):/i.test(route.pattern);
+  if (dmScope !== "main" && !isPeerPattern) return false;
+  return (
+    buildSessionKey({
+      agentId: route.agent,
+      ...(route.channel ? { channel: route.channel } : {}),
+      accountId: route.accountId,
+      peerKind: "dm",
+      peerId: routePeerIdentity(route.pattern),
+      dmScope,
+    }) === sessionKey
+  );
+}
+
 export interface RenameSessionNameResult {
   before: SessionEntry;
   after: SessionEntry;
@@ -1099,6 +1179,10 @@ export interface RenameSessionNameResult {
   newName: string;
   changed: boolean;
   routeReferencesUpdated: number;
+  /** `<instance>:<pattern>` of every route whose forced session name followed the rename. */
+  routePatternsUpdated: string[];
+  /** Routes forcing the old name that were left alone because they target another session. */
+  routePatternsSkipped: string[];
 }
 
 /**
@@ -1142,10 +1226,17 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
       newName,
       changed: false,
       routeReferencesUpdated: 0,
+      routePatternsUpdated: [],
+      routePatternsSkipped: [],
     };
   }
 
   const db = getDb();
+  // Routes force a session by NAME, not key: a route written for another session
+  // under the same name follows this rename silently. Report which ones moved.
+  // Captured inside the same write as the UPDATE so the report matches what moved.
+  let routePatternsUpdated: string[] = [];
+  let routePatternsSkipped: string[] = [];
   const routeReferencesUpdated = executeWrite(
     db,
     () => {
@@ -1171,7 +1262,18 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
       if (oldName && db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_inbox'").get()) {
         db.query("UPDATE session_inbox SET target_session_name=? WHERE target_session_name=?").run(newName, oldName);
       }
-      return oldName ? dbRenameRouteSessionName(oldName, newName) : 0;
+      if (!oldName) return 0;
+      const forcing = dbListRoutesBySessionName(oldName);
+      const own = forcing.filter((route) => routeResolvesToSession(route, sessionKey));
+      routePatternsUpdated = own.map((route) => `${route.accountId}:${route.pattern}`);
+      routePatternsSkipped = forcing
+        .filter((route) => !own.includes(route))
+        .map((route) => `${route.accountId}:${route.pattern}`);
+      return dbRenameRouteSessionNameForIds(
+        own.map((route) => route.id),
+        oldName,
+        newName,
+      );
     },
     { label: "router:renameSessionCanonical" },
   );
@@ -1186,6 +1288,8 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
     oldName,
     newName,
     routeReferencesUpdated,
+    routePatternsUpdated,
+    routePatternsSkipped,
   });
 
   return {
@@ -1195,6 +1299,8 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
     newName,
     changed: true,
     routeReferencesUpdated,
+    routePatternsUpdated,
+    routePatternsSkipped,
   };
 }
 

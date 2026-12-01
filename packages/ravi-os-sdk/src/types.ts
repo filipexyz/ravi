@@ -970,6 +970,7 @@ export type AgentsModelBrokerReturn = {
 export type AgentsPermissionsInput = {
   capabilities?: string;
   clearCapabilities?: boolean;
+  contactSandbox?: string;
   execute?: boolean;
   id: string;
   profile?: string;
@@ -1407,6 +1408,8 @@ export type AgentsSessionReturn = {
 
 /** Input shape for `agents.set`. */
 export type AgentsSetInput = {
+  clearSessionOverrides?: boolean;
+  dryRun?: boolean;
   force?: boolean;
   id: string;
   key: string;
@@ -2826,6 +2829,96 @@ export type AudioVoicesReturn = {
     }>;
     voiceId: string;
   }>;
+};
+
+/** Input shape for `authority.parity`. */
+export type AuthorityParityInput = {
+  days?: string;
+};
+
+/** Return shape for `authority.parity`. */
+export type AuthorityParityReturn = {
+  days: number;
+  document: ({
+    epoch: number;
+    installationId: string;
+    people: number;
+    version: number;
+  }) | null;
+  documentError: string | null;
+  generatedAt: number;
+  jobs: Array<{
+    enabled: boolean;
+    id: string;
+    kind: "cron" | "trigger";
+    name: string;
+    owner: string | null;
+    reason: "linked_owner" | "operator" | "owner_not_linked" | "no_owner" | "owner_not_a_person";
+    runsAfterCut: boolean;
+  }>;
+  rows: Array<{
+    actions: string[];
+    agentId: string;
+    chatId: string;
+    consoleUserId: string | null;
+    contactId: string;
+    contactName: string | null;
+    gains: string[];
+    lastSeenAt: number;
+    linked: boolean;
+    losses: string[];
+    mode: "vinculado";
+    next: string[];
+    today: string[];
+  }>;
+  sessionsWithoutChat: number;
+  summary: {
+    jobsStopping: number;
+    linkedPeople: number;
+    people: number;
+    rows: number;
+    rowsWithGains: number;
+    rowsWithLosses: number;
+    unlinkedPeople: string[];
+  };
+};
+
+/** Input shape for `authority.status`. */
+export type AuthorityStatusInput = Record<string, never>;
+
+/** Return shape for `authority.status`. */
+export type AuthorityStatusReturn = {
+  expiresInSeconds: number | null;
+  record: ({
+    consecutiveFailures: number;
+    document: ({
+      agents: number;
+      epoch: number;
+      expiresAt: number;
+      issuedAt: number;
+      kid: string;
+      organizationId: string;
+      people: number;
+      surfaces: number;
+      version: number;
+    }) | null;
+    held: ({
+      epoch: number;
+      expiresAt: number;
+      version: number;
+    }) | null;
+    installationId: string | null;
+    lastAttemptAt: number | null;
+    lastError: ({
+      code: string;
+      message: string;
+      reason?: string;
+    }) | null;
+    lastSuccessAt: number | null;
+    v: 1;
+    writtenAt: number;
+  }) | null;
+  state: "current" | "expiring" | "no_document" | "no_login" | "not_reading";
 };
 
 /** Input shape for `bases.aggregate`. */
@@ -6434,6 +6527,9 @@ export type ChannelsBackendRuntimeReadbackReturn = {
 /** Input shape for `channels.create`. */
 export type ChannelsCreateInput = {
   credentialConnection?: string;
+  execute?: boolean;
+  force?: boolean;
+  mode?: string;
   name: string;
   provider?: string;
 };
@@ -6447,6 +6543,8 @@ export type ChannelsCreateReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6470,6 +6568,8 @@ export type ChannelsListReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6480,6 +6580,8 @@ export type ChannelsListReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6662,6 +6764,8 @@ export type ChannelsRestartReturn = {
 
 /** Input shape for `channels.set`. */
 export type ChannelsSetInput = {
+  execute?: boolean;
+  force?: boolean;
   key: string;
   name: string;
   value: string;
@@ -6676,11 +6780,55 @@ export type ChannelsSetReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
   };
   status: string;
+};
+
+/** Input shape for `channels.shadow-report`. */
+export type ChannelsShadowReportInput = {
+  minGroups?: string;
+  minMessages?: string;
+  name: string;
+  since?: string;
+};
+
+/** Return shape for `channels.shadow-report`. */
+export type ChannelsShadowReportReturn = {
+  report: {
+    account: string;
+    counts: {
+      divergent: number;
+      groupsWithLid: number;
+      history: number;
+      identical: number;
+      matched: number;
+      onlyNative: number;
+      onlyReference: number;
+      pending: number;
+    };
+    divergences: Array<{
+      blocking: boolean;
+      fields: string[];
+      messageKey: string;
+    }>;
+    generatedAt: number;
+    onlyNative: string[];
+    onlyReference: string[];
+    reasons: string[];
+    thresholds: {
+      minGroups: number;
+      minMessages: number;
+      toleranceMs: number;
+    };
+    verdict: "PASSA" | "NAO_PASSA";
+    windowStart: number;
+  };
+  status: "ok";
 };
 
 /** Input shape for `channels.show`. */
@@ -6695,6 +6843,8 @@ export type ChannelsShowReturn = {
   defaults?: Record<string, unknown>;
   deletedAt?: number;
   enabled?: boolean;
+  mode?: "active" | "shadow";
+  modeSince?: number;
   name: string;
   provider: string;
   updatedAt: number;
@@ -12942,6 +13092,32 @@ export type DaemonUninstallReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `daemon.update`. */
+export type DaemonUpdateInput = {
+  expectedIntegrity?: string;
+  next?: boolean;
+  runningRelease?: string;
+  stable?: boolean;
+  version?: string;
+};
+
+/** Return shape for `daemon.update`. */
+export type DaemonUpdateReturn = {
+  action: "update";
+  changed: true;
+  logPath: string;
+  message: string;
+  mode: "handoff";
+  origin: {
+    sessionName: string;
+  };
+  package: string;
+  requested: string;
+  resultPath: string;
+  runId: string;
+  success: true;
+};
+
 /** Input shape for `decisions.answer`. */
 export type DecisionsAnswerInput = {
   by?: string;
@@ -16273,6 +16449,595 @@ export type MailThreadsReadReturn = {
     subjectNormalized: string | null;
     updatedAt: number;
   };
+};
+
+/** Input shape for `mcp.add`. */
+export type McpAddInput = {
+  agent?: string[];
+  arg?: string[];
+  auth?: string;
+  command?: string;
+  env?: string[];
+  execute?: boolean;
+  name: string;
+  protocol?: string;
+  url?: string;
+  urlStdin?: boolean;
+};
+
+/** Return shape for `mcp.add`. */
+export type McpAddReturn = {
+  attached: string[];
+  secretStored: boolean;
+  server: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+};
+
+/** Input shape for `mcp.attach`. */
+export type McpAttachInput = {
+  agent: string;
+  execute?: boolean;
+  name: string;
+};
+
+/** Return shape for `mcp.attach`. */
+export type McpAttachReturn = {
+  agentId: string;
+  audience: "operator" | "any";
+  created: boolean;
+  server: string;
+  uploads: boolean;
+  warnings: string[];
+};
+
+/** Input shape for `mcp.call`. */
+export type McpCallInput = {
+  agent?: string;
+  execute?: boolean;
+  input?: string;
+  server: string;
+  tool: string;
+  wait?: string;
+};
+
+/** Return shape for `mcp.call`. */
+export type McpCallReturn = {
+  bytes: number;
+  callId: string | null;
+  content: Array<({
+    text: string;
+    type: "text";
+  }) | ({
+    bytes: number;
+    contentType: string;
+    mimeType: string | null;
+    type: "omitted";
+  })>;
+  era: "modern" | "legacy";
+  name: string;
+  outcome: "ok" | "tool_error" | "detached";
+  server: string;
+  structuredContent: (Record<string, unknown>) | null;
+  tool: string;
+  truncated: boolean;
+  waitSeconds: number;
+};
+
+/** Input shape for `mcp.calls.cancel`. */
+export type McpCallsCancelInput = {
+  id: string;
+};
+
+/** Return shape for `mcp.calls.cancel`. */
+export type McpCallsCancelReturn = {
+  call: {
+    agentId: string;
+    cancelRequestedAt: number | null;
+    createdAt: number;
+    deliveredAt: number | null;
+    detachReason: "task" | "budget";
+    expiresAt: number;
+    id: string;
+    lastError: string | null;
+    outcome: ("ok" | "tool_error" | "error" | "cancelled" | "expired" | "lost" | "discarded") | null;
+    server: string;
+    sessionName: string;
+    state: "running" | "task" | "delivering" | "delivered" | "failed";
+    taskStatus: string | null;
+    tool: string;
+    updatedAt: number;
+  };
+  cancelRequested: boolean;
+};
+
+/** Input shape for `mcp.calls.list`. */
+export type McpCallsListInput = {
+  limit?: string;
+  offset?: string;
+  server?: string;
+  session?: string;
+  state?: string;
+};
+
+/** Return shape for `mcp.calls.list`. */
+export type McpCallsListReturn = {
+  calls: Array<{
+    agentId: string;
+    cancelRequestedAt: number | null;
+    createdAt: number;
+    deliveredAt: number | null;
+    detachReason: "task" | "budget";
+    expiresAt: number;
+    id: string;
+    lastError: string | null;
+    outcome: ("ok" | "tool_error" | "error" | "cancelled" | "expired" | "lost" | "discarded") | null;
+    server: string;
+    sessionName: string;
+    state: "running" | "task" | "delivering" | "delivered" | "failed";
+    taskStatus: string | null;
+    tool: string;
+    updatedAt: number;
+  }>;
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  scope: "all" | "session";
+  total: number;
+};
+
+/** Input shape for `mcp.detach`. */
+export type McpDetachInput = {
+  agent: string;
+  name: string;
+};
+
+/** Return shape for `mcp.detach`. */
+export type McpDetachReturn = {
+  agentId: string;
+  detached: boolean;
+  server: string;
+  skillPinsDropped: number;
+};
+
+/** Input shape for `mcp.disable`. */
+export type McpDisableInput = {
+  name: string;
+};
+
+/** Return shape for `mcp.disable`. */
+export type McpDisableReturn = {
+  changed: boolean;
+  server: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+};
+
+/** Input shape for `mcp.enable`. */
+export type McpEnableInput = {
+  execute?: boolean;
+  name: string;
+};
+
+/** Return shape for `mcp.enable`. */
+export type McpEnableReturn = {
+  changed: boolean;
+  server: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+};
+
+/** Input shape for `mcp.list`. */
+export type McpListInput = {
+  agent?: string;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `mcp.list`. */
+export type McpListReturn = {
+  items: Array<{
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  }>;
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `mcp.logout`. */
+export type McpLogoutInput = {
+  name: string;
+};
+
+/** Return shape for `mcp.logout`. */
+export type McpLogoutReturn = {
+  removed: boolean;
+  revocation: "revoked" | "not_confirmed" | "not_offered";
+  server: string;
+  status: "unknown" | "ok" | "needs_login" | "error";
+};
+
+/** Input shape for `mcp.remove`. */
+export type McpRemoveInput = {
+  name: string;
+};
+
+/** Return shape for `mcp.remove`. */
+export type McpRemoveReturn = {
+  callsCancelled: number;
+  detachedAgents: string[];
+  removed: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+  secretDeleteFailed: boolean;
+  secretDeleted: boolean;
+  skillPinsDropped: number;
+};
+
+/** Input shape for `mcp.set`. */
+export type McpSetInput = {
+  agent?: string;
+  audience?: string;
+  execute?: boolean;
+  name: string;
+  protocol?: string;
+  uploads?: string;
+};
+
+/** Return shape for `mcp.set`. */
+export type McpSetReturn = {
+  attachments: Array<{
+    agentId: string;
+    audience: "operator" | "any";
+    uploads: boolean;
+  }>;
+  changed: boolean;
+  protocol: ({
+    from: "auto" | "2026-07-28" | "legacy";
+    to: "auto" | "2026-07-28" | "legacy";
+  }) | null;
+  server: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+};
+
+/** Input shape for `mcp.show`. */
+export type McpShowInput = {
+  name: string;
+};
+
+/** Return shape for `mcp.show`. */
+export type McpShowReturn = {
+  calls: {
+    lastRateLimitedAt: number | null;
+    open: number;
+    rateLimitedMethod: string | null;
+    rateLimitedUntil: number | null;
+  };
+  server: {
+    args: string[];
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    catalogFingerprint: string | null;
+    checkedAt: number | null;
+    command: string | null;
+    createdAt: number;
+    createdBy: string | null;
+    dropped: Array<{
+      name: string;
+      reason: string;
+    }>;
+    droppedCount: number;
+    enabled: boolean;
+    envKeys: string[];
+    era: ("modern" | "legacy") | null;
+    extensions: (Record<string, unknown>) | null;
+    login: "not_needed" | "logged_in" | "needs_login" | "unknown";
+    loginExpiresAt: number | null;
+    loginRenews: boolean;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    secretStored: boolean;
+    status: "unknown" | "ok" | "needs_login" | "error";
+    statusDetail: string | null;
+    toolCount: number;
+    tools: Array<{
+      exposedName: string;
+      name: string;
+    }>;
+    transport: "http" | "stdio";
+    updatedAt: number;
+    urlDisplay: string | null;
+  };
+  skills: Array<{
+    agentId: string;
+    externalAllowed: boolean;
+    skillId: string;
+    skillName: string;
+    staleReason: ("manifest_changed" | "digest_mismatch" | "dynamic" | "gone") | null;
+    state: "active" | "stale";
+  }>;
+  uploadCatalog: ({
+    dropped: Array<{
+      name: string;
+      reason: string;
+    }>;
+    tools: Array<{
+      exposedName: string;
+      fileArguments: string[];
+      name: string;
+    }>;
+  }) | null;
+  warnings: string[];
+};
+
+/** Input shape for `mcp.skills.list`. */
+export type McpSkillsListInput = {
+  agent?: string;
+  limit?: string;
+  offset?: string;
+  server: string;
+};
+
+/** Return shape for `mcp.skills.list`. */
+export type McpSkillsListReturn = {
+  agentId: string;
+  invalid: number;
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  pinCheck: "done" | "empty_listing" | "scope_missing";
+  restoredPins: Array<{
+    agent: string;
+    id: string;
+  }>;
+  scopeMissing: boolean;
+  server: string;
+  skills: Array<{
+    bytes: number | null;
+    description: string;
+    dynamic: boolean;
+    files: number | null;
+    id: string | null;
+    libraryRef: string | null;
+    manifestDigest: string | null;
+    name: string;
+    pins: Array<{
+      agent: string;
+      externalAllowed: boolean;
+      skill: string;
+      staleReason: ("manifest_changed" | "digest_mismatch" | "dynamic" | "gone") | null;
+      state: "active" | "stale";
+    }>;
+    uri: string;
+  }>;
+  stalePins: Array<{
+    agent: string;
+    id: string;
+    reason: "manifest_changed" | "digest_mismatch" | "dynamic" | "gone";
+  }>;
+  suggestedAction: string | null;
+  supported: boolean;
+  total: number;
+  unlistedPins: Array<{
+    agent: string;
+    externalAllowed: boolean;
+    id: string;
+    skill: string;
+    staleReason: ("manifest_changed" | "digest_mismatch" | "dynamic" | "gone") | null;
+    state: "active" | "stale";
+  }>;
+};
+
+/** Input shape for `mcp.skills.pin`. */
+export type McpSkillsPinInput = {
+  agent?: string;
+  digest?: string;
+  execute?: boolean;
+  external?: boolean;
+  server: string;
+  skill: string;
+};
+
+/** Return shape for `mcp.skills.pin`. */
+export type McpSkillsPinReturn = {
+  agent: string;
+  created: boolean;
+  externalAllowed: boolean;
+  id: string;
+  manifestDigest: string;
+  pinned: true;
+  pluginRebuilt: boolean;
+  skill: string;
+  warnings: string[];
+};
+
+/** Input shape for `mcp.skills.read`. */
+export type McpSkillsReadInput = {
+  agent?: string;
+  file?: string;
+  id: string;
+};
+
+/** Return shape for `mcp.skills.read`. */
+export type McpSkillsReadReturn = {
+  binary: boolean;
+  cached: boolean;
+  digest: string;
+  file: string;
+  id: string;
+  mimeType: string | null;
+  server: string;
+  size: number;
+  text: string | null;
+  truncated: boolean;
+  uri: string;
+};
+
+/** Input shape for `mcp.skills.unpin`. */
+export type McpSkillsUnpinInput = {
+  agent?: string;
+  id: string;
+};
+
+/** Return shape for `mcp.skills.unpin`. */
+export type McpSkillsUnpinReturn = {
+  agent: string;
+  id: string;
+  pluginRebuilt: boolean;
+  removed: boolean;
+};
+
+/** Input shape for `mcp.tools`. */
+export type McpToolsInput = {
+  agent?: string;
+  query?: string;
+  server?: string;
+};
+
+/** Return shape for `mcp.tools`. */
+export type McpToolsReturn = {
+  agentId: string;
+  note: string | null;
+  omitted: Array<{
+    count: number;
+    server: string;
+  }>;
+  query: string | null;
+  server: string | null;
+  tools: Array<{
+    description: string | null;
+    inputSchema: Record<string, unknown>;
+    name: string;
+    server: string;
+    tool: string;
+  }>;
+  total: number;
+  unavailable: Array<{
+    code: "no_turn" | "not_registered" | "disabled" | "not_attached" | "audience" | "audience_legacy" | "capability" | "needs_login" | "invalid_request" | "error";
+    reason: string;
+    server: string;
+  }>;
 };
 
 /** Input shape for `media.send`. */
@@ -20104,6 +20869,7 @@ export type SessionsCloneReturn = {
 export type SessionsCloseThreadInput = {
   return?: string;
   session?: string;
+  thread?: string;
 };
 
 /** Return shape for `sessions.close-thread`. */
@@ -20469,6 +21235,7 @@ export type SessionsConversationsSendReturn = {
 /** Input shape for `sessions.create-thread`. */
 export type SessionsCreateThreadInput = {
   effort?: string;
+  from?: string;
   idempotencyKey?: string;
   message: string;
   model?: string;
@@ -21716,12 +22483,22 @@ export type SessionsThreadConfigureReturn = {
     }) | null;
     uncertainAnswerCount: number;
     updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
   };
 };
 
 /** Input shape for `sessions.thread-send`. */
 export type SessionsThreadSendInput = {
   barrier?: string;
+  continue?: boolean;
+  idempotencyKey?: string;
   immediate?: boolean;
   message: string;
   session?: string;
@@ -21732,6 +22509,7 @@ export type SessionsThreadSendInput = {
 /** Return shape for `sessions.thread-send`. */
 export type SessionsThreadSendReturn = {
   actionId: "thread.send";
+  continued?: boolean;
   delivery?: {
     barrier: "immediate_interrupt" | "after_tool" | "after_response" | "after_task";
     barrierSource: "explicit" | "default" | "inferred";
@@ -21741,6 +22519,13 @@ export type SessionsThreadSendReturn = {
     decisionId: string;
     handoffId: string;
   }>;
+  receipt?: {
+    dedupeWindowSeconds: number;
+    deduplicatedBy: "key" | "content";
+    idempotencyKey: string | null;
+    messageId: string;
+    state: "queued" | "duplicate";
+  };
   reopened: boolean;
   requestId: string;
   status: "published";
@@ -21788,6 +22573,14 @@ export type SessionsThreadSendReturn = {
     }) | null;
     uncertainAnswerCount: number;
     updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
   };
 };
 
@@ -21848,6 +22641,14 @@ export type SessionsThreadsReturn = {
     }) | null;
     uncertainAnswerCount: number;
     updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
   }>;
 };
 
@@ -27084,6 +27885,18 @@ export type VideoAnalyzeReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `voice.calls.activity`. */
+export type VoiceCallsActivityInput = {
+  call: string;
+  state: "speaking" | "quiet";
+};
+
+/** Return shape for `voice.calls.activity`. */
+export type VoiceCallsActivityReturn = {
+  callId: string;
+  speaking: boolean;
+};
+
 /** Input shape for `voice.calls.approve`. */
 export type VoiceCallsApproveInput = {
   approval: string;
@@ -27208,6 +28021,12 @@ export type VoiceCallsListReturn = {
     engine: "push" | "live" | "handsfree" | "mock";
     id: string;
     mode: "push" | "live" | "handsfree" | "mock";
+    overrides?: {
+      language?: string;
+      liveVoice?: string;
+      ttsModel?: string;
+      voice?: string;
+    };
     profileId: string;
     sessionName: string;
     speaker: {
@@ -27283,6 +28102,12 @@ export type VoiceCallsShowReturn = {
     engine: "push" | "live" | "handsfree" | "mock";
     id: string;
     mode: "push" | "live" | "handsfree" | "mock";
+    overrides?: {
+      language?: string;
+      liveVoice?: string;
+      ttsModel?: string;
+      voice?: string;
+    };
     profileId: string;
     sessionName: string;
     speaker: {
@@ -27345,10 +28170,14 @@ export type VoiceCallsSilenceReturn = {
 
 /** Input shape for `voice.calls.start`. */
 export type VoiceCallsStartInput = {
+  language?: string;
+  liveVoice?: string;
   mode?: string;
   offer?: string;
   profile?: string;
   session: string;
+  ttsModel?: string;
+  voice?: string;
 };
 
 /** Return shape for `voice.calls.start`. */
@@ -27364,6 +28193,12 @@ export type VoiceCallsStartReturn = {
   connectionKind: "none" | "webrtc" | "room";
   lastSeq: number;
   mode: "push" | "live" | "handsfree" | "mock";
+  overrides?: {
+    language?: string;
+    liveVoice?: string;
+    ttsModel?: string;
+    voice?: string;
+  };
   profileId: string;
   roomToken: string | null;
   roomUrl: string | null;
@@ -27403,6 +28238,7 @@ export type VoiceDevicesListReturn = {
     id: string;
     label: string;
     lastSeenAt?: string;
+    profiles: string[];
     revoked: boolean;
     sessions: string[];
   }) | null>;
@@ -27423,6 +28259,7 @@ export type VoiceDevicesPairInput = {
   contact?: string;
   execute?: boolean;
   label?: string;
+  profiles?: string;
   session?: string;
   worker?: boolean;
 };
@@ -27437,6 +28274,7 @@ export type VoiceDevicesPairReturn = {
     id: string;
     label: string;
     lastSeenAt?: string;
+    profiles: string[];
     revoked: boolean;
     sessions: string[];
   }) | null;
@@ -27457,6 +28295,7 @@ export type VoiceDevicesRevokeReturn = {
     id: string;
     label: string;
     lastSeenAt?: string;
+    profiles: string[];
     revoked: boolean;
     sessions: string[];
   }) | null;
@@ -27510,9 +28349,23 @@ export type VoiceEnginesListReturn = {
   total: number;
 };
 
+/** Input shape for `voice.profiles.bind`. */
+export type VoiceProfilesBindInput = {
+  id: string;
+  session: string;
+};
+
+/** Return shape for `voice.profiles.bind`. */
+export type VoiceProfilesBindReturn = {
+  profileId: string;
+  sessionKey: string;
+  sessionName: string;
+};
+
 /** Input shape for `voice.profiles.create`. */
 export type VoiceProfilesCreateInput = {
   allowGuests?: boolean;
+  allowedVoices?: string;
   delivery?: string;
   id: string;
   label?: string;
@@ -27523,6 +28376,10 @@ export type VoiceProfilesCreateInput = {
   maxCallMinutes?: string;
   maxDailyCost?: string;
   mode?: string;
+  overridable?: string;
+  sttLanguage?: string;
+  sttModel?: string;
+  sttProvider?: string;
   ttsModel?: string;
   voice?: string;
 };
@@ -27531,6 +28388,7 @@ export type VoiceProfilesCreateInput = {
 export type VoiceProfilesCreateReturn = {
   profile: {
     allowGuests: boolean;
+    allowedVoices?: string[];
     createdAt: number;
     delivery: "speak" | "when_idle" | "silent";
     id: string;
@@ -27542,6 +28400,10 @@ export type VoiceProfilesCreateReturn = {
     maxCallMinutes: number;
     maxDailyCostUsd: number;
     mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
     ttsModel?: string;
     updatedAt: number;
     voice?: string;
@@ -27578,6 +28440,7 @@ export type VoiceProfilesListReturn = {
   };
   profiles: Array<{
     allowGuests: boolean;
+    allowedVoices?: string[];
     createdAt: number;
     delivery: "speak" | "when_idle" | "silent";
     id: string;
@@ -27589,6 +28452,10 @@ export type VoiceProfilesListReturn = {
     maxCallMinutes: number;
     maxDailyCostUsd: number;
     mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
     ttsModel?: string;
     updatedAt: number;
     voice?: string;
@@ -27605,6 +28472,7 @@ export type VoiceProfilesShowInput = {
 export type VoiceProfilesShowReturn = {
   profile: {
     allowGuests: boolean;
+    allowedVoices?: string[];
     createdAt: number;
     delivery: "speak" | "when_idle" | "silent";
     id: string;
@@ -27616,15 +28484,31 @@ export type VoiceProfilesShowReturn = {
     maxCallMinutes: number;
     maxDailyCostUsd: number;
     mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
     ttsModel?: string;
     updatedAt: number;
     voice?: string;
   };
 };
 
+/** Input shape for `voice.profiles.unbind`. */
+export type VoiceProfilesUnbindInput = {
+  session: string;
+};
+
+/** Return shape for `voice.profiles.unbind`. */
+export type VoiceProfilesUnbindReturn = {
+  sessionKey: string;
+  unbound: boolean;
+};
+
 /** Input shape for `voice.profiles.update`. */
 export type VoiceProfilesUpdateInput = {
   allowGuests?: boolean;
+  allowedVoices?: string;
   delivery?: string;
   id: string;
   label?: string;
@@ -27636,6 +28520,10 @@ export type VoiceProfilesUpdateInput = {
   maxDailyCost?: string;
   mode?: string;
   noGuests?: boolean;
+  overridable?: string;
+  sttLanguage?: string;
+  sttModel?: string;
+  sttProvider?: string;
   ttsModel?: string;
   voice?: string;
 };
@@ -27644,6 +28532,7 @@ export type VoiceProfilesUpdateInput = {
 export type VoiceProfilesUpdateReturn = {
   profile: {
     allowGuests: boolean;
+    allowedVoices?: string[];
     createdAt: number;
     delivery: "speak" | "when_idle" | "silent";
     id: string;
@@ -27655,6 +28544,10 @@ export type VoiceProfilesUpdateReturn = {
     maxCallMinutes: number;
     maxDailyCostUsd: number;
     mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
     ttsModel?: string;
     updatedAt: number;
     voice?: string;

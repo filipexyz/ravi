@@ -33,7 +33,8 @@ import { updateSnapshotsDir } from "../../update-snapshot.js";
 import { CHANNELS_PM2_PROCESS_NAME, getPm2Processes, PM2_PROCESS_NAME, type Pm2Process } from "../../pm2.js";
 import type { ChannelConfig } from "../../router/router-db.js";
 import { getRaviStateDir } from "../../utils/paths.js";
-import { CONTRACT_EXIT_USAGE, contractDryRun, contractFail } from "../agent-contract.js";
+import { CONTRACT_EXIT_USAGE, ContractError, contractDryRun, contractFail } from "../agent-contract.js";
+import { pendingTurnUpdateRun, updateRunReportedPath, type UpdateOrigin } from "../../update-from-turn.js";
 import {
   type DaemonTreePosition,
   locateInDaemonProcessTree,
@@ -51,6 +52,7 @@ import {
   UPDATE_HANDOFF_WORKER_ENV,
   UPDATE_RUN_ID_ENV,
   updateRunPaths,
+  type UpdateRunPaths,
   writeUpdateRunFile,
   type DetachedSpawn,
 } from "../update-run.js";
@@ -836,6 +838,18 @@ export function updateCommandArgs(options: RaviUpdateOptions): string[] {
   return args;
 }
 
+/** `ravi update` options as `ravi daemon update` arguments: the path a turn takes (the daemon checks who asked). */
+export function daemonUpdateArgs(options: RaviUpdateOptions): string[] {
+  const args: string[] = [];
+  if (options.version) args.push("--version", options.version);
+  if (options.expectedIntegrity) args.push("--expected-integrity", options.expectedIntegrity);
+  if (options.next) args.push("--next");
+  if (options.stable) args.push("--stable");
+  if (options.runningRelease) args.push("--running-release", options.runningRelease);
+  if (options.json) args.push("--json");
+  return args;
+}
+
 /** `stateDir` is the directory the run will use: the saved channel is read from there, not from the caller's cwd. */
 function describeRequested(options: RaviUpdateOptions, stateDir?: string): string {
   if (options.version) return normalizeExactVersion(options.version);
@@ -857,6 +871,7 @@ async function handOffUpdate(
   options: RaviUpdateOptions,
   deps: UpdateExecutionDeps,
   daemonCwd: string | null,
+  origin?: UpdateOrigin,
 ): Promise<RaviUpdateHandoff> {
   assertUpdateSelectors(options);
   const env = deps.env ?? process.env;
@@ -891,8 +906,10 @@ async function handOffUpdate(
       runId,
       requested,
       args: updateCommandArgs(request),
-      reason: "daemon-process-tree",
+      reason: origin ? "operator-turn" : "daemon-process-tree",
       createdAt: (deps.now?.() ?? new Date()).toISOString(),
+      // The session that asked from a turn; the daemon tells it the outcome after the restart (update-from-turn.ts).
+      ...(origin ? { origin } : {}),
     });
     await spawnDetachedUpdateProcess(
       {
@@ -905,14 +922,14 @@ async function handOffUpdate(
       deps.spawnDetached,
     );
   } catch (cause) {
-    throw new UpdateFailure(
+    const message =
       "ravi update was started inside the daemon's process tree and could not detach from it, so nothing was " +
-        "installed or stopped. Stopping the daemon would kill this process before the new runtime starts. " +
-        "Run ravi update from a terminal.",
-      "UPDATE_DETACH_FAILED",
-      1,
-      { cause },
-    );
+      "installed or stopped. Stopping the daemon would kill this process before the new runtime starts. " +
+      "Run ravi update from a terminal.";
+    // A request already written must not stay "pending": it would hold off every later request from a turn until
+    // the unknown limit. Close the run as failed; the caller hears the refusal now, so it is also marked reported.
+    closeRunThatNeverStarted(paths, runId, message, deps.now?.() ?? new Date());
+    throw new UpdateFailure(message, "UPDATE_DETACH_FAILED", 1, { cause });
   }
   return {
     success: true,
@@ -926,6 +943,91 @@ async function handOffUpdate(
       "Update handed off to a worker outside the daemon's process tree. This session may be interrupted when the " +
       `daemon restarts; the outcome is written to ${paths.result}.`,
   };
+}
+
+/**
+ * `ravi update` asked from an operator turn (`ravi daemon update`, through the gateway): always a detached run, never
+ * inline in the daemon, with the session that asked recorded so it hears the outcome after the restart. The caller
+ * has already checked that the turn is the operator's (`authorizeUpdateFromTurn`). `--rollback` stays a terminal
+ * command: it stops the daemon without the worker's convergence check.
+ */
+export async function handOffUpdateFromTurn(
+  options: RaviUpdateOptions,
+  origin: UpdateOrigin,
+  deps: UpdateExecutionDeps = {},
+): Promise<RaviUpdateHandoff> {
+  if (options.rollback || options.execute) {
+    throw new ContractError(
+      "ravi update",
+      "USAGE_ERROR",
+      "ravi update --rollback runs only from a terminal on the host.",
+      CONTRACT_EXIT_USAGE,
+      {
+        ...errorDiagnostic("ravi update --rollback runs only from a terminal on the host.", {
+          operation: "ravi update",
+        }),
+        retryable: false,
+        suggestedAction: "Ask the operator to run ravi update --rollback in a terminal.",
+      },
+    );
+  }
+  const env = deps.env ?? process.env;
+  const daemonCwd = deps.daemonCwd ?? process.cwd();
+  let stateDir: string;
+  try {
+    stateDir = resolveDetachedUpdateStateDir(env, daemonCwd) ?? getRaviStateDir(env);
+  } catch {
+    // no-cause: handOffUpdate below reports the same unresolvable state directory with its own refusal and cause.
+    stateDir = "";
+  }
+  // One update at a time: a second request while one runs is refused here, before any request is written or a
+  // second worker starts (it would only fail inside and send a second, contradictory outcome).
+  const pending = stateDir ? pendingTurnUpdateRun(stateDir) : null;
+  if (stateDir && (pending || updateSupervisorRunning(stateDir))) {
+    const message =
+      `${UPDATE_IN_PROGRESS}: an update is already under way` +
+      (pending
+        ? ` (run ${pending}; its outcome comes back to the session that asked)`
+        : " (the update supervisor holds the lock)") +
+      ". Nothing was started.";
+    throw new ContractError("ravi update", UPDATE_IN_PROGRESS, message, 1, {
+      ...errorDiagnostic(message, { operation: "ravi update" }),
+      retryable: true,
+      suggestedAction: "Wait for the outcome of the update that is running, then ask again if needed.",
+    });
+  }
+  try {
+    return await handOffUpdate(options, deps, daemonCwd, origin);
+  } catch (error) {
+    if (!(error instanceof UpdateFailure)) throw error;
+    throw new ContractError("ravi update", error.code, error.message, error.exitCode === 2 ? 2 : 1, {
+      ...errorDiagnostic(error, { operation: "ravi update" }),
+      retryable: false,
+      suggestedAction: "Read the message; nothing was installed or stopped.",
+    });
+  }
+}
+
+/** A run whose worker never started: result `failed` and, when the request came from a turn, already reported. */
+function closeRunThatNeverStarted(paths: UpdateRunPaths, runId: string, message: string, now: Date): void {
+  if (!existsSync(paths.request)) return;
+  try {
+    writeUpdateRunFile(paths.result, {
+      runId,
+      status: "failed",
+      code: "UPDATE_DETACH_FAILED",
+      message,
+      finishedAt: now.toISOString(),
+    });
+    writeUpdateRunFile(updateRunReportedPath(paths.dir), {
+      runId,
+      status: "failed",
+      reportedAt: now.toISOString(),
+      reason: "refused in the request itself",
+    });
+  } catch (error) {
+    console.error(errorDiagnostic(error, { operation: "ravi update: close a run that never started" }));
+  }
 }
 
 /** The detached child: start the worker and exit, so the worker leaves the daemon tree. */
