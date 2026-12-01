@@ -60,6 +60,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/handover.e2e.test.ts",
     // LEGACY bridge from the native WhatsApp driver back to the Omni consumer (off by default), until the neutral dispatcher.
     "src/channels/whatsapp/legacy-omni-bridge.test.ts",
+    // The native dispatcher: the neutral dispatch published through the channel backend, picked by the channel row.
+    "src/channels/whatsapp/neutral-dispatcher.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
     "src/channels/whatsapp/transport/sidecar.test.ts",
     "src/channels/whatsapp/transport/fake.test.ts",
