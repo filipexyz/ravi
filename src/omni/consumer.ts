@@ -2079,33 +2079,42 @@ export class OmniConsumer {
     senderId: string,
     reactionTs: number,
   ): void {
-    const parsed = parseSubject(subject);
-    if (!parsed) {
-      log.debug("Reaction accounting skipped: could not parse subject", { subject });
-      return;
-    }
-    const { channelType, instanceId } = parsed;
-    const sessionChannel = channelType.replace(/-baileys$/, "");
+    try {
+      const parsed = parseSubject(subject);
+      if (!parsed) {
+        log.debug("Reaction accounting skipped: could not parse subject", { subject });
+        return;
+      }
+      const { channelType, instanceId } = parsed;
+      const sessionChannel = channelType.replace(/-baileys$/, "");
 
-    const routerConfig = configStore.getConfig();
-    const effectiveAccountId = routerConfig.instanceToAccount[instanceId];
-    if (!effectiveAccountId) {
-      log.debug("Reaction accounting skipped: unknown instanceId", { instanceId, channelType });
-      return;
-    }
+      const routerConfig = configStore.getConfig();
+      const effectiveAccountId = routerConfig.instanceToAccount[instanceId];
+      if (!effectiveAccountId) {
+        log.debug("Reaction accounting skipped: unknown instanceId", { instanceId, channelType });
+        return;
+      }
 
-    recordInboundReaction({
-      channel: sessionChannel,
-      instanceId,
-      accountId: effectiveAccountId,
-      chatId: payload.chatId,
-      from: payload.from,
-      senderId,
-      messageId: payload.messageId,
-      emoji: payload.emoji,
-      reactionTs,
-      provenance: { source: "omni.reaction.received", eventId: event.id, subject, channelType },
-    });
+      recordInboundReaction({
+        channel: sessionChannel,
+        instanceId,
+        accountId: effectiveAccountId,
+        chatId: payload.chatId,
+        from: payload.from,
+        senderId,
+        messageId: payload.messageId,
+        emoji: payload.emoji,
+        reactionTs,
+        provenance: { source: "omni.reaction.received", eventId: event.id, subject, channelType },
+      });
+    } catch (err) {
+      log.warn("Reaction accounting failed", {
+        messageId: payload.messageId,
+        emoji: payload.emoji,
+        senderId,
+        error: err,
+      });
+    }
   }
 
   /**
