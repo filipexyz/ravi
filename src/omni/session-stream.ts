@@ -41,6 +41,19 @@ export interface EnsureSessionPromptInfrastructureOptions {
 export interface PublishSessionPromptOptions {
   /** Stable JetStream message id used to collapse publication retries. */
   messageId?: string;
+  /**
+   * Receives the stream's verdict on the publish: `duplicate` is true when an earlier publish with the
+   * same `messageId` inside the stream's duplicate window already holds this prompt, so nothing new was queued.
+   */
+  onAck?: (ack: { duplicate: boolean }) => void;
+}
+
+/** @internal Hands the stream's verdict on a publish to the caller that asked for it. */
+export function reportSessionPromptPublishAck(
+  options: PublishSessionPromptOptions,
+  ack: { duplicate?: boolean } | undefined,
+): void {
+  options.onAck?.({ duplicate: ack?.duplicate === true });
 }
 
 /** @internal */
@@ -241,8 +254,11 @@ export async function publishSessionPrompt(
   const nc = await ensureConnected();
   await ensureSessionPromptInfrastructure();
   const js = nc.jetstream();
-  const publishPrompt = (subject: string, encodedPayload: Uint8Array) =>
-    js.publish(subject, encodedPayload, resolveSessionPromptPublishOptions(options));
+  const publishPrompt = async (subject: string, encodedPayload: Uint8Array) => {
+    const ack = await js.publish(subject, encodedPayload, resolveSessionPromptPublishOptions(options));
+    reportSessionPromptPublishAck(options, ack);
+    return ack;
+  };
   const explicitDeliveryBarrier = typeof payload.deliveryBarrier === "string" ? payload.deliveryBarrier : undefined;
   const hasExplicitBarrier = Boolean(explicitDeliveryBarrier?.trim());
   const deliveryBarrier = hasExplicitBarrier
