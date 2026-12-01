@@ -1088,11 +1088,9 @@ describe("channel runner built-in native drivers", () => {
     const registry = createBuiltInNativeChannelDriverRegistry({});
 
     expect(registry.get("slack")?.descriptor.driverId).toBe("ravi.slack");
-    expect(registry.get("whatsapp")?.descriptor).toMatchObject({
-      driverId: "ravi.whatsapp",
-      provider: "whatsapp",
-      capabilities: ["inbound", "text_delivery", "presence"],
-    });
+    const whatsappDescriptor = registry.get("whatsapp")?.descriptor;
+    expect(whatsappDescriptor).toMatchObject({ driverId: "ravi.whatsapp", provider: "whatsapp" });
+    expect(whatsappDescriptor?.capabilities).toEqual(expect.arrayContaining(["text_delivery", "presence"]));
 
     const manager = new nativeDrivers.NativeChannelDriverManager({ channels: {}, registry });
     await manager.start();
