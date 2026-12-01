@@ -382,6 +382,49 @@ describe("pollNativeChannelControl", () => {
 describe("local CLI helper", () => {
   const operatorEnv = {} as NodeJS.ProcessEnv;
 
+  it("lets the operator's terminal through the generic context every local command runs in (the registry wraps each handler)", async () => {
+    // Regression: the registry runs every handler inside runWithContext, so a context store always exists in the
+    // terminal. Treating that store as a turn refused `ravi whatsapp pair` for everyone with CLI_ONLY_COMMAND.
+    const connection = mock(async () => ({
+      request: async (_s: string, data: Uint8Array) => {
+        const sent = NativeChannelControlRequestSchema.parse(codec.decode(data));
+        return { data: codec.encode(okResult(sent.requestId)) };
+      },
+    }));
+    for (const store of [{}, { contextOrigin: "default-credential" as const, agentId: "main" }] as ToolContext[]) {
+      const result = await runWithContext(store, () =>
+        requestChannelControl(
+          { channel: "channel-a", action: "example.status.read" },
+          { env: operatorEnv, transport: { connection } },
+        ),
+      ).catch((caught: unknown) => caught);
+      expect(result).not.toBeInstanceOf(ContractError);
+    }
+    expect(connection).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a tool or gateway call in process, and names the environment marker of a turn without its value", async () => {
+    for (const transport of ["tool", "gateway"] as const) {
+      expect(() => runWithContext({ transport }, () => assertLocalOperator("channels control", operatorEnv))).toThrow(
+        ContractError,
+      );
+    }
+    const refusal = (() => {
+      try {
+        assertLocalOperator("whatsapp pair", { RAVI_CONTEXT_KEY: "rctx_secret_value_123" } as NodeJS.ProcessEnv);
+      } catch (error) {
+        return error as ContractError;
+      }
+      throw new Error("expected a refusal");
+    })();
+    expect(refusal.code).toBe("CLI_ONLY_COMMAND");
+    expect(refusal.exitCode).toBe(2);
+    const envelope = JSON.stringify(refusal.envelope());
+    expect(envelope).toContain("RAVI_CONTEXT_KEY is set in this process");
+    expect(envelope).toContain("ravi whatsapp link");
+    expect(envelope).not.toContain("rctx_secret_value_123");
+  });
+
   it("refuses a runtime turn before touching the bus", async () => {
     const connection = mock(async () => connectionReturning(okResult("x")).connection);
     const failure = (await requestChannelControl(
