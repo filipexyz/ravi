@@ -1091,7 +1091,7 @@ describe("channel runner built-in native drivers", () => {
     expect(registry.get("whatsapp")?.descriptor).toMatchObject({
       driverId: "ravi.whatsapp",
       provider: "whatsapp",
-      capabilities: ["text_delivery", "presence"],
+      capabilities: ["inbound", "text_delivery", "presence"],
     });
 
     const manager = new nativeDrivers.NativeChannelDriverManager({ channels: {}, registry });
