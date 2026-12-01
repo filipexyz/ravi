@@ -117,6 +117,11 @@ export class ChatSendLanes {
     return this.lanes.size;
   }
 
+  /** Block entries held, expired ones included, without pruning. For tests of the pruning. */
+  get trackedBlocks(): number {
+    return this.blocks.size;
+  }
+
   /** Chats that are blocked by a request waiting to be sent again. For tests and diagnostics. */
   get blockedChats(): number {
     this.dropExpiredBlocks();
@@ -203,7 +208,11 @@ export class ChatSendLanes {
         }
         if (held + delay > this.maxHoldMs) {
           // The hold is spent: nothing else for this chat may overtake this request when the consumer redelivers it.
-          if (entry.blocksChat) this.blocks.set(chat, { key: entry.key, expiresAt: this.now() + this.blockTtlMs });
+          if (entry.blocksChat) {
+            // Expired blocks of other chats leave here, so the map cannot grow for the life of the runtime.
+            this.dropExpiredBlocks();
+            this.blocks.set(chat, { key: entry.key, expiresAt: this.now() + this.blockTtlMs });
+          }
           entry.reject(error);
           return error;
         }
