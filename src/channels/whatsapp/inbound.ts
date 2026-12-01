@@ -217,8 +217,11 @@ export interface WhatsAppInboundHandlerOptions {
   readonly instance: string;
   /** The account the routes and sessions use. Defaults to the instance name. */
   readonly accountId?: string;
-  /** Read at each event, so a change of `channels.mode` applies without restarting the driver. Defaults to `active`. */
-  readonly mode?: () => WhatsAppInboundMode;
+  /**
+   * Read at each event, with the message's own instant, so a change of `channels.mode` applies without restarting the
+   * driver and a message sent before the switch is not taken (`channelOwnsMessageAt`). Defaults to `active`.
+   */
+  readonly mode?: (messageAtMs: number) => WhatsAppInboundMode;
   readonly dispatcher?: WhatsAppInboundDispatcher;
   readonly shadowSink?: WhatsAppShadowSink;
   readonly intake?: () => { mode: ContactIntakeMode; defaultTags: string[] | null };
@@ -380,7 +383,7 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
     const content = contentOf(message);
     const text = message.body.type === "text" ? message.body.text : (content.text ?? undefined);
 
-    if ((options.mode?.() ?? "active") === "shadow") {
+    if ((options.mode?.(message.timestamp) ?? "active") === "shadow") {
       return recordShadow({
         sink: shadowSink,
         instance,

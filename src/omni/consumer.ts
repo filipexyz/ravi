@@ -22,7 +22,7 @@ import {
   type LinkingDirectMessage,
 } from "../identity-link/link-dm-flow.js";
 import { interceptCloudChatMessage } from "../cloud-agents/chat-routing.js";
-import { isNativeOnlyProvider, nativeOwnsAccount } from "../channels/account-resolution.js";
+import { isNativeOnlyProvider, nativeOwnsMessage } from "../channels/account-resolution.js";
 import { isIgnoredOmniInstanceId } from "../router/omni-ignore.js";
 
 const CONSUMER_READY_TIMEOUT = 60_000; // Wait up to 60s for streams to appear
@@ -723,8 +723,10 @@ export class OmniConsumer {
       return;
     }
     // A registered account whose native channel row is `active` is delivered by the native driver: this path only
-    // discards it. (`omni.ignoreInstanceIds` cannot do this: it is read only for an unmapped instance, above.)
-    if (!isNativeOnlyProvider(channelType) && nativeOwnsAccount(routerConfig, channelType, effectiveAccountId)) {
+    // discards the messages the native channel owns, decided by the message's own instant against the instant the mode
+    // last changed (`nativeOwnsMessage`), the same rule the native driver applies, so a message has one owner across the
+    // switch. (`omni.ignoreInstanceIds` cannot do this: it is read only for an unmapped instance, above.)
+    if (!isNativeOnlyProvider(channelType) && nativeOwnsMessage(routerConfig, channelType, effectiveAccountId, msgTs)) {
       log.debug("Ignoring omni event: account owned by its native channel", {
         instanceId,
         accountId: effectiveAccountId,

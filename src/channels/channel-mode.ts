@@ -1,7 +1,8 @@
 import { CHANNEL_MODES, type ChannelConfig, type ChannelMode } from "../router/router-db.js";
+import { isNativeOnlyProvider } from "./account-resolution.js";
 
 export interface ChannelModeTransitionOptions {
-  /** Operator override for a transition the rules would refuse. No rule uses it yet. */
+  /** Operator override for a transition the rules would refuse (the shadow verdict rule). */
   readonly force?: boolean;
 }
 
@@ -25,16 +26,45 @@ export interface ChannelModeTransition {
   readonly to: ChannelMode;
 }
 
+/** The last shadow report of an account: it passed, it did not, or there is none yet. */
+export type ShadowVerdict = "pass" | "fail" | "none";
+export type ShadowVerdictLookup = (account: string) => ShadowVerdict;
+
+let shadowVerdictLookup: ShadowVerdictLookup | undefined;
+
+/**
+ * The shadow report (`ravi channels shadow-report`) registers how to read an account's last verdict here. Until it does
+ * there is no verdict to require, so a switch to `active` is not refused: the rule is a change of this module only.
+ * Returns the previous lookup so a test can restore it.
+ */
+export function registerShadowVerdictLookup(lookup: ShadowVerdictLookup | undefined): ShadowVerdictLookup | undefined {
+  const previous = shadowVerdictLookup;
+  shadowVerdictLookup = lookup;
+  return previous;
+}
+
 /**
  * The single place a mode change is checked before it is stored.
  *
- * Today every transition between the two modes is allowed. The rule "an account only becomes `active` after an
- * approved shadow verdict, unless the operator forces it" belongs here, and it comes with the shadow report, not with
- * the mode column; adding it is a change to this function only.
+ * Moving an account INTO `active` (from `shadow`, or creating it `active`) requires an approved shadow verdict, unless
+ * the operator forces it. A native-only provider has no shadow, and an account already `active` is not moving.
  */
 export function assertModeTransitionAllowed(
   transition: ChannelModeTransition,
-  _options: ChannelModeTransitionOptions = {},
+  options: ChannelModeTransitionOptions = {},
 ): void {
-  parseChannelMode(transition.to);
+  const to = parseChannelMode(transition.to);
+  if (to !== "active" || options.force || !shadowVerdictLookup) return;
+  const provider = transition.current?.provider;
+  if (provider && isNativeOnlyProvider(provider)) return;
+  const entering = !transition.current || (transition.current.mode ?? "active") !== "active";
+  if (!entering) return;
+  const verdict = shadowVerdictLookup(transition.name);
+  if (verdict !== "pass") {
+    throw new Error(
+      `Cannot move "${transition.name}" to active: ${
+        verdict === "fail" ? "the last shadow report did not pass" : "there is no shadow report yet"
+      }. Run \`ravi channels shadow-report ${transition.name}\` until it passes, or force the switch.`,
+    );
+  }
 }
