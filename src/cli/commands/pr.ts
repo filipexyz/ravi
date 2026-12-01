@@ -16,7 +16,7 @@ import {
 } from "../../pr/budget.js";
 import { githubClient, GithubError } from "../../pr/github.js";
 import { LocalGit, utf8 } from "../../pr/git.js";
-import { preparePublication, executePublication } from "../../pr/service.js";
+import { preparePublication, executePublication, githubRefusal } from "../../pr/service.js";
 import { resolvePublicationCaller, resolvePublicationContext } from "../../pr/context.js";
 import { requireFollowRuntime } from "../../pr/follow-health.js";
 
@@ -247,12 +247,7 @@ export class PrCommands {
       );
       return result;
     } catch (error) {
-      if (error instanceof GithubError)
-        throw prError(
-          "GITHUB_REQUEST_FAILED",
-          `GitHub refused preflight (HTTP ${error.status}). Check repository access and credentials.`,
-          { retryable: error.status >= 500 || error.status === 429 },
-        );
+      if (error instanceof GithubError) throw githubRefusal(error, "preflight");
       throw error;
     } finally {
       deadline.dispose();

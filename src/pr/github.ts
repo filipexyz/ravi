@@ -8,9 +8,55 @@ export type GithubRequest = (
   method: string,
   body?: Record<string, unknown>,
 ) => Promise<unknown> | unknown;
+/** What GitHub said when it refused a request: its message and, for push protection, the token types it matched. */
+export interface GithubErrorBody {
+  message: string | null;
+  secretTokenTypes: string[];
+}
+const GITHUB_MESSAGE_LIMIT = 240;
+const NO_BODY: GithubErrorBody = { message: null, secretTokenTypes: [] };
+/**
+ * Read GitHub's error body. Only the message and the matched token types leave this function: the
+ * bypass placeholders GitHub returns with a secret-scanning refusal are never kept, logged or shown.
+ */
+export function parseGithubErrorBody(text: string): GithubErrorBody {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    // no-cause: A body that is not JSON carries no GitHub message to keep; the HTTP status still travels.
+    return NO_BODY;
+  }
+  if (!value || typeof value !== "object") return NO_BODY;
+  const record = value as Record<string, unknown>;
+  const raw = typeof record.message === "string" ? record.message.replace(/\s+/g, " ").trim() : "";
+  const message = raw ? (raw.length > GITHUB_MESSAGE_LIMIT ? `${raw.slice(0, GITHUB_MESSAGE_LIMIT - 1)}…` : raw) : null;
+  const metadata = record.metadata as Record<string, unknown> | undefined;
+  const scanning = metadata?.secret_scanning as Record<string, unknown> | undefined;
+  const placeholders = Array.isArray(scanning?.bypass_placeholders) ? scanning.bypass_placeholders : [];
+  const secretTokenTypes = [
+    ...new Set(
+      placeholders
+        .map((entry) => (entry as Record<string, unknown> | null)?.token_type)
+        .filter((type): type is string => typeof type === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(type)),
+    ),
+  ];
+  return { message, secretTokenTypes };
+}
 export class GithubError extends Error {
-  constructor(readonly status: number) {
-    super(`GitHub request failed (${status}).`);
+  constructor(
+    readonly status: number,
+    readonly body: GithubErrorBody = NO_BODY,
+  ) {
+    super(body.message ? `GitHub request failed (${status}): ${body.message}` : `GitHub request failed (${status}).`);
+  }
+  /** GitHub push protection: the content holds something that matches a real secret pattern. */
+  get secretDetected(): boolean {
+    return this.body.secretTokenTypes.length > 0 || /secret detected/i.test(this.body.message ?? "");
+  }
+  /** A refusal of this exact request; repeating it gets the same answer and nothing was written. */
+  get definitive(): boolean {
+    return this.status >= 400 && this.status < 500 && this.status !== 408 && this.status !== 429;
   }
 }
 /**
@@ -42,7 +88,8 @@ export function githubClient(signal?: AbortSignal): GithubRequest {
         { retryable: true },
       );
     const status = Number(header[1]);
-    if (status < 200 || status >= 300 || result.code !== 0) throw new GithubError(status);
+    if (status < 200 || status >= 300 || result.code !== 0)
+      throw new GithubError(status, parseGithubErrorBody(raw.slice(header[0].length)));
     try {
       return JSON.parse(raw.slice(header[0].length));
     } catch {
