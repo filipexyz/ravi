@@ -5,6 +5,7 @@ import type { ChannelAutomaticOutputOrigin, MessageTarget, ResponseMessage } fro
 import { isSilentTokenText } from "../silent-token.js";
 import { logger } from "../utils/logger.js";
 import type { ChannelChatActionContent } from "./chat-actions.js";
+import type { ChannelMediaDescriptor, ChannelMediaOutboundContent } from "./outbound-media-staging.js";
 
 const log = logger.child("channels:outbound-stream");
 const sc = StringCodec();
@@ -58,7 +59,8 @@ export interface ChannelOutboundRequest {
         /** `markdown`: the delivering adapter renders `text` (Slack: Block Kit). */
         format?: "markdown";
       }
-    | ChannelChatActionContent;
+    | ChannelChatActionContent
+    | ChannelMediaOutboundContent;
   idempotencyKey: string;
   policyHints?: Record<string, unknown>;
   target: MessageTarget;
@@ -441,6 +443,59 @@ export function buildChannelChatActionJob(input: {
         responsePhase: "chat_action",
       },
       content: input.content,
+      idempotencyKey,
+      target: input.target,
+    },
+  };
+}
+
+/**
+ * A media delivery job. `media` is what `stageOutboundMedia` returned plus the caption and kind: the job names a file in
+ * the outbound media area, never a path of the agent's, so the consumer can verify what it sends. The idempotency key
+ * is stable per request (a retry of the same request is one message; sending the same file twice on purpose is two
+ * requests).
+ */
+export function buildChannelMediaOutboundJob(input: {
+  sessionName: string;
+  target: MessageTarget;
+  media: ChannelMediaDescriptor;
+  requestId?: string;
+  idempotencyKey?: string;
+  emitId?: string;
+  responsePhase?: string;
+  canonicalMessageId?: string;
+  now?: number;
+}): ChannelOutboundJob {
+  const sessionName = input.sessionName.trim();
+  if (!sessionName) throw new Error("sessionName is required");
+  const now = input.now ?? Date.now();
+  const requestId = input.requestId?.trim() || `media:${randomUUID()}`;
+  const channelId = input.target.channel.trim().toLowerCase() || "unknown";
+  const idempotencyKey =
+    input.idempotencyKey?.trim() ||
+    [requestId, channelId, input.target.accountId, input.target.chatId, "media"].join(":");
+  const canonicalMessageId = input.canonicalMessageId?.trim();
+
+  return {
+    jobId: requestId,
+    status: "queued",
+    attemptCount: 0,
+    createdAt: now,
+    updatedAt: now,
+    request: {
+      requestId,
+      channelId,
+      ...(input.target.instanceId ? { instanceId: input.target.instanceId } : {}),
+      accountId: input.target.accountId,
+      targetChatId: input.target.chatId,
+      ...(input.target.threadId ? { targetThreadId: input.target.threadId } : {}),
+      origin: {
+        sessionName,
+        emitId: input.emitId?.trim() || requestId,
+        responsePhase: input.responsePhase ?? "media",
+        ...(canonicalMessageId ? { canonicalMessageId } : {}),
+      },
+      content: { type: "media", media: { ...input.media } },
       idempotencyKey,
       target: input.target,
     },

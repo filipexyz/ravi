@@ -35,9 +35,12 @@ import {
 import type {
   NativeChatActionDelivery,
   NativeChatActionDeliveryResult,
+  NativeMediaDelivery,
+  NativeMediaDeliveryResult,
   NativeTextDelivery,
   NativeTextDeliveryResult,
 } from "./native/types.js";
+import { removeStagedOutboundMedia, resolveStagedOutboundMedia } from "./outbound-media-staging.js";
 import {
   type ChannelOutboundReceipt,
   type ChannelOutboundReceiptErrorPhase,
@@ -76,8 +79,11 @@ export interface PersistedOutboundMessage {
   providerTimestamp?: number;
 }
 
-type NativeOutboundDelivery = NativeTextDelivery | NativeChatActionDelivery;
-type NativeOutboundDeliveryResult = NativeTextDeliveryResult | NativeChatActionDeliveryResult;
+type NativeOutboundDelivery = NativeTextDelivery | NativeChatActionDelivery | NativeMediaDelivery;
+type NativeOutboundDeliveryResult =
+  | NativeTextDeliveryResult
+  | NativeChatActionDeliveryResult
+  | NativeMediaDeliveryResult;
 
 export type PersistDeliveredMessage = (
   job: ChannelOutboundJob,
@@ -90,9 +96,16 @@ export type PersistDeliveredChatAction = (
   delivered: NativeChatActionDeliveryResult,
 ) => PersistedOutboundMessage;
 
+export type PersistDeliveredMedia = (
+  job: ChannelOutboundJob,
+  delivered: NativeMediaDeliveryResult,
+) => PersistedOutboundMessage;
+
 export interface ChannelOutboundConsumerOptions {
   deliveries: NativeTextDelivery[];
   actionDeliveries?: NativeChatActionDelivery[];
+  /** Adapters that announce `media_delivery`; a `media` job needs one of them. */
+  mediaDeliveries?: NativeMediaDelivery[];
   emitEvent?: typeof nats.emit;
   flushNats?: typeof flushNatsConnection;
   isRunning?: () => boolean;
@@ -101,6 +114,9 @@ export interface ChannelOutboundConsumerOptions {
   receiptStore?: ChannelOutboundReceiptStore;
   persistDeliveredMessage?: PersistDeliveredMessage;
   persistDeliveredChatAction?: PersistDeliveredChatAction;
+  persistDeliveredMedia?: PersistDeliveredMedia;
+  /** Root of the outbound media area; defaults to `<state>/channels/outbound-media`. Tests inject their own. */
+  outboundMediaRoot?: string;
   recordDeliveryTrace?: typeof recordDeliveryTrace;
   claimLeaseMs?: number;
   now?: () => number;
@@ -291,6 +307,7 @@ export function guardChannelOutboundJob(
   options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText"> = {},
 ): ChannelOutboundJob {
   const content = job.request.content as { type?: unknown; text?: unknown };
+  if (content.type === "media") return guardChannelOutboundMediaCaption(job, options);
   if ((content.type !== "text" && content.type !== "chat_action") || typeof content.text !== "string") return job;
   let guarded: GuardedSession | null = null;
   try {
@@ -315,6 +332,29 @@ export function guardChannelOutboundJob(
         ...(threadCard && note !== undefined ? { threadCard: { ...threadCard, note } } : {}),
       } as ChannelOutboundJob["request"]["content"],
     },
+  };
+}
+
+/** The caption of a media job passes the same egress guard as a text. The file itself is never rewritten. */
+function guardChannelOutboundMediaCaption(
+  job: ChannelOutboundJob,
+  options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText">,
+): ChannelOutboundJob {
+  const content = job.request.content;
+  if (content.type !== "media" || typeof content.media.caption !== "string" || !content.media.caption) return job;
+  let guarded: GuardedSession | null = null;
+  try {
+    guarded = (options.knowledgeGuard ?? guardedSessionForChat)(job.request.target.channel, job.request.target.chatId);
+  } catch (error) {
+    log.warn("Knowledge guard lookup failed", { jobId: job.jobId, error: errorMessage(error) });
+  }
+  if (!guarded) return job;
+  const guardText = options.guardKnowledgeText ?? ((value, row) => guardTextForGuardedSession(value, row).text);
+  const caption = guardText(content.media.caption, guarded);
+  if (caption === content.media.caption) return job;
+  return {
+    ...job,
+    request: { ...job.request, content: { ...content, media: { ...content.media, caption } } },
   };
 }
 
@@ -345,7 +385,7 @@ export function acknowledgeChannelOutboundMessage(
  * `retryable`: a delivered result may need bookkeeping retried, and a terminal
  * integrity failure may NAK with a delay solely to retry its telemetry.
  */
-export async function processChannelOutboundJob(
+async function processChannelOutboundJobCore(
   inputJob: ChannelOutboundJob,
   options: ChannelOutboundConsumerOptions,
 ): Promise<ChannelOutboundProcessingResult> {
@@ -367,7 +407,11 @@ export async function processChannelOutboundJob(
   const target = job.request.target;
   const deliveryAttempt = options.deliveryAttempt;
 
-  if (job.request.content.type !== "text" && job.request.content.type !== "chat_action") {
+  if (
+    job.request.content.type !== "text" &&
+    job.request.content.type !== "chat_action" &&
+    job.request.content.type !== "media"
+  ) {
     const contentType = (job.request.content as { type?: unknown }).type;
     const error = `Unsupported outbound content type: ${String(contentType)}`;
     await emitDelivery(emitEvent, recordTrace, job, {
@@ -386,12 +430,21 @@ export async function processChannelOutboundJob(
   const adapter = findNativeOutboundAdapter(job, options);
   if (options.persistDelivery === false && !job.request.origin.automatic) {
     if (!adapter) return emitMissingAdapter(emitEvent, recordTrace, job, t0, deliveryAttempt);
-    return processWithoutReceiptLedger(job, adapter, emitEvent, recordTrace, t0, deliveryAttempt);
+    return processWithoutReceiptLedger(
+      job,
+      adapter,
+      emitEvent,
+      recordTrace,
+      t0,
+      deliveryAttempt,
+      options.outboundMediaRoot,
+    );
   }
 
   const receiptStore = options.receiptStore ?? sqliteChannelOutboundReceiptStore;
   const persistMessage = options.persistDeliveredMessage ?? persistDeliveredMessage;
   const persistChatAction = options.persistDeliveredChatAction ?? persistDeliveredChatAction;
+  const persistMedia = options.persistDeliveredMedia ?? persistDeliveredMedia;
   const publicationRequestFingerprint = channelOutboundRequestFingerprint(inputJob);
   const receiptKey = automatic.kind === "terminal" ? automatic.partId : job.request.idempotencyKey;
   const requestFingerprint = automatic.kind === "terminal" ? automatic.partFingerprint : publicationRequestFingerprint;
@@ -597,10 +650,15 @@ export async function processChannelOutboundJob(
 
     let delivered: NativeOutboundDeliveryResult;
     try {
-      delivered = await executeNativeOutbound(job, adapter, automatic.kind === "terminal" ? automatic : undefined);
+      delivered = await executeNativeOutbound(
+        job,
+        adapter,
+        automatic.kind === "terminal" ? automatic : undefined,
+        options.outboundMediaRoot,
+      );
     } catch (error) {
       const message = errorMessage(error);
-      const failure = classifyNativeOutboundFailure(job, message);
+      const failure = classifyNativeOutboundFailure(job, message, error);
       logNativeOutboundSendFailure(job, failure, message);
       try {
         receiptStore.releaseClaim({
@@ -677,7 +735,9 @@ export async function processChannelOutboundJob(
       const persisted =
         job.request.content.type === "text"
           ? persistMessage(job, delivered, job.request.content.text)
-          : persistChatAction(job, delivered);
+          : job.request.content.type === "media"
+            ? persistMedia(job, delivered)
+            : persistChatAction(job, delivered);
       receipt = receiptStore.markPersisted(receiptKey, persisted);
     } catch (error) {
       if (error instanceof CanonicalOutboundMessageContractError) {
@@ -720,6 +780,30 @@ export async function processChannelOutboundJob(
   }
 
   return { disposition: "ack", status: "delivered", retryable: false };
+}
+
+/**
+ * Processes one job (see `processChannelOutboundJobCore`) and, for a media job that reached a terminal acknowledgement
+ * (delivered, dropped or failed for good), removes its file from the outbound media area. A negative acknowledgement
+ * keeps the file: the retry needs it. A file a job left behind is removed by the boot sweep after 24 hours.
+ */
+export async function processChannelOutboundJob(
+  inputJob: ChannelOutboundJob,
+  options: ChannelOutboundConsumerOptions,
+): Promise<ChannelOutboundProcessingResult> {
+  const result = await processChannelOutboundJobCore(inputJob, options);
+  const content = inputJob.request.content;
+  if (content.type === "media" && result.disposition === "ack") {
+    try {
+      removeStagedOutboundMedia(content.media.stagedRef, options.outboundMediaRoot);
+    } catch (error) {
+      log.warn("Failed to remove staged outbound media after the terminal acknowledgement", {
+        jobId: inputJob.jobId,
+        error: errorMessage(error),
+      });
+    }
+  }
+  return result;
 }
 
 type PreparedSlackAutomaticText =
@@ -902,16 +986,17 @@ async function processWithoutReceiptLedger(
   recordTrace: typeof recordDeliveryTrace,
   t0: number,
   deliveryAttempt?: number,
+  mediaRoot?: string,
 ): Promise<ChannelOutboundProcessingResult> {
   const emitId = job.request.origin.emitId;
   const target = job.request.target;
   let delivered: NativeOutboundDeliveryResult;
 
   try {
-    delivered = await executeNativeOutbound(job, adapter);
+    delivered = await executeNativeOutbound(job, adapter, undefined, mediaRoot);
   } catch (error) {
     const message = errorMessage(error);
-    const failure = classifyNativeOutboundFailure(job, message);
+    const failure = classifyNativeOutboundFailure(job, message, error);
     logNativeOutboundSendFailure(job, failure, message);
     await emitDelivery(emitEvent, traceRecorderForAttempt(recordTrace, deliveryAttempt), job, {
       status: "failed",
@@ -967,9 +1052,11 @@ function findNativeOutboundAdapter(
   options: ChannelOutboundConsumerOptions,
 ): NativeOutboundDelivery | undefined {
   const target = job.request.target;
-  return job.request.content.type === "text"
-    ? options.deliveries.find((candidate) => candidate.supports(target))
-    : options.actionDeliveries?.find((candidate) => candidate.supports(target));
+  if (job.request.content.type === "text") return options.deliveries.find((candidate) => candidate.supports(target));
+  if (job.request.content.type === "media") {
+    return options.mediaDeliveries?.find((candidate) => candidate.supports(target));
+  }
+  return options.actionDeliveries?.find((candidate) => candidate.supports(target));
 }
 
 /**
@@ -982,6 +1069,7 @@ async function executeNativeOutbound(
   job: ChannelOutboundJob,
   adapter: NativeOutboundDelivery,
   automatic?: Extract<PreparedSlackAutomaticText, { kind: "terminal" }>,
+  mediaRoot?: string,
 ): Promise<NativeOutboundDeliveryResult> {
   const baseRequest = {
     sessionName: job.request.origin.sessionName,
@@ -1000,6 +1088,29 @@ async function executeNativeOutbound(
       ...(job.request.content.format ? { format: job.request.content.format } : {}),
     });
   }
+  if (job.request.content.type === "media") {
+    if (!("deliverMedia" in adapter)) {
+      throw new Error(`Native media adapter is unavailable for channel: ${job.request.channelId}`);
+    }
+    const media = job.request.content.media;
+    // Resolved and verified here, immediately before the adapter is called: a name outside the area, a link, a file
+    // that changed or vanished, a wrong size or checksum all throw `invalid_media` and the adapter is never reached.
+    const filePath = resolveStagedOutboundMedia({
+      stagedRef: media.stagedRef,
+      sha256: media.sha256,
+      size: media.size,
+      ...(mediaRoot ? { root: mediaRoot } : {}),
+    });
+    return adapter.deliverMedia({
+      ...baseRequest,
+      type: media.kind,
+      filePath,
+      filename: media.filename,
+      ...(media.mimeType ? { mimeType: media.mimeType } : {}),
+      ...(media.caption ? { caption: media.caption } : {}),
+      ...(media.voiceNote ? { voiceNote: true } : {}),
+    });
+  }
   if (!("executeChatAction" in adapter)) {
     throw new Error(`Native chat action adapter is unavailable for channel: ${job.request.channelId}`);
   }
@@ -1012,10 +1123,17 @@ async function executeNativeOutbound(
 function classifyNativeOutboundFailure(
   job: ChannelOutboundJob,
   message: string,
+  error?: unknown,
 ): {
   retryable: boolean;
   reasonCode?: "missing_connection" | "missing_scope" | "permission_denied" | "invalid_target";
 } {
+  // A media job fails for good when the file is wrong (`invalid_media`: a missing, changed or out-of-area file, a size or
+  // type the adapter refuses). The error says so with `retryable: false`; a transport error or `send_limited` says true
+  // and is retried later with the same idempotency key. Text and chat actions keep their rule below.
+  if (job.request.content.type === "media" && (error as { retryable?: unknown } | undefined)?.retryable === false) {
+    return { retryable: false };
+  }
   if (job.request.channelId.toLowerCase() !== "slack") {
     return { retryable: true };
   }
@@ -1091,6 +1209,7 @@ export function persistDeliveredMessage(
   delivered: NativeTextDeliveryResult,
   text: string,
   dependencies: PersistDeliveredMessageDependencies = DEFAULT_PERSISTENCE_DEPENDENCIES,
+  ledgerContent?: { messageType: string; content: Record<string, unknown> },
 ): PersistedOutboundMessage {
   const canonicalMessageId = job.request.origin.canonicalMessageId?.trim();
   const platformMessageId = delivered.platformMessageId?.trim();
@@ -1186,8 +1305,8 @@ export function persistDeliveredMessage(
     agentId,
     originSessionKey,
     platformIdentityId: agentIdentity?.id,
-    messageType: "text",
-    content: { type: "text", text },
+    messageType: ledgerContent?.messageType ?? "text",
+    content: ledgerContent?.content ?? { type: "text", text },
     rawProvenance: {
       source: "ravi.channels.runner",
       sessionName,
@@ -1293,6 +1412,30 @@ export function persistDeliveredChatAction(
     ...(delivered.platformMessageId ? { platformMessageId: delivered.platformMessageId } : {}),
     ...(delivered.providerTimestamp !== undefined ? { providerTimestamp: delivered.providerTimestamp } : {}),
   };
+}
+
+/**
+ * Stores a delivered media message in the chat ledger the way a text is stored: the caption is the text and the media
+ * descriptor carries only what a reader needs (kind, name, type, size). Never the staged name, the checksum or a path.
+ */
+export function persistDeliveredMedia(
+  job: ChannelOutboundJob,
+  delivered: NativeMediaDeliveryResult,
+  dependencies: PersistDeliveredMessageDependencies = DEFAULT_PERSISTENCE_DEPENDENCIES,
+): PersistedOutboundMessage {
+  const content = job.request.content;
+  if (content.type !== "media") {
+    throw new Error(`Cannot persist non-media outbound content: ${content.type}`);
+  }
+  const { kind, filename, mimeType, size, caption } = content.media;
+  return persistDeliveredMessage(job, delivered, caption ?? "", dependencies, {
+    messageType: "media",
+    content: {
+      type: "media",
+      text: caption ?? "",
+      media: { kind, filename, ...(mimeType ? { mimeType } : {}), size },
+    },
+  });
 }
 
 export function channelOutboundRequestFingerprint(job: ChannelOutboundJob): string {
@@ -1475,6 +1618,16 @@ function outboundContentTelemetry(job: ChannelOutboundJob): Record<string, unkno
   const content = job.request.content;
   if (content.type === "text") {
     return { contentType: "text", textLen: content.text.length };
+  }
+  if (content.type === "media") {
+    // Name, kind and size only: never the path, the staged name or the whole checksum.
+    return {
+      contentType: "media",
+      mediaKind: content.media.kind,
+      filename: content.media.filename,
+      size: content.media.size,
+      sha256: content.media.sha256.slice(0, 12),
+    };
   }
   if (content.type === "chat_action") {
     return {
