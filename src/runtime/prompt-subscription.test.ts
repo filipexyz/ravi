@@ -645,6 +645,46 @@ describe("RuntimePromptSubscription", () => {
     expect(executed).toEqual(["first", "task"]);
   });
 
+  it("the daemon timer runs resume passes on its own and stops with the health check", async () => {
+    const executed: string[] = [];
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => true,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 1,
+      markConsumerReady: () => {},
+      retainedStartResumeIntervalMs: 10,
+      handlePrompt: async (_name, prompt) => {
+        executed.push(prompt.prompt);
+      },
+    });
+    (subscription as any).active = true;
+    admissionInbox.preserveRejectedRuntimeStart({
+      key: "runtime-start:timer-test",
+      sessionName: "main",
+      prompt: { prompt: "saved" },
+      capacity: {
+        lane: "interactive",
+        reason: "concurrency_limit",
+        active: 1,
+        reserved: 0,
+        max: 1,
+        backgroundLimit: 1,
+        queuePosition: null,
+        occupants: [],
+        largestConsumer: null,
+      },
+    });
+    subscription.startHealthCheck();
+    try {
+      await waitUntil(() => executed.length === 1);
+    } finally {
+      subscription.stopHealthCheck();
+    }
+    expect(executed).toEqual(["saved"]);
+    expect(listLocalInboxItems({ sourceDomain: "system" })).toHaveLength(0);
+    expect((subscription as any).resumeTimer).toBeNull();
+  });
+
   it("keeps the capacity receipt out of the chat for automation prompts, still saving and signalling them", async () => {
     // 2026-11-24: a 3-hourly cron whose reply surface is a WhatsApp group was refused for background capacity and
     // the runtime posted "Sem capacidade agora ... Recibo: inbox_item_..." into that group of outsiders.
