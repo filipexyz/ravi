@@ -22,6 +22,7 @@ import {
   type LinkingDirectMessage,
 } from "../identity-link/link-dm-flow.js";
 import { interceptCloudChatMessage } from "../cloud-agents/chat-routing.js";
+import { isNativeOnlyProvider, nativeOwnsAccount } from "../channels/account-resolution.js";
 import { isIgnoredOmniInstanceId } from "../router/omni-ignore.js";
 
 const CONSUMER_READY_TIMEOUT = 60_000; // Wait up to 60s for streams to appear
@@ -719,6 +720,16 @@ export class OmniConsumer {
           timestamp: event.timestamp,
         }).catch(() => {});
       }
+      return;
+    }
+    // A registered account whose native channel row is `active` is delivered by the native driver: this path only
+    // discards it. (`omni.ignoreInstanceIds` cannot do this: it is read only for an unmapped instance, above.)
+    if (!isNativeOnlyProvider(channelType) && nativeOwnsAccount(routerConfig, channelType, effectiveAccountId)) {
+      log.debug("Ignoring omni event: account owned by its native channel", {
+        instanceId,
+        accountId: effectiveAccountId,
+        channelType,
+      });
       return;
     }
     const instanceConfig = routerConfig.instances?.[effectiveAccountId];
