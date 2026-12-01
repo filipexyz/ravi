@@ -45,6 +45,8 @@ const tagRuleCalls: Array<Record<string, unknown>> = [];
 const natsEmitCalls: Array<[string, unknown]> = [];
 const grantDeliveryMessageIds = new Set<string>();
 let grantDeliveryMatchesAnyRef = false;
+let failReactionLedgerWrite = false;
+let failConfigRead = false;
 const channelMessageTraceCalls: Array<Record<string, unknown>> = [];
 const fetchCachedOmniMediaMock = mock(async (..._args: unknown[]) => null as Buffer | null);
 const fetchOmniMediaMock = mock(async (..._args: unknown[]) => null as Buffer | null);
@@ -136,45 +138,48 @@ mock.module("../router/index.js", () => ({
 
 mock.module("../config-store.js", () => ({
   configStore: {
-    getConfig: () => ({
-      instanceToAccount: { "instance-1": "main" },
-      instances: {
-        main: {
-          name: "main",
-          agent: "main",
-          enabled: true,
-          groupPolicy: "open",
-          dmPolicy: "open",
-          contactIntakeMode,
-          ...(defaultContactTags ? { defaultContactTags } : {}),
+    getConfig: () => {
+      if (failConfigRead) throw new Error("config load failed");
+      return {
+        instanceToAccount: { "instance-1": "main" },
+        instances: {
+          main: {
+            name: "main",
+            agent: "main",
+            enabled: true,
+            groupPolicy: "open",
+            dmPolicy: "open",
+            contactIntakeMode,
+            ...(defaultContactTags ? { defaultContactTags } : {}),
+          },
         },
-      },
-      routes: configuredRoutes,
-      agents: {
-        main: {
-          id: "main",
-          cwd: agentCwd,
-          dmScope: "main",
-          mode: configuredAgentMode,
+        routes: configuredRoutes,
+        agents: {
+          main: {
+            id: "main",
+            cwd: agentCwd,
+            dmScope: "main",
+            mode: configuredAgentMode,
+          },
+          john: {
+            id: "john",
+            cwd: agentCwd,
+            dmScope: "per-peer",
+            mode: configuredAgentMode,
+          },
         },
-        john: {
-          id: "john",
-          cwd: agentCwd,
-          dmScope: "per-peer",
-          mode: configuredAgentMode,
-        },
-      },
-      defaultAgent: "main",
-      defaultDmScope: "main",
-      // When routeResult is null, the test wants to exercise the "no route"
-      // fallback in the consumer. We mirror that by leaving accountAgents
-      // empty so the real matchRoute hits its "no route for account, skip"
-      // branch. When routeResult is set, accountAgents maps main→main so
-      // matchRoute returns a valid match; commitMatchedRoute is then mocked
-      // to inject the test's routeResult for downstream assertions.
-      accountAgents: useAccountAgentFallback && routeResult ? { main: "main" } : {},
-      ignoredOmniInstanceIds: [],
-    }),
+        defaultAgent: "main",
+        defaultDmScope: "main",
+        // When routeResult is null, the test wants to exercise the "no route"
+        // fallback in the consumer. We mirror that by leaving accountAgents
+        // empty so the real matchRoute hits its "no route for account, skip"
+        // branch. When routeResult is set, accountAgents maps main→main so
+        // matchRoute returns a valid match; commitMatchedRoute is then mocked
+        // to inject the test's routeResult for downstream assertions.
+        accountAgents: useAccountAgentFallback && routeResult ? { main: "main" } : {},
+        ignoredOmniInstanceIds: [],
+      };
+    },
   },
 }));
 
@@ -263,6 +268,7 @@ mock.module("../router/router-db.js", () => ({
   }),
   dbContactDmNormalizedChatId: actualDbContactDmNormalizedChatId,
   dbUpsertChatMessage: mock((input: Parameters<typeof actualDbUpsertChatMessage>[0]) => {
+    if (failReactionLedgerWrite && input.messageType === "reaction") throw new Error("ledger write failed");
     chatMessageCalls.push(input);
     return actualDbUpsertChatMessage(input);
   }),
@@ -1379,6 +1385,335 @@ const scenarios: Scenario[] = [
       );
     },
   },
+  {
+    name: "edit takes its target from the raw messageId key",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e10", editedMessageMeta("m-e10", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e11",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: "alvo pelo messageId" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, messageId: "m-e10" },
+    },
+  },
+  {
+    name: "edit takes its target from the quoted reply id",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e12", editedMessageMeta("m-e12", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e13",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      replyToId: "m-e12",
+      content: { type: "edit", text: "alvo pelo replyToId" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+    },
+  },
+  {
+    name: "edit without any text is a plain message of type edit",
+    setup: () => {
+      knownContactAlice();
+    },
+    payload: {
+      externalId: "m-e14",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-e0" },
+    },
+  },
+  {
+    name: "edit reads the new text from the raw newText and the time from a numeric string",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e15", editedMessageMeta("m-e15", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e16",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: "   " },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        editedMessageId: "m-e15",
+        newText: "texto do rawPayload",
+        editedAt: "1790000000123",
+      },
+    },
+  },
+  {
+    name: "edit reads the new text from the raw editedText and the time from editDate",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e17", editedMessageMeta("m-e17", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e18",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        targetMessageId: "m-e17",
+        editedText: "texto do editedText",
+        editDate: 1790000000456,
+      },
+    },
+  },
+  {
+    name: "message flagged as edited with no target id edits its own message id",
+    setup: () => {
+      knownContactAlice();
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-e19",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "reeditada" },
+      rawPayload: { pushName: "Alice", isEdited: true },
+    },
+  },
+  {
+    name: "message flagged as edited without any text is not an edit",
+    setup: () => {
+      knownContactAlice();
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-e20",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "image", mediaUrl: "/media/m-e20.jpg", mimeType: "image/jpeg" },
+      rawPayload: { pushName: "Alice", isEdited: true },
+    },
+  },
+  {
+    name: "edit of a message whose stored author is unknown keeps the sender of the edit",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e21", {
+        messageId: "m-e21",
+        chatId: GROUP,
+        actorType: "unknown",
+        rawSenderId: "stranger",
+        createdAt: FIXED_TS - 60_000,
+      } as never);
+    },
+    payload: {
+      externalId: "m-e22",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: "autor desconhecido" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-e21" },
+    },
+  },
+  {
+    name: "edit of a message written by an agent inherits the agent without a stored chat",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e23", {
+        messageId: "m-e23",
+        chatId: GROUP,
+        actorType: "agent",
+        agentId: "john",
+        platformIdentityId: "pi_agent_john",
+        rawSenderId: PHONE_B,
+        normalizedSenderId: PHONE_B,
+        createdAt: FIXED_TS - 60_000,
+      } as never);
+    },
+    payload: {
+      externalId: "m-e24",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: "editando algo de agente" },
+      rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-e23" },
+    },
+  },
+  {
+    name: "group edit that mentions a participant normalizes the new text",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e25", editedMessageMeta("m-e25", GROUP) as never);
+    },
+    payload: {
+      externalId: "m-e26",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "edit", text: `@${PHONE_B} veja de novo` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        editedMessageId: "m-e25",
+        message: {
+          extendedTextMessage: {
+            text: `@${PHONE_B} veja de novo`,
+            contextInfo: { mentionedJid: [`${PHONE_B}@s.whatsapp.net`] },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "a message delivered twice is dropped the second time but a repeated edit is processed again",
+    setup: () => {
+      knownContactAlice();
+      messageMetaById.set("m-e27", editedMessageMeta("m-e27", GROUP) as never);
+    },
+    run: async (consumer) => {
+      const plain = {
+        externalId: "m-e28",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "uma vez so" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      };
+      await deliverMessage(consumer, plain);
+      await deliverMessage(consumer, plain);
+      const edit = {
+        externalId: "m-e29",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "edit", text: "duas vezes" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, editedMessageId: "m-e27" },
+      };
+      await deliverMessage(consumer, edit);
+      await deliverMessage(consumer, edit);
+    },
+  },
+  {
+    name: "reaction timestamp in seconds is converted to milliseconds",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x10",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "base" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      await deliverReaction(
+        consumer,
+        { messageId: "m-x10", chatId: GROUP, from: `${PHONE_A}@s.whatsapp.net`, emoji: "👍" },
+        { timestamp: FIXED_TS / 1000 },
+      );
+    },
+  },
+  {
+    name: "reaction older than the daemon start in seconds is skipped",
+    run: async (consumer) => {
+      await deliverReaction(
+        consumer,
+        { messageId: "m-x11", chatId: GROUP, from: `${PHONE_A}@s.whatsapp.net`, emoji: "😮" },
+        { timestamp: (FIXED_TS - 60_000) / 1000 },
+      );
+    },
+  },
+  {
+    name: "reactions from different senders or with different emojis are not duplicates",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x12",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "varias reacoes" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      const reaction = { messageId: "m-x12", chatId: GROUP, from: `${PHONE_A}@s.whatsapp.net`, emoji: "👍" };
+      await deliverReaction(consumer, reaction, { eventId: "evt-r1" });
+      await deliverReaction(consumer, { ...reaction, from: `${PHONE_B}@s.whatsapp.net` }, { eventId: "evt-r2" });
+      await deliverReaction(consumer, { ...reaction, emoji: "❤️" }, { eventId: "evt-r3" });
+      await deliverReaction(consumer, { ...reaction, from: `${PHONE_A}:12@s.whatsapp.net` }, { eventId: "evt-r4" });
+    },
+  },
+  {
+    name: "reaction from a LID participant and from a sender nobody knows",
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x13",
+        chatId: GROUP,
+        from: `${PHONE_B}@s.whatsapp.net`,
+        content: { type: "text", text: "lid reage" },
+        rawPayload: { pushName: "Bruno", chatName: "Grupo Teste", isGroup: true },
+      });
+      await deliverReaction(consumer, { messageId: "m-x13", chatId: GROUP, from: `${LID_A}@lid`, emoji: "🙏" });
+      await deliverReaction(consumer, { messageId: "m-x13", chatId: GROUP, from: `${LID_B}@lid`, emoji: "🔥" });
+    },
+  },
+  {
+    name: "reaction in a dm chat is persisted for the known contact",
+    setup: () => {
+      knownContactAlice();
+      routeResult = dmRoute(PHONE_A);
+    },
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x14",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "dm para reagir" },
+        rawPayload: { pushName: "Alice" },
+      });
+      await deliverReaction(consumer, {
+        messageId: "m-x14",
+        chatId: `${PHONE_A}@s.whatsapp.net`,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        emoji: "😂",
+      });
+    },
+  },
+  {
+    name: "reaction whose config read fails is still emitted",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x16",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "config cai" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      failConfigRead = true;
+      await deliverReaction(consumer, {
+        messageId: "m-x16",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        emoji: "💥",
+      });
+    },
+  },
+  {
+    name: "reaction whose ledger write fails is still emitted",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x15",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "falha ao gravar" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      failReactionLedgerWrite = true;
+      await deliverReaction(consumer, {
+        messageId: "m-x15",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        emoji: "💥",
+      });
+    },
+  },
 ];
 
 describe("OmniConsumer inbound pipeline golden", () => {
@@ -1414,6 +1749,8 @@ describe("OmniConsumer inbound pipeline golden", () => {
     natsEmitCalls.length = 0;
     grantDeliveryMessageIds.clear();
     grantDeliveryMatchesAnyRef = false;
+    failReactionLedgerWrite = false;
+    failConfigRead = false;
     channelMessageTraceCalls.length = 0;
     fetchCachedOmniMediaMock.mockClear();
     fetchOmniMediaMock.mockClear();
