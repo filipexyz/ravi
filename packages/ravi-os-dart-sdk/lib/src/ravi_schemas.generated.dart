@@ -35760,6 +35760,10 @@ class RaviSchemas {
       "description": "Credential Manager connection id",
       "type": "string"
     },
+    "mode": {
+      "description": "active (the native channel owns the account, default) or shadow (it observes, the reference path delivers)",
+      "type": "string"
+    },
     "name": {
       "description": "Channel config name",
       "type": "string"
@@ -35843,6 +35847,13 @@ class RaviSchemas {
         },
         "enabled": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "active",
+            "shadow"
+          ],
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -35966,6 +35977,13 @@ class RaviSchemas {
           "enabled": {
             "type": "boolean"
           },
+          "mode": {
+            "enum": [
+              "active",
+              "shadow"
+            ],
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -36010,6 +36028,13 @@ class RaviSchemas {
           },
           "enabled": {
             "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "active",
+              "shadow"
+            ],
+            "type": "string"
           },
           "name": {
             "type": "string"
@@ -37087,7 +37112,7 @@ class RaviSchemas {
   "additionalProperties": false,
   "properties": {
     "key": {
-      "description": "Property key: provider|enabled|credentialConnection|defaults",
+      "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
       "type": "string"
     },
     "name": {
@@ -37175,6 +37200,13 @@ class RaviSchemas {
         },
         "enabled": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "active",
+            "shadow"
+          ],
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -37284,6 +37316,13 @@ class RaviSchemas {
     },
     "enabled": {
       "type": "boolean"
+    },
+    "mode": {
+      "enum": [
+        "active",
+        "shadow"
+      ],
+      "type": "string"
     },
     "name": {
       "type": "string"
