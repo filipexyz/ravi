@@ -6,6 +6,9 @@ import type { LocalCommentObservation, LocalWatchSnapshot } from "./local-events
 import { LocalWatchRunner, type LocalWatchSource } from "./local-runner.js";
 import type { WatchNatsPayload, WatchRecord } from "./types.js";
 
+const NOW = Date.parse("2026-12-01T01:00:00Z");
+const HOUR = 60 * 60 * 1000;
+
 function makeWatch(overrides: Partial<WatchRecord> = {}): WatchRecord {
   return {
     id: "watch_1",
@@ -54,6 +57,8 @@ function harness(options: {
   departed?: (numbers: number[]) => Record<string, { state: string; title: string; url: string }>;
   comments?: (numbers: number[]) => LocalCommentObservation[] | null;
   publish?: (subject: string, payload: WatchNatsPayload) => Promise<void>;
+  lastConsoleDeliveryAt?: (watchId: string) => number | null;
+  now?: number;
 }) {
   const dir = mkdtempSync(join(tmpdir(), "ravi-local-watch-"));
   const published: Array<{ subject: string; payload: WatchNatsPayload }> = [];
@@ -83,6 +88,9 @@ function harness(options: {
     listLocalWatches: () => options.watches,
     // Fake explícito: sem ele o teste escreveria `lastEventAt` no banco real.
     markEventDelivered: (watchId) => deliveredMarks.push(watchId),
+    // Fake explícito: o padrão leria o inbox do Console no banco real.
+    lastConsoleDeliveryAt: options.lastConsoleDeliveryAt ?? (() => null),
+    now: () => options.now ?? NOW,
     publish: async (subject, payload) => {
       published.push({ subject, payload });
       await options.publish?.(subject, payload);
@@ -219,6 +227,8 @@ describe("local watch runner", () => {
     const h = harness({
       watches: [local, console],
       snapshots: [snapshot([], []), snapshot([{ number: 3 }], [{ id: 11, conclusion: "failure" }])],
+      // O Console entregou algo deste watch há uma hora: ele está vivo.
+      lastConsoleDeliveryAt: (id) => (id === "watch_console" ? NOW - HOUR : null),
     });
     try {
       await h.runner.start();
@@ -228,6 +238,111 @@ describe("local watch runner", () => {
       // A PR aberta seria entrega dupla (webhook + poll); o CI só o local tem.
       // `workflow_run.completed` não está assinado por este watch, então não sai.
       expect(h.published.map((item) => item.payload.eventType)).toEqual(["workflow_run.failed"]);
+    } finally {
+      await h.runner.stop();
+      h.cleanup();
+    }
+  });
+
+  it("publishes what a silent console watch declares but never delivers", async () => {
+    // Caso real (01/12): watches do Console de filipexyz/ravi declaravam merged/closed,
+    // não entregavam nada desde 19/10, e o local calava esses eventos.
+    const local = makeWatch({ eventTypes: ["pull_request.opened", "pull_request.merged"] });
+    const console = makeWatch({
+      id: "watch_console",
+      placement: "console",
+      eventTypes: ["watch.github.pull_request.opened", "watch.github.pull_request.merged"],
+      lastEventAt: null,
+    });
+    const h = harness({
+      watches: [local, console],
+      snapshots: [snapshot([{ number: 3 }]), snapshot([{ number: 4 }])],
+      departed: () => ({ "3": { state: "MERGED", title: "PR 3", url: "https://x/3" } }),
+      lastConsoleDeliveryAt: () => null,
+    });
+    try {
+      await h.runner.start();
+      await h.runner.tick();
+      await h.runner.tick();
+
+      expect(h.published.map((item) => item.payload.eventType).sort()).toEqual([
+        "pull_request.merged",
+        "pull_request.opened",
+      ]);
+    } finally {
+      await h.runner.stop();
+      h.cleanup();
+    }
+  });
+
+  it("stops trusting a console watch whose last delivery is older than the proof window", async () => {
+    const local = makeWatch({ eventTypes: ["pull_request.opened"] });
+    const console = makeWatch({
+      id: "watch_console",
+      placement: "console",
+      eventTypes: ["watch.github.pull_request.opened"],
+    });
+    const h = harness({
+      watches: [local, console],
+      snapshots: [snapshot([]), snapshot([{ number: 5 }])],
+      lastConsoleDeliveryAt: () => NOW - 25 * HOUR,
+    });
+    try {
+      await h.runner.start();
+      await h.runner.tick();
+      await h.runner.tick();
+
+      expect(h.published.map((item) => item.payload.eventType)).toEqual(["pull_request.opened"]);
+    } finally {
+      await h.runner.stop();
+      h.cleanup();
+    }
+  });
+
+  it("accepts the console record's own lastEventAt as proof of delivery", async () => {
+    const local = makeWatch({ eventTypes: ["pull_request.opened"] });
+    const console = makeWatch({
+      id: "watch_console",
+      placement: "console",
+      eventTypes: ["watch.github.pull_request.opened"],
+      lastEventAt: new Date(NOW - 2 * HOUR).toISOString(),
+    });
+    const h = harness({
+      watches: [local, console],
+      snapshots: [snapshot([]), snapshot([{ number: 5 }])],
+      lastConsoleDeliveryAt: () => null,
+    });
+    try {
+      await h.runner.start();
+      await h.runner.tick();
+      await h.runner.tick();
+
+      expect(h.published).toEqual([]);
+    } finally {
+      await h.runner.stop();
+      h.cleanup();
+    }
+  });
+
+  it("does not let a disabled console watch silence the local one", async () => {
+    const local = makeWatch({ eventTypes: ["pull_request.opened"] });
+    const console = makeWatch({
+      id: "watch_console",
+      placement: "console",
+      status: "disabled",
+      eventTypes: ["watch.github.pull_request.opened"],
+    });
+    const h = harness({
+      watches: [local, console],
+      snapshots: [snapshot([]), snapshot([{ number: 5 }])],
+      lastConsoleDeliveryAt: () => NOW - HOUR,
+    });
+    try {
+      await h.runner.start();
+      await h.runner.tick();
+      await h.runner.tick();
+
+      expect(h.published.map((item) => item.payload.eventType)).toEqual(["pull_request.opened"]);
     } finally {
       await h.runner.stop();
       h.cleanup();

@@ -7,6 +7,7 @@ import {
   MIN_DETACH_AFTER_MS,
   buildWrappedBashCommand,
   isDetachEnabled,
+  isTurnBoundCommand,
   jobExitStatePath,
   jobStatusFromExitCode,
   readJobExitState,
@@ -75,6 +76,36 @@ describe("shouldWrapBashCommand", () => {
 
   it("respects the kill switch", () => {
     expect(shouldWrapBashCommand("bun test", { scriptPath, env: { RAVI_JOBS_DETACH: "0" } })).toBe(false);
+  });
+});
+
+describe("turn-bound commands", () => {
+  const scriptPath = "/tmp/ravi-jobs-exec.sh";
+  // The shapes agents actually ran on 30/11 (#1124) and the other ways to call the CLI.
+  const publishes = [
+    "ravi pr publish --repo filipexyz/ravi --base dev --execute --json",
+    "cd /w/x && : > /tmp/p.json && ravi pr publish --repo o/r --base dev --expect-sha abc --execute --json > /tmp/p.json 2>&1",
+    "/Users/luis/.bun/bin/ravi pr publish --repo o/r --base dev --execute",
+    "ravi  pr\tpublish --repo o/r --base dev --dry-run",
+    "(cd /w && ravi pr publish --repo o/r --base dev --execute)",
+    "true; ravi pr publish --repo o/r --base dev --execute | tee /tmp/p.json",
+  ];
+
+  it.each(publishes)("keeps %s in the turn", (command) => {
+    expect(isTurnBoundCommand(command)).toBe(true);
+    expect(shouldWrapBashCommand(command, { scriptPath })).toBe(false);
+  });
+
+  it.each([
+    "ravi pr list",
+    "gh pr view 1124",
+    "echo 'not ravi pr publishing'",
+    "myravi pr publish",
+    "bun test src/pr/",
+    "ravi jobs tail job_1",
+  ])("still detaches %s", (command) => {
+    expect(isTurnBoundCommand(command)).toBe(false);
+    expect(shouldWrapBashCommand(command, { scriptPath })).toBe(true);
   });
 });
 

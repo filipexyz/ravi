@@ -46,6 +46,7 @@ const natsEmitCalls: Array<[string, unknown]> = [];
 const grantDeliveryMessageIds = new Set<string>();
 let grantDeliveryMatchesAnyRef = false;
 let failReactionLedgerWrite = false;
+let failConfigRead = false;
 const channelMessageTraceCalls: Array<Record<string, unknown>> = [];
 const fetchCachedOmniMediaMock = mock(async (..._args: unknown[]) => null as Buffer | null);
 const fetchOmniMediaMock = mock(async (..._args: unknown[]) => null as Buffer | null);
@@ -134,45 +135,48 @@ mock.module("../router/index.js", () => ({
 
 mock.module("../config-store.js", () => ({
   configStore: {
-    getConfig: () => ({
-      instanceToAccount: { "instance-1": "main" },
-      instances: {
-        main: {
-          name: "main",
-          agent: "main",
-          enabled: true,
-          groupPolicy: "open",
-          dmPolicy: "open",
-          contactIntakeMode,
-          ...(defaultContactTags ? { defaultContactTags } : {}),
+    getConfig: () => {
+      if (failConfigRead) throw new Error("config load failed");
+      return {
+        instanceToAccount: { "instance-1": "main" },
+        instances: {
+          main: {
+            name: "main",
+            agent: "main",
+            enabled: true,
+            groupPolicy: "open",
+            dmPolicy: "open",
+            contactIntakeMode,
+            ...(defaultContactTags ? { defaultContactTags } : {}),
+          },
         },
-      },
-      routes: configuredRoutes,
-      agents: {
-        main: {
-          id: "main",
-          cwd: agentCwd,
-          dmScope: "main",
-          mode: configuredAgentMode,
+        routes: configuredRoutes,
+        agents: {
+          main: {
+            id: "main",
+            cwd: agentCwd,
+            dmScope: "main",
+            mode: configuredAgentMode,
+          },
+          john: {
+            id: "john",
+            cwd: agentCwd,
+            dmScope: "per-peer",
+            mode: configuredAgentMode,
+          },
         },
-        john: {
-          id: "john",
-          cwd: agentCwd,
-          dmScope: "per-peer",
-          mode: configuredAgentMode,
-        },
-      },
-      defaultAgent: "main",
-      defaultDmScope: "main",
-      // When routeResult is null, the test wants to exercise the "no route"
-      // fallback in the consumer. We mirror that by leaving accountAgents
-      // empty so the real matchRoute hits its "no route for account, skip"
-      // branch. When routeResult is set, accountAgents maps main→main so
-      // matchRoute returns a valid match; commitMatchedRoute is then mocked
-      // to inject the test's routeResult for downstream assertions.
-      accountAgents: useAccountAgentFallback && routeResult ? { main: "main" } : {},
-      ignoredOmniInstanceIds: [],
-    }),
+        defaultAgent: "main",
+        defaultDmScope: "main",
+        // When routeResult is null, the test wants to exercise the "no route"
+        // fallback in the consumer. We mirror that by leaving accountAgents
+        // empty so the real matchRoute hits its "no route for account, skip"
+        // branch. When routeResult is set, accountAgents maps main→main so
+        // matchRoute returns a valid match; commitMatchedRoute is then mocked
+        // to inject the test's routeResult for downstream assertions.
+        accountAgents: useAccountAgentFallback && routeResult ? { main: "main" } : {},
+        ignoredOmniInstanceIds: [],
+      };
+    },
   },
 }));
 
@@ -1685,6 +1689,26 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "reaction whose config read fails is still emitted",
+    setup: knownContactAlice,
+    run: async (consumer) => {
+      await deliverMessage(consumer, {
+        externalId: "m-x16",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        content: { type: "text", text: "config cai" },
+        rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true },
+      });
+      failConfigRead = true;
+      await deliverReaction(consumer, {
+        messageId: "m-x16",
+        chatId: GROUP,
+        from: `${PHONE_A}@s.whatsapp.net`,
+        emoji: "💥",
+      });
+    },
+  },
+  {
     name: "reaction whose ledger write fails is still emitted",
     setup: knownContactAlice,
     run: async (consumer) => {
@@ -1999,6 +2023,7 @@ describe("OmniConsumer inbound pipeline golden", () => {
     grantDeliveryMessageIds.clear();
     grantDeliveryMatchesAnyRef = false;
     failReactionLedgerWrite = false;
+    failConfigRead = false;
     channelMessageTraceCalls.length = 0;
     fetchCachedOmniMediaMock.mockClear();
     fetchOmniMediaMock.mockClear();
