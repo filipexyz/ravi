@@ -1,5 +1,6 @@
 import { getContext } from "../cli/context.js";
 import { approvalOrigin, runtimeCommandSource } from "../runtime/context-source.js";
+import { redactSessionCloneText } from "../sessions/clone.js";
 import { authorizeCredentialUse, type CredentialBrokerAuthority } from "./authorization.js";
 export type { CredentialBrokerAuthority } from "./authorization.js";
 import { readSecret, redactSecretRef } from "./backends.js";
@@ -25,10 +26,14 @@ export interface CredentialActionTarget {
 const TARGET_FIELD_MAX = 80;
 const TARGET_PREVIEW_MAX = 160;
 
-/** One line, bounded, with no markup a card renderer could turn into a mention or a link. */
+/**
+ * One line, bounded, with no markup a card renderer could turn into a mention or a link. Secrets are redacted
+ * first, on the whole value, with the same redactor the session clone and traces use, so a token pasted into the
+ * content never reaches the card, the delivery or the chat history, even partly cut by the bound.
+ */
 function targetField(value: string | undefined, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
-  const flat = Array.from(value, (char) => {
+  const flat = Array.from(redactSessionCloneText(value).text, (char) => {
     const code = char.charCodeAt(0);
     return code < 0x20 || code === 0x7f ? " " : char;
   })

@@ -47,6 +47,11 @@
 - `bun test src/pr/service.test.ts` verifies that a follow failure reports its
   phase, cause and the exact rerun command, journals the cause, and reports a
   policy refusal as `PERMISSION_DENIED` that is not retryable.
+- `bun test src/pr/service.test.ts` verifies that a push-protection refusal of a
+  blob is `GITHUB_SECRET_DETECTED` with the file path and token type, journaled
+  `failed`, with no bypass placeholder in the error, the journal or the parsed
+  body (also through a stand-in `gh` on PATH); any other refusal carries the
+  phase, the object and GitHub's message; a 5xx stays retryable and uncertain.
 - `bun test src/hooks/gh-pr-publish.test.ts src/hooks/gh-watch.test.ts`
   verifies PR reuse/ready, conflicts and existing follow reconciliation.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/hooks/gh-pr-publish.test.ts src/triggers/triggers.test.ts`
