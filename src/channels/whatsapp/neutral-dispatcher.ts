@@ -55,6 +55,8 @@ export interface NeutralDispatcherDeps {
   readonly sessionAgentId: (sessionKey: string) => string | undefined | Promise<string | undefined>;
   readonly emitQuoteReply: (announcement: Record<string, unknown>) => Promise<unknown> | unknown;
   readonly now: () => number;
+  /** Where a refusal of the backend is logged (a fake in the tests). */
+  readonly warn: (message: string, fields: Record<string, unknown>) => void;
 }
 
 const defaultDeps: NeutralDispatcherDeps = {
@@ -83,6 +85,7 @@ const defaultDeps: NeutralDispatcherDeps = {
   },
   emitQuoteReply: (announcement) => nats.emit("ravi.inbound.reply", announcement),
   now: Date.now,
+  warn: (message, fields) => log.warn(message, fields),
 };
 
 /** What the transport lends the dispatch: a direct message needs no group data, media bytes or runtime abort. */
@@ -258,8 +261,9 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
     const agentId = await this.deps.sessionAgentId(result.session.key);
     if (!agentId) return retryEvent("session_unavailable");
     let ingress: ChannelIngressResult;
+    let request: ChannelIngressRequest;
     try {
-      const request = buildNativeIngressRequest({ message: input, agentId, receivedAtMs: this.deps.now() });
+      request = buildNativeIngressRequest({ message: input, agentId, receivedAtMs: this.deps.now() });
       ingress = await this.deps.accept(await this.deps.toResolved(request, result));
     } catch (error) {
       log.warn("The channel backend did not take the message; it will be retried", {
@@ -269,8 +273,17 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
       return retryEvent("ingress_failed");
     }
     // `accepted` and `duplicate` both mean the backend holds the message. A refusal is not the sender's policy: hold it.
-    if (ingress.disposition === "rejected")
+    if (ingress.disposition === "rejected") {
+      // A deterministic refusal (a schema, a missing agent) would hold every message in silence. The log carries the
+      // refusal's code and the request id, never the text or the sender.
+      this.deps.warn("The channel backend refused the message; it is held and will be retried", {
+        instance: input.instance,
+        code: ingress.error?.code ?? "unknown",
+        channelInstanceId: request.channelInstanceId,
+        requestId: ingress.requestId,
+      });
       return retryEvent(`ingress_${ingress.error?.code.toLowerCase() ?? "rejected"}`);
+    }
     return acceptEvent();
   }
 

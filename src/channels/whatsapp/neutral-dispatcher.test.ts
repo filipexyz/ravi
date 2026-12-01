@@ -315,6 +315,38 @@ describe("native dispatcher: the ack answers what really happened", () => {
     expect(resolved.prompt.source).toEqual({ channel: "whatsapp", accountId: "main", chatId: CHAT });
   });
 
+  it("logs a refusal of the backend with its code and request id, and never the text or the sender", async () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
+    const h = harness(publishResult(), {
+      accept: async () =>
+        ({
+          ...accepted,
+          requestId: "whatsapp_request_abc",
+          disposition: "rejected",
+          binding: undefined,
+          error: { code: "INVALID_REQUEST", category: "validation", retryable: false },
+        }) as never,
+      warn: (message, fields) => warnings.push({ message, fields }),
+    });
+    const secret = input({
+      text: "segredo do cliente 4242",
+      content: { type: "text", text: "segredo do cliente 4242" },
+    });
+    expect(await h.dispatcher.dispatch(secret)).toEqual({ status: "retry", reason: "ingress_invalid_request" });
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.fields).toMatchObject({
+      instance: "main",
+      code: "INVALID_REQUEST",
+      channelInstanceId: "main",
+      requestId: "whatsapp_request_abc",
+    });
+    const logged = JSON.stringify(warnings);
+    expect(logged).not.toContain("segredo");
+    expect(logged).not.toContain("5511900000002");
+    expect(logged).not.toContain("Contact Two");
+  });
+
   it("holds the message when the session of the route cannot be found", async () => {
     const h = harness(publishResult(), { sessionAgentId: () => undefined });
     expect(await h.dispatcher.dispatch(input())).toEqual({ status: "retry", reason: "session_unavailable" });
