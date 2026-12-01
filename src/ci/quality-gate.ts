@@ -31,6 +31,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
     // The media of an inbound WhatsApp message: save, transcribe, describe in the prompt, recover the quoted media.
     "src/channels/whatsapp/semantics/inbound-media.test.ts",
+    // WhatsApp media albums: the envelope is not a turn, and each item says its position.
+    "src/channels/whatsapp/semantics/inbound-album.test.ts",
     // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
     "src/channels/whatsapp/semantics/inbound-edit.test.ts",
     "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
@@ -179,6 +181,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/semantics/inbound-ledger.test.ts",
     // The media of an inbound WhatsApp message: save, transcribe, describe in the prompt, recover the quoted media.
     "src/channels/whatsapp/semantics/inbound-media.test.ts",
+    // WhatsApp media albums: the envelope is not a turn, and each item says its position.
+    "src/channels/whatsapp/semantics/inbound-album.test.ts",
     // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
     "src/channels/whatsapp/semantics/inbound-edit.test.ts",
     "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
