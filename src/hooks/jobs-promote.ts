@@ -34,8 +34,10 @@ import {
 import {
   buildWrappedBashCommand,
   DETACH_AFTER_ENV,
+  isTurnBoundCommand,
   MIN_DETACH_AFTER_MS,
   shouldWrapBashCommand,
+  TURN_BOUND_TOOL_TIMEOUT_MS,
 } from "../jobs/detach.js";
 import { ensureDetachScript, resolveDetachScriptPath } from "../jobs/detach-script.js";
 
@@ -65,6 +67,12 @@ export function createJobPromotionHook(options: JobPromotionHookOptions = {}): H
           const command = toolInput?.command;
           if (!command) return {};
           const runInBackground = toolInput?.run_in_background === true;
+
+          // Preso ao turno (`ravi pr publish`): nem job, nem background do provider.
+          // Os dois devolvem a tool antes do fim, e o turno pode acabar com o comando
+          // ainda usando o contexto dele. Fica em primeiro plano, com timeout que
+          // cobre o prazo do próprio comando.
+          if (isTurnBoundCommand(command)) return holdTurnBoundCommand(toolInput as Record<string, unknown>);
 
           if (process.env.RAVI_JOBS_WRAP === "0") {
             return promoteBySyntax(command, toolInput, options);
@@ -111,6 +119,27 @@ export function createJobPromotionHook(options: JobPromotionHookOptions = {}): H
         }
       },
     ],
+  };
+}
+
+/**
+ * Mantém um comando preso ao turno dentro da tool: sem background e com timeout de
+ * pelo menos `TURN_BOUND_TOOL_TIMEOUT_MS`. Não mexe no que já está certo.
+ */
+export function holdTurnBoundCommand(toolInput: Record<string, unknown>): Record<string, unknown> {
+  const declared = typeof toolInput.timeout === "number" ? toolInput.timeout : 0;
+  const background = toolInput.run_in_background === true;
+  if (!background && declared >= TURN_BOUND_TOOL_TIMEOUT_MS) return {};
+  log.info("Holding a turn-bound command in the turn", { background, declaredTimeoutMs: declared || null });
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse" as const,
+      updatedInput: {
+        ...toolInput,
+        run_in_background: false,
+        timeout: Math.max(declared, TURN_BOUND_TOOL_TIMEOUT_MS),
+      },
+    },
   };
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"regexp"
+	"strings"
 )
 
 // ConnState mirrors the schema's connectionState.
@@ -77,13 +78,36 @@ type TypingArgs struct {
 	State string `json:"state"`
 }
 
+// GroupInfoArgs is the request of the `groupInfo` operation.
+type GroupInfoArgs struct {
+	Group string `json:"group"`
+}
+
+// GroupParticipantInfo is one member of a group as the host sees it. LID and PN are non-device ids when known.
+type GroupParticipantInfo struct {
+	JID        string `json:"jid"`
+	LID        string `json:"lid,omitempty"`
+	PN         string `json:"pn,omitempty"`
+	Admin      bool   `json:"admin,omitempty"`
+	SuperAdmin bool   `json:"superAdmin,omitempty"`
+}
+
+// GroupInfoResult is the schema's groupInfoResult.
+type GroupInfoResult struct {
+	Group          string                 `json:"group"`
+	Name           string                 `json:"name,omitempty"`
+	Description    string                 `json:"description,omitempty"`
+	AddressingMode string                 `json:"addressingMode,omitempty"`
+	Participants   []GroupParticipantInfo `json:"participants"`
+}
+
 type Sent struct {
 	MessageID string `json:"messageId"`
 	Timestamp int64  `json:"timestamp"`
 }
 
 // Transport is the port the Session drives. whatsmeow implements it (wm.go); tests and --selftest use the fake.
-// The minimum of slice 1 lives here; the other protocol operations are answered `unsupported` by the Session.
+// The operations the sidecar implements live here; the other protocol operations are answered `unsupported` by the Session.
 type Transport interface {
 	Bind(sink EventSink)
 	Connect(ctx context.Context) (ConnState, error)
@@ -93,6 +117,7 @@ type Transport interface {
 	SendText(ctx context.Context, a SendTextArgs) (Sent, error)
 	SetTyping(ctx context.Context, a TypingArgs) error
 	MarkRead(ctx context.Context, a MarkReadArgs) error
+	GroupInfo(ctx context.Context, a GroupInfoArgs) (GroupInfoResult, error)
 	// Close disconnects without logging out: the paired session survives.
 	Close()
 }
@@ -102,3 +127,6 @@ var phonePattern = regexp.MustCompile(`^[0-9]{6,20}$`)
 var jidPattern = regexp.MustCompile(`^[^@\s]+@[a-z.]+$`)
 
 func validJID(s string) bool { return len(s) >= 3 && len(s) <= 160 && jidPattern.MatchString(s) }
+
+// validGroupJID is a valid JID on the group server.
+func validGroupJID(s string) bool { return validJID(s) && strings.HasSuffix(s, "@g.us") }

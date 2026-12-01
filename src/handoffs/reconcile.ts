@@ -1,7 +1,9 @@
 import { logger } from "../utils/logger.js";
+import { parsePullRequestHandoffRef } from "./review-dispatch.js";
 import {
   type Handoff,
   acknowledgeHandoff,
+  acknowledgeHandoffsForPullRequest,
   claimOwnerEscalation,
   claimParentNudge,
   listHandoffs,
@@ -19,6 +21,15 @@ export const HANDOFF_OWNER_ESCALATION_MS = 45 * 60_000;
 export const HANDOFF_REMINDER_WINDOW_MS = 24 * 60 * 60_000;
 /** An open handoff nobody acted on for this long is closed as expired: an abandoned thread is not a live wait. */
 export const HANDOFF_EXPIRY_MS = 7 * 24 * 60 * 60_000;
+/**
+ * How often one PR named by an open `review`/`merge` wait is read. The wait closes when its PR ends; the
+ * watch event that also closes it is not enough on its own: a repo whose PR events are declared by a Console
+ * watch that stopped delivering never sends one (30/11: 404 of 406 such waits closed by hand).
+ */
+export const HANDOFF_PR_CHECK_MS = 60_000;
+/** The reconciler tick is shared with the thread lifecycle: PR reads are few and short so they never hold it. */
+export const HANDOFF_PR_READS_PER_TICK = 10;
+export const HANDOFF_PR_READ_TIMEOUT_MS = 15_000;
 /** A delivery that takes longer is a failure: a hung port must not hold every later tick. */
 export const HANDOFF_PORT_TIMEOUT_MS = 60_000;
 
@@ -92,6 +103,11 @@ export interface HandoffDeliveryPorts {
     now: number;
   }) => Promise<boolean>;
   notifyOwner?: (input: { parentSessionKey: string; handoffs: readonly Handoff[]; now: number }) => Promise<boolean>;
+  /**
+   * Reads whether a PR ended: `{ merged }` when it is closed, null while it is open. Absent: waits on a PR
+   * close only through the PR events. A read that fails or times out leaves the wait open for the next tick.
+   */
+  readPullRequestState?: (target: { repo: string; pr: number }) => Promise<{ merged: boolean } | null>;
 }
 
 let registered: HandoffDeliveryPorts = {};
@@ -103,6 +119,63 @@ export function registerHandoffDeliveryPorts(ports: HandoffDeliveryPorts): void 
 
 export function resetHandoffDeliveryPortsForTest(): void {
   registered = {};
+  lastPullRequestCheck.clear();
+}
+
+/** When each PR was last read, so a PR is read at most once per `HANDOFF_PR_CHECK_MS` whatever the tick rate. */
+const lastPullRequestCheck = new Map<string, number>();
+
+/**
+ * The open waits whose PR has ended, closed now with the same reason the PR event would give. Returns the
+ * waits it closed. One read per PR, never more often than `HANDOFF_PR_CHECK_MS`; a failed read changes nothing.
+ */
+async function closeWaitsOnEndedPullRequests(
+  open: readonly Handoff[],
+  read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
+  now: number,
+  timeoutMs: number,
+): Promise<{ closed: Handoff[] }> {
+  const targets = new Map<string, { repo: string; pr: number }>();
+  for (const handoff of open) {
+    if (handoff.status !== "open" || (handoff.kind !== "review" && handoff.kind !== "merge")) continue;
+    const target = parsePullRequestHandoffRef(handoff.ref);
+    if (!target) continue;
+    const key = `${target.repo.toLowerCase()}#${target.pr}`;
+    if (!targets.has(key)) targets.set(key, { repo: target.repo, pr: target.pr });
+  }
+  const closed: Handoff[] = [];
+  // Least recently read first, so a cap per tick still reaches every PR in turn.
+  const due = [...targets]
+    .filter(([key]) => {
+      const last = lastPullRequestCheck.get(key);
+      return last === undefined || now - last >= HANDOFF_PR_CHECK_MS;
+    })
+    .sort(([a], [b]) => (lastPullRequestCheck.get(a) ?? 0) - (lastPullRequestCheck.get(b) ?? 0))
+    .slice(0, HANDOFF_PR_READS_PER_TICK);
+  for (const [key, target] of due) {
+    lastPullRequestCheck.set(key, now);
+    let state: { merged: boolean } | null;
+    try {
+      state = await withTimeout(read(target), "PR state read", timeoutMs);
+    } catch (error) {
+      log.warn("Handoff PR state not read; the wait stays open", { pr: key, error: errorMessage(error) });
+      continue;
+    }
+    if (!state) continue;
+    const acked = acknowledgeHandoffsForPullRequest(
+      target.repo,
+      target.pr,
+      state.merged ? "PR merged" : "PR closed",
+      now,
+    );
+    for (const handoff of acked) {
+      closed.push(handoff);
+      await publishHandoffEvent("acknowledged", handoff, now);
+    }
+  }
+  // A PR no open wait names any more is forgotten, so the map stays the size of the open waits.
+  for (const key of lastPullRequestCheck.keys()) if (!targets.has(key)) lastPullRequestCheck.delete(key);
+  return { closed };
 }
 
 /** The waits a reminder to this parent lists: the due ones and the ones opened in the reminder window. */
@@ -122,6 +195,8 @@ export function handoffsForReminder(
 let ticking = false;
 
 type ReconcileResult = {
+  /** Waits closed because their PR was found merged or closed. Present only when any was. */
+  prClosed?: number;
   nudged: number;
   escalated: number;
   expired: number;
@@ -155,7 +230,21 @@ async function reconcileOnce(options: {
   let expired = 0;
   let failures = 0;
 
-  const all = listHandoffs();
+  let all = listHandoffs();
+  // A wait whose PR already ended is owed nothing: close it before anyone is reminded of it.
+  let prClosed = 0;
+  if (ports.readPullRequestState) {
+    const result = await closeWaitsOnEndedPullRequests(
+      all,
+      ports.readPullRequestState,
+      now,
+      Math.min(timeoutMs, HANDOFF_PR_READ_TIMEOUT_MS),
+    );
+    // A PR read that failed is logged and retried next minute; it is not a delivery failure.
+    prClosed = result.closed.length;
+    const closedIds = new Set(result.closed.map((h) => h.id));
+    all = all.filter((h) => !closedIds.has(h.id));
+  }
   const plan = planHandoffActions(all, now);
 
   for (const handoff of plan.expire) {
@@ -247,7 +336,7 @@ async function reconcileOnce(options: {
     if (delivered) escalated += handoffs.length;
     else if (!maybeDelivered) releaseOwnerEscalation([...claimed], now);
   }
-  return { nudged, escalated, expired, failures };
+  return { ...(prClosed > 0 ? { prClosed } : {}), nudged, escalated, expired, failures };
 }
 
 export function formatHandoffAge(handoff: Handoff, now: number): string {

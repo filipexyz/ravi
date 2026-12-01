@@ -38,6 +38,10 @@ Simulate provider events and verify derived event types:
 - Multiple local watches for the same repo coalesce identical endpoint requests.
 - Poll fidelity is declared for every mapped event type.
 
+- A Console watch on the same repo silences the local poller only for the
+  event types it delivered within the proof window; a silent, stale or disabled
+  Console watch does not (`src/watch/local-runner.test.ts`).
+
 ## Payload Safety Checks
 
 - Payload includes repo id/name, event type, actor, URL, and relevant object id.

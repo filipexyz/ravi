@@ -52,6 +52,10 @@ nudges that send agents to the command.
      this installation's `ravi link` (Console spec `cli/actor`). No link, not
      a member or no access to the Page is a refusal; Console never falls back
      to the operator's access for a named person.
+     This holds when the person a thread, task or agent relay works for is the
+     owner of this login too: the read names the owner's contact and uses the
+     owner's own link, never the operator's login (fix of 01/12: such a turn used
+     to fall to `public_only` because the access decision said `operator`).
    - `public_only`: anything else (an agent relaying, a routine nobody owns,
      an unresolved speaker, a turn that cannot be classified):
      `publicOnly: true`, with no `x-ravi-actor-contact`, so reading a public
