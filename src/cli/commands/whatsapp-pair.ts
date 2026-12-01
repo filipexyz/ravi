@@ -20,12 +20,12 @@ import {
 import { PAIR_OP as OP, runWhatsAppPair, type WhatsAppPairDependencies } from "../whatsapp-pair-flow.js";
 import { getContext, hasRuntimeInvocationContext } from "../context.js";
 import { requestNativeChannelControl } from "../../channels/control.js";
+import { createPrivateNoticeResolver } from "../../channels/private-notice.js";
 import { slackPrivateNotice } from "../../channels/slack/private-notice.js";
 import {
   LINK_OP,
   LinkRefusal,
   type LinkFromTurnDependencies,
-  type PrivateNoticeResolver,
   startLinkFromTurn,
 } from "../../channels/whatsapp/link-from-turn.js";
 import { authorizeLinkFromTurn } from "../../channels/whatsapp/link-from-turn-authority.js";
@@ -46,12 +46,8 @@ export const whatsappLinkReturnSchema = z
   })
   .strict();
 
-/** Private notices by channel. The core asks; a channel without one refuses the link. */
-const resolvePrivateNotice: PrivateNoticeResolver = (target) => {
-  const channel = target.source.channel?.trim().toLowerCase();
-  if (channel === "slack") return slackPrivateNotice(target);
-  return null;
-};
+/** The private notice adapters: the only place a channel name meets the link flow. */
+const resolvePrivateNotice = createPrivateNoticeResolver({ slack: (target) => slackPrivateNotice(target) });
 
 function linkDependencies(): LinkFromTurnDependencies {
   const stateDir = getRaviStateDir(process.env);

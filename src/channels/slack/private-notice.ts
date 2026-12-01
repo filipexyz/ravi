@@ -1,5 +1,6 @@
 /**
- * The Slack private notice: a message only one person sees, in the chat of the turn.
+ * The Slack adapter of the private notice port (`channels/private-notice.ts`): a message only one person sees, in the
+ * chat of the turn.
  *
  * It is sent from this process with the channel's brokered credential (`sendSlackPrivateCards`), not through
  * `ravi.outbound.deliver`: that subject is kept by the replay stream, and a notice may carry a short-lived secret (the
@@ -8,8 +9,7 @@
  * stops being useful. An ephemeral message is not kept in the conversation, so it has nothing to scrub.
  */
 
-import type { ContextSource } from "../../router/router-db.js";
-import type { PrivateNotice } from "../whatsapp/link-from-turn.js";
+import type { PrivateNotice, PrivateNoticeTarget } from "../private-notice.js";
 import { resolveSlackMcpElicitationSurface } from "./mcp-elicitation.js";
 import { sendSlackPrivateCards, updateSlackText } from "./text-send.js";
 
@@ -22,7 +22,7 @@ export interface SlackPrivateNoticeDependencies {
 }
 
 export function slackPrivateNotice(
-  target: { readonly source: ContextSource; readonly contactId: string },
+  target: PrivateNoticeTarget,
   deps: SlackPrivateNoticeDependencies = {},
 ): PrivateNotice | null {
   const surface = (deps.resolveSurface ?? resolveSlackMcpElicitationSurface)({

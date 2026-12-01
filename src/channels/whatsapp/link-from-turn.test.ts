@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ConnectorTurnResult } from "../../link/connector-turn.js";
 import type { NativeChannelControlResult } from "../native/driver.js";
+import { createPrivateNoticeResolver } from "../private-notice.js";
 import { slackPrivateNotice } from "../slack/private-notice.js";
 import {
   LinkRefusal,
@@ -342,5 +343,15 @@ describe("Slack private notice", () => {
       { resolveSurface: () => surface, sendCards: (async () => ({ deliveries: [], failures: [] })) as never },
     );
     await expect(notice?.send("secret text")).rejects.toThrow("did not deliver");
+  });
+});
+
+describe("private notice port", () => {
+  it("resolves by the channel of the turn and has nothing for a channel without an adapter", () => {
+    const notice = { channel: "demo", send: async () => ({ scrub: async () => {} }) };
+    const resolve = createPrivateNoticeResolver({ Demo: () => notice });
+    expect(resolve({ source: { ...SOURCE, channel: "DEMO" }, contactId: "owner" })).toBe(notice);
+    expect(resolve({ source: { ...SOURCE, channel: "whatsapp" }, contactId: "owner" })).toBeNull();
+    expect(resolve({ source: { ...SOURCE, channel: "" }, contactId: "owner" })).toBeNull();
   });
 });

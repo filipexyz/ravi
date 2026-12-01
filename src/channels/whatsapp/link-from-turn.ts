@@ -8,8 +8,9 @@
  * - Who: the verified sender of the turn must be the operator (`resolveConnectorTurn`: a resolved contact the Console
  *   binds to the owner). Text never decides it. A contact, a routine, an agent or a relay is refused before anything
  *   reaches the runner.
- * - Where the code goes: a private notice to that person in the chat of the turn (`PrivateNoticeResolver`). The core
- *   here names no channel; a chat whose channel has no private notice is refused, and nothing is opened.
+ * - Where the code goes: a private notice to that person in the chat of the turn, through the channel-neutral port
+ *   `channels/private-notice.ts`. This module names no channel; the adapters (Slack today) live with their channel, and
+ *   a chat whose channel has no adapter is refused with `PRIVATE_NOTICE_UNAVAILABLE`, nothing opened.
  * - What never carries it: the turn's answer, the session's Inform, logs, the audit, NATS. The daemon reads it from the
  *   0600 file the runner writes (`pairing-secret.ts`) and hands it to the notice directly; the notice's adapter talks to
  *   the platform from this process.
@@ -20,6 +21,7 @@
  */
 
 import type { ContextSource } from "../../router/router-db.js";
+import type { PrivateNotice, PrivateNoticeDelivery, PrivateNoticeResolver } from "../private-notice.js";
 import type { NativeChannelControlResult } from "../native/driver.js";
 
 export const LINK_OP = "whatsapp link";
@@ -30,22 +32,6 @@ export const LINK_POLL_INTERVAL_MS = 1_500;
 const START_TIMEOUT_MS = 20_000;
 const POLL_TIMEOUT_MS = 5_000;
 const TERMINAL_STATES = new Set(["paired", "expired", "failed", "cancelled"]);
-
-/** One private message to one person, where they are. `scrub` replaces any copy the platform keeps in place. */
-export interface PrivateNoticeDelivery {
-  scrub(text: string): Promise<void>;
-}
-
-export interface PrivateNotice {
-  /** The channel of the notice, for the result and the Inform (never the code). */
-  readonly channel: string;
-  send(text: string): Promise<PrivateNoticeDelivery>;
-}
-
-export type PrivateNoticeResolver = (target: {
-  readonly source: ContextSource;
-  readonly contactId: string;
-}) => PrivateNotice | null;
 
 /** The operator's turn as the authority check saw it. */
 export interface LinkAuthority {
@@ -143,14 +129,14 @@ export function linkReason(code: string | undefined): string {
 
 function codeNotice(account: string, code: string): string {
   return [
-    `Pairing code for the WhatsApp account \`${account}\`: *${formatPairingCode(code)}*`,
+    `Pairing code for the WhatsApp account ${account}: ${formatPairingCode(code)}`,
     "On the phone of this account: WhatsApp > Linked devices > Link a device > Link with phone number instead, and type it.",
     "Only you see this message. The code works for this pairing window only (about 160 s).",
   ].join("\n");
 }
 
 function closedNotice(account: string, outcome: LinkOutcome): string {
-  return `Pairing window of \`${account}\` closed (${describeOutcome(outcome)}). The code above no longer works.`;
+  return `Pairing window of ${account} closed (${describeOutcome(outcome)}). The code above no longer works.`;
 }
 
 function describeOutcome(outcome: LinkOutcome): string {
@@ -245,7 +231,7 @@ export async function startLinkFromTurn(
     throw new LinkRefusal(
       "PRIVATE_NOTICE_UNAVAILABLE",
       "This chat has no way to show the pairing code to the operator alone, so nothing was opened.",
-      "Ask in a chat whose channel supports private notices (Slack), or run ravi whatsapp pair in the host terminal.",
+      "Ask in a chat whose channel can show a private notice, or run ravi whatsapp pair in the host terminal.",
     );
   }
 
@@ -426,3 +412,5 @@ async function cancel(account: string, deps: LinkFromTurnDependencies): Promise<
     });
   }
 }
+
+export type { PrivateNotice, PrivateNoticeDelivery, PrivateNoticeResolver };
