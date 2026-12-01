@@ -39,9 +39,13 @@ export function resolveRuntimeToolEffectFence(
 ): RuntimeToolEffectFence {
   // Codex currently advertises ravi-host permissions, but normal threads run
   // with approvalPolicy=never and its provider hook has no durable attempt ACK.
-  // Pi now gates tools through a Ravi extension before execution, but tool
-  // start events remain asynchronous and there is no Claude-style PreToolUse
-  // durable ACK yet. Keep Pi conservative until that ACK is proven.
+  // Pi gates every tool through a Ravi extension on its agent-level
+  // beforeToolCall, and the host marks the attempt `startedTool` durably before
+  // it answers allow (installCrashRecoveryApprovalFences). That ACK is what
+  // `turnLiveness.toolGate: "durable_before_execute"` declares, and it is used
+  // only to re-run a turn the inactivity watchdog killed (turn-liveness.ts).
+  // Crash recovery and superseded turns keep Pi conservative here until they
+  // are reviewed against the same proof.
   if (provider === "codex" || provider === "pi") {
     return "provider_event_only";
   }
@@ -77,6 +81,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   yieldedRequest?: string;
   /** Bounded capacity retry budget travels with this logical input across physical attempts. */
   providerCapacityRetry?: ProviderCapacityRetryState;
+  /** Times this input was re-run because its turn died silently (no output, no tool). Bounded to one. */
+  silentTurnReplays?: number;
   /**
    * The input of a turn that is re-run after a failure that is known not to have delivered anything (a
    * credential retry). It keeps its own cohort: a message queued behind it is not folded into its prompt,
@@ -322,6 +328,11 @@ export interface RuntimeMessageStashOptions {
    * provider did see is a duplicate; losing one it did not see is not recoverable.
    */
   keepSupersededTurnWithoutEffects?: boolean;
+  /**
+   * Re-run the current turn: the caller proved it left no effect (see `decideSilentTurnReplay`). Its
+   * messages are kept and counted in `silentTurnReplays`, so the same input is not re-run forever.
+   */
+  replaySilentTurn?: boolean;
 }
 
 export function stashPendingRuntimeMessages(
@@ -346,21 +357,28 @@ export function stashPendingRuntimeMessages(
     !safety.inputMutated &&
     session.currentTurnToolStarted !== true &&
     session.currentTurnInputMutated !== true;
+  const replaySilentTurn = options.replaySilentTurn === true && !keepSupersededTurn;
   const replayableMessages = keepSupersededTurn
     ? session.pendingMessages
-    : options.reconcileCurrentTurn
+    : replaySilentTurn
       ? getReplayablePendingRuntimeMessages(session)
-      : getCrashRecoveryReplayablePendingRuntimeMessages(session, options.crashRecovery);
+      : options.reconcileCurrentTurn
+        ? getReplayablePendingRuntimeMessages(session)
+        : getCrashRecoveryReplayablePendingRuntimeMessages(session, options.crashRecovery);
   if (replayableMessages.length === 0) {
     return 0;
   }
   const reconciliationIds = options.reconcileCurrentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
 
   const keptTurnIds = keepSupersededTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
+  const replayedTurnIds = replaySilentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
   stashedMessages.set(
     sessionName,
     replayableMessages.map((message) => {
-      const stashed = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable);
+      const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
+      const stashed = isCurrentTurnMessage(message, replayedTurnIds)
+        ? { ...cloned, silentTurnReplays: (message.silentTurnReplays ?? 0) + 1 }
+        : cloned;
       // The recovered turn runs as its own turn: without the cohort marker an idle restored runtime would
       // fold a compatible follow-up from the same chat into it.
       return message.pendingId && keptTurnIds?.has(message.pendingId)
@@ -414,6 +432,25 @@ export function stashCurrentTurnRuntimeMessages(
 
   stashedMessages.set(sessionName, messages);
   return messages.length;
+}
+
+/** Without named turn ids every pending atom may belong to the current turn, so all of them count. */
+function isCurrentTurnMessage(message: RuntimeUserMessage, currentTurnIds: ReadonlySet<string> | undefined): boolean {
+  if (!currentTurnIds) return false;
+  if (currentTurnIds.size === 0) return true;
+  return Boolean(message.pendingId && currentTurnIds.has(message.pendingId));
+}
+
+/** How many times the current turn's input was already re-run after a silent turn. */
+export function countSilentTurnReplays(
+  session: Pick<RuntimeHostStreamingSession, "pendingMessages" | "currentTurnPendingIds">,
+): number {
+  const ids = new Set(session.currentTurnPendingIds ?? []);
+  let replays = 0;
+  for (const message of session.pendingMessages ?? []) {
+    if (isCurrentTurnMessage(message, ids)) replays = Math.max(replays, message.silentTurnReplays ?? 0);
+  }
+  return replays;
 }
 
 function cloneRuntimeMessageForStash(

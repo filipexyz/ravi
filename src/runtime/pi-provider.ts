@@ -300,6 +300,12 @@ export function createPiRuntimeProvider(options: CreatePiRuntimeProviderOptions 
           protocols: ["openai-completions"],
           principalIsolation: "none",
         },
+        turnLiveness: {
+          firstOutputTimeoutMs: resolvePiFirstOutputTimeoutMs(),
+          // The Ravi permission extension hooks Pi's agent-level beforeToolCall, which every tool
+          // passes, and the host marks the attempt durably before it answers allow.
+          toolGate: "durable_before_execute",
+        },
         supportsSessionResume: true,
         supportsSessionFork: false,
         supportsPartialText: true,
@@ -1349,6 +1355,18 @@ interface PiEventContext {
   contextWindow?: number;
 }
 
+export const PI_FIRST_OUTPUT_TIMEOUT_MS_ENV = "RAVI_PI_FIRST_OUTPUT_TIMEOUT_MS";
+/**
+ * Healthy Pi turns showed model output within 78 s (39 turns, 30/11/2026); the 18 dead ones showed
+ * none in 15 min. Three minutes keeps a wide margin over the slowest healthy start.
+ */
+export const DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS = 3 * 60 * 1000;
+
+export function resolvePiFirstOutputTimeoutMs(value = process.env[PI_FIRST_OUTPUT_TIMEOUT_MS_ENV]): number {
+  const parsed = Number.parseInt(value?.trim() ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS;
+}
+
 function normalizePiEvent(event: PiRpcEvent, context: PiEventContext): RuntimeEvent[] {
   const rawEvent = event as Record<string, unknown>;
   const metadata = buildPiEventMetadata(rawEvent, context);
@@ -1380,6 +1398,8 @@ function normalizePiEvent(event: PiRpcEvent, context: PiEventContext): RuntimeEv
         }
       } else if (eventType === "thinking_delta") {
         events.push({ type: "status", status: "thinking", rawEvent, metadata });
+        // The model is producing this turn: a long think is alive, not a dead stream.
+        events.push({ type: "provider.activity" });
       }
       break;
     }
