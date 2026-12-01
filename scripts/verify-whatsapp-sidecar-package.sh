@@ -81,8 +81,8 @@ echo "checksums match after extraction"
 # The runner finds the sidecar from where its own module sits: dist/bundle/index.js in the installed package. A fixed
 # count of `..` from there landed one directory above the package and the binary was never found, so check the path the
 # runner computes for the installed layout against the package that was just packed.
-bundle_url="file://$tmp/x/package/dist/bundle/index.js"
-runner_root="$(bun -e 'import { packageRootFrom } from "./src/channels/whatsapp/protocol/package-root.ts"; console.log(packageRootFrom(process.argv[1]))' "$bundle_url")"
+bundle_path="$tmp/x/package/dist/bundle/index.js"
+runner_root="$(bun -e 'import { pathToFileURL } from "node:url"; import { packageRootFrom } from "./src/channels/whatsapp/protocol/package-root.ts"; console.log(packageRootFrom(pathToFileURL(process.argv[1]).href))' "$bundle_path")"
 if [ "$runner_root" != "$(cd "$tmp/x/package" && pwd -P)" ] && [ "$runner_root" != "$tmp/x/package" ]; then
   echo "the runner would look for the sidecar under $runner_root, not under the package root $tmp/x/package" >&2
   exit 1

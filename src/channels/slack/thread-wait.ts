@@ -1,4 +1,5 @@
 import { executeWrite } from "../../db/write-retry.js";
+import type { PrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { listDecisions } from "../../decisions/store.js";
 import { HANDOFF_KINDS, type HandoffKind, listHandoffs } from "../../handoffs/store.js";
 import { DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS } from "../../runtime/background-work.js";
@@ -109,6 +110,8 @@ export interface ThreadWaitInput {
    * rule's follow-up of it (see `threadProgressedSince`).
    */
   progressSince: (since: number) => boolean;
+  /** Any turn of the thread since the parent was told (no recheck echo to skip). Defaults to `progressSince`. */
+  progressSinceInform?: (since: number) => boolean;
 }
 
 export type ThreadWaitAction =
@@ -152,6 +155,16 @@ export function decideThreadWait(input: ThreadWaitInput): ThreadWaitAction {
   const waitKey = threadWaitKey(wait);
   const deadlineAt = threadWaitDeadlineAt(wait, turn, watch, input.deadlineMs);
   if (now < deadlineAt) return NONE;
+  // The parent was already told about this wait (settled CI, or the recheck limit): asking again waits
+  // for progress or a new wait.
+  if (
+    watch?.waitKey === waitKey &&
+    watch.informedAt !== null &&
+    watch.informedAt !== undefined &&
+    !(input.progressSinceInform ?? input.progressSince)(watch.informedAt)
+  ) {
+    return NONE;
+  }
   const rechecks = rechecksWithoutProgress(input, waitKey);
   if (rechecks >= input.maxRechecks) {
     // Told once; asking again waits for progress or a new wait.
@@ -526,4 +539,32 @@ export function buildThreadWaitRecheckPrompt(input: {
     '- The work is done: run `ravi sessions close-thread --return "<result>"`.',
     `After ${input.maxRechecks} rechecks in a row with no progress, ${input.parentSessionName} is told. End with @@SILENT@@ so nothing new is posted in the thread.`,
   ].join("\n");
+}
+
+/**
+ * A CI wait whose PR or check-runs already ended. The deadline passing on such a wait is not "CI is slow":
+ * the thread missed (or never got) the event that ends it. The core reads the state itself and tells the
+ * parent once, instead of waking the thread's model to look again. A run still in progress is not settled.
+ */
+export function ciWaitSettlement(state: PrCiState | null): { settled: true; headline: string } | { settled: false } {
+  if (!state) return { settled: false };
+  const head = state.headSha ? ` (head ${state.headSha.slice(0, 8)})` : "";
+  if (state.pr === "merged") return { settled: true, headline: "esperava CI, mas a PR já foi mergeada." };
+  if (state.pr === "closed") return { settled: true, headline: "esperava CI, mas a PR foi fechada sem merge." };
+  if (state.checks === "success") return { settled: true, headline: `esperava CI, que já terminou verde${head}.` };
+  if (state.checks === "failure") return { settled: true, headline: `esperava CI, que já terminou vermelho${head}.` };
+  if (state.checks === "none")
+    return { settled: true, headline: `esperava CI, mas o SHA não tem nenhum check-run${head}.` };
+  if (state.checks === "inconclusive")
+    return {
+      settled: true,
+      headline: `esperava CI, mas nenhum check-run do SHA terminou com sucesso, só cancelados ou pulados${head}.`,
+    };
+  return { settled: false };
+}
+
+/** One line for the recheck-limit notice of a CI wait still running. */
+export function ciWaitPendingNote(state: PrCiState | null): string | null {
+  if (!state || state.pr !== "open" || state.checks !== "pending") return null;
+  return `CI ainda rodando${state.headSha ? ` no head ${state.headSha.slice(0, 8)}` : ""}.`;
 }

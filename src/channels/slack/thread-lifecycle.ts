@@ -1,4 +1,6 @@
 import { decisionHeadline } from "../../decisions/question.js";
+import { reviewGithubRead } from "../../handoffs/review-dispatch.js";
+import { type PrCiState, readPrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { getDecisionWaitSummary, listDecisions } from "../../decisions/store.js";
 import { dbGetContext, getDb } from "../../router/router-db.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -106,6 +108,8 @@ import {
 } from "./thread-stall.js";
 import {
   buildThreadWaitRecheckPrompt,
+  ciWaitPendingNote,
+  ciWaitSettlement,
   claimThreadWaitCard,
   claimThreadWaitInform,
   claimThreadWaitRecheck,
@@ -117,7 +121,11 @@ import {
   summarizeThreadWait,
   THREAD_WAIT_LABELS,
   THREAD_WAIT_RECHECK_EVENT_PREFIX,
+  type ThreadWait,
+  type ThreadWaitAction,
   type ThreadWaitSummary,
+  type ThreadWaitTurn,
+  type ThreadWaitWatch,
   threadWaitDeadlineMs,
   threadWaitKey,
   threadWaitMaxRechecks,
@@ -185,12 +193,18 @@ export interface SlackThreadLifecycleDependencies {
   publishOutbound?: (job: ChannelOutboundJob) => Promise<unknown>;
   /** Test seam: the inbox policy (runtime/session-inbox). */
   inboxPolicy?: ThreadNoticePolicyDeps;
+  /**
+   * Reads the followed PR's state from GitHub when a CI wait's deadline passes (hooks/gh-pr-ci-state.ts).
+   * Absent: the CI wait is rechecked by the thread as before.
+   */
+  probeCiWait?: (ref: string) => Promise<PrCiState | null>;
 }
 
 const DEFAULT_DEPENDENCIES: SlackThreadLifecycleDependencies = {
   publishPrompt: publishSessionPrompt,
   publishEvent: nats.emit,
   publishOutbound: publishChannelOutboundJobDurably,
+  probeCiWait: (ref) => readPrCiState(ref, reviewGithubRead()),
 };
 
 export interface FinalizeSlackThreadCreationResult {
@@ -690,11 +704,42 @@ async function reconcileThreadWait(
         wokeThread: threadWaitWakesThread(wait.kind),
         returnWatch: getThreadReturnWatch(record.requestId),
       }),
+    progressSinceInform: (since) =>
+      threadProgressedSince({ childSessionKey, since, wokeThread: false, returnWatch: null }),
   });
   if (action.kind === "none") return;
 
+  // A CI wait past its deadline: read the PR from GitHub. A PR merged or closed, or a head whose runs all
+  // ended (or never started), is a wait that is over: the parent is told once with the real state, and the
+  // thread's model is not woken to look again. A run still in progress keeps the recheck below.
+  let ciState: PrCiState | null = null;
+  if (wait.kind === "ci" && wait.ref && dependencies.probeCiWait) {
+    try {
+      ciState = await dependencies.probeCiWait(wait.ref);
+    } catch {
+      // no-cause: An unread PR state keeps the thread's recheck, the behaviour before the probe existed.
+      ciState = null;
+    }
+  }
+  const settlement = ciWaitSettlement(ciState);
+
   const parent = getSession(record.parentSessionKey);
   if (!parent) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
+
+  if (settlement.settled) {
+    if (!turn) return;
+    const informAction = {
+      kind: "inform" as const,
+      waitKey: action.waitKey,
+      rechecks: action.kind === "recheck" ? action.attempt - 1 : action.rechecks,
+    };
+    await informThreadWait(record, parent, childSessionKey, providerThreadId, wait, watch, turn, informAction, now, {
+      headline: settlement.headline,
+      eventType: "thread.wait_resolved",
+      dependencies,
+    });
+    return;
+  }
 
   if (action.kind === "recheck" && !action.wakeThread) {
     // The parent's or owner's wait: nothing for the thread's model to look at. Count the deadline only.
@@ -754,15 +799,44 @@ async function reconcileThreadWait(
 
   // inform: one notice per wait; needs the thread's latest turn as the authority of the notice.
   if (!turn) return;
+  const minutes = Math.max(1, Math.round((now - wait.since) / 60_000));
+  const what = `${THREAD_WAIT_LABELS[wait.kind]}${wait.ref ? ` (${wait.ref})` : ""}`;
+  const pendingNote = ciWaitPendingNote(ciState);
+  const headline =
+    (threadWaitWakesThread(wait.kind)
+      ? `está aguardando ${what} há ${minutes} min e foi rechecada ${action.rechecks} vezes sem progresso.`
+      : `está aguardando ${what} há ${minutes} min, sem mudança em ${action.rechecks} prazos seguidos.`) +
+    (pendingNote ? ` ${pendingNote}` : "");
+  await informThreadWait(record, parent, childSessionKey, providerThreadId, wait, watch, turn, action, now, {
+    headline,
+    eventType: "thread.wait_stalled",
+    dependencies,
+  });
+}
+
+/** The single parent notice of a wait: claimed first, restored when it could not be published. */
+async function informThreadWait(
+  record: SlackThreadLifecycleRecord,
+  parent: NonNullable<ReturnType<typeof getSession>>,
+  childSessionKey: string,
+  providerThreadId: string,
+  wait: ThreadWait,
+  watch: ThreadWaitWatch | null,
+  turn: ThreadWaitTurn,
+  action: Extract<ThreadWaitAction, { kind: "inform" }>,
+  now: number,
+  options: {
+    headline: string;
+    eventType: "thread.wait_stalled" | "thread.wait_resolved";
+    dependencies: SlackThreadLifecycleDependencies;
+  },
+): Promise<void> {
   if (!claimThreadWaitInform(record.requestId, watch, action, now)) return;
   try {
-    const minutes = Math.max(1, Math.round((now - wait.since) / 60_000));
-    const what = `${THREAD_WAIT_LABELS[wait.kind]}${wait.ref ? ` (${wait.ref})` : ""}`;
-    const headline = threadWaitWakesThread(wait.kind)
-      ? `está aguardando ${what} há ${minutes} min e foi rechecada ${action.rechecks} vezes sem progresso.`
-      : `está aguardando ${what} há ${minutes} min, sem mudança em ${action.rechecks} prazos seguidos.`;
     const lastMessage = readThreadTurnReplyPreview(turn.turnId) ?? "(nenhum texto de resposta registrado)";
-    const eventId = `slack-thread-wait-stalled:${record.requestId}:${action.waitKey}:${watch?.lastRecheckAt ?? now}`;
+    const prefix =
+      options.eventType === "thread.wait_resolved" ? "slack-thread-wait-resolved" : "slack-thread-wait-stalled";
+    const eventId = `${prefix}:${record.requestId}:${action.waitKey}:${watch?.lastRecheckAt ?? now}`;
     await publishChannelSessionPrompt(
       {
         sessionName: parent.name ?? parent.sessionKey,
@@ -770,13 +844,13 @@ async function reconcileThreadWait(
         principal: resolveChannelLifecyclePrincipal("session.return", childSessionKey),
         callerContextId: observedTurnCallerContextId(childSessionKey, turn.turnId),
         payload: {
-          prompt: buildSlackThreadParentNotice(record, headline, "Última mensagem da thread", lastMessage),
+          prompt: buildSlackThreadParentNotice(record, options.headline, "Última mensagem da thread", lastMessage),
           source: buildSlackThreadParentSource(record, providerThreadId),
           deliveryBarrier: "after_response",
           deliveryBarrierSource: "default",
           _slackThreadLifecycle: {
             eventId,
-            eventType: "thread.wait_stalled",
+            eventType: options.eventType,
             requestId: record.requestId,
             parentSessionKey: record.parentSessionKey,
             childSessionKey,
@@ -790,7 +864,7 @@ async function reconcileThreadWait(
         },
         options: { messageId: eventId },
       },
-      dependencies.publishPrompt,
+      options.dependencies.publishPrompt,
     );
   } catch (error) {
     restoreThreadWaitWatch(record.requestId, watch);
