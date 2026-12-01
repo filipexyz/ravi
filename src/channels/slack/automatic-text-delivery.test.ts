@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { configStore } from "../../config-store.js";
@@ -664,9 +665,11 @@ describe("canonical Slack terminal text delivery", () => {
         const paragraphs = multipart
           ? Array.from({ length: 450 }, (_, index) => `Response paragraph ${index}: ${"full content ".repeat(20)}`)
           : ["Complete answer"];
+        const mediaDir = mkdtempSync(join(tmpdir(), "slack-canonical-media-"));
         const media: ResponseMediaAttachment[] = Array.from({ length: multipart ? 2 : 1 }, (_, index) => ({
           type: "document",
-          filePath: join(stateDir!, `${turn}-${index}.txt`),
+          // Outside the state directory: nothing under it may leave as an upload.
+          filePath: join(mediaDir, `${turn}-${index}.txt`),
           filename: `${turn}-${index}.txt`,
           caption: `Complete attachment ${index}`,
           source: "runtime.generated_media",

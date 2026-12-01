@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { getDb } from "../../router/router-db.js";
@@ -13,13 +14,17 @@ import {
 } from "./automatic-terminal-manifest.js";
 
 let stateDir: string | null = null;
+// Media lives outside the state directory: nothing under it may leave as an upload.
+let mediaDir = "";
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("slack-terminal-manifest-");
-  writeFileSync(join(stateDir, "a.png"), "original-a-bytes");
-  writeFileSync(join(stateDir, "b.png"), "original-b-bytes");
+  mediaDir = mkdtempSync(join(tmpdir(), "slack-terminal-media-"));
+  writeFileSync(join(mediaDir, "a.png"), "original-a-bytes");
+  writeFileSync(join(mediaDir, "b.png"), "original-b-bytes");
 });
 afterEach(async () => {
   await cleanupIsolatedRaviState(stateDir);
+  rmSync(mediaDir, { recursive: true, force: true });
   stateDir = null;
 });
 
@@ -39,8 +44,8 @@ function input(turnId = "turn-1"): SlackAutomaticTerminalManifestInput {
     },
     text: "Complete response",
     media: [
-      { type: "image", filePath: join(stateDir!, "a.png"), filename: "a.png", idempotencyKey: "image:a:hash-a" },
-      { type: "image", filePath: join(stateDir!, "b.png"), filename: "b.png", idempotencyKey: "image:b:hash-b" },
+      { type: "image", filePath: join(mediaDir, "a.png"), filename: "a.png", idempotencyKey: "image:a:hash-a" },
+      { type: "image", filePath: join(mediaDir, "b.png"), filename: "b.png", idempotencyKey: "image:b:hash-b" },
     ],
   };
 }
@@ -84,7 +89,7 @@ describe("frozen Slack automatic terminal", () => {
       manifest_json: string;
     };
     expect(stored.manifest_json).not.toContain("FINAL_MARKER");
-    expect(stored.manifest_json).not.toContain(stateDir!);
+    expect(stored.manifest_json).not.toContain(mediaDir);
     expect(stored.manifest_json).not.toContain("original-a-bytes");
     expect(stored.manifest_json.length).toBeLessThan(2_000);
   });

@@ -1406,7 +1406,7 @@ describe("slack agent-first contract", () => {
     expect(payload).toMatchObject({ ok: true, dryRun: false, method: "canvases.access.delete" });
   });
 
-  it("canvas-edit marks a section delete and a whole-canvas replace as destructive, and a section replace as an ordinary write", async () => {
+  it("canvas-edit sends only the action to the credential resolver: Slack never asks, so no destructive mark", async () => {
     const commands = new SlackCommands();
     const edit = (operation: string, sectionId?: string, markdown?: string) =>
       silenced(() =>
@@ -1429,8 +1429,8 @@ describe("slack agent-first contract", () => {
     await edit("replace", undefined, "# Whole body");
     await edit("replace", "S1", "# Updated");
     expect(credentialResolutionCalls).toEqual([
-      { action: "canvases.edit", destructive: true, channel: "ravi-slack" },
-      { action: "canvases.edit", destructive: true, channel: "ravi-slack" },
+      { action: "canvases.edit", channel: "ravi-slack" },
+      { action: "canvases.edit", channel: "ravi-slack" },
       { action: "canvases.edit", channel: "ravi-slack" },
     ]);
   });

@@ -58,9 +58,13 @@ describe("credential broker", () => {
   });
 
   it("expresses provider credential and action capabilities separately", () => {
-    const policy = explainCredentialPolicy({ provider: "slack", connection: "rbbt", action: "messages.send" });
-    expect(policy.requiredCapabilities).toEqual(["use:credential:slack:rbbt", "execute:slack:messages.send"]);
+    const policy = explainCredentialPolicy({ provider: "github", connection: "rbbt", action: "messages.send" });
+    expect(policy.requiredCapabilities).toEqual(["use:credential:github:rbbt", "execute:github:messages.send"]);
     expect(policy.approval.required).toBe(true);
+    // Slack keeps the capabilities but never asks (owner decision, 01/12/2026).
+    const slack = explainCredentialPolicy({ provider: "slack", connection: "rbbt", action: "messages.send" });
+    expect(slack.requiredCapabilities).toEqual(["use:credential:slack:rbbt", "execute:slack:messages.send"]);
+    expect(slack.approval).toEqual({ required: false, reason: "provider_without_approval" });
   });
 
   it("stores scopes in SQLite and reads a provider connection back", () => {

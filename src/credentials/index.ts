@@ -13,10 +13,12 @@ export {
   type CredentialBrokerErrorCode,
 } from "./errors.js";
 export {
+  credentialApprovalText,
   execCredentialBroker,
   explainCredentialPolicy,
   publicCredentialConnection,
   resolveCredentialSecret,
+  type CredentialActionTarget,
 } from "./broker.js";
 export {
   closeCredentialsDb,

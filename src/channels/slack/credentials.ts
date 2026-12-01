@@ -1,5 +1,5 @@
 import { resolveCredentialSecret } from "../../credentials/index.js";
-import type { CredentialBrokerAuthority, CredentialDeliveryDestination } from "../../credentials/broker.js";
+import type { CredentialBrokerAuthority } from "../../credentials/broker.js";
 import type { ChannelConfig } from "../../router/router-db.js";
 
 export interface SlackCredentialConfig {
@@ -30,9 +30,7 @@ export type SlackCredentialResolver = (input: {
   provider: string;
   connection: string;
   action: string;
-  destructive?: boolean;
   authority?: CredentialBrokerAuthority;
-  destination?: CredentialDeliveryDestination;
 }) => Promise<{ secret: string; connection?: { connection: string } }>;
 
 export async function resolveSlackCredentialConfigFromEnv(
@@ -41,10 +39,6 @@ export async function resolveSlackCredentialConfigFromEnv(
     resolveSecret?: SlackCredentialResolver;
     authority?: CredentialBrokerAuthority;
     action?: string;
-    /** The call removes content; the broker always asks for approval. */
-    destructive?: boolean;
-    /** The one conversation the call delivers into; when it is the turn's own origin the broker skips the card. */
-    destination?: CredentialDeliveryDestination;
     channel?: ChannelConfig;
     channels?: Record<string, ChannelConfig>;
   } = {},
@@ -59,9 +53,7 @@ export async function resolveSlackCredentialConfigFromEnv(
       provider: "slack",
       connection,
       action: options.action ?? "socket_mode.connect",
-      ...(options.destructive ? { destructive: true } : {}),
       ...(options.authority ? { authority: options.authority } : {}),
-      ...(options.destination ? { destination: options.destination } : {}),
     });
     const payload = parseSlackSecretPayload(resolved.secret);
     const channelName = channel?.name ?? resolved.connection?.connection ?? connection;
