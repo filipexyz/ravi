@@ -37051,6 +37051,46 @@ typedef WhatsappGroupSettingsReturn = Map<String, RaviJson>;
 
 WhatsappGroupSettingsReturn whatsappGroupSettingsReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
 
+class WhatsappLinkOptions {
+  const WhatsappLinkOptions({this.phone});
+
+  final String? phone;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (phone != null) {
+      into["phone"] = RaviJson.from(phone);
+    }
+  }
+}
+
+class WhatsappLinkReturn {
+  const WhatsappLinkReturn({required this.account, required this.deliveredBy, required this.expiresInSeconds, required this.mode, required this.session, required this.state});
+
+  final String account;
+  final String deliveredBy;
+  final double expiresInSeconds;
+  final String mode;
+  final String session;
+  final String state;
+
+  factory WhatsappLinkReturn.fromJson(Map<String, Object?> json) {
+    return WhatsappLinkReturn(
+      account: raviJsonAsString(json["account"]),
+      deliveredBy: raviJsonAsString(json["deliveredBy"]),
+      expiresInSeconds: raviJsonAsDouble(json["expiresInSeconds"]),
+      mode: raviJsonAsString(json["mode"]),
+      session: raviJsonAsString(json["session"]),
+      state: raviJsonAsString(json["state"]),
+    );
+  }
+
+  static WhatsappLinkReturn fromJsonValue(Object? json) {
+    return WhatsappLinkReturn.fromJson(raviJsonObject(json, "WhatsappLinkReturn"));
+  }
+}
+
+WhatsappLinkReturn whatsappLinkReturnFromJson(Object? json) => WhatsappLinkReturn.fromJsonValue(json);
+
 class WidgetsCatalogOptions {
   const WidgetsCatalogOptions({this.project});
 

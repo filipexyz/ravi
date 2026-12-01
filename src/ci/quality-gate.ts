@@ -100,6 +100,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // The sticker of the same path: its shared rules, and its request against the real sidecar binary (skipped where none is installed).
     "src/channels/outbound-sticker.test.ts",
     "src/channels/whatsapp/outbound-sticker.real-sidecar.test.ts",
+    // Pairing a native WhatsApp account from the operator's turn: who may ask, the private code notice, the outcome.
+    "src/channels/whatsapp/link-from-turn.test.ts",
     "src/channels/runtime-events.test.ts",
     "src/channels/runner.test.ts",
     "src/channels/session-prompt.test.ts",

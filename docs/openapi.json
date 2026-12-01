@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "994d84b0c6680e39"
+    "version": "c835ec41919d5e0f"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -169878,6 +169878,89 @@
           }
         ],
         "summary": "Update group settings (announcement, not_announcement, locked, unlocked)",
+        "tags": [
+          "whatsapp"
+        ]
+      }
+    },
+    "/api/v1/whatsapp/link": {
+      "post": {
+        "operationId": "whatsapp.link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "account": {
+                    "description": "Channel name of the native WhatsApp account",
+                    "type": "string"
+                  },
+                  "phone": {
+                    "description": "Digits of the account's number, with country code (the code is typed on that phone)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "account"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "account": {
+                      "type": "string"
+                    },
+                    "deliveredBy": {
+                      "type": "string"
+                    },
+                    "expiresInSeconds": {
+                      "type": "number"
+                    },
+                    "mode": {
+                      "const": "code",
+                      "type": "string"
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "const": "waiting",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "account",
+                    "mode",
+                    "deliveredBy",
+                    "session",
+                    "expiresInSeconds"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [],
+        "summary": "Link a native WhatsApp account from the operator's own turn: opens a phone-code pairing window and shows the code only to the operator",
         "tags": [
           "whatsapp"
         ]
