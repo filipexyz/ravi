@@ -607,6 +607,118 @@ describe("whatsapp inbound wiring", () => {
     await runtime.stop();
   });
 
+  describe("the read receipt after an accepted message", () => {
+    function dm(messageId: string, overrides: Record<string, unknown> = {}) {
+      return {
+        chat: CHAT,
+        messageId,
+        timestamp: 1,
+        sender: { jid: CHAT },
+        isGroup: false,
+        isFromMe: false,
+        addressingMode: "pn",
+        ingestMode: "realtime",
+        body: { type: "text", text: "oi" },
+        ...overrides,
+      };
+    }
+
+    async function readReceiptRuntime(
+      options: { mode?: "shadow"; outcome?: { status: "accepted" | "retry"; reason?: string } } = {},
+    ) {
+      const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
+      const driver = createWhatsAppNativeChannelDriver({
+        createTransport: () => fake,
+        inbound: {
+          dispatcher: { dispatch: async () => (options.outcome ?? { status: "accepted" }) as never },
+          shadowSink: { record: () => {} },
+          deps: {
+            resolveInboundChat: (() => ({
+              canonicalChat: { id: "chat_1" },
+              senderPlatformIdentity: null,
+              senderContact: null,
+            })) as never,
+            recordInboundLedger: (() => {}) as never,
+            grantQuoteReplyAnnouncement: () => null,
+          },
+          guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+        },
+      });
+      const runtime = (await driver.createRuntime({
+        channel: { name: "main", provider: "whatsapp", ...(options.mode ? { mode: options.mode } : {}) } as never,
+        host: lease.host,
+      })) as NativeChannelDriverRuntime;
+      await runtime.start();
+      const reads = () => fake.calls.filter((call) => call.op === "markRead").map((call) => call.args);
+      return { fake, runtime, reads };
+    }
+
+    it("marks the message read once the dispatcher accepted it, without waiting for the transport", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime();
+      const hold = fake.holdNext("markRead");
+      const outcome = await fake.emit("message", dm("R1"));
+      expect(outcome).toEqual({ status: "accepted" });
+      await settle();
+      expect(reads()).toEqual([{ chat: CHAT, messageIds: ["R1"] }]);
+      hold.release();
+      await runtime.stop();
+    });
+
+    it("keeps the ack accepted when the read receipt fails", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime();
+      fake.failNext("markRead", new WhatsAppTransportError("not_connected", "the link is down", true));
+      expect(await fake.emit("message", dm("R2"))).toEqual({ status: "accepted" });
+      await settle();
+      expect(reads()).toHaveLength(1);
+      await runtime.stop();
+    });
+
+    it("does not mark a shadow message: the Omni path answers there", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime({ mode: "shadow" });
+      expect(await fake.emit("message", dm("R3"))).toEqual({ status: "accepted" });
+      await settle();
+      expect(reads()).toEqual([]);
+      await runtime.stop();
+    });
+
+    it("does not mark a message the dispatcher held", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime({ outcome: { status: "retry", reason: "later" } });
+      expect(await fake.emit("message", dm("R4"))).toEqual({ status: "retry", reason: "later" });
+      await settle();
+      expect(reads()).toEqual([]);
+      await runtime.stop();
+    });
+
+    it("does not mark the account's own message, a redelivery of a finished one, or history sync", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime();
+      await fake.emit("message", dm("R5", { isFromMe: true }));
+      await fake.emit("message", dm("R6"));
+      await fake.emit("message", dm("R6"));
+      await fake.emit("message", dm("R7", { ingestMode: "history_sync" }));
+      await settle();
+      expect(reads()).toEqual([{ chat: CHAT, messageIds: ["R6"] }]);
+      await runtime.stop();
+    });
+
+    it("does not send the read receipt through the chat send lane", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime();
+      const hold = fake.holdNext("sendText");
+      const pending = runtime.delivery!.deliverText({
+        sessionName: "s",
+        idempotencyKey: "k",
+        target: target(),
+        text: "x",
+      });
+      await settle();
+      await fake.emit("message", dm("R8"));
+      await settle();
+      expect(reads()).toEqual([{ chat: CHAT, messageIds: ["R8"] }]);
+      hold.release();
+      await pending;
+      await runtime.stop();
+    });
+  });
+
   it("stops guarding when the runtime stops", async () => {
     const { runtime, fake } = await runtimeFor();
     await runtime.start();

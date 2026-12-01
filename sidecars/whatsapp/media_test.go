@@ -258,6 +258,19 @@ func TestDownloadDestinationStaysInsideTheMediaDirectoryAndNeverOverwrites(t *te
 	if _, err := os.Stat(filepath.Join(outside, "x.jpg")); err == nil {
 		t.Error("nothing may have been written outside the media directory")
 	}
+	// N3 of the review: nothing may be created outside the media directory, not even empty directories.
+	if _, e := prepareDest(dir, filepath.Join(dir, "link", "made", "deep", "x.jpg")); e == nil {
+		t.Error("a destination below a symlink that leaves the media directory must be refused")
+	}
+	if _, err := os.Stat(filepath.Join(target, "made")); err == nil {
+		t.Error("a directory was created outside the media directory")
+	}
+	if _, e := prepareDest(dir, filepath.Join(outside, "newdir", "x.jpg")); e == nil {
+		t.Error("an absolute path outside must be refused")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "newdir")); err == nil {
+		t.Error("a directory was created outside the media directory")
+	}
 	existing := filepath.Join(dir, "chat", "taken.jpg")
 	if err := os.WriteFile(existing, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
