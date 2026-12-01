@@ -39,6 +39,7 @@ mock.module("../context.js", () => ({
 const {
   buildChannelsLiveStatusJson,
   ChannelsCommands,
+  channelConfigReturnSchema,
   classifyChannelRunnerHealth,
   validateChannelRunnerRuntimeTarget,
 } = await import("./channels.js");
@@ -343,6 +344,19 @@ describe("channels config commands", () => {
         },
       ],
     });
+  });
+
+  it("declares the mode_since stamp in the return contract of show, so the gateway does not strip or reject it", () => {
+    const commands = new ChannelsCommands();
+    commands.create("ravi-wa", "whatsapp", undefined, true, "shadow");
+
+    const stamped = commands.show("ravi-wa", true);
+    expect(typeof stamped.modeSince).toBe("number");
+    expect(channelConfigReturnSchema.safeParse(stamped).success).toBe(true);
+    // The stamp moves with the mode and the handover reads it, so the contract has to carry it through `set` too.
+    const switched = commands.set("ravi-wa", "mode", "active", true).channel;
+    expect(channelConfigReturnSchema.safeParse(switched).success).toBe(true);
+    expect(switched.modeSince).toBeGreaterThanOrEqual(stamped.modeSince as number);
   });
 
   it("creates a channel in shadow mode, switches its mode, and shows the mode", () => {

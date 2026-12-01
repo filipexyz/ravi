@@ -185,12 +185,13 @@ const channelsRunStatusReturnSchema = z
   })
   .strict();
 
-const channelConfigReturnSchema = z
+export const channelConfigReturnSchema = z
   .object({
     name: z.string(),
     provider: z.string(),
     enabled: z.boolean().optional(),
     mode: z.enum(["active", "shadow"]).optional(),
+    modeSince: z.number().optional(),
     credentialConnection: z.string().optional(),
     defaults: jsonObjectSchema.optional(),
     createdAt: z.number(),
@@ -636,6 +637,7 @@ export class ChannelsCommands {
       console.log(`  provider: ${channel.provider}`);
       console.log(`  enabled: ${channel.enabled === false ? "false" : "true"}`);
       console.log(`  mode: ${channel.mode ?? "active"}`);
+      if (channel.modeSince !== undefined) console.log(`  modeSince: ${channel.modeSince}`);
       console.log(`  credentialConnection: ${channel.credentialConnection ?? "(not set)"}`);
     }
     return channel;
