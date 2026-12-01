@@ -1487,6 +1487,34 @@ export type ReplyMode = "auto" | "mention";
 export type ContactSource = "inbound" | "outbound" | "manual" | "discovered";
 export type ContactEventScopeType = "global" | "domain" | "project" | "chat" | "session" | "org" | "agent" | "task";
 export type ContactEventActorType = "user" | "agent" | "system" | "contact" | "unknown";
+
+/**
+ * Who changed a contact's policy, as the runtime verified it. Callers outside a
+ * runtime turn (daemon internals, inbound intake) pass nothing and the event
+ * stays `system`. The CLI derives this from the turn's own context record,
+ * never from text or environment values the agent's shell could change.
+ */
+export interface ContactPolicyActor {
+  actorType: ContactEventActorType;
+  actorId: string | null;
+  /** Session the change ran in. */
+  sessionKey?: string | null;
+  /** Chat the change ran in. */
+  chatId?: string | null;
+  /** Extra provenance stored with the event (agent, session name, context). */
+  evidence?: Record<string, unknown> | null;
+}
+
+function policyEventActor(actor?: ContactPolicyActor | null) {
+  if (!actor) return { actorType: "system" as const };
+  return {
+    actorType: actor.actorType,
+    actorId: actor.actorId,
+    ...(actor.sessionKey ? { sessionKey: actor.sessionKey } : {}),
+    ...(actor.chatId ? { chatId: actor.chatId } : {}),
+    ...(actor.evidence ? { evidence: actor.evidence } : {}),
+  };
+}
 export type CrmEntityType =
   | "contact"
   | "account"
@@ -9316,6 +9344,7 @@ export function upsertContact(
   name?: string | null,
   status: ContactStatus = "allowed",
   source?: ContactSource | null,
+  actor?: ContactPolicyActor | null,
 ): void {
   const database = ensureDb();
   const normalized = assertPersonOrOrgIdentity(phone, "upsertContact");
@@ -9347,7 +9376,7 @@ export function upsertContact(
         contactId: existing.id,
         eventType: "policy.status_changed",
         source: source ?? "contacts",
-        actorType: "system",
+        ...policyEventActor(actor),
         confidence: 1,
         payload: { previousStatus: existing.status, status },
       });
@@ -9371,7 +9400,7 @@ export function upsertContact(
       contactId: contact.id,
       eventType: "policy.status_changed",
       source: source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousStatus: null, status },
     });
@@ -9450,7 +9479,7 @@ export function deleteContact(phone: string): boolean {
 /**
  * Set contact status and optionally agent
  */
-export function setContactStatus(phone: string, status: ContactStatus): void {
+export function setContactStatus(phone: string, status: ContactStatus, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   // Resolve the original reference first. Non-phone identities (for example a
   // Slack user id) are already canonical platform identities and must not be
@@ -9459,7 +9488,7 @@ export function setContactStatus(phone: string, status: ContactStatus): void {
   const contact = resolveContact(phone);
   if (!contact) {
     const normalized = assertPersonOrOrgIdentity(phone, "setContactStatus");
-    upsertContact(normalized, null, status);
+    upsertContact(normalized, null, status, undefined, actor);
   } else {
     upsertCanonicalContactPolicy(database, {
       contactId: contact.id,
@@ -9470,7 +9499,7 @@ export function setContactStatus(phone: string, status: ContactStatus): void {
         contactId: contact.id,
         eventType: "policy.status_changed",
         source: "contacts",
-        actorType: "system",
+        ...policyEventActor(actor),
         confidence: 1,
         payload: { previousStatus: contact.status, status },
       });
@@ -9481,8 +9510,8 @@ export function setContactStatus(phone: string, status: ContactStatus): void {
 /**
  * Allow a contact
  */
-export function allowContact(phone: string): void {
-  setContactStatus(phone, "allowed");
+export function allowContact(phone: string, actor?: ContactPolicyActor | null): void {
+  setContactStatus(phone, "allowed", actor);
 }
 
 /**
@@ -9496,7 +9525,7 @@ export function getContactReplyMode(phone: string): ReplyMode {
 /**
  * Set reply mode for a contact
  */
-export function setContactReplyMode(phone: string, mode: ReplyMode): void {
+export function setContactReplyMode(phone: string, mode: ReplyMode, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (contact) {
@@ -9509,7 +9538,7 @@ export function setContactReplyMode(phone: string, mode: ReplyMode): void {
         contactId: contact.id,
         eventType: "policy.reply_mode_changed",
         source: "contacts",
-        actorType: "system",
+        ...policyEventActor(actor),
         confidence: 1,
         payload: { previousReplyMode: contact.reply_mode, replyMode: mode },
       });
@@ -9520,8 +9549,8 @@ export function setContactReplyMode(phone: string, mode: ReplyMode): void {
 /**
  * Block a contact
  */
-export function blockContact(phone: string): void {
-  setContactStatus(phone, "blocked");
+export function blockContact(phone: string, actor?: ContactPolicyActor | null): void {
+  setContactStatus(phone, "blocked", actor);
 }
 
 /**
@@ -9631,6 +9660,7 @@ export function updateContact(
     source?: ContactSource | null;
     allowedAgents?: string[] | null;
   },
+  actor?: ContactPolicyActor | null,
 ): Contact {
   const database = ensureDb();
   const contact = resolveContact(phone);
@@ -9709,7 +9739,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "policy.status_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousStatus: contact.status, status: updates.status },
     });
@@ -9719,7 +9749,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "policy.reply_mode_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousReplyMode: contact.reply_mode, replyMode: updates.reply_mode },
     });
@@ -9729,7 +9759,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "profile.metadata_set",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { key: "tags", previousValue: contact.tags, value: updates.tags },
     });
@@ -9739,7 +9769,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "profile.metadata_set",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { key: "notes", previousValue: contact.notes, value: updates.notes },
     });
@@ -9749,7 +9779,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "policy.opt_out_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousOptOut: contact.opt_out, optOut: updates.opt_out },
     });
@@ -9759,7 +9789,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "policy.allowed_agents_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousAllowedAgents: contact.allowedAgents, allowedAgents: updates.allowedAgents },
     });
@@ -9855,7 +9885,7 @@ export function mergeContactNotes(phone: string, newNotes: Record<string, unknow
 /**
  * Add a tag to a contact
  */
-export function addContactTag(phone: string, tag: string): void {
+export function addContactTag(phone: string, tag: string, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (!contact) {
@@ -9873,7 +9903,7 @@ export function addContactTag(phone: string, tag: string): void {
     contactId: contact.id,
     eventType: "profile.tag_added",
     source: "contacts",
-    actorType: "system",
+    ...policyEventActor(actor),
     confidence: 1,
     payload: { tag: canonicalSlug, originalTag: tag },
   });
@@ -9882,7 +9912,7 @@ export function addContactTag(phone: string, tag: string): void {
 /**
  * Remove a tag from a contact
  */
-export function removeContactTag(phone: string, tag: string): void {
+export function removeContactTag(phone: string, tag: string, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (!contact) {
@@ -9908,7 +9938,7 @@ export function removeContactTag(phone: string, tag: string): void {
       contactId: contact.id,
       eventType: "profile.tag_removed",
       source: "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { tag: canonicalSlug, originalTag: tag },
     });
@@ -9968,7 +9998,7 @@ export function isOptedOut(phone: string): boolean {
 /**
  * Set opt-out status for a contact
  */
-export function setOptOut(phone: string, optOut: boolean): void {
+export function setOptOut(phone: string, optOut: boolean, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (contact) {
@@ -9981,7 +10011,7 @@ export function setOptOut(phone: string, optOut: boolean): void {
         contactId: contact.id,
         eventType: "policy.opt_out_changed",
         source: "contacts",
-        actorType: "system",
+        ...policyEventActor(actor),
         confidence: 1,
         payload: { previousOptOut: contact.opt_out, optOut },
       });
@@ -10143,6 +10173,7 @@ export function upsertContactFromPlatformIdentity(input: {
   name?: string | null;
   status?: ContactStatus;
   source?: ContactSource | null;
+  actor?: ContactPolicyActor | null;
 }): Contact {
   const channel = normalizePlatformIdentityChannel(input.channel);
   if (!channel) throw new Error("Channel is required");
@@ -10160,7 +10191,7 @@ export function upsertContactFromPlatformIdentity(input: {
 
   if (channel === "phone" || channel === "whatsapp") {
     const normalized = assertPersonOrOrgIdentity(platformUserId, "upsertContactFromPlatformIdentity");
-    upsertContact(normalized, input.name ?? null, status, source);
+    upsertContact(normalized, input.name ?? null, status, source, input.actor);
     const contact = getContact(normalized);
     if (!contact) throw new Error("Contact was not created");
     return contact;
@@ -10214,7 +10245,7 @@ export function upsertContactFromPlatformIdentity(input: {
         contactId,
         eventType: "policy.status_changed",
         source,
-        actorType: "system",
+        ...policyEventActor(input.actor),
         confidence: 1,
         payload: { previousStatus: null, status },
       });
