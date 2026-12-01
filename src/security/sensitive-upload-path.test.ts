@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SensitiveUploadPathError, assertUploadablePath, sensitiveUploadReason } from "./sensitive-upload-path.js";
+import {
+  SensitiveUploadPathError,
+  assertNotSensitiveUploadPath,
+  assertUploadablePath,
+  sensitiveUploadReason,
+} from "./sensitive-upload-path.js";
 
 describe("files Ravi never uploads or sends as media", () => {
   let root: string;
@@ -91,6 +96,22 @@ describe("files Ravi never uploads or sends as media", () => {
     linkSync(secret, link);
     expect(sensitiveUploadReason(link, options())).toBe("hard_link");
     expect(() => assertUploadablePath(link, options())).toThrow(SensitiveUploadPathError);
+  });
+
+  it("names a protected path as protected even when it does not exist", () => {
+    expect(sensitiveUploadReason(join(home, ".ssh", "id_ed25519"), options())).toBe("credential_directory");
+    expect(sensitiveUploadReason(join(outside, ".env"), options())).toBe("secret_file_name");
+  });
+
+  it("the lenient check refuses only protected files, leaving a missing one to the caller's read", () => {
+    expect(() => assertNotSensitiveUploadPath(join(outside, "virtual.png"), options())).not.toThrow();
+    expect(() => assertNotSensitiveUploadPath(file(join(outside, "ok.png")), options())).not.toThrow();
+    expect(() => assertNotSensitiveUploadPath(file(join(home, ".aws", "credentials")), options())).toThrow(
+      SensitiveUploadPathError,
+    );
+    const original = file(join(outside, "a.txt"));
+    linkSync(original, join(outside, "b.txt"));
+    expect(() => assertNotSensitiveUploadPath(join(outside, "b.txt"), options())).toThrow(SensitiveUploadPathError);
   });
 
   it("says a missing file is missing, with a fixed refusal for the rest", () => {

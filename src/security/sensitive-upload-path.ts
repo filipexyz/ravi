@@ -93,14 +93,18 @@ export function sensitiveUploadReason(
   options: { home?: string; stateDir?: string } = {},
 ): SensitiveUploadReason | null {
   const absolute = resolve(filePath);
-  let real: string;
+  let real: string | undefined;
+  let missing: "not_found" | "unresolvable" | undefined;
   try {
     real = realpathSync(absolute);
   } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "not_found" : "unresolvable";
+    // no-cause: the answer is a fixed reason; the error text would only echo the path.
+    missing = (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "not_found" : "unresolvable";
   }
+  // Location and name are checked first, so a protected path is refused as
+  // such even when it cannot be resolved.
   const home = options.home ?? homedir();
-  const paths = [absolute, real];
+  const paths = real ? [absolute, real] : [absolute];
   const stateRoots = [...variants(options.stateDir ?? getRaviStateDir()), ...variants(resolve(home, ".ravi"))];
   if (paths.some((path) => stateRoots.some((root) => inside(path, root)))) return "ravi_state";
   const credentialRoots = HOME_DIRECTORIES.filter((dir) => dir !== ".ravi").flatMap((dir) =>
@@ -110,6 +114,7 @@ export function sensitiveUploadReason(
   const credentialFiles = HOME_FILES.flatMap((file) => variants(resolve(home, file)));
   if (paths.some((path) => credentialFiles.includes(path))) return "credential_file";
   if (paths.some(secretName)) return "secret_file_name";
+  if (missing || !real) return missing ?? "unresolvable";
   try {
     const stat = statSync(real);
     if (stat.isFile() && stat.nlink > 1) return "hard_link";
@@ -118,6 +123,26 @@ export function sensitiveUploadReason(
     return "unresolvable";
   }
   return null;
+}
+
+/** True for the reasons that name a protected file; `not_found` and `unresolvable` are not among them. */
+function isSensitiveReason(
+  reason: SensitiveUploadReason | null,
+): reason is Exclude<SensitiveUploadReason, "not_found" | "unresolvable"> {
+  return reason !== null && reason !== "not_found" && reason !== "unresolvable";
+}
+
+/**
+ * Refuses a protected file, and only that: a path that does not resolve is
+ * left to the caller's own read, which reports it. For a reader that already
+ * owns the "file is missing" error (automatic delivery reads verified bytes).
+ */
+export function assertNotSensitiveUploadPath(
+  filePath: string,
+  options: { home?: string; stateDir?: string } = {},
+): void {
+  const reason = sensitiveUploadReason(filePath, options);
+  if (isSensitiveReason(reason)) throw new SensitiveUploadPathError(reason, MESSAGES[reason]);
 }
 
 /** The real path of a file that may leave as an upload, or a `SensitiveUploadPathError` with a fixed message. */
