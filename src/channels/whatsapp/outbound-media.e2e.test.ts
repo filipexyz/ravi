@@ -120,8 +120,9 @@ describe("native media delivery, job to transport", () => {
       kind: "image",
       mimeType: "image/png",
       caption: "segue",
-      fileName: "foto-do-pedido.png",
     });
+    // The real sidecar refuses a display name it does not support: the driver does not send one for an image.
+    expect(args.fileName).toBeUndefined();
     // The path is the staged copy (never the agent's file) and it held the right bytes when the transport got it.
     expect(args.path.startsWith(realpathSync(root))).toBe(true);
     expect(args.clientId.length).toBeGreaterThan(0);
