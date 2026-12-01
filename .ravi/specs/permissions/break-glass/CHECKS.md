@@ -24,3 +24,7 @@
 - `ensureAgentDefaultsCapability` MUST refuse a break-glass capability from an agent turn.
 - `runApprovedBreakGlassGrant` MUST refuse an asynchronous body; malformed capabilities MUST be ignored, not thrown on.
 - A terminal write that wakes dormant break-glass on an agent, or activates a contact holding it, MUST warn on stderr.
+- The refusal of `contacts approve|allow` for a contact holding break-glass through a grant in another chat MUST name the grant id, its chat and profile, and print the exact `permissions deny ... --chat <chat> --apply`; running that revoke MUST let the same agent approval pass (`break-glass-origins.test.ts`). A global admin tag MUST be named with the `--force` revoke.
+- A contact with no break-glass origin MUST NOT be refused (the guard refuses exactly what the reasons-only guard refused).
+- `permissions list --to contact:<id>` with no scope MUST list grants in every scope of a blocked contact; `list` with no `--to` and no scope MUST still fail with `CHAT_SCOPE_REQUIRED`.
+- `permissions materialize --subject-type contact` MUST return `chatGrants` with the break-glass each grant carries; for an agent it MUST NOT.

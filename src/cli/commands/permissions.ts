@@ -11,6 +11,7 @@ import { getContact, removeContactTag, type Contact } from "../../contacts.js";
 import {
   dbDeleteContactChatGrant,
   dbGetContactChatGrant,
+  dbListContactChatGrants,
   type ContactChatGrantScopeType,
 } from "../../permissions/contact-chat-grants.js";
 import {
@@ -19,6 +20,7 @@ import {
   listContactGlobalProfileGrants,
   listContactProfileGrantsCoveringChat,
   listContactScopedProfileGrants,
+  readProfileCapabilityStrings,
   resolveContactChatOverlay,
   type ContactGrantScope,
   type ContactProfileGrant,
@@ -85,6 +87,7 @@ import {
   BREAK_GLASS_REQUEST_COMMAND,
   isAdminProfileSlug,
   profileBreakGlassReasons,
+  tagDefinitionBreakGlassReasons,
 } from "../../permissions/break-glass.js";
 import { authorizePermission, materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
 
@@ -212,10 +215,23 @@ const permissionsMaterializeReturnSchema = z.object({
     }),
   ),
   profile: z.string().optional(),
+  chatGrants: z
+    .array(
+      z.object({
+        grantId: z.string(),
+        profile: z.string(),
+        scope: z.string(),
+        scopeType: z.enum(["chat", "chat_tag"]),
+        capabilities: z.array(z.string()),
+        breakGlass: z.array(z.string()),
+      }),
+    )
+    .optional(),
   guidance: z.object({
     recurringAccess: z.string(),
     breakGlass: z.string(),
     chatOnly: z.string().optional(),
+    chatGrants: z.string().optional(),
   }),
 });
 
@@ -350,6 +366,7 @@ const permissionsListReturnSchema = z.object({
   grants: z.array(permissionContactGrantReturnSchema),
   overlays: z.array(permissionContactChatOverlayReturnSchema),
   confirmation: permissionConfirmationReturnSchema,
+  everyScope: z.boolean().optional(),
   hints: z.array(z.string()),
 });
 
@@ -801,10 +818,15 @@ export class PermissionsCommands {
           ? readAgentRuntimePermissionsConfig(normalizedSubjectId.split(":")[0] ?? "")
           : null;
     const chatOnly = isChatOnlyRuntimePermissions(storedProfile);
+    // A contact's capabilities above are its global scope only. Its grants bound
+    // to a chat or chat tag apply there, still count for break-glass while the
+    // contact is blocked or pending, and were invisible here (NBA, 01/12).
+    const chatGrants = normalizedSubjectType === "contact" ? materializeContactChatGrants(normalizedSubjectId) : null;
     const payload = {
       subject: { type: normalizedSubjectType, id: normalizedSubjectId },
       capabilities: materializeSubjectCapabilities(normalizedSubjectType, normalizedSubjectId),
       ...(storedProfile?.profile || chatOnly ? { profile: storedProfile?.profile ?? "chat-only" } : {}),
+      ...(chatGrants ? { chatGrants } : {}),
       guidance: {
         recurringAccess:
           "Recurring access should come from provider-owned agent identity profiles/tags, not ad-hoc capability lists.",
@@ -813,6 +835,12 @@ export class PermissionsCommands {
           ? {
               chatOnly:
                 "chat-only is conversation only (no tools/shell/CLI groups). none/clear/off resets to the bootstrap minimum; it is not zero-authority.",
+            }
+          : {}),
+        ...(chatGrants
+          ? {
+              chatGrants:
+                "capabilities are the contact's global scope; chatGrants apply only inside their chat or chat tag, and count for break-glass even while the contact is blocked or pending. List them with `ravi permissions list --to contact:<id>`.",
             }
           : {}),
       },
@@ -831,9 +859,14 @@ export class PermissionsCommands {
         console.log("none/clear/off resets to the bootstrap minimum; it is not zero-authority.");
         return payload;
       }
-      console.log(`${normalizedSubjectType}:${normalizedSubjectId} has no materialized capabilities.`);
-      console.log("next: attach a provider-owned permission profile/tag, or add the narrowest explicit capability");
-      return payload;
+      console.log(
+        chatGrants
+          ? `${normalizedSubjectType}:${normalizedSubjectId} has no global capabilities.`
+          : `${normalizedSubjectType}:${normalizedSubjectId} has no materialized capabilities.`,
+      );
+      if (!chatGrants || chatGrants.length === 0) {
+        console.log("next: attach a provider-owned permission profile/tag, or add the narrowest explicit capability");
+      }
     }
 
     for (const capability of payload.capabilities) {
@@ -842,8 +875,42 @@ export class PermissionsCommands {
           (capability.source ? ` (${capability.source})` : ""),
       );
     }
+    if (chatGrants && chatGrants.length > 0) {
+      console.log("grants in chats (apply only there; count for break-glass even while blocked or pending):");
+      for (const grant of chatGrants) {
+        console.log(
+          `- ${grant.grantId} ${grant.profile} @ ${grant.scope}: ${grant.capabilities.join(", ") || "(no caps)"}` +
+            (grant.breakGlass.length > 0 ? ` [break-glass: ${grant.breakGlass.join(", ")}]` : ""),
+        );
+      }
+    }
     return payload;
   }
+}
+
+/** A contact's grants bound to a chat or chat tag, in any chat, with the break-glass each carries. */
+function materializeContactChatGrants(contactId: string): Array<{
+  grantId: string;
+  profile: string;
+  scope: string;
+  scopeType: "chat" | "chat_tag";
+  capabilities: string[];
+  breakGlass: string[];
+}> {
+  return dbListContactChatGrants({ contactId: getContact(contactId)?.id ?? contactId }).map((grant) => {
+    const scope: ContactGrantScope =
+      grant.scopeType === "chat"
+        ? { type: "chat", chatId: grant.scopeId }
+        : { type: "chat_tag", chatTag: grant.scopeId };
+    return {
+      grantId: grant.id,
+      profile: grant.profileSlug,
+      scope: formatContactGrantScope(scope),
+      scopeType: grant.scopeType,
+      capabilities: readProfileCapabilityStrings(grant.profileSlug),
+      breakGlass: tagDefinitionBreakGlassReasons(grant.profileSlug, dbGetTagDefinition(grant.profileSlug)),
+    };
+  });
 }
 
 function serializeProvider(provider: { id: string; version: string; required: boolean }) {
@@ -1354,6 +1421,8 @@ interface PermissionListResult {
   }>;
   overlays: Array<{ contact: string; chat: string; governed: boolean; eligible: boolean; capabilities: string[] }>;
   confirmation: PermissionConfirmation;
+  /** True when `--to contact:<id>` was given with no scope flag: every scope of those contacts. */
+  everyScope?: boolean;
   hints: string[];
 }
 
@@ -1376,16 +1445,28 @@ function buildPermissionListResult(input: PermissionListInput): PermissionListRe
     });
   }
   const contacts = resolveContactTargets(op, targets, input.asJson);
-  const scopes = resolveContactScopes(op, input, {
-    requireKnownChat: false,
-    suggest: (scopeFlags) => buildListCommand(input, scopeFlags),
-  });
+  // `--to contact:<id>` with no scope flag lists that contact's grants in EVERY
+  // scope: its global permission tags and its grants in any chat or chat tag.
+  // Without it, a grant bound to another chat stays invisible (NBA, 01/12).
+  const everyScope = contacts.length > 0 && !input.force && !input.chat?.trim() && !input.chatTag?.trim();
+  const requestedScopes = everyScope
+    ? []
+    : resolveContactScopes(op, input, {
+        requireKnownChat: false,
+        suggest: (scopeFlags) => buildListCommand(input, scopeFlags),
+      });
   const profileSlug = input.profile?.trim() ? normalizePermissionTagSlug(input.profile) : null;
   const contactIds = contacts.map((contact) => contact.id);
   const grants: ContactProfileGrant[] = [];
   const overlays: PermissionListResult["overlays"] = [];
 
-  for (const scope of scopes) {
+  if (everyScope) {
+    for (const contactId of contactIds) {
+      grants.push(...listContactGlobalProfileGrants(contactId), ...listContactScopedProfileGrants({ contactId }));
+    }
+  }
+
+  for (const scope of requestedScopes) {
     if (scope.type === "global") {
       grants.push(
         ...(contactIds.length > 0
@@ -1420,6 +1501,7 @@ function buildPermissionListResult(input: PermissionListInput): PermissionListRe
   }
 
   const visibleGrants = dedupeGrants(grants).filter((grant) => !profileSlug || grant.profile === profileSlug);
+  const scopes = everyScope ? scopesOfGrants(visibleGrants) : requestedScopes;
   const page = paginateCliItems(visibleGrants, { limit: input.limit, offset: input.offset });
   const pagination = buildCliOffsetPagination({
     baseCommand: ["ravi", "permissions", "list"],
@@ -1458,6 +1540,7 @@ function buildPermissionListResult(input: PermissionListInput): PermissionListRe
     confirmation: buildConfirmation({
       action: "list",
       dryRun: false,
+      ...(everyScope ? { everyScope: true } : {}),
       contacts: contactRefs,
       agents: [],
       scopes,
@@ -1467,8 +1550,43 @@ function buildPermissionListResult(input: PermissionListInput): PermissionListRe
       count: page.items.length,
       total: page.total,
     }),
-    hints: buildListHints({ scopes, contactIds, grants: visibleGrants, pagination }),
+    ...(everyScope ? { everyScope: true } : {}),
+    hints: buildListHints({ scopes, contactIds, grants: visibleGrants, pagination, everyScope }),
   };
+}
+
+/** The scopes a set of grants lives in, for a contact listed across every scope. */
+function scopesOfGrants(grants: readonly ContactProfileGrant[]): ResolvedContactScope[] {
+  const scopes = new Map<string, ResolvedContactScope>();
+  for (const grant of grants) {
+    const label = formatContactGrantScope(grant.scope);
+    if (scopes.has(label)) continue;
+    if (grant.scope.type === "global") {
+      scopes.set(label, { type: "global", label: "global" });
+    } else if (grant.scope.type === "chat_tag") {
+      const chatTag = grant.scope.chatTag;
+      scopes.set(label, {
+        type: "chat_tag",
+        label,
+        chatTag,
+        taggedChatCount: canonicalAssetIdsForTag("chat", chatTag)?.length ?? 0,
+      });
+    } else {
+      const chatId = grant.scope.chatId;
+      const chat = dbGetChat(chatId);
+      scopes.set(label, {
+        type: "chat",
+        label,
+        chatId,
+        requestedChatId: chatId,
+        ...(chat?.channel ? { channel: chat.channel } : {}),
+        ...(chat?.title ? { title: chat.title } : {}),
+        known: Boolean(chat),
+        chatTags: canonicalTagSlugsForAsset("chat", chatId),
+      });
+    }
+  }
+  return [...scopes.values()];
 }
 
 function resolveContactTargets(op: string, targets: AuthorizationSubject[], asJson?: boolean): Contact[] {
@@ -1723,6 +1841,7 @@ function serializeContactScope(scope: ResolvedContactScope) {
 function buildConfirmation(input: {
   action: PermissionConfirmation["action"];
   dryRun: boolean;
+  everyScope?: boolean;
   contacts: string[];
   agents: string[];
   scopes: ResolvedContactScope[];
@@ -1751,6 +1870,7 @@ function buildConfirmation(input: {
 function confirmationMessage(input: {
   action: PermissionConfirmation["action"];
   dryRun: boolean;
+  everyScope?: boolean;
   contacts: string[];
   agents: string[];
   scopeLabels: string[];
@@ -1765,6 +1885,9 @@ function confirmationMessage(input: {
     const filter = who ? ` for ${who}` : "";
     const count = input.count ?? 0;
     const listed = input.total !== undefined && input.total > count ? `${count} of ${input.total}` : `${count}`;
+    if (input.everyScope) {
+      return `Listed ${listed} contact grant(s)${filter} in every scope (global tags, chats and chat tags).`;
+    }
     return `Listed ${listed} contact grant(s)${filter} ${input.global ? "in the global scope" : `covering ${input.scopeLabels.join(" and ")}`}.`;
   }
   const verb =
@@ -1888,8 +2011,27 @@ function buildListHints(input: {
   contactIds: string[];
   grants: ContactProfileGrant[];
   pagination: OffsetPagination;
+  everyScope?: boolean;
 }): string[] {
   const hints: string[] = [];
+  if (input.everyScope) {
+    hints.push(
+      "Every scope of the contact: global permission tags and grants in any chat or chat tag. Grants count even while the contact is blocked or pending. Pass --chat <chat-id> to see the overlay of one chat.",
+    );
+    for (const grant of input.grants) {
+      const reasons = grantBreakGlassReasonsForHint(grant);
+      if (reasons.length === 0) continue;
+      const scopeFlag =
+        grant.scope.type === "global"
+          ? "--force"
+          : grant.scope.type === "chat"
+            ? `--chat ${grant.scope.chatId}`
+            : `--chat-tag ${grant.scope.chatTag}`;
+      hints.push(
+        `contact:${grant.contactId} holds break-glass (${reasons.join(", ")}) through ${grant.profile} in ${formatContactGrantScope(grant.scope)}; while it does, an agent cannot approve, allow or link this contact. Revoke it with: ravi permissions deny ${grant.profile} --to contact:${grant.contactId} ${scopeFlag} --apply`,
+      );
+    }
+  }
   for (const scope of input.scopes) {
     if (scope.type !== "chat") continue;
     if (scope.threadChatId) {
@@ -1909,6 +2051,11 @@ function buildListHints(input: {
     hints.push(`More grants match this scope; next page: ${input.pagination.nextCommand}`);
   }
   return hints;
+}
+
+/** Break-glass a listed grant carries, read the way the contact break-glass guard reads it. */
+function grantBreakGlassReasonsForHint(grant: ContactProfileGrant): string[] {
+  return tagDefinitionBreakGlassReasons(grant.profile, dbGetTagDefinition(grant.profile));
 }
 
 function dedupeGrants(grants: ContactProfileGrant[]): ContactProfileGrant[] {
@@ -2347,7 +2494,11 @@ function printScopedMutationTail(payload: {
 }
 
 function printPermissionListResult(payload: PermissionListResult): void {
-  console.log(`scope: ${payload.scopes.map((scope) => scope.label).join(", ")}`);
+  console.log(
+    payload.everyScope
+      ? `scope: every scope (${payload.scopes.map((scope) => scope.label).join(", ") || "none"})`
+      : `scope: ${payload.scopes.map((scope) => scope.label).join(", ")}`,
+  );
   if (payload.grants.length === 0) {
     console.log("no contact grants");
   }

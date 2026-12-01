@@ -155,6 +155,30 @@ turn. The operator terminal is not refused (owner bootstrap).
 - The operator is warned on stderr when a terminal write wakes dormant
   break-glass on an agent or activates a contact that holds it.
 
+## The refusal says where the power is (NBA, 01/12/2026)
+
+A blocked contact kept `permission-global-admin` through a grant in another
+chat. Agents were refused activating it, and nothing showed where the power
+was: three agents and a person tried for about four hours.
+
+- The refusal of a contact change names every origin of the power: a global
+  tag (`tag <slug> (global)`) or a grant (`grant <id>: <profile> in
+  chat:<id>|chat-tag:<tag>`), with the break-glass each carries. It gives the
+  exact revoke of each origin (`ravi permissions deny <profile> --to
+  contact:<id> --chat <chat>|--chat-tag <tag>|--force --apply`, also in
+  `details.suggestions`), and says that keeping the power is for the operator at
+  the host terminal, named by the `permission-owner` contact when there is one.
+  `details.refusal.origins` carries the same list. What is refused does not
+  change: the reasons are the union of the origins, read as before.
+- `ravi permissions list --to contact:<id>` with no scope flag lists that
+  contact's grants in every scope (global tags, every chat, every chat tag),
+  blocked or pending included, with `everyScope: true` and a revoke hint for each
+  break-glass grant. Writes (`allow`, `deny`) and an unfiltered `list` still
+  require a scope.
+- `ravi permissions materialize --subject-type contact` returns `chatGrants`:
+  the contact's grants bound to a chat or chat tag, with their capabilities and
+  the break-glass each carries. `capabilities` stays the global scope.
+
 ## Out of scope
 
 - A second approved path exists besides `permissions request`: the approval card

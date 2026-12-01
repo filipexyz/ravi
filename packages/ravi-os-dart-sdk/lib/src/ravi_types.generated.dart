@@ -22022,9 +22022,10 @@ class PermissionsListOptions {
 }
 
 class PermissionsListReturn {
-  const PermissionsListReturn({required this.confirmation, required this.force, required this.grants, required this.hints, required this.overlays, required this.pagination, required this.scopes, required this.targets, required this.total});
+  const PermissionsListReturn({required this.confirmation, this.everyScope, required this.force, required this.grants, required this.hints, required this.overlays, required this.pagination, required this.scopes, required this.targets, required this.total});
 
   final RaviJson confirmation;
+  final bool? everyScope;
   final bool force;
   final List<RaviJson> grants;
   final List<String> hints;
@@ -22037,6 +22038,7 @@ class PermissionsListReturn {
   factory PermissionsListReturn.fromJson(Map<String, Object?> json) {
     return PermissionsListReturn(
       confirmation: RaviJson.from(json["confirmation"]),
+      everyScope: json["everyScope"] == null ? null : raviJsonAsBool(json["everyScope"]),
       force: raviJsonAsBool(json["force"]),
       grants: raviJsonAsList(json["grants"], RaviJson.from),
       hints: raviJsonAsList(json["hints"], raviJsonAsString),
@@ -22072,9 +22074,10 @@ class PermissionsMaterializeOptions {
 }
 
 class PermissionsMaterializeReturn {
-  const PermissionsMaterializeReturn({required this.capabilities, required this.guidance, this.profile, required this.subject});
+  const PermissionsMaterializeReturn({required this.capabilities, this.chatGrants, required this.guidance, this.profile, required this.subject});
 
   final List<RaviJson> capabilities;
+  final List<RaviJson>? chatGrants;
   final RaviJson guidance;
   final String? profile;
   final RaviJson subject;
@@ -22082,6 +22085,7 @@ class PermissionsMaterializeReturn {
   factory PermissionsMaterializeReturn.fromJson(Map<String, Object?> json) {
     return PermissionsMaterializeReturn(
       capabilities: raviJsonAsList(json["capabilities"], RaviJson.from),
+      chatGrants: json["chatGrants"] == null ? null : raviJsonAsList(json["chatGrants"], RaviJson.from),
       guidance: RaviJson.from(json["guidance"]),
       profile: json["profile"] == null ? null : raviJsonAsString(json["profile"]),
       subject: RaviJson.from(json["subject"]),
