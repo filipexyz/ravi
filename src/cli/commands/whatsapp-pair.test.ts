@@ -135,7 +135,7 @@ describe("ravi whatsapp pair", () => {
     expect(right.requests[0]).toEqual({ action: "whatsapp.pair.start", args: { relink: true } });
   });
 
-  it("opens no window without an interactive terminal: an agent shell with its runtime variables removed has no TTY", async () => {
+  it("opens no window without an interactive terminal (a heuristic: the agent-turn boundary is the Bash hook)", async () => {
     const { deps, requests, drawn, said } = harness({
       interactive: false,
       polls: [{ result: { state: "waiting", seq: 1 }, secret: QR_1 }],

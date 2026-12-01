@@ -158,6 +158,17 @@ describe("runtime command approval on Slack", () => {
     expect(result).toMatchObject({ approved: true });
   });
 
+  // A terminal-only command is refused outright: no card could make it an agent's to run.
+  it("refuses ravi whatsapp pair without asking anyone, and points to the turn entry", async () => {
+    const result = await slackTurnServices().authorizeCommandExecution({
+      command: "script -q /dev/null ravi whatsapp pair hana",
+    });
+
+    expect(delivered).toHaveLength(0);
+    expect(result).toMatchObject({ approved: false });
+    expect((result as { reason?: string }).reason).toContain("ravi whatsapp link");
+  });
+
   it("does not ask for flags passed to an allowed executable", async () => {
     const result = await slackTurnServices().authorizeCommandExecution({
       command: "ls -la --set a=b --idempotency-key k",

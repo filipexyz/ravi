@@ -65,7 +65,12 @@ export interface LinkFromTurnDependencies {
   now?: () => number;
   pollIntervalMs?: number;
   deadlineMs?: number;
+  /** The windows this daemon is watching, by account (default: one registry per process). */
+  activeLinks?: Map<string, LinkStarted>;
 }
+
+/** One watcher per account in this daemon: a second `link` while it runs joins it instead of watching twice. */
+const ACTIVE_LINKS = new Map<string, LinkStarted>();
 
 export interface LinkFromTurnInput {
   readonly account: string;
@@ -236,10 +241,28 @@ export async function startLinkFromTurn(
     );
   }
 
+  // A window this daemon already watches is joined, not watched again: the code would go out twice and the session
+  // would hear two outcomes. The runner is not asked again (it would answer the same window).
+  const activeLinks = deps.activeLinks ?? ACTIVE_LINKS;
+  const active = activeLinks.get(input.account);
+  if (active) {
+    deps.log.info("WhatsApp link joined the window already open", { account: input.account, session: sessionName });
+    return active;
+  }
+
   const started = await deps.control(input.account, "whatsapp.pair.start", { phone }, START_TIMEOUT_MS);
   if (!started.ok) {
     const code = started.error?.code ?? "CONTROL_INTERNAL";
     throw new LinkRefusal(code, runnerRefusalMessage(code, input.account), runnerRefusalAdvice(code, input.account));
+  }
+  const opened = result(started.result);
+  // A window open in another mode (the terminal's QR) is not this command's to show: the code would be a QR payload.
+  if (opened.mode !== undefined && opened.mode !== "code") {
+    throw new LinkRefusal(
+      "PAIRING_WINDOW_BUSY",
+      `A pairing window for '${input.account}' is already open in the host terminal (QR); nothing was sent.`,
+      "Finish or cancel it in the terminal (Ctrl+C), then link again.",
+    );
   }
   deps.log.info("WhatsApp link window opened from a turn", {
     account: input.account,
@@ -248,18 +271,7 @@ export async function startLinkFromTurn(
     noticeChannel: notice.channel,
   });
 
-  void watchLink({ account: input.account, sessionName, notice, first: result(started.result) }, deps).catch(
-    (error: unknown) => {
-      // The watcher reports its own failures; this only keeps a bug in it from going unseen.
-      deps.log.warn("WhatsApp link watcher stopped unexpectedly", {
-        account: input.account,
-        session: sessionName,
-        error: error instanceof Error ? error.name : "unknown",
-      });
-    },
-  );
-
-  return {
+  const linkStarted: LinkStarted = {
     state: "waiting",
     account: input.account,
     mode: "code",
@@ -267,6 +279,21 @@ export async function startLinkFromTurn(
     session: sessionName,
     expiresInSeconds: 160,
   };
+  activeLinks.set(input.account, linkStarted);
+  void watchLink({ account: input.account, sessionName, notice, first: opened }, deps)
+    .catch((error: unknown) => {
+      // The watcher reports its own failures; this only keeps a bug in it from going unseen.
+      deps.log.warn("WhatsApp link watcher stopped unexpectedly", {
+        account: input.account,
+        session: sessionName,
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    })
+    .finally(() => {
+      if (activeLinks.get(input.account) === linkStarted) activeLinks.delete(input.account);
+    });
+
+  return linkStarted;
 }
 
 function runnerRefusalMessage(code: string, account: string): string {
