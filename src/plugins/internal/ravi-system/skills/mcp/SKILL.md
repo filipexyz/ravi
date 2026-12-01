@@ -33,9 +33,9 @@ desta skill (`ravi mcp calls`, `ravi mcp skills read`) roda no shell.
 - `ravi mcp call` é freado: sem `--execute` só mostra o plano (servidor,
   ferramenta, nomes dos argumentos) e sai com 3.
 - `ravi mcp tools` e `ravi mcp call` rodam no daemon, o dry-run também: sem
-  daemon saem com `MCP_DAEMON_REQUIRED`. O processo de um cron ou trigger de
-  shell não é um turno: sai com `MCP_NO_TURN`. O de um job sai antes, com
-  `PERMISSION_DENIED` (exit 1).
+  daemon saem com `MCP_DAEMON_REQUIRED`. O processo de um trigger de shell não
+  é um turno: sai com `MCP_NO_TURN`. O de um job ou de um cron de shell sai
+  com `PERMISSION_DENIED` (exit 1).
 
 ## Descobrir
 
@@ -91,7 +91,9 @@ pedido.
 Num turno que o Ravi mantém abaixo da autoridade do agent (contato limitado
 às permissões da conversa, thread ou relay vindo de um turno assim, pessoa
 sem permissão nesta conversa) a chamada **não vai para o fundo**: ela termina
-quando a espera acaba (`MCP_CALL_TIMEOUT`), o resultado no servidor fica
+quando a espera acaba (`MCP_CALL_TIMEOUT` no `ravi mcp call` e no
+`mcp_call` do Pi; no Claude o resultado diz que a chamada não terminou dentro
+da espera), o resultado no servidor fica
 desconhecido e ela não é reenviada. Uma ferramenta que o servidor só roda
 como task é recusada pelo próprio servidor. Não repita a chamada às cegas;
 se o trabalho precisa de mais tempo, o operador pede num turno dele.

@@ -42,7 +42,7 @@ For an OAuth login Ravi opens the sign-in page in your browser. The sign-in addr
 
 A login holds the scopes you allowed. When a tool needs one more (a server's write scope, for example), only that call is refused: the answer names the missing scope, and the server's other tools keep working. Log in again and allow it.
 
-A local (stdio) server runs as a child of the daemon, with only `PATH`, the environment keys you declare and a marker Ravi sets (`RAVI_AUTOMATION_PRINCIPAL`). The marker makes a `ravi` command the server runs an automation, never you at your terminal: every command that needs a permission is refused (`PERMISSION_DENIED`). The few commands outside the permission system (`ravi doctor`, `ravi setup`, `ravi update`, `ravi login`, `ravi whoami`, `ravi logout`) do not read the marker. A key you declare with the same name does not replace it. Values come from stdin, never the command line. It needs the superadmin scope:
+A local (stdio) server runs as a child of the daemon, with only `PATH`, the environment keys you declare and a marker Ravi sets (`RAVI_AUTOMATION_PRINCIPAL`). The marker makes a `ravi` command the server runs an automation, never you at your terminal: every command that needs a permission is refused (`PERMISSION_DENIED`). The root commands outside the permission system (such as `ravi doctor`, `ravi update`, `ravi login`, `ravi tui` and `ravi stream`) do not read the marker, and an app's own command (`ravi <app> <operation>`) is checked by that app's permission. A key you declare with the same name does not replace it. Values come from stdin, never the command line. It needs the superadmin scope:
 
 ```bash
 ravi mcp add files --command some-mcp-server --env API_KEY --execute < values.env
@@ -129,7 +129,7 @@ ravi mcp tools docs --query search --json
 ravi mcp call docs search --input '{"query":"pricing"}' --execute --json
 ```
 
-`ravi mcp call` waits 45 seconds by default (`--wait`, at most 110). Pi's `mcp_call` tool waits at most 55 seconds. A call that takes longer continues in the background (below). `ravi mcp tools` and `ravi mcp call` run in the daemon, the dry run of a call too: without a running daemon they fail with `MCP_DAEMON_REQUIRED` (exit 1). The process of a shell cron job or a shell trigger is refused (`MCP_NO_TURN`, exit 3): it is not a turn Ravi can identify, and it never acts with your terminal's credential. The process of a job or of a local (stdio) MCP server is refused before that, like every `ravi` command it runs that needs a permission (`PERMISSION_DENIED`, exit 1).
+`ravi mcp call` waits 45 seconds by default (`--wait`, at most 110). Pi's `mcp_call` tool waits at most 55 seconds. A call that takes longer continues in the background (below). `ravi mcp tools` and `ravi mcp call` run in the daemon, the dry run of a call too: without a running daemon they fail with `MCP_DAEMON_REQUIRED` (exit 1). The process of a shell trigger is refused (`MCP_NO_TURN`, exit 3): it is not a turn Ravi can identify, and it never acts with your terminal's credential. The process of a job or of a local (stdio) MCP server is refused before that, like every `ravi` command it runs that needs a permission (`PERMISSION_DENIED`, exit 1). A shell cron job's process carries its own short key, which holds only Bases, Pages and `ravi self whoami`, so the daemon refuses it the MCP commands (`PERMISSION_DENIED`, exit 1).
 
 One `ravi mcp tools` answer lists at most 100 tools and 96 KB of tool entries, with servers taking turns. When more matched, the answer counts what was left out per server and a note says how to see it: list one server (`ravi mcp tools <server>`) or narrow with `--query`.
 
@@ -246,11 +246,11 @@ Commands print `{success:false, op, error:{code, message}}` with `--json`. Exit 
 |---|---|
 | `WRITE_REQUIRES_EXECUTE` | Dry run: repeat with `--execute`. |
 | `OPERATOR_TURN_REQUIRED` | Only your own turn may do this. |
-| `PERMISSION_DENIED` | A local server needs the superadmin scope, the agent lacks the command itself (an `explicit-only` agent without the grants in [Grant the tools](#grant-the-tools)), or the command ran in the process of a job or of a local (stdio) MCP server. |
+| `PERMISSION_DENIED` | A local server needs the superadmin scope, the agent lacks the command itself (an `explicit-only` agent without the grants in [Grant the tools](#grant-the-tools)), or the command ran in the process of a shell cron job, a job or a local (stdio) MCP server. |
 | `MCP_SERVER_NOT_FOUND`, `NOT_REGISTERED`, `MCP_NOT_ATTACHED`, `MCP_DISABLED`, `NOT_ATTACHED` | The server is not registered, not attached to the agent, or disabled. |
 | `MCP_AUDIENCE`, `MCP_AUDIENCE_LEGACY`, `AUDIENCE_LEGACY` | The server is operator-only for this turn. |
 | `MCP_CAPABILITY` | The turn lacks `use:tool:mcp__<server>__<tool>`. |
-| `MCP_NO_TURN`, `MCP_CONTEXT_REQUIRED` | The command ran outside a turn Ravi can identify, such as the process of a shell cron job or a shell trigger. |
+| `MCP_NO_TURN`, `MCP_CONTEXT_REQUIRED` | The command ran outside a turn Ravi can identify, such as the process of a shell trigger. |
 | `CLI_ONLY_COMMAND` | `ravi mcp login` and `ravi mcp import` run only in your terminal on the host, never from a session turn or an automation's process. |
 | `MCP_NEEDS_LOGIN` | Run `ravi mcp login <name> --execute` (a bearer server: `ravi mcp login <name> --token-stdin --execute < token.txt`). The hint in the error names the exact command. |
 | `MCP_INVALID_REQUEST`, `MCP_AUTHORIZATION_FAILED` | The request or the permission check could not be read. |

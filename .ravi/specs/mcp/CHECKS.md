@@ -488,7 +488,8 @@ with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
   login` in such a process is `CLI_ONLY_COMMAND`. From the CLI the job's
   and the stdio child's process is refused before that by the command gate
   (`PERMISSION_DENIED`, exit 1); for them `MCP_NO_TURN` is asserted on
-  `mcpTerminalForwardAllowed` and on the command method.
+  `mcpTerminalForwardAllowed` (both markers) and on the command method
+  (the job's).
 - The Bash guard refuses a default (bootstrap) agent and an agent that may
   run only `ravi` the shell forms that run `ravi mcp` without the markers: an
   assignment prefix that blanks them, `env -u`, `env -i`, `unset`, `sh -c` and

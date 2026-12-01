@@ -728,6 +728,7 @@ describe("from a terminal", () => {
       cron,
       trigger,
       job,
+      { RAVI_AUTOMATION_PRINCIPAL: "automation:mcp-server:files" },
       { RAVI_TRIGGER_ID: "t1" },
       { RAVI_AUTOMATION_PRINCIPAL: "not-a-principal" },
       // A marker blanked by an assignment prefix (`RAVI_SESSION_KEY= RAVI_AGENT_ID= ravi mcp call ...`) still counts.

@@ -331,8 +331,9 @@ registry (`src/mcp/import.ts`).
 - It is braked and needs the operator's own turn; a stdio server in the plan
   needs `admin` on `system:*` (`PERMISSION_DENIED`). It is CLI-only: inside a
   session turn, in a process that carries a runtime marker (a session's, a
-  trigger's, or a shell cron's, shell trigger's or job's principal) or under
-  the gateway it answers `CLI_ONLY_COMMAND` (exit 2).
+  trigger's, or a shell cron's or shell trigger's principal) or under
+  the gateway it answers `CLI_ONLY_COMMAND` (exit 2); a job's process is
+  refused before that by the command gate (`PERMISSION_DENIED`, exit 1).
 - `ravi doctor` check `mcp.native_unregistered` lists the native entries a
   runtime loaded that no registered server covers (`doctor/check-catalog`);
   an entry no runtime loaded is not listed, since it never ran. It matches by
@@ -582,8 +583,11 @@ Code: `src/cli/commands/mcp.ts` (`tools`, `call`), `src/mcp/cli-pair.ts`.
   import` are refused (`CLI_ONLY_COMMAND`) in such a process too. From the
   CLI a job's or a stdio MCP server child's process reaches neither check:
   the command gate (`cli/context`) refuses it first with `PERMISSION_DENIED`
-  (exit 1). `MCP_NO_TURN` is what a shell cron, a shell trigger and a
-  session process without its key get. The shell
+  (exit 1). A shell cron's process carries its short `cron-shell` key
+  (Bases, Pages and `self whoami` only), so its command goes to the
+  daemon and is refused there (`PERMISSION_DENIED`, exit 1).
+  `MCP_NO_TURN` is what a shell trigger and a session process without
+  its key get. The shell
   guard of every runtime (Claude's Bash hook, Codex's PreToolUse hook, the
   Grok and Pi command approvals, all `evaluateBashPermission`) refuses an
   agent without system admin any command that sets, blanks or drops a
@@ -731,8 +735,9 @@ Code: `src/mcp/gateway.ts` (calls, refresh), `src/mcp/list-cache.ts` (catalog fr
   the marker pattern names (cron, trigger, job), so the gate reads it as a
   set marker without a principal: refused, whatever the server's name. The root
   commands outside the gate (`doctor`, `setup`, `update`, `login`, `whoami`,
-  `logout`) do not read the marker, here as for a cron's, a trigger's or a
-  job's child. The
+  `logout`, `tui`, `stream`) and the app alias route (`ravi <app>
+  <operation>`, checked by the app's own permission) do not read the
+  marker, here as for a cron's, a trigger's or a job's child. The
   gateway spawns the child itself, because the SDK's stdio
   transport adds the daemon's HOME, LOGNAME, SHELL, TERM and USER. The child
   runs in its own process group, without a shell; closing the connection ends
@@ -1356,8 +1361,9 @@ Code: `src/mcp/oauth-provider.ts` (stored login, refresh, lock),
 - `ravi mcp login <name> [--client-id id] [--port n] [--token-stdin] [--paste] --execute`
   is CLI-only and braked: refused (exit 2, `CLI_ONLY_COMMAND`) inside a
   runtime turn (`RAVI_CONTEXT_KEY`), in a process that carries a runtime
-  marker (a session's, a trigger's, or the principal of a shell cron, shell
-  trigger or job) or through the gateway, and refused unless
+  marker (a session's, a trigger's, or the principal of a shell cron or
+  shell trigger; a job's process is refused before that by the command
+  gate) or through the gateway, and refused unless
   `resolveOperatorTurn` passes. Flags are checked against the row before the
   brake: a stdio row or an `auth none` row has no login (exit 2); a bearer row
   needs `--token-stdin` and takes no OAuth flag; an OAuth row refuses

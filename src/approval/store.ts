@@ -325,6 +325,17 @@ export function settleElicitationApprovalRequest(input: {
     throw new Error("Invalid elicitation action.");
   }
   ensureApprovalRequestTable();
+  // One transaction: a failure after the write (the read-back) rolls it back, so the row never records
+  // an answer the caller then treats as unsent.
+  return getDb().transaction(() => settleElicitationRow(input))();
+}
+
+function settleElicitationRow(input: {
+  readonly id: string;
+  readonly action: ElicitationApprovalAction;
+  readonly decidedBy?: string;
+  readonly now: number;
+}): ApprovalRequestRecord | null {
   const current = getApprovalRequest(input.id);
   if (!current || current.type !== "elicitation" || current.status !== "pending" || !current.elicitation) return null;
   const detail = JSON.stringify(normalizeElicitationDetail({ ...current.elicitation, action: input.action }, true));
@@ -353,14 +364,16 @@ export function settleElicitationApprovalRequest(input: {
  * Let a pending `elicitation` row go of its caller: the MCP call that asked left its turn (it went to
  * the background), so the question no longer belongs to that turn. From here the row neither holds
  * the turn's newer messages nor closes with it, like a question asked after the detach. Only a
- * pending elicitation is touched; false when there was none to release.
+ * pending elicitation whose caller is still live is touched (a lapsed lease is not revived); false
+ * when there was none to release.
  */
 export function releaseElicitationApprovalCaller(id: string): boolean {
   ensureApprovalRequestTable();
   const result = getDb()
     .prepare(
       `UPDATE approval_requests SET caller_context_id = NULL
-        WHERE id = ? AND type = 'elicitation' AND status = 'pending' AND caller_context_id IS NOT NULL`,
+        WHERE id = ? AND type = 'elicitation' AND status = 'pending' AND caller_context_id IS NOT NULL
+          AND ${CALLER_LIVE_AT_WRITE}`,
     )
     .run(id);
   return result.changes === 1;

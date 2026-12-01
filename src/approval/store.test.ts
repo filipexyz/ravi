@@ -425,6 +425,19 @@ describe("approval request store", () => {
       ).toMatchObject({ status: "decided", decision: "approved", elicitation: { action: "accept" } });
     });
 
+    it("does not revive a row whose caller's lease lapsed without a revocation", () => {
+      const lapsedAt = Date.now() - 1_000;
+      const caller = turnCaller("ctx_release_lapsed", { createdAt: lapsedAt - 60_000, expiresAt: lapsedAt });
+      const staleClock = spyOn(Date, "now").mockReturnValue(lapsedAt - 30_000);
+      try {
+        createApprovalRequest({ ...base, id: "req_release_lapsed", callerContextId: caller.contextId });
+        expect(releaseElicitationApprovalCaller("req_release_lapsed")).toBe(false);
+      } finally {
+        staleClock.mockRestore();
+      }
+      expect(getApprovalRequest("req_release_lapsed")?.callerContextId).toBe(caller.contextId);
+    });
+
     it("releases only a pending elicitation row: an approval card keeps its caller, a closed row is left alone", () => {
       const caller = turnCaller("ctx_release_scope");
       createApprovalRequest({
