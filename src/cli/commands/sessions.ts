@@ -580,6 +580,33 @@ export const sessionCloneReturnSchema = z
   })
   .strict();
 
+/**
+ * The text receipt of create-thread: what was accepted, the id to follow it by, and when repeating is safe.
+ * `callerKey` is the `--idempotency-key` the caller passed, if any. It is the only key printed: the key in the
+ * payload names the outbox job, and passed back as `--idempotency-key` it would create a second thread.
+ */
+export function formatCreateThreadReceipt(
+  payload: { requestId: string; title: string | null; replayed?: boolean; publishPending: boolean },
+  status: string,
+  callerKey?: string,
+): string {
+  const state = payload.replayed ? "duplicate" : "queued";
+  const title = payload.title ? ` "${payload.title}"` : "";
+  const key = callerKey?.trim() || undefined;
+  const windowMinutes = SLACK_THREAD_REPLAY_WINDOW_MS / 60_000;
+  const repeat = payload.replayed
+    ? "Nothing new was created: this repeat returned the request that already exists."
+    : key
+      ? `Repeating this command with --idempotency-key ${key} returns this request instead of creating another thread.`
+      : `No --idempotency-key was passed: repeating the same message returns this request only within ${windowMinutes} minutes and only while it is still queued, root_delivered, starting or open. To repeat safely later, pass --idempotency-key <key>.`;
+  const pending = payload.publishPending ? " The Slack card is still being published; it retries on its own." : "";
+  return [
+    `Receipt: ${state}${title}. Request ${payload.requestId} (status ${status}).${pending}`,
+    repeat,
+    `Follow it: ravi sessions threads --json (look for the request id), then ravi sessions thread-send ${payload.requestId} "<instructions>".`,
+  ].join("\n");
+}
+
 export const sessionCreateThreadReturnSchema = z
   .object({
     status: z.literal("queued"),
@@ -8043,9 +8070,16 @@ export class SessionCommands {
     if (!queued) return;
     const { payload } = queued;
     if (asJson) printJson(payload);
-    else if (payload.replayed) {
-      console.log(`Slack thread already requested in ${queued.chatId} (${queued.status}): ${payload.requestId}`);
-    } else console.log(`Queued Slack thread creation in ${queued.chatId}`);
+    else {
+      // A receipt, not a status line: the caller needs the request id to follow the thread, and to
+      // know whether repeating the command is safe. Without it a lost answer looked like a lost thread.
+      console.log(
+        payload.replayed
+          ? `Slack thread already requested in ${queued.chatId} (${queued.status}): ${payload.requestId}`
+          : `Queued Slack thread creation in ${queued.chatId}`,
+      );
+      console.log(formatCreateThreadReceipt(payload, queued.status, idempotencyKey));
+    }
     return payload;
   }
 
