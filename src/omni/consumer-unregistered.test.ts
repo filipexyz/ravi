@@ -205,13 +205,14 @@ describe("OmniConsumer instance gating", () => {
       } as typeof configValue;
     }
 
-    async function receive() {
+    async function receive(metadata: Record<string, unknown> = {}) {
       const consumer = new OmniConsumer({} as never, "http://omni.local", "test-key");
+      const event = makeEvent("luis-instance");
       // Past the gate the consumer needs the whole pipeline, which this harness does not mock: only the gate matters.
-      await consumer["handleMessageEvent"](
-        "message.received.whatsapp-baileys.luis-instance",
-        makeEvent("luis-instance"),
-      ).catch(() => {});
+      await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.luis-instance", {
+        ...event,
+        metadata: { ...event.metadata, ...metadata },
+      }).catch(() => {});
     }
 
     it("discards the event of a registered account whose native channel row is active", async () => {
@@ -221,6 +222,20 @@ describe("OmniConsumer instance gating", () => {
 
       expect(enabledReads).toBe(0);
       expect(publishCalls).toHaveLength(0);
+    });
+
+    it("lets the native driver's legacy bridge event through for an active account, and only that event", async () => {
+      registeredWhatsAppAccount({ luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active" } });
+
+      await receive({ nativeBridge: true });
+      expect(enabledReads).toBeGreaterThan(0);
+
+      // Anything else of the same account stays discarded: a plain event, a flag that is not the literal true.
+      for (const metadata of [{}, { nativeBridge: false }, { nativeBridge: "true" }, { nativeBridge: 1 }]) {
+        registeredWhatsAppAccount({ luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active" } });
+        await receive(metadata);
+        expect(enabledReads).toBe(0);
+      }
     });
 
     it("keeps delivering a shadow account, a disabled row, a row of another provider and an account without a row", async () => {
