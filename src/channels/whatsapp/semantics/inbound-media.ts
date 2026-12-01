@@ -163,6 +163,7 @@ export async function findAttachmentByMessageId(agentCwd: string, messageId: str
     const match = files.find((f) => f.includes(safeId));
     return match ? `${attachDir}/${match}` : undefined;
   } catch {
+    // no-cause: A missing or unreadable attachments folder means no saved file for the quoted message; the reply simply has no file line.
     return undefined;
   }
 }
