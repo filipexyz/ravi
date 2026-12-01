@@ -1149,12 +1149,13 @@ export class Gateway {
     if (!this.activeRuntimeSessions.has(sessionName)) return;
     if (this.terminalRuntimeSessions.has(sessionName)) return;
     this.clearPostDeliveryRenewal(sessionName);
-    const scheduledAfterActivity = this.runtimeActivitySequences.get(sessionName) ?? 0;
     const timer = setTimeout(() => {
       this.postDeliveryRenewals.delete(sessionName);
       if (!this.running || !this.activeRuntimeSessions.has(sessionName)) return;
       if (this.terminalRuntimeSessions.has(sessionName)) return;
-      if ((this.runtimeActivitySequences.get(sessionName) ?? 0) <= scheduledAfterActivity) return;
+      // No runtime event is needed to renew: the platform clears the indicator when the message is posted, and a
+      // quiet stretch of work (a long tool, the model thinking) sends no event for seconds (2026-12-01: ~6 s gap
+      // on the main session). The checks above and the terminal check keep a finished turn from lighting it again.
       const renewTarget = resolveTargetAtFire ? resolveTargetAtFire() : target;
       if (!renewTarget) return;
       this.workDrain
