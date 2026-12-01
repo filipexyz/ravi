@@ -91,11 +91,11 @@ func validateGroupAdmin(a *GroupAdminArgs) *ProtoError {
 			return bad("participants must be user JIDs")
 		}
 	}
-	if has["name"] && len(a.Name) > 100 {
-		return bad("name is at most 100 bytes")
+	if has["name"] && overChars(a.Name, 100) {
+		return bad("name is at most 100 characters")
 	}
-	if a.Description != nil && len(*a.Description) > 2048 {
-		return bad("description is at most 2048 bytes")
+	if a.Description != nil && overChars(*a.Description, 2048) {
+		return bad("description is at most 2048 characters")
 	}
 	if has["code"] {
 		code, ok := normalizeInviteCode(a.Code)
