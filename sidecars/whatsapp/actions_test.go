@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -234,5 +235,31 @@ func TestRequestsReachWhatsAppWithTheChatAndSenderTheHostGave(t *testing.T) {
 		if e := c(); e == nil || e.Code != CodeInvalidArgs || e.Retryable {
 			t.Fatalf("a JID whatsmeow cannot parse is invalid_args and not retryable: %v", e)
 		}
+	}
+}
+
+// The schema's maxLength counts characters, not bytes: a multi-codepoint emoji or a long accented text is valid.
+func TestLengthLimitsCountCharactersNotBytes(t *testing.T) {
+	family := "👨🏽‍👩🏽‍👧🏽‍👦🏽" // 11 characters, 41 bytes
+	if len(family) <= 32 {
+		t.Fatalf("test emoji must be over 32 bytes, is %d", len(family))
+	}
+	fake := NewFakeTransport(true)
+	h := newHarness(t, fake, time.Second)
+	h.hello()
+	h.req("c", "connect", map[string]any{})
+	h.res("c")
+	h.req("fam", "sendReaction", map[string]any{"chat": dmChat, "messageId": someMsg, "emoji": family})
+	h.req("32", "sendReaction", map[string]any{"chat": dmChat, "messageId": someMsg, "emoji": strings.Repeat("é", 32)})
+	h.req("33", "sendReaction", map[string]any{"chat": dmChat, "messageId": someMsg, "emoji": strings.Repeat("é", 33)})
+	h.req("long", "editMessage", map[string]any{"chat": dmChat, "messageId": someMsg, "text": strings.Repeat("é", 65536)})
+	h.req("over", "editMessage", map[string]any{"chat": dmChat, "messageId": someMsg, "text": strings.Repeat("é", 65537)})
+	for id, want := range map[string]bool{"fam": true, "32": true, "33": false, "long": true, "over": false} {
+		if r := h.res(id); (r["ok"] == true) != want {
+			t.Errorf("%s: ok=%v, want %v (%v)", id, r["ok"], want, r)
+		}
+	}
+	if overChars("ééé", 3) || !overChars("éééé", 3) || overChars("", 0) || !overChars("a", 0) {
+		t.Error("overChars boundary is wrong")
 	}
 }

@@ -420,8 +420,8 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 		if e := strictDecode(raw, &a); e != nil {
 			return nil, e
 		}
-		if !validJID(a.Chat) || !validMessageID(a.MessageID) || a.Emoji == nil || len(*a.Emoji) > 32 || (a.Sender != "" && !validJID(a.Sender)) {
-			return nil, newErr(CodeInvalidArgs, false, "sendReaction needs a valid chat, a message id, an emoji of at most 32 bytes (empty removes it) and an optional valid sender")
+		if !validJID(a.Chat) || !validMessageID(a.MessageID) || a.Emoji == nil || overChars(*a.Emoji, 32) || (a.Sender != "" && !validJID(a.Sender)) {
+			return nil, newErr(CodeInvalidArgs, false, "sendReaction needs a valid chat, a message id, an emoji of at most 32 characters (empty removes it) and an optional valid sender")
 		}
 		out, err := s.tr.SendReaction(ctx, a)
 		if err != nil {
@@ -433,8 +433,8 @@ func (s *Session) dispatch(ctx context.Context, op string, raw json.RawMessage) 
 		if e := strictDecode(raw, &a); e != nil {
 			return nil, e
 		}
-		if !validJID(a.Chat) || !validMessageID(a.MessageID) || a.Text == "" || len(a.Text) > 65536 {
-			return nil, newErr(CodeInvalidArgs, false, "editMessage needs a valid chat, a message id and a text of 1 to 65536 bytes")
+		if !validJID(a.Chat) || !validMessageID(a.MessageID) || a.Text == "" || overChars(a.Text, 65536) {
+			return nil, newErr(CodeInvalidArgs, false, "editMessage needs a valid chat, a message id and a text of 1 to 65536 characters")
 		}
 		out, err := s.tr.EditMessage(ctx, a)
 		if err != nil {

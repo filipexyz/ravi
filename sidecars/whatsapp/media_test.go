@@ -21,17 +21,19 @@ func goodMedia() SendMediaArgs {
 func TestSendMediaArgumentsAreValidatedBeforeAnyFileIsTouched(t *testing.T) {
 	with := func(f func(*SendMediaArgs)) SendMediaArgs { a := goodMedia(); f(&a); return a }
 	bad := map[string]SendMediaArgs{
-		"bad to":           with(func(a *SendMediaArgs) { a.To = "x" }),
-		"unknown kind":     with(func(a *SendMediaArgs) { a.Kind = "gif" }),
-		"relative path":    with(func(a *SendMediaArgs) { a.Path = "a.jpg" }),
-		"mime no slash":    with(func(a *SendMediaArgs) { a.MimeType = "image" }),
-		"caption on voice": with(func(a *SendMediaArgs) { a.Kind = "voice"; a.Caption = "oi" }),
-		"caption on audio": with(func(a *SendMediaArgs) { a.Kind = "audio"; a.Caption = "oi" }),
-		"caption sticker":  with(func(a *SendMediaArgs) { a.Kind = "sticker"; a.Caption = "oi" }),
-		"fileName on img":  with(func(a *SendMediaArgs) { a.FileName = "a.jpg" }),
-		"long caption":     with(func(a *SendMediaArgs) { a.Caption = strings.Repeat("a", 65537) }),
-		"long clientId":    with(func(a *SendMediaArgs) { a.ClientID = strings.Repeat("a", 65) }),
-		"empty quotedId":   with(func(a *SendMediaArgs) { a.QuotedID = strings.Repeat("a", 129) }),
+		"bad to":                      with(func(a *SendMediaArgs) { a.To = "x" }),
+		"unknown kind":                with(func(a *SendMediaArgs) { a.Kind = "gif" }),
+		"relative path":               with(func(a *SendMediaArgs) { a.Path = "a.jpg" }),
+		"mime no slash":               with(func(a *SendMediaArgs) { a.MimeType = "image" }),
+		"caption on voice":            with(func(a *SendMediaArgs) { a.Kind = "voice"; a.Caption = "oi" }),
+		"caption on audio":            with(func(a *SendMediaArgs) { a.Kind = "audio"; a.Caption = "oi" }),
+		"caption sticker":             with(func(a *SendMediaArgs) { a.Kind = "sticker"; a.Caption = "oi" }),
+		"fileName on img":             with(func(a *SendMediaArgs) { a.FileName = "a.jpg" }),
+		"long caption":                with(func(a *SendMediaArgs) { a.Caption = strings.Repeat("a", 65537) }),
+		"caption over in characters":  with(func(a *SendMediaArgs) { a.Caption = strings.Repeat("é", 65537) }),
+		"fileName over in characters": with(func(a *SendMediaArgs) { a.Kind = "document"; a.FileName = strings.Repeat("é", 256) }),
+		"long clientId":               with(func(a *SendMediaArgs) { a.ClientID = strings.Repeat("a", 65) }),
+		"empty quotedId":              with(func(a *SendMediaArgs) { a.QuotedID = strings.Repeat("a", 129) }),
 	}
 	for name, a := range bad {
 		if e := validateSendMedia(a); e == nil || e.Code != CodeInvalidArgs || e.Retryable {
@@ -46,6 +48,9 @@ func TestSendMediaArgumentsAreValidatedBeforeAnyFileIsTouched(t *testing.T) {
 			a.Caption = "segue"
 			a.MimeType = "application/pdf"
 		}),
+		// The schema counts characters: 65536 two-byte characters and a 255-character accented name are valid.
+		with(func(a *SendMediaArgs) { a.Caption = strings.Repeat("é", 65536) }),
+		with(func(a *SendMediaArgs) { a.Kind = "document"; a.FileName = strings.Repeat("é", 255) }),
 		with(func(a *SendMediaArgs) {
 			a.Kind = "voice"
 			a.MimeType = "audio/ogg"
