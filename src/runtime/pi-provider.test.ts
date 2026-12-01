@@ -22,6 +22,8 @@ import {
   type PiRpcResponse,
   type PiRpcStartInput,
   type PiRpcTransport,
+  DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS,
+  resolvePiFirstOutputTimeoutMs,
 } from "./pi-provider.js";
 import { classifyRuntimeContextWindowFailure } from "./context-window-recovery.js";
 import { buildPluginSkillVisibilitySnapshot } from "./skill-visibility.js";
@@ -384,6 +386,38 @@ describe("Pi runtime provider", () => {
         guarantee: "adapter",
       },
     });
+  });
+
+  it("declares its liveness contract: a first-output window and a durable pre-tool gate", () => {
+    expect(createPiRuntimeProvider().getCapabilities().turnLiveness).toEqual({
+      firstOutputTimeoutMs: DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS,
+      toolGate: "durable_before_execute",
+    });
+    expect(DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS).toBe(180_000);
+    expect(resolvePiFirstOutputTimeoutMs("60000")).toBe(60_000);
+    expect(resolvePiFirstOutputTimeoutMs("0")).toBe(DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS);
+    expect(resolvePiFirstOutputTimeoutMs("lixo")).toBe(DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS);
+    expect(resolvePiFirstOutputTimeoutMs(undefined)).toBe(DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS);
+  });
+
+  it("reports thinking deltas as model activity, so a long think is not taken for a dead stream", async () => {
+    const transport = new FakePiRpcTransport();
+    transport.pushEvent({ type: "agent_start" });
+    transport.pushEvent({
+      type: "message_update",
+      message: assistantMessage(""),
+      assistantMessageEvent: { type: "thinking_delta", delta: "pensando" },
+    });
+    transport.pushEvent({ type: "agent_end", messages: [assistantMessage("fim")] });
+
+    const events = await collectRuntimeEvents(
+      createPiRuntimeProvider({ transport }).startSession(createStartRequest("pensa")).events,
+    );
+
+    const types = events.map((event) => event.type);
+    // agent_start is the runtime starting, not the model answering: it must not count as activity.
+    expect(types.filter((type) => type === "provider.activity")).toHaveLength(1);
+    expect(types.indexOf("provider.activity")).toBeGreaterThan(types.indexOf("status"));
   });
 
   it("loads the Ravi permission extension on the Pi RPC process", async () => {

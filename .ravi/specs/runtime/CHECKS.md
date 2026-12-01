@@ -23,6 +23,9 @@
 - Internal `turn.failed` diagnostics retain the raw error while channel responses, live-state summaries, waited CLI errors, and observation prompts omit local paths, runtime exception details, and credential-shaped values.
 - Provider inactivity requests interruption before the runtime transport closes.
 - After a tool, compaction may exceed the post-tool inactivity window without aborting the turn. This applies both to in-process tool completions and callbacks delivered during compaction. A provider that goes silent after leaving compaction still times out after a fresh full window.
+- A provider with `turnLiveness` is timed out at its first-output window when it shows no model output; a thinking delta counts as output, `agent_start` status does not (`src/runtime/turn-liveness.test.ts`, `src/runtime/pi-provider.test.ts`).
+- A silent turn with a clean durable attempt on a `durable_before_execute` provider keeps its own input, counted once, ahead of its successors; a second silent death of the same input is not re-run; a cron run ignores the `turnReplayed` terminal (`src/runtime/host-session.test.ts`, `src/cron/turn-outcome.test.ts`).
+- In the event loop: a silent turn is cut at the first-output window and its input re-run once (`phase: "first_output"`, `turnReplayed: true`); a second silent death is not re-run; a superseded turn whose successors come back does not report `turnReplayed`; a pending permission approval keeps the idle window (`src/runtime/session-trace.test.ts`, describe "first-output window"). The Pi tool gate marks `startedTool` before allow (`src/runtime/runtime-request-builder.crash-recovery.test.ts`).
 - Ambiguous inactivity recovery preserves the logical delivery id and marks only the active turn for reconciliation.
 - A second consecutive inactivity for the same session is suppressed, traced, and sent to the operator alert path instead of the user channel.
 

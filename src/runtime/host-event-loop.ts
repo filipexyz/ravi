@@ -101,7 +101,14 @@ import {
   type NativeBackgroundTask,
 } from "./background-work.js";
 import {
+  decideSilentTurnReplay,
+  describeSilentTurnReplayRefusal,
+  isModelOutputEvent,
+  resolveProviderTurnInactivityDeadline,
+} from "./turn-liveness.js";
+import {
   LEGACY_RUNTIME_PROVIDER_ID,
+  countSilentTurnReplays,
   getCrashRecoveryReplayablePendingRuntimeMessages,
   getPendingRuntimeTurnSuccessors,
   getRuntimeTurnReplaySafety,
@@ -1518,9 +1525,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     Number(process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS) || 3 * 60 * 1000,
   );
   const PROVIDER_TURN_INACTIVITY_TIMEOUT_MS = Math.max(1_000, resolveRuntimeTurnInactivityMs());
+  // Check often enough for the shortest window this provider can be held to.
   const PROVIDER_TURN_INACTIVITY_CHECK_MS = Math.min(
     30_000,
-    Math.max(1_000, Math.floor(PROVIDER_TURN_INACTIVITY_TIMEOUT_MS / 10)),
+    Math.max(
+      1_000,
+      Math.floor(
+        Math.min(
+          PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+          runtimeCapabilities.turnLiveness?.firstOutputTimeoutMs ?? PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+        ) / 10,
+      ),
+    ),
   );
   const IDLE_SESSION_TTL_MS = resolveRuntimeIdleSessionTtlMs();
   const BACKGROUND_TASK_TTL_MS = resolveRuntimeBackgroundTaskTtlMs();
@@ -2586,8 +2602,17 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     if (delivered && channelResponseText.trim() === pending) channelResponseText = "";
   };
 
-  const recordProviderTurnInactivityTimeout = (idleMs: number, autoRecovered: boolean) => {
+  const recordProviderTurnInactivityTimeout = (
+    idleMs: number,
+    autoRecovered: boolean,
+    watch: { timeoutMs: number; phase: "first_output" | "idle"; turnReplayed: boolean },
+  ) => {
     const currentTurnId = streaming.currentTraceTurnId;
+    const timeoutMs = watch.timeoutMs;
+    const timeoutError =
+      watch.phase === "first_output"
+        ? `Provider produced no model output for ${timeoutMs}ms.`
+        : `Provider produced no runtime events for ${timeoutMs}ms.`;
     if ((!currentTurnId || streaming.currentTraceTurnTerminalRecorded) && !streaming.currentCrashRecoveryAttemptId) {
       return;
     }
@@ -2596,13 +2621,15 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       runId,
       sessionName,
       turnId: currentTurnId,
-      timeoutMs: PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+      timeoutMs,
+      phase: watch.phase,
       idleMs,
     });
     safeEmit(`ravi.session.${sessionName}.runtime`, {
       type: "provider.inactive",
       reason: PROVIDER_TURN_INACTIVITY_REASON,
-      timeoutMs: PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+      timeoutMs,
+      phase: watch.phase,
       idleMs,
       sessionName,
       turnId: currentTurnId,
@@ -2617,7 +2644,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       source: streaming.currentSource,
       payloadJson: {
         reason: PROVIDER_TURN_INACTIVITY_REASON,
-        timeoutMs: PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+        timeoutMs,
         idleMs,
         pendingMessages: streaming.pendingMessages.length,
         currentTurnPendingIds: streaming.currentTurnPendingIds ?? [],
@@ -2627,28 +2654,34 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       status: "timeout",
       eventType: "turn.failed",
       abortReason: PROVIDER_TURN_INACTIVITY_REASON,
-      error: `Provider produced no runtime events for ${PROVIDER_TURN_INACTIVITY_TIMEOUT_MS}ms.`,
+      error: timeoutError,
       payloadJson: {
         reason: PROVIDER_TURN_INACTIVITY_REASON,
-        timeoutMs: PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+        timeoutMs,
         idleMs,
+        phase: watch.phase,
         autoRecovered,
+        turnReplayed: watch.turnReplayed,
       },
     });
     flushObservationEvents("turn.failed", {
       provider: runtimeSession.provider,
       reason: PROVIDER_TURN_INACTIVITY_REASON,
-      timeoutMs: PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+      timeoutMs,
       idleMs,
       autoRecovered,
     });
     void emitHostRuntimeTerminal({
       type: "turn.failed",
-      error: `Provider produced no runtime events for ${PROVIDER_TURN_INACTIVITY_TIMEOUT_MS}ms.`,
+      error: timeoutError,
       recoverable: true,
       reason: PROVIDER_TURN_INACTIVITY_REASON,
-      timeoutMs: PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+      timeoutMs,
+      phase: watch.phase,
       idleMs,
+      // The same input runs again as a new turn: whoever waits for this turn's outcome (a cron run)
+      // must wait for that turn instead of recording this one.
+      ...(watch.turnReplayed ? { turnReplayed: true } : {}),
     });
   };
 
@@ -3307,6 +3340,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     });
     return runtimeSessionClosePromise;
   };
+  // Trace turn that last showed model output; the first-output watch applies until it matches.
+  let modelOutputTurnId: string | null | undefined;
   const readNextRuntimeEvent = async (): Promise<IteratorResult<RuntimeEvent>> => {
     const nextEvent = runtimeEventIterator.next();
     let interval: ReturnType<typeof setInterval> | undefined;
@@ -3318,16 +3353,46 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         if (!streaming.turnActive || streaming.toolRunning || streaming.compacting) return;
 
         const idleMs = Date.now() - streaming.lastActivity;
-        if (idleMs < PROVIDER_TURN_INACTIVITY_TIMEOUT_MS) return;
+        const deadline = resolveProviderTurnInactivityDeadline({
+          liveness: runtimeCapabilities.turnLiveness,
+          modelOutputSeen:
+            modelOutputTurnId !== undefined && modelOutputTurnId === (streaming.currentTraceTurnId ?? null),
+          awaitingApproval: approvalWaits.pending() > 0,
+          idleTimeoutMs: PROVIDER_TURN_INACTIVITY_TIMEOUT_MS,
+        });
+        if (idleMs < deadline.timeoutMs) return;
 
         timedOut = true;
         const safety = getRuntimeTurnReplaySafety(streaming, crashRecovery);
         const reconcileCurrentTurn = runtimeSession.ambiguousTurnRecoveryStrategy === "reconcile_by_client_message_id";
+        // A stream that never answered is the common case of a dead provider (see the runtime spec):
+        // when every tool passes a durable host gate, "no tool marker" is proof the turn left no
+        // effect, so the input runs again once instead of being lost with the turn.
+        const replayDecision = decideSilentTurnReplay({
+          liveness: runtimeCapabilities.turnLiveness,
+          safety,
+          volatileToolStarted: streaming.currentTurnToolStarted === true,
+          volatileInputMutated: streaming.currentTurnInputMutated === true,
+          priorReplays: countSilentTurnReplays(streaming),
+        });
+        const currentTurnIds = new Set(streaming.currentTurnPendingIds ?? []);
         const stashedCount = stashOwnedPendingMessages({
           crashRecovery,
           reconcileCurrentTurn,
+          replaySilentTurn: replayDecision.replay,
         });
-        recordProviderTurnInactivityTimeout(idleMs, stashedCount > 0);
+        // The turn is re-run only if its own input made it into the stash: a superseded turn stashes
+        // only its successors, and whoever waits on this turn (a cron run) must not wait on theirs.
+        const stashed = stashedMessages.get(sessionName) ?? [];
+        const currentTurnStashed =
+          currentTurnIds.size === 0
+            ? stashedCount > 0
+            : stashed.some((message) => message.pendingId !== undefined && currentTurnIds.has(message.pendingId));
+        recordProviderTurnInactivityTimeout(idleMs, stashedCount > 0, {
+          timeoutMs: deadline.timeoutMs,
+          phase: deadline.phase,
+          turnReplayed: replayDecision.replay && currentTurnStashed,
+        });
         if (stashedCount > 0) {
           restartStashedReason = PROVIDER_TURN_INACTIVITY_REASON;
           if (reconcileCurrentTurn && !safety.replayable) {
@@ -3340,9 +3405,11 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             });
           }
         } else {
-          log.warn("Skipping provider inactivity replay because the current turn is not replay-safe", {
+          log.warn("Provider inactivity left nothing to re-run", {
             runId,
             sessionName,
+            reason: replayDecision.reason,
+            detail: describeSilentTurnReplayRefusal(replayDecision.reason),
             startedTool: safety.startedTool,
             materializedOutput: safety.materializedOutput,
             durableBinding: safety.durableBinding,
@@ -3450,6 +3517,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       }
       providerRawEventCount++;
       streaming.lastActivity = Date.now();
+      if (isModelOutputEvent(event)) modelOutputTurnId = streaming.currentTraceTurnId ?? null;
       if (ownsRuntimeSlot()) {
         noteRuntimeTurnSignal(sessionName, streaming.currentTraceTurnId, streaming.lastActivity);
         const attemptId = streaming.currentCrashRecoveryAttemptId;
