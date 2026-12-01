@@ -15,7 +15,12 @@ import {
   type NativeChannelDriver,
   type NativeChannelRuntimeHealth,
 } from "../native/driver.js";
-import type { NativePresenceDelivery, NativeTextDelivery } from "../native/types.js";
+import type {
+  NativeChatActionDelivery,
+  NativeChatActionDeliveryResult,
+  NativePresenceDelivery,
+  NativeTextDelivery,
+} from "../native/types.js";
 import { toTransportChatJid } from "./chat-id.js";
 import { createWhatsAppControlHandler } from "./control.js";
 import { WhatsAppPairingSession } from "./pairing.js";
@@ -33,6 +38,7 @@ import {
 } from "./neutral-dispatcher.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { ensureWhatsappMediaDir, createInboundMediaLoader, whatsappMediaDir } from "./inbound-media-loader.js";
+import { RecentOutcomes } from "./recent-outcomes.js";
 import { ChatSendLanes, type ChatSendLanesOptions } from "./send-lanes.js";
 import { StoreShadowSink } from "./shadow-sink.js";
 import { WhatsAppTransportError, type WhatsAppTransport, type WhatsAppTransportSnapshot } from "./transport/port.js";
@@ -95,8 +101,9 @@ export interface WhatsAppNativeChannelDriverOptions {
 }
 
 /**
- * The native `whatsapp` channel driver: it brings the transport up, reports health, delivers text and takes inbound
- * direct messages through `inbound.ts` (the ack contract, the neutral layer, and the dispatcher port). Event types and
+ * The native `whatsapp` channel driver: it brings the transport up, reports health, delivers text, chat actions
+ * (reaction, edit, delete) and typing (text and actions share one send lane per chat) and takes inbound direct messages
+ * through `inbound.ts` (the ack contract, the neutral layer, and the dispatcher port). Event types and
  * chats the neutral layer cannot handle yet (groups, edits, reactions) are answered `retry`: nothing is acknowledged
  * that did not reach the backend.
  *
@@ -112,7 +119,7 @@ export function createWhatsAppNativeChannelDriver(
     schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
     driverId: WHATSAPP_NATIVE_DRIVER_ID,
     provider: WHATSAPP_NATIVE_PROVIDER,
-    capabilities: ["inbound", "text_delivery", "presence"],
+    capabilities: ["inbound", "text_delivery", "chat_actions", "presence"],
   });
 
   return {
@@ -143,7 +150,10 @@ export function createWhatsAppNativeChannelDriver(
             // A `/slash` command's answer: ordered with the chat's other sends, one `clientId` per answer.
             clientCounter += 1;
             const clientId = clientIdForIdempotencyKey(`slash:${instance}:${chat}:${Date.now()}:${clientCounter}`);
-            await lanes.run(chat, () => transport.sendText({ to: chat, text, clientId }));
+            // The key is new for every answer and nothing redelivers it, so a spent hold must not block the chat for it.
+            await lanes.run(chat, clientId, () => transport.sendText({ to: chat, text, clientId }), {
+              blockOnSpentHold: false,
+            });
           },
           // The media of a direct message: the sidecar downloads it into the instance's media directory.
           createInboundMediaLoader({ instance, mediaDir: loaderMediaDir, transport }),
@@ -168,10 +178,10 @@ export function createWhatsAppNativeChannelDriver(
           ...(options.inbound?.deps ? { deps: options.inbound.deps } : {}),
           ...(options.inbound?.guardEffects ? { guardEffects: options.inbound.guardEffects } : {}),
           markRead: ({ chat, messageId }) => transport.markRead({ chat, messageIds: [messageId] }),
-          sendReply: (chat, text, idempotencyKey) =>
-            lanes.run(chat, () =>
-              transport.sendText({ to: chat, text, clientId: clientIdForIdempotencyKey(idempotencyKey) }),
-            ),
+          sendReply: (chat, text, idempotencyKey) => {
+            const clientId = clientIdForIdempotencyKey(idempotencyKey);
+            return lanes.run(chat, clientId, () => transport.sendText({ to: chat, text, clientId }));
+          },
         }),
       );
       // A pairing left by a dead runner is a credential that opens nothing: every instance's `pairing/` goes at boot.
@@ -183,6 +193,7 @@ export function createWhatsAppNativeChannelDriver(
         descriptor: runtimeDescriptor,
         controls: createWhatsAppControlHandler({ transport, pairing }),
         delivery: createWhatsAppTextDelivery(instance, transport, lanes),
+        actions: createWhatsAppChatActionDelivery(instance, transport, lanes),
         presence: createWhatsAppPresenceDelivery(instance, transport),
         start: () => transport.start(),
         async stop() {
@@ -292,7 +303,7 @@ export function createWhatsAppTextDelivery(
       // sidecar sends a `clientId` once per sidecar process (memory of about an hour): a retry after a timeout or a
       // `rate_limited` does not send twice, but a sidecar restart forgets it, so across a restart delivery is at least
       // once. The chat lane keeps per-chat order while the sidecar answers `rate_limited` (see `send-lanes.ts`).
-      const sent = await lanes.run(to, () => transport.sendText({ to, text: request.text, clientId }));
+      const sent = await lanes.run(to, clientId, () => transport.sendText({ to, text: request.text, clientId }));
       return {
         provider: WHATSAPP_NATIVE_PROVIDER,
         platformMessageId: sent.messageId,
@@ -300,6 +311,74 @@ export function createWhatsAppTextDelivery(
       };
     },
   };
+}
+
+/**
+ * Reaction, edit and delete go through the SAME per-chat lane as text, so the order a person sees (a reply, then the
+ * reaction to it, then an edit) is the order the sidecar runs them, and the chat never has more than one request in
+ * flight. The transport has no idempotency key for these operations, so a finished action is remembered by its key for a
+ * while: a job the consumer redelivers after a crash between the send and the ack does not run the action twice (a
+ * second delete would fail). Across a sidecar or process restart the action may run once more: delivery is at least once.
+ *
+ * A reaction to someone else's message in a group needs the sender, which a chat action does not carry yet; until the
+ * inbound ledger can supply it, only messages whose sender the sidecar can infer (the account's own) are reachable.
+ * Thread actions belong to Slack and are refused for good.
+ */
+export function createWhatsAppChatActionDelivery(
+  instance: string,
+  transport: WhatsAppTransport,
+  lanes: ChatSendLanes = new ChatSendLanes(),
+  outcomes: RecentOutcomes<NativeChatActionDeliveryResult> = new RecentOutcomes(),
+): NativeChatActionDelivery {
+  return {
+    channelId: WHATSAPP_NATIVE_PROVIDER,
+    supports: (target) => supportsTarget(target, instance),
+    async executeChatAction(request) {
+      // Validate before the first await so concurrent calls reach the transport in call order.
+      const chat = toTransportChatJid(request.target.chatId);
+      const key = clientIdForIdempotencyKey(request.idempotencyKey);
+      const action = request.action;
+      let operation: () => Promise<NativeChatActionDeliveryResult>;
+      switch (action.actionId) {
+        case "message.react":
+          operation = async () =>
+            sentResult(
+              await transport.sendReaction({
+                chat,
+                messageId: action.providerMessageId,
+                // An empty emoji takes the reaction back.
+                emoji: action.operation === "remove" ? "" : action.emoji,
+              }),
+            );
+          break;
+        case "message.edit":
+          operation = async () =>
+            sentResult(await transport.editMessage({ chat, messageId: action.providerMessageId, text: action.text }));
+          break;
+        case "message.delete":
+          operation = async () => {
+            await transport.deleteMessage({ chat, messageId: action.providerMessageId, forEveryone: true });
+            return { provider: WHATSAPP_NATIVE_PROVIDER };
+          };
+          break;
+        default:
+          throw new WhatsAppTransportError(
+            "unsupported_action",
+            `WhatsApp does not support the chat action ${action.actionId}`,
+            false,
+          );
+      }
+      const remembered = outcomes.get(key);
+      if (remembered) return remembered;
+      const result = await lanes.run(chat, key, operation);
+      outcomes.set(key, result);
+      return result;
+    },
+  };
+}
+
+function sentResult(sent: { readonly messageId: string; readonly timestamp: number }): NativeChatActionDeliveryResult {
+  return { provider: WHATSAPP_NATIVE_PROVIDER, platformMessageId: sent.messageId, providerTimestamp: sent.timestamp };
 }
 
 export function createWhatsAppPresenceDelivery(instance: string, transport: WhatsAppTransport): NativePresenceDelivery {

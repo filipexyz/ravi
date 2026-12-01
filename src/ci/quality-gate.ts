@@ -66,6 +66,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/inbound-media-loader.test.ts",
     "src/channels/whatsapp/inbound-media-parity.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
+    "src/channels/whatsapp/recent-outcomes.test.ts",
+    "src/channels/whatsapp/send-lanes.test.ts",
     "src/channels/whatsapp/transport/sidecar.test.ts",
     "src/channels/whatsapp/transport/fake.test.ts",
     "src/channels/whatsapp/transport/framing.test.ts",

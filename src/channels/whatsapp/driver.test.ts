@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelConfig } from "../../router/router-db.js";
+import type { ChannelChatActionContent } from "../chat-actions.js";
 import type { MessageTarget } from "../../runtime/message-types.js";
 import {
   NATIVE_CHANNEL_DRIVER_PROTOCOL,
@@ -71,14 +72,18 @@ const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 /** Timers the test moves by hand, so a `rate_limited` hold never waits on the clock. */
 class ManualTimers implements SendLaneTimers {
-  private now = 0;
+  private clock = 0;
   private seq = 0;
   private readonly tasks = new Map<number, { at: number; run: () => void }>();
 
   setTimeout(callback: () => void, ms: number): unknown {
     const id = ++this.seq;
-    this.tasks.set(id, { at: this.now + ms, run: callback });
+    this.tasks.set(id, { at: this.clock + ms, run: callback });
     return id;
+  }
+
+  now(): number {
+    return this.clock;
   }
 
   clearTimeout(handle: unknown): void {
@@ -90,18 +95,18 @@ class ManualTimers implements SendLaneTimers {
   }
 
   async advance(ms: number): Promise<void> {
-    const target = this.now + ms;
+    const target = this.clock + ms;
     for (;;) {
       const due = [...this.tasks.entries()]
         .filter(([, task]) => task.at <= target)
         .sort((a, b) => a[1].at - b[1].at)[0];
       if (!due) break;
       this.tasks.delete(due[0]);
-      this.now = due[1].at;
+      this.clock = due[1].at;
       due[1].run();
       await settle();
     }
-    this.now = target;
+    this.clock = target;
     await settle();
   }
 }
@@ -113,7 +118,7 @@ function sendTexts(fake: FakeWhatsAppTransport): string[] {
 }
 
 describe("whatsapp native channel driver", () => {
-  it("declares text delivery and presence, and no inbound until 1a-ii", () => {
+  it("declares inbound, text delivery, chat actions and presence", () => {
     const driver = createWhatsAppNativeChannelDriver({ createTransport: () => new FakeWhatsAppTransport() });
 
     expect(driver.descriptor).toEqual({
@@ -121,7 +126,7 @@ describe("whatsapp native channel driver", () => {
       schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
       driverId: WHATSAPP_NATIVE_DRIVER_ID,
       provider: "whatsapp",
-      capabilities: ["inbound", "text_delivery", "presence"],
+      capabilities: ["inbound", "text_delivery", "chat_actions", "presence"],
     });
   });
 
@@ -143,7 +148,7 @@ describe("whatsapp native channel driver", () => {
     ]);
     expect(manager.deliveries()).toHaveLength(1);
     expect(manager.presenceDeliveries()).toHaveLength(1);
-    expect(manager.actionDeliveries()).toHaveLength(0);
+    expect(manager.actionDeliveries()).toHaveLength(1);
 
     await manager.stop();
     expect(fake.snapshot().phase).toBe("stopped");
@@ -473,6 +478,298 @@ describe("whatsapp text delivery", () => {
     expect(clientIdForIdempotencyKey(long)).toBe(clientIdForIdempotencyKey(long));
     expect(clientIdForIdempotencyKey(`${long}y`)).not.toBe(clientIdForIdempotencyKey(long));
     expect(clientIdForIdempotencyKey("with space")).toMatch(/^rv-[0-9a-f]{48}$/);
+  });
+});
+
+describe("whatsapp chat blocked after a spent hold", () => {
+  const SPENT: ChatSendLanesOptions = { initialDelayMs: 100, maxDelayMs: 100, maxHoldMs: 250, blockTtlMs: 1_000 };
+
+  async function blockedSetup() {
+    const timers = new ManualTimers();
+    const ctx = await runtimeFor(undefined, "main", { ...SPENT, timers });
+    await ctx.runtime.start();
+    const deliver = (text: string, chat = CHAT) =>
+      ctx.runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: `k-${text}`, target: target(chat), text });
+    /** A is refused until its hold is spent: the lane fails it retryably and the chat waits for it. */
+    const spendHoldOnA = async () => {
+      ctx.fake.failNext("sendText", new WhatsAppTransportError("rate_limited", "full", true), 3);
+      const a = deliver("A").catch((e) => e);
+      await settle();
+      await timers.advance(250);
+      return a;
+    };
+    return { ...ctx, timers, deliver, spendHoldOnA };
+  }
+
+  it("refuses the next message of the chat, unsent, until the refused one is redelivered and goes out", async () => {
+    const { fake, deliver, spendHoldOnA } = await blockedSetup();
+
+    const errorA = await spendHoldOnA();
+    expect(errorA).toMatchObject({ code: "rate_limited", retryable: true });
+    // The serial consumer moves on to B of the same chat. It must not overtake A.
+    const errorB = await deliver("B").catch((e) => e);
+
+    expect(errorB).toMatchObject({ code: "chat_blocked", retryable: true });
+    expect(fake.sent).toHaveLength(0);
+    expect(sendTexts(fake)).toEqual(["A", "A", "A"]);
+
+    // The consumer redelivers both; A goes out first and lifts the block, then B.
+    await deliver("A");
+    await deliver("B");
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["A", "B"]);
+  });
+
+  it("keeps refusing the chat when B is redelivered before A, and lets B through right after A", async () => {
+    const { fake, deliver, spendHoldOnA } = await blockedSetup();
+    await spendHoldOnA();
+
+    await expect(deliver("B")).rejects.toMatchObject({ code: "chat_blocked" });
+    await expect(deliver("B")).rejects.toMatchObject({ code: "chat_blocked" });
+    await deliver("A");
+    await deliver("B");
+
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["A", "B"]);
+  });
+
+  it("does not block other chats", async () => {
+    const { fake, deliver, spendHoldOnA } = await blockedSetup();
+    await spendHoldOnA();
+
+    await deliver("C", OTHER_CHAT);
+
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["C"]);
+  });
+
+  it("blocks the chat for a chat action too, not only for text", async () => {
+    const { runtime, fake, spendHoldOnA } = await blockedSetup();
+    await spendHoldOnA();
+
+    const error = await runtime
+      .actions!.executeChatAction({
+        sessionName: "s",
+        idempotencyKey: "react-1",
+        target: target(),
+        action: { type: "chat_action", actionId: "message.react", providerMessageId: "M1", emoji: "👍" },
+      })
+      .catch((e) => e);
+
+    expect(error).toMatchObject({ code: "chat_blocked", retryable: true });
+    expect(fake.calls.some((call) => call.op === "sendReaction")).toBe(false);
+  });
+
+  it("keeps the block when the redelivery of A is refused again, and lifts it once A goes out", async () => {
+    const { fake, deliver, timers, spendHoldOnA } = await blockedSetup();
+    await spendHoldOnA();
+
+    fake.failNext("sendText", new WhatsAppTransportError("rate_limited", "full", true), 3);
+    const again = deliver("A").catch((e) => e);
+    await settle();
+    await timers.advance(250);
+    expect(await again).toMatchObject({ code: "rate_limited" });
+    await expect(deliver("B")).rejects.toMatchObject({ code: "chat_blocked" });
+
+    await deliver("A");
+    await deliver("B");
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["A", "B"]);
+  });
+
+  it("lifts the block when A ends for any other reason, so a lost request cannot hold the chat", async () => {
+    const { fake, deliver, spendHoldOnA } = await blockedSetup();
+    await spendHoldOnA();
+
+    fake.failNext("sendText", new WhatsAppTransportError("not_connected", "offline", false));
+    await expect(deliver("A")).rejects.toMatchObject({ code: "not_connected" });
+    await deliver("B");
+
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["B"]);
+  });
+
+  it("lets the chat go after the block expires, when the consumer never redelivers A", async () => {
+    const { fake, deliver, timers, spendHoldOnA } = await blockedSetup();
+    await spendHoldOnA();
+
+    await timers.advance(900);
+    await expect(deliver("B")).rejects.toMatchObject({ code: "chat_blocked" });
+    await timers.advance(200);
+    await deliver("B");
+
+    expect(fake.sent.map((entry) => (entry.args as { text: string }).text)).toEqual(["B"]);
+  });
+
+  it("forgets the blocks when the runtime stops", async () => {
+    const { runtime, spendHoldOnA } = await blockedSetup();
+    await spendHoldOnA();
+    await runtime.stop();
+
+    await expect(
+      runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: "k-B", target: target(), text: "B" }),
+    ).rejects.toMatchObject({ code: "transport_stopped" });
+  });
+});
+
+describe("whatsapp chat actions", () => {
+  const react: ChannelChatActionContent = {
+    type: "chat_action",
+    actionId: "message.react",
+    providerMessageId: "M1",
+    emoji: "👍",
+  };
+  const edit: ChannelChatActionContent = {
+    type: "chat_action",
+    actionId: "message.edit",
+    providerMessageId: "M2",
+    text: "corrigido",
+  };
+  const remove: ChannelChatActionContent = { type: "chat_action", actionId: "message.delete", providerMessageId: "M3" };
+  const act = (
+    runtime: NativeChannelDriverRuntime,
+    idempotencyKey: string,
+    action: ChannelChatActionContent,
+    chat = CHAT,
+  ) => runtime.actions!.executeChatAction({ sessionName: "s", idempotencyKey, target: target(chat), action });
+  const ops = (fake: FakeWhatsAppTransport) => fake.calls.map((call) => call.op);
+
+  it("supports only WhatsApp targets of its own instance", async () => {
+    const { runtime } = await runtimeFor();
+
+    expect(runtime.actions!.supports(target())).toBe(true);
+    expect(runtime.actions!.supports(target(CHAT, "other"))).toBe(false);
+    expect(runtime.actions!.supports({ ...target(), channel: "slack" })).toBe(false);
+  });
+
+  it("reacts, edits and deletes on the normalized chat", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+
+    const reacted = await act(runtime, "a-1", react, "5511900000001:12@s.whatsapp.net");
+    const edited = await act(runtime, "a-2", edit);
+    const deleted = await act(runtime, "a-3", remove);
+
+    expect(fake.calls.map((call) => [call.op, call.args])).toEqual([
+      ["sendReaction", { chat: CHAT, messageId: "M1", emoji: "👍" }],
+      ["editMessage", { chat: CHAT, messageId: "M2", text: "corrigido" }],
+      ["deleteMessage", { chat: CHAT, messageId: "M3", forEveryone: true }],
+    ]);
+    expect(reacted).toMatchObject({ provider: "whatsapp", platformMessageId: expect.any(String) });
+    expect(edited).toMatchObject({ provider: "whatsapp", platformMessageId: expect.any(String) });
+    expect(deleted).toEqual({ provider: "whatsapp" });
+  });
+
+  it("takes a reaction back with an empty emoji", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+
+    await act(runtime, "a-1", { ...react, operation: "remove" } as ChannelChatActionContent);
+
+    expect(fake.calls[0]).toMatchObject({ op: "sendReaction", args: { emoji: "" } });
+  });
+
+  it("never has a text and an action of one chat in flight together, and other chats go free", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+    const slow = fake.holdNext("sendText");
+
+    const text = runtime.delivery!.deliverText({
+      sessionName: "s",
+      idempotencyKey: "t-1",
+      target: target(),
+      text: "A",
+    });
+    const reaction = act(runtime, "a-1", react);
+    const other = act(runtime, "a-2", react, OTHER_CHAT);
+    await settle();
+
+    // The reaction waits behind the text of its chat; the other chat's reaction is not held up.
+    expect(ops(fake)).toEqual(["sendText", "sendReaction"]);
+    expect(fake.calls[1]!.args).toMatchObject({ chat: OTHER_CHAT });
+
+    slow.release();
+    await Promise.all([text, reaction, other]);
+    expect(ops(fake)).toEqual(["sendText", "sendReaction", "sendReaction"]);
+    expect(fake.calls[2]!.args).toMatchObject({ chat: CHAT });
+  });
+
+  it("holds a refused reaction in the same lane: the text behind it waits and the order is kept", async () => {
+    const timers = new ManualTimers();
+    const { runtime, fake } = await runtimeFor(undefined, "main", { timers });
+    await runtime.start();
+    fake.failNext("sendReaction", new WhatsAppTransportError("rate_limited", "full", true));
+
+    const reaction = act(runtime, "a-1", react);
+    const text = runtime.delivery!.deliverText({
+      sessionName: "s",
+      idempotencyKey: "t-1",
+      target: target(),
+      text: "B",
+    });
+    await settle();
+    expect(ops(fake)).toEqual(["sendReaction"]);
+
+    await timers.advance(250);
+    await Promise.all([reaction, text]);
+
+    expect(ops(fake)).toEqual(["sendReaction", "sendReaction", "sendText"]);
+  });
+
+  it("does not run a redelivered action again, also after the sidecar restarted", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+
+    const first = await act(runtime, "a-3", remove);
+    fake.crash();
+    fake.recover();
+    const second = await act(runtime, "a-3", remove);
+
+    expect(second).toEqual(first);
+    expect(ops(fake)).toEqual(["deleteMessage"]);
+  });
+
+  it("runs an action again when the first attempt failed", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+    fake.crash();
+
+    await expect(act(runtime, "a-3", remove)).rejects.toMatchObject({ code: "transport_unavailable", retryable: true });
+    fake.recover();
+    await act(runtime, "a-3", remove);
+
+    // The refused attempt is on record too; the retry after the recovery is what proves the action ran again.
+    expect(ops(fake).filter((op) => op === "deleteMessage")).toHaveLength(2);
+    expect(fake.calls.at(-1)).toMatchObject({ op: "deleteMessage", args: { messageId: "M3" } });
+  });
+
+  it("surfaces the sidecar's unsupported answer as a typed error and holds nothing", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+    fake.failNext("sendReaction", new WhatsAppTransportError("unsupported", "not implemented", false));
+
+    await expect(act(runtime, "a-1", react)).rejects.toMatchObject({ code: "unsupported", retryable: false });
+    await runtime.delivery!.deliverText({ sessionName: "s", idempotencyKey: "t-1", target: target(), text: "oi" });
+
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it("refuses a thread action for good, without touching the transport", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+
+    const error = await act(runtime, "a-9", { type: "chat_action", actionId: "thread.create", text: "x" }).catch(
+      (e) => e,
+    );
+
+    expect(error).toMatchObject({ code: "unsupported_action", retryable: false });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("refuses a target that is not a WhatsApp chat, without echoing the id", async () => {
+    const { runtime, fake } = await runtimeFor();
+    await runtime.start();
+
+    const error = await act(runtime, "a-1", react, "C0CMY3ACT99").catch((e) => e);
+
+    expect(error).toMatchObject({ code: "invalid_target", retryable: false });
+    expect(String(error.message)).not.toContain("C0CMY3ACT99");
+    expect(fake.calls).toHaveLength(0);
   });
 });
 
