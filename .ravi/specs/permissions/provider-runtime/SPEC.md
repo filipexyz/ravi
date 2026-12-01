@@ -324,6 +324,13 @@ Required capability materializers:
   include a wildcard, a pattern or a name the context would refuse, and the
   suffix MUST be omitted when the list is empty. Why: Convit, 29/11, an agent
   refused on `node` stopped instead of trying the allowed `bun`.
+- A command name that starts with `-` (a continuation line without its
+  trailing backslash, so the shell runs `--set` as a command) MUST be refused
+  without an approval card, with a reason that names the flag and the fix. The
+  refusal stops the whole command, so a flag line cannot hide a real executable
+  after it. It only refuses: an executable that needs approval still asks. Why:
+  `page-chat`, 09/10, two cards asked to approve `--set` and
+  `--idempotency-key` as executables (`runtime_executable_flag_as_command`).
 - The bootstrap floor MUST hold `node` next to `bun`. Both run arbitrary
   JavaScript from a file, and both keep the same inline-code refusal (`-e`,
   `-p`, `--print`), so allowing one and refusing the other protects nothing.

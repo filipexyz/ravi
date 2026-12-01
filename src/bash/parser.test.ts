@@ -426,3 +426,30 @@ describe("review reconciliation: Bash comment and pipeline boundaries", () => {
     expect(checkDangerousPatterns("cat input | python3 script.py 2>/dev/null # comment").safe).toBe(true);
   });
 });
+
+// Flags and flag values are arguments, never executables. The approval loop in
+// runtime/host-services asks per executable, so a flag here would become a
+// card asking to approve "--set".
+describe("parseBashCommand flags", () => {
+  it.each([
+    [`ravi sessions thread-send --idempotency-key k t "msg"`, ["ravi"]],
+    ["ravi apps run x --set a=b", ["ravi"]],
+    ["xargs -0 ravi sessions thread-send --idempotency-key k t < /tmp/a", ["xargs", "ravi"]],
+    ["xargs -0 ravi x --set a=b < /tmp/a 2>&1 | grep -E state | tail -1", ["xargs", "ravi", "grep", "tail"]],
+    ["env FOO=1 cmd --flag", ["env", "cmd"]],
+    ["timeout 30 ravi x --set a=b", ["timeout", "ravi"]],
+    ["cd /tmp; ravi x --set a=b && ravi y --idempotency-key k || echo no", ["cd", "ravi", "echo"]],
+    ["ravi bases rows create b \\\n  --set a=b \\\n  --idempotency-key k", ["ravi"]],
+  ])("keeps flags out of the executables of %s", (command, executables) => {
+    const parsed = parseBashCommand(command);
+    expect(parsed.success).toBe(true);
+    expect(parsed.executables).toEqual(executables);
+  });
+
+  it("reports a line that starts with a flag as its own command, as the shell runs it", () => {
+    // Missing trailing backslash: bash runs "--set" as a command. The parser
+    // stays faithful; host-services refuses it without an approval card.
+    const parsed = parseBashCommand("ravi bases rows create b\n  --set a=b\n  --idempotency-key k");
+    expect(parsed.executables).toEqual(["ravi", "--set", "--idempotency-key"]);
+  });
+});
