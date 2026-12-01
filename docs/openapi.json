@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "9e13d3bb53aaea6b"
+    "version": "c348b3242c3e311b"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -37648,6 +37648,18 @@
                     "description": "Credential Manager connection id",
                     "type": "string"
                   },
+                  "execute": {
+                    "description": "Apply a --force switch (without it --force only previews)",
+                    "type": "boolean"
+                  },
+                  "force": {
+                    "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+                    "type": "boolean"
+                  },
+                  "mode": {
+                    "description": "active (the native channel owns the account) or shadow (it observes, the reference path delivers). Default: shadow, except for a provider with no other path (slack), which is active",
+                    "type": "string"
+                  },
                   "name": {
                     "description": "Channel config name",
                     "type": "string"
@@ -37699,6 +37711,16 @@
                         },
                         "enabled": {
                           "type": "boolean"
+                        },
+                        "mode": {
+                          "enum": [
+                            "active",
+                            "shadow"
+                          ],
+                          "type": "string"
+                        },
+                        "modeSince": {
+                          "type": "number"
                         },
                         "name": {
                           "type": "string"
@@ -37821,6 +37843,16 @@
                           "enabled": {
                             "type": "boolean"
                           },
+                          "mode": {
+                            "enum": [
+                              "active",
+                              "shadow"
+                            ],
+                            "type": "string"
+                          },
+                          "modeSince": {
+                            "type": "number"
+                          },
                           "name": {
                             "type": "string"
                           },
@@ -37865,6 +37897,16 @@
                           },
                           "enabled": {
                             "type": "boolean"
+                          },
+                          "mode": {
+                            "enum": [
+                              "active",
+                              "shadow"
+                            ],
+                            "type": "string"
+                          },
+                          "modeSince": {
+                            "type": "number"
                           },
                           "name": {
                             "type": "string"
@@ -38995,8 +39037,16 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "execute": {
+                    "description": "Apply a --force switch (without it --force only previews)",
+                    "type": "boolean"
+                  },
+                  "force": {
+                    "description": "Emergency: move the account to active WITHOUT a passing shadow verdict (needs --execute; the use is recorded in the command audit and the log)",
+                    "type": "boolean"
+                  },
                   "key": {
-                    "description": "Property key: provider|enabled|credentialConnection|defaults",
+                    "description": "Property key: provider|enabled|mode|credentialConnection|defaults",
                     "type": "string"
                   },
                   "name": {
@@ -39052,6 +39102,16 @@
                         },
                         "enabled": {
                           "type": "boolean"
+                        },
+                        "mode": {
+                          "enum": [
+                            "active",
+                            "shadow"
+                          ],
+                          "type": "string"
+                        },
+                        "modeSince": {
+                          "type": "number"
                         },
                         "name": {
                           "type": "string"
@@ -39110,6 +39170,225 @@
         ]
       }
     },
+    "/api/v1/channels/shadow-report": {
+      "post": {
+        "operationId": "channels.shadow-report",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "minGroups": {
+                    "description": "Groups with a LID participant required to pass (default 1; lower it only if groups are not supported yet)",
+                    "type": "string"
+                  },
+                  "minMessages": {
+                    "description": "Matched messages required to pass (default 50)",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Channel config name (the account being compared)",
+                    "type": "string"
+                  },
+                  "since": {
+                    "description": "Only compare observations from this far back, e.g. 2h or 7d (default: everything kept, 7d)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "report": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "account": {
+                          "type": "string"
+                        },
+                        "counts": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "divergent": {
+                              "type": "number"
+                            },
+                            "groupsWithLid": {
+                              "type": "number"
+                            },
+                            "history": {
+                              "type": "number"
+                            },
+                            "identical": {
+                              "type": "number"
+                            },
+                            "matched": {
+                              "type": "number"
+                            },
+                            "onlyNative": {
+                              "type": "number"
+                            },
+                            "onlyReference": {
+                              "type": "number"
+                            },
+                            "pending": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "matched",
+                            "identical",
+                            "divergent",
+                            "onlyNative",
+                            "onlyReference",
+                            "pending",
+                            "groupsWithLid",
+                            "history"
+                          ],
+                          "type": "object"
+                        },
+                        "divergences": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "blocking": {
+                                "type": "boolean"
+                              },
+                              "fields": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "messageKey": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "messageKey",
+                              "fields",
+                              "blocking"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "generatedAt": {
+                          "type": "number"
+                        },
+                        "onlyNative": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "onlyReference": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "reasons": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "thresholds": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "minGroups": {
+                              "type": "number"
+                            },
+                            "minMessages": {
+                              "type": "number"
+                            },
+                            "toleranceMs": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "minMessages",
+                            "minGroups",
+                            "toleranceMs"
+                          ],
+                          "type": "object"
+                        },
+                        "verdict": {
+                          "enum": [
+                            "PASSA",
+                            "NAO_PASSA"
+                          ],
+                          "type": "string"
+                        },
+                        "windowStart": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "account",
+                        "generatedAt",
+                        "windowStart",
+                        "verdict",
+                        "reasons",
+                        "thresholds",
+                        "counts",
+                        "divergences",
+                        "onlyNative",
+                        "onlyReference"
+                      ],
+                      "type": "object"
+                    },
+                    "status": {
+                      "const": "ok",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "report"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Compare what the native path and the reference path each saw for a channel in shadow mode",
+        "tags": [
+          "channels"
+        ]
+      }
+    },
     "/api/v1/channels/show": {
       "post": {
         "operationId": "channels.show",
@@ -39160,6 +39439,16 @@
                     },
                     "enabled": {
                       "type": "boolean"
+                    },
+                    "mode": {
+                      "enum": [
+                        "active",
+                        "shadow"
+                      ],
+                      "type": "string"
+                    },
+                    "modeSince": {
+                      "type": "number"
                     },
                     "name": {
                       "type": "string"
@@ -129027,6 +129316,10 @@
                     "description": "The message continues this thread's own objective. Needed to send to a closed thread (it reopens) or one idle for 72 h; new work goes to a new thread (create-thread --from)",
                     "type": "boolean"
                   },
+                  "idempotencyKey": {
+                    "description": "Makes a repeated send safe: the same key for the same thread queues the instruction once (default: the message content, within 60 s)",
+                    "type": "string"
+                  },
                   "immediate": {
                     "description": "Interrupt the thread's active turn now instead of queueing behind it",
                     "type": "boolean"
@@ -129120,6 +129413,51 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "receipt": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "dedupeWindowSeconds": {
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991,
+                          "type": "integer"
+                        },
+                        "deduplicatedBy": {
+                          "enum": [
+                            "key",
+                            "content"
+                          ],
+                          "type": "string"
+                        },
+                        "idempotencyKey": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "messageId": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "enum": [
+                            "queued",
+                            "duplicate"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "messageId",
+                        "deduplicatedBy",
+                        "idempotencyKey",
+                        "dedupeWindowSeconds"
+                      ],
+                      "type": "object"
                     },
                     "reopened": {
                       "type": "boolean"
@@ -173508,6 +173846,7 @@
       "name": "watch"
     },
     {
+      "description": "Native WhatsApp channel",
       "name": "whatsapp"
     },
     {

@@ -6838,14 +6838,26 @@ class ChannelsBackendRuntimeReadbackReturn {
 ChannelsBackendRuntimeReadbackReturn channelsBackendRuntimeReadbackReturnFromJson(Object? json) => ChannelsBackendRuntimeReadbackReturn.fromJsonValue(json);
 
 class ChannelsCreateOptions {
-  const ChannelsCreateOptions({this.credentialConnection, this.provider});
+  const ChannelsCreateOptions({this.credentialConnection, this.execute, this.force, this.mode, this.provider});
 
   final String? credentialConnection;
+  final bool? execute;
+  final bool? force;
+  final String? mode;
   final String? provider;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (credentialConnection != null) {
       into["credentialConnection"] = RaviJson.from(credentialConnection);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (force != null) {
+      into["force"] = RaviJson.from(force);
+    }
+    if (mode != null) {
+      into["mode"] = RaviJson.from(mode);
     }
     if (provider != null) {
       into["provider"] = RaviJson.from(provider);
@@ -6993,6 +7005,22 @@ class ChannelsRestartReturn {
 
 ChannelsRestartReturn channelsRestartReturnFromJson(Object? json) => ChannelsRestartReturn.fromJsonValue(json);
 
+class ChannelsSetOptions {
+  const ChannelsSetOptions({this.execute, this.force});
+
+  final bool? execute;
+  final bool? force;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (force != null) {
+      into["force"] = RaviJson.from(force);
+    }
+  }
+}
+
 class ChannelsSetReturn {
   const ChannelsSetReturn({required this.changedCount, required this.channel, required this.status});
 
@@ -7015,14 +7043,56 @@ class ChannelsSetReturn {
 
 ChannelsSetReturn channelsSetReturnFromJson(Object? json) => ChannelsSetReturn.fromJsonValue(json);
 
+class ChannelsShadowReportOptions {
+  const ChannelsShadowReportOptions({this.minGroups, this.minMessages, this.since});
+
+  final String? minGroups;
+  final String? minMessages;
+  final String? since;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (minGroups != null) {
+      into["minGroups"] = RaviJson.from(minGroups);
+    }
+    if (minMessages != null) {
+      into["minMessages"] = RaviJson.from(minMessages);
+    }
+    if (since != null) {
+      into["since"] = RaviJson.from(since);
+    }
+  }
+}
+
+class ChannelsShadowReportReturn {
+  const ChannelsShadowReportReturn({required this.report, required this.status});
+
+  final RaviJson report;
+  final String status;
+
+  factory ChannelsShadowReportReturn.fromJson(Map<String, Object?> json) {
+    return ChannelsShadowReportReturn(
+      report: RaviJson.from(json["report"]),
+      status: raviJsonAsString(json["status"]),
+    );
+  }
+
+  static ChannelsShadowReportReturn fromJsonValue(Object? json) {
+    return ChannelsShadowReportReturn.fromJson(raviJsonObject(json, "ChannelsShadowReportReturn"));
+  }
+}
+
+ChannelsShadowReportReturn channelsShadowReportReturnFromJson(Object? json) => ChannelsShadowReportReturn.fromJsonValue(json);
+
 class ChannelsShowReturn {
-  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, required this.name, required this.provider, required this.updatedAt});
+  const ChannelsShowReturn({required this.createdAt, this.credentialConnection, this.defaults, this.deletedAt, this.enabled, this.mode, this.modeSince, required this.name, required this.provider, required this.updatedAt});
 
   final double createdAt;
   final String? credentialConnection;
   final Map<String, RaviJson>? defaults;
   final double? deletedAt;
   final bool? enabled;
+  final String? mode;
+  final double? modeSince;
   final String name;
   final String provider;
   final double updatedAt;
@@ -7034,6 +7104,8 @@ class ChannelsShowReturn {
       defaults: json["defaults"] == null ? null : raviJsonAsRaviJsonMap(json["defaults"]),
       deletedAt: json["deletedAt"] == null ? null : raviJsonAsDouble(json["deletedAt"]),
       enabled: json["enabled"] == null ? null : raviJsonAsBool(json["enabled"]),
+      mode: json["mode"] == null ? null : raviJsonAsString(json["mode"]),
+      modeSince: json["modeSince"] == null ? null : raviJsonAsDouble(json["modeSince"]),
       name: raviJsonAsString(json["name"]),
       provider: raviJsonAsString(json["provider"]),
       updatedAt: raviJsonAsDouble(json["updatedAt"]),
@@ -26132,10 +26204,11 @@ class SessionsThreadConfigureReturn {
 SessionsThreadConfigureReturn sessionsThreadConfigureReturnFromJson(Object? json) => SessionsThreadConfigureReturn.fromJsonValue(json);
 
 class SessionsThreadSendOptions {
-  const SessionsThreadSendOptions({this.barrier, this.continue_, this.immediate, this.session, this.steer});
+  const SessionsThreadSendOptions({this.barrier, this.continue_, this.idempotencyKey, this.immediate, this.session, this.steer});
 
   final String? barrier;
   final bool? continue_;
+  final String? idempotencyKey;
   final bool? immediate;
   final String? session;
   final bool? steer;
@@ -26146,6 +26219,9 @@ class SessionsThreadSendOptions {
     }
     if (continue_ != null) {
       into["continue"] = RaviJson.from(continue_);
+    }
+    if (idempotencyKey != null) {
+      into["idempotencyKey"] = RaviJson.from(idempotencyKey);
     }
     if (immediate != null) {
       into["immediate"] = RaviJson.from(immediate);
@@ -26160,13 +26236,14 @@ class SessionsThreadSendOptions {
 }
 
 class SessionsThreadSendReturn {
-  const SessionsThreadSendReturn({required this.actionId, this.continued, this.delivery, required this.messageId, this.openDecisionWaits, required this.reopened, required this.requestId, required this.status, required this.thread});
+  const SessionsThreadSendReturn({required this.actionId, this.continued, this.delivery, required this.messageId, this.openDecisionWaits, this.receipt, required this.reopened, required this.requestId, required this.status, required this.thread});
 
   final String actionId;
   final bool? continued;
   final RaviJson? delivery;
   final String messageId;
   final List<RaviJson>? openDecisionWaits;
+  final RaviJson? receipt;
   final bool reopened;
   final String requestId;
   final String status;
@@ -26179,6 +26256,7 @@ class SessionsThreadSendReturn {
       delivery: json["delivery"] == null ? null : RaviJson.from(json["delivery"]),
       messageId: raviJsonAsString(json["messageId"]),
       openDecisionWaits: json["openDecisionWaits"] == null ? null : raviJsonAsList(json["openDecisionWaits"], RaviJson.from),
+      receipt: json["receipt"] == null ? null : RaviJson.from(json["receipt"]),
       reopened: raviJsonAsBool(json["reopened"]),
       requestId: raviJsonAsString(json["requestId"]),
       status: raviJsonAsString(json["status"]),

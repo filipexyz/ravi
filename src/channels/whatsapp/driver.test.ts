@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelConfig } from "../../router/router-db.js";
@@ -23,6 +23,7 @@ import {
 } from "./driver.js";
 import { sendLimitedError, type WhatsAppSendGate } from "./send-gate.js";
 import type { ChatSendLanesOptions, SendLaneTimers } from "./send-lanes.js";
+import { pairingDirFor, pairingSecretPathFor, writePairingSecret } from "./pairing-secret.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
 import { rejectEventByPolicy, WhatsAppTransportError, type WhatsAppTransportSnapshot } from "./transport/port.js";
 
@@ -121,7 +122,7 @@ function sendTexts(fake: FakeWhatsAppTransport): string[] {
 }
 
 describe("whatsapp native channel driver", () => {
-  it("declares text delivery, chat actions, media delivery and presence, and no inbound until 1a-ii", () => {
+  it("declares inbound, text delivery, chat actions, media delivery and presence", () => {
     const driver = createWhatsAppNativeChannelDriver({ createTransport: () => new FakeWhatsAppTransport() });
 
     expect(driver.descriptor).toEqual({
@@ -129,7 +130,7 @@ describe("whatsapp native channel driver", () => {
       schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
       driverId: WHATSAPP_NATIVE_DRIVER_ID,
       provider: "whatsapp",
-      capabilities: ["text_delivery", "chat_actions", "media_delivery", "presence"],
+      capabilities: ["inbound", "text_delivery", "chat_actions", "media_delivery", "presence"],
     });
   });
 
@@ -1148,17 +1149,211 @@ describe("whatsapp presence", () => {
   });
 });
 
-describe("whatsapp inbound before slice 1a-ii", () => {
-  it("answers retry to every event that needs an ack, so nothing is accepted or lost", async () => {
+describe("whatsapp inbound wiring", () => {
+  it("holds what the neutral layer cannot take yet, so nothing is accepted or lost", async () => {
     const { runtime, fake } = await runtimeFor();
     await runtime.start();
 
-    expect(await fake.emit("message", { chat: CHAT })).toEqual({ status: "retry", reason: "inbound_not_enabled" });
+    expect(await fake.emit("message", { chat: CHAT })).toEqual({ status: "retry", reason: "invalid_payload" });
     expect(await fake.emit("undecryptable", { chat: CHAT })).toEqual({
       status: "retry",
-      reason: "inbound_not_enabled",
+      reason: "event_not_supported",
     });
     expect(await fake.emit("presence", { chat: CHAT })).toEqual({ status: "accepted" });
+  });
+
+  it("takes a direct message through the injected dispatcher and acks it only after the dispatcher answers", async () => {
+    const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
+    const dispatched: string[] = [];
+    const driver = createWhatsAppNativeChannelDriver({
+      createTransport: () => fake,
+      inbound: {
+        dispatcher: {
+          dispatch: async (input) => {
+            dispatched.push(input.externalId);
+            return { status: "accepted" };
+          },
+        },
+        deps: {
+          resolveInboundChat: (() => ({
+            canonicalChat: { id: "chat_1" },
+            senderPlatformIdentity: null,
+            senderContact: null,
+          })) as never,
+          recordInboundLedger: (() => {}) as never,
+        },
+        guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+      },
+    });
+    const runtime = (await driver.createRuntime({
+      channel: { name: "main", provider: "whatsapp" },
+      host: lease.host,
+    })) as NativeChannelDriverRuntime;
+    await runtime.start();
+    const data = {
+      chat: CHAT,
+      messageId: "M1",
+      timestamp: 1,
+      sender: { jid: CHAT },
+      isGroup: false,
+      isFromMe: false,
+      addressingMode: "pn",
+      ingestMode: "realtime",
+      body: { type: "text", text: "oi" },
+    };
+    expect(await fake.emit("message", data)).toEqual({ status: "accepted" });
+    expect(dispatched).toEqual(["M1"]);
+    await runtime.stop();
+  });
+
+  it("reads the mode from the channel row: a shadow channel records and never dispatches", async () => {
+    const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
+    const dispatched: string[] = [];
+    const recorded: string[] = [];
+    const driver = createWhatsAppNativeChannelDriver({
+      createTransport: () => fake,
+      inbound: {
+        dispatcher: {
+          dispatch: async (input) => {
+            dispatched.push(input.externalId);
+            return { status: "accepted" };
+          },
+        },
+        shadowSink: { record: (observation) => void recorded.push(observation.messageId) },
+      },
+    });
+    const runtime = (await driver.createRuntime({
+      channel: { name: "main", provider: "whatsapp", mode: "shadow" } as never,
+      host: lease.host,
+    })) as NativeChannelDriverRuntime;
+    await runtime.start();
+    const outcome = await fake.emit("message", {
+      chat: CHAT,
+      messageId: "M2",
+      timestamp: 1,
+      sender: { jid: CHAT },
+      isGroup: false,
+      isFromMe: false,
+      addressingMode: "pn",
+      ingestMode: "realtime",
+      body: { type: "text", text: "oi" },
+    });
+    expect(outcome).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["M2"]);
+    expect(dispatched).toEqual([]);
+    await runtime.stop();
+  });
+
+  describe("the read receipt after an accepted message", () => {
+    function dm(messageId: string, overrides: Record<string, unknown> = {}) {
+      return {
+        chat: CHAT,
+        messageId,
+        timestamp: 1,
+        sender: { jid: CHAT },
+        isGroup: false,
+        isFromMe: false,
+        addressingMode: "pn",
+        ingestMode: "realtime",
+        body: { type: "text", text: "oi" },
+        ...overrides,
+      };
+    }
+
+    async function readReceiptRuntime(
+      options: { mode?: "shadow"; outcome?: { status: "accepted" | "retry"; reason?: string } } = {},
+    ) {
+      const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
+      const driver = createWhatsAppNativeChannelDriver({
+        createTransport: () => fake,
+        inbound: {
+          dispatcher: { dispatch: async () => (options.outcome ?? { status: "accepted" }) as never },
+          shadowSink: { record: () => {} },
+          deps: {
+            resolveInboundChat: (() => ({
+              canonicalChat: { id: "chat_1" },
+              senderPlatformIdentity: null,
+              senderContact: null,
+            })) as never,
+            recordInboundLedger: (() => {}) as never,
+            grantQuoteReplyAnnouncement: () => null,
+          },
+          guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+        },
+      });
+      const runtime = (await driver.createRuntime({
+        channel: { name: "main", provider: "whatsapp", ...(options.mode ? { mode: options.mode } : {}) } as never,
+        host: lease.host,
+      })) as NativeChannelDriverRuntime;
+      await runtime.start();
+      const reads = () => fake.calls.filter((call) => call.op === "markRead").map((call) => call.args);
+      return { fake, runtime, reads };
+    }
+
+    it("marks the message read once the dispatcher accepted it, without waiting for the transport", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime();
+      const hold = fake.holdNext("markRead");
+      const outcome = await fake.emit("message", dm("R1"));
+      expect(outcome).toEqual({ status: "accepted" });
+      await settle();
+      expect(reads()).toEqual([{ chat: CHAT, messageIds: ["R1"] }]);
+      hold.release();
+      await runtime.stop();
+    });
+
+    it("keeps the ack accepted when the read receipt fails", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime();
+      fake.failNext("markRead", new WhatsAppTransportError("not_connected", "the link is down", true));
+      expect(await fake.emit("message", dm("R2"))).toEqual({ status: "accepted" });
+      await settle();
+      expect(reads()).toHaveLength(1);
+      await runtime.stop();
+    });
+
+    it("does not mark a shadow message: the Omni path answers there", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime({ mode: "shadow" });
+      expect(await fake.emit("message", dm("R3"))).toEqual({ status: "accepted" });
+      await settle();
+      expect(reads()).toEqual([]);
+      await runtime.stop();
+    });
+
+    it("does not mark a message the dispatcher held", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime({ outcome: { status: "retry", reason: "later" } });
+      expect(await fake.emit("message", dm("R4"))).toEqual({ status: "retry", reason: "later" });
+      await settle();
+      expect(reads()).toEqual([]);
+      await runtime.stop();
+    });
+
+    it("does not mark the account's own message, a redelivery of a finished one, or history sync", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime();
+      await fake.emit("message", dm("R5", { isFromMe: true }));
+      await fake.emit("message", dm("R6"));
+      await fake.emit("message", dm("R6"));
+      await fake.emit("message", dm("R7", { ingestMode: "history_sync" }));
+      await settle();
+      expect(reads()).toEqual([{ chat: CHAT, messageIds: ["R6"] }]);
+      await runtime.stop();
+    });
+
+    it("does not send the read receipt through the chat send lane", async () => {
+      const { fake, runtime, reads } = await readReceiptRuntime();
+      const hold = fake.holdNext("sendText");
+      const pending = runtime.delivery!.deliverText({
+        sessionName: "s",
+        idempotencyKey: "k",
+        target: target(),
+        text: "x",
+      });
+      await settle();
+      await fake.emit("message", dm("R8"));
+      await settle();
+      expect(reads()).toEqual([{ chat: CHAT, messageIds: ["R8"] }]);
+      hold.release();
+      await pending;
+      await runtime.stop();
+    });
   });
 
   it("stops guarding when the runtime stops", async () => {
@@ -1183,6 +1378,102 @@ describe("whatsapp inbound before slice 1a-ii", () => {
     // A refusal is an explicit, separate decision.
     fake.onEvent(() => rejectEventByPolicy("blocked"));
     expect((await fake.emit("message", { chat: CHAT })).status).toBe("retry");
+  });
+});
+
+describe("whatsapp inbound handover by message instant", () => {
+  async function handoverRuntime(rowRef: { current: ChannelConfig | null }, now = () => 5_000) {
+    const fake = new FakeWhatsAppTransport({ now: () => 2_000 });
+    const dispatched: string[] = [];
+    const recorded: string[] = [];
+    const driver = createWhatsAppNativeChannelDriver({
+      createTransport: () => fake,
+      readChannel: () => rowRef.current,
+      now,
+      inbound: {
+        dispatcher: {
+          dispatch: async (input) => {
+            dispatched.push(input.externalId);
+            return { status: "accepted" };
+          },
+        },
+        shadowSink: { record: (observation) => void recorded.push(observation.messageId) },
+        deps: {
+          resolveInboundChat: (() => ({
+            canonicalChat: { id: "chat_1" },
+            senderPlatformIdentity: null,
+            senderContact: null,
+          })) as never,
+          recordInboundLedger: (() => {}) as never,
+        },
+        guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+      },
+    });
+    const runtime = (await driver.createRuntime({
+      channel: { name: "main", provider: "whatsapp", mode: "shadow" } as never,
+      host: lease.host,
+    })) as NativeChannelDriverRuntime;
+    await runtime.start();
+    const send = (messageId: string, timestamp: number) =>
+      fake.emit("message", {
+        chat: CHAT,
+        messageId,
+        timestamp,
+        sender: { jid: CHAT },
+        isGroup: false,
+        isFromMe: false,
+        addressingMode: "pn",
+        ingestMode: "realtime",
+        body: { type: "text", text: "oi" },
+      });
+    return { runtime, send, dispatched, recorded };
+  }
+
+  it("applies a change of mode to the next message without restarting the runtime", async () => {
+    const row = { current: { ...channel(), mode: "shadow", modeSince: 1_000 } as ChannelConfig | null };
+    const { runtime, send, dispatched, recorded } = await handoverRuntime(row);
+
+    expect(await send("M1", 3_000)).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["M1"]);
+    expect(dispatched).toEqual([]);
+
+    // `ravi channels set main mode active`: only the stored row changes; the runtime keeps running.
+    row.current = { ...channel(), mode: "active", modeSince: 4_000 };
+
+    expect(await send("M2", 3_999)).toEqual({ status: "accepted" });
+    expect(await send("M3", 4_000)).toEqual({ status: "accepted" });
+    expect(await send("M4", 4_500)).toEqual({ status: "accepted" });
+    // Sent before the switch: still the reference path's (recorded only). At or after it: the native channel's.
+    expect(recorded).toEqual(["M1", "M2"]);
+    expect(dispatched).toEqual(["M3", "M4"]);
+
+    // The way back: new messages are the reference path's again, even a late redelivery of one the native took.
+    row.current = { ...channel(), mode: "shadow", modeSince: 6_000 };
+    expect(await send("M5", 6_500)).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["M1", "M2", "M5"]);
+    expect(dispatched).toEqual(["M3", "M4"]);
+    await runtime.stop();
+  });
+
+  it("decides a redelivered or history message by its own instant, not by when it arrives", async () => {
+    const row = { current: { ...channel(), mode: "active", modeSince: 10_000 } as ChannelConfig | null };
+    const { runtime, send, dispatched, recorded } = await handoverRuntime(row, () => 99_000);
+
+    expect(await send("OLD", 9_999)).toEqual({ status: "accepted" });
+    expect(await send("NEW", 10_000)).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["OLD"]);
+    expect(dispatched).toEqual(["NEW"]);
+    await runtime.stop();
+  });
+
+  it("falls back to the row the runtime started with when the stored row is missing or unreadable", async () => {
+    const row = { current: null as ChannelConfig | null };
+    const { runtime, send, dispatched, recorded } = await handoverRuntime(row);
+    // Started as `shadow`: record only.
+    expect(await send("M1", 7_000)).toEqual({ status: "accepted" });
+    expect(recorded).toEqual(["M1"]);
+    expect(dispatched).toEqual([]);
+    await runtime.stop();
   });
 });
 
@@ -1230,5 +1521,53 @@ describe("whatsappNativeRuntimeHealth", () => {
     const health = whatsappNativeRuntimeHealth({ ...base, connectedAt: 10, lastEventAt: 20 });
 
     expect(health).toMatchObject({ connectedAt: 10, lastPongAt: 20 });
+  });
+});
+
+describe("pairing controls on the runtime (B2)", () => {
+  it("exposes the pairing actions, sweeps stale secrets once per process and removes an open one on stop", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "ravi-wa-driver-pairing-"));
+    try {
+      writePairingSecret(stateDir, "main", "STALE-ONE");
+      writePairingSecret(stateDir, "other", "STALE-TWO");
+      const first = new FakeWhatsAppTransport({ now: () => 2_000, initialConnection: "disconnected" });
+      const driver = createWhatsAppNativeChannelDriver({ createTransport: () => first, stateDir });
+      const runtime = (await driver.createRuntime({
+        channel: { name: "main", provider: "whatsapp" },
+        host: lease.host,
+      })) as NativeChannelDriverRuntime;
+
+      expect(existsSync(pairingDirFor(stateDir, "main"))).toBe(false);
+      expect(existsSync(pairingDirFor(stateDir, "other"))).toBe(false);
+      expect(runtime.controls?.supports("whatsapp.pair.start")).toBe(true);
+      expect(runtime.controls?.supports("whatsapp.logout")).toBe(true);
+      expect(runtime.controls?.supports("whatsapp.group.promote")).toBe(false);
+
+      await runtime.start();
+      const started = await runtime.controls?.handle({
+        protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+        schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+        requestId: "r1",
+        channel: "main",
+        action: "whatsapp.pair.start",
+        args: {},
+        actor: { kind: "operator", source: "local-cli" },
+        requestedAt: "2026-12-01T00:00:00.000Z",
+      });
+      expect(started?.ok).toBe(true);
+      await first.emit("pairing.qr", { code: "OPEN-WINDOW-SECRET", expiresAt: Date.now() + 60_000 });
+      expect(existsSync(pairingSecretPathFor(stateDir, "main"))).toBe(true);
+
+      // A second runtime in the same process must not sweep the first one's open window.
+      const second = new FakeWhatsAppTransport({ now: () => 2_000 });
+      const driver2 = createWhatsAppNativeChannelDriver({ createTransport: () => second, stateDir });
+      await driver2.createRuntime({ channel: { name: "other", provider: "whatsapp" }, host: lease.host });
+      expect(existsSync(pairingSecretPathFor(stateDir, "main"))).toBe(true);
+
+      await runtime.stop();
+      expect(existsSync(pairingDirFor(stateDir, "main"))).toBe(false);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 });

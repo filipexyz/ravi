@@ -297,7 +297,16 @@ const loggerChildSpy = spyOn(logger, "child").mockImplementation(
     }) as never,
 );
 
-const { OmniConsumer, supportsOmniReadReceipts } = await import("./consumer.js");
+const { OmniConsumer: BaseOmniConsumer, supportsOmniReadReceipts } = await import("./consumer.js");
+
+/** Every consumer a test builds, so a typing heartbeat it left running cannot emit into a later test file. */
+const consumersToStop: Array<InstanceType<typeof BaseOmniConsumer>> = [];
+class OmniConsumer extends BaseOmniConsumer {
+  constructor(...args: ConstructorParameters<typeof BaseOmniConsumer>) {
+    super(...args);
+    consumersToStop.push(this);
+  }
+}
 const { nats: natsMock } = await import("../nats.js");
 
 afterAll(() => {
@@ -363,6 +372,9 @@ describe("OmniConsumer channel context", () => {
   });
 
   afterEach(async () => {
+    // Not awaited: stop() clears every heartbeat timer synchronously, and a presence call that never
+    // answers (one test below) would hold the afterEach until its timeout.
+    for (const consumer of consumersToStop.splice(0)) consumer.stop().catch(() => {});
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
   });

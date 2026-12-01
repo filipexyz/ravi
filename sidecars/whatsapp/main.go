@@ -35,6 +35,7 @@ func main() { os.Exit(run()) }
 func run() int {
 	var (
 		deviceDB   = flag.String("device-db", "", "path of the whatsmeow device database (credential; created with mode 0600)")
+		mediaDir   = flag.String("media-dir", "", "directory sendMedia reads from and downloadMedia writes to (mode 0700); empty means no restriction")
 		selftest   = flag.Bool("selftest", false, "run a scripted conversation against the fake transport and exit")
 		showVer    = flag.Bool("version", false, "print the version and exit")
 		ackTimeout = flag.Duration("ack-timeout", 15*time.Second, "how long to wait for the host ack before leaving a stanza unacknowledged")
@@ -61,7 +62,17 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	tr, err := NewWMTransport(ctx, WMConfig{DeviceDB: *deviceDB, Version: build.Sidecar, Log: log})
+	lock, err := lockDevice(*deviceDB)
+	if err != nil {
+		log.Logf("ERROR", "%v", err)
+		if errors.Is(err, errDeviceLocked) {
+			return exitDeviceLocked
+		}
+		return 1
+	}
+	defer lock.Release()
+
+	tr, err := NewWMTransport(ctx, WMConfig{DeviceDB: *deviceDB, MediaDir: *mediaDir, Version: build.Sidecar, Log: log})
 	if err != nil {
 		log.Logf("ERROR", "starting whatsmeow failed: %v", err)
 		return 1

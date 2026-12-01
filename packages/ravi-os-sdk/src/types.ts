@@ -6527,6 +6527,9 @@ export type ChannelsBackendRuntimeReadbackReturn = {
 /** Input shape for `channels.create`. */
 export type ChannelsCreateInput = {
   credentialConnection?: string;
+  execute?: boolean;
+  force?: boolean;
+  mode?: string;
   name: string;
   provider?: string;
 };
@@ -6540,6 +6543,8 @@ export type ChannelsCreateReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6563,6 +6568,8 @@ export type ChannelsListReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6573,6 +6580,8 @@ export type ChannelsListReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -6755,6 +6764,8 @@ export type ChannelsRestartReturn = {
 
 /** Input shape for `channels.set`. */
 export type ChannelsSetInput = {
+  execute?: boolean;
+  force?: boolean;
   key: string;
   name: string;
   value: string;
@@ -6769,11 +6780,55 @@ export type ChannelsSetReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
   };
   status: string;
+};
+
+/** Input shape for `channels.shadow-report`. */
+export type ChannelsShadowReportInput = {
+  minGroups?: string;
+  minMessages?: string;
+  name: string;
+  since?: string;
+};
+
+/** Return shape for `channels.shadow-report`. */
+export type ChannelsShadowReportReturn = {
+  report: {
+    account: string;
+    counts: {
+      divergent: number;
+      groupsWithLid: number;
+      history: number;
+      identical: number;
+      matched: number;
+      onlyNative: number;
+      onlyReference: number;
+      pending: number;
+    };
+    divergences: Array<{
+      blocking: boolean;
+      fields: string[];
+      messageKey: string;
+    }>;
+    generatedAt: number;
+    onlyNative: string[];
+    onlyReference: string[];
+    reasons: string[];
+    thresholds: {
+      minGroups: number;
+      minMessages: number;
+      toleranceMs: number;
+    };
+    verdict: "PASSA" | "NAO_PASSA";
+    windowStart: number;
+  };
+  status: "ok";
 };
 
 /** Input shape for `channels.show`. */
@@ -6788,6 +6843,8 @@ export type ChannelsShowReturn = {
   defaults?: Record<string, unknown>;
   deletedAt?: number;
   enabled?: boolean;
+  mode?: "active" | "shadow";
+  modeSince?: number;
   name: string;
   provider: string;
   updatedAt: number;
@@ -21852,6 +21909,7 @@ export type SessionsThreadConfigureReturn = {
 export type SessionsThreadSendInput = {
   barrier?: string;
   continue?: boolean;
+  idempotencyKey?: string;
   immediate?: boolean;
   message: string;
   session?: string;
@@ -21872,6 +21930,13 @@ export type SessionsThreadSendReturn = {
     decisionId: string;
     handoffId: string;
   }>;
+  receipt?: {
+    dedupeWindowSeconds: number;
+    deduplicatedBy: "key" | "content";
+    idempotencyKey: string | null;
+    messageId: string;
+    state: "queued" | "duplicate";
+  };
   reopened: boolean;
   requestId: string;
   status: "published";

@@ -21,6 +21,7 @@ import { mkdirSync, existsSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { logger } from "../utils/logger.js";
+import { defaultChannelModeFor } from "../channels/native-only.js";
 import {
   agentDefaultsDiffIsEmpty,
   describeAgentWriteActor,
@@ -149,10 +150,15 @@ export const InstanceInputSchema = z.object({
   defaultContactTags: z.array(z.string()).optional(),
 });
 
+export const CHANNEL_MODES = ["active", "shadow"] as const;
+export type ChannelMode = (typeof CHANNEL_MODES)[number];
+
 export const ChannelInputSchema = z.object({
   name: z.string().min(1),
   provider: z.string().min(1),
   enabled: z.boolean().default(true),
+  /** Absent keeps the stored mode (`active` for a new row). */
+  mode: z.enum(CHANNEL_MODES).optional(),
   credentialConnection: z.string().min(1).optional(),
   defaults: z.record(z.string(), z.unknown()).optional(),
 });
@@ -233,6 +239,8 @@ interface ChannelRow {
   name: string;
   provider: string;
   enabled: number | null;
+  mode?: string | null;
+  mode_since?: number | null;
   credential_connection: string | null;
   defaults: string | null;
   created_at: number;
@@ -487,6 +495,18 @@ export interface ChannelConfig {
   name: string;
   provider: string;
   enabled?: boolean;
+  /**
+   * `active`: the native driver owns the account (entry and exit). `shadow`: the driver runs and observes, the
+   * reference path keeps delivering. Absent reads as `active`, so a row that predates the column behaves as before.
+   */
+  mode?: ChannelMode;
+  /**
+   * Epoch ms of the last change of `mode` (a new or revived row counts as a change). The owner of a message is decided
+   * by the message's own instant against this stamp, the same way on both sides of a switch to `active`
+   * (`channelOwnsMessageAt`), so a message has exactly one owner and no restart is needed. Absent (a row that predates
+   * the column) means "since always".
+   */
+  modeSince?: number;
   credentialConnection?: string;
   defaults?: Record<string, unknown>;
   createdAt: number;
@@ -3033,11 +3053,33 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       name         TEXT PRIMARY KEY,
       provider     TEXT NOT NULL,
       enabled      INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+      mode         TEXT NOT NULL DEFAULT 'active' CHECK(mode IN ('active','shadow')),
+      mode_since   INTEGER,
       credential_connection TEXT,
       defaults     TEXT,
       created_at   INTEGER NOT NULL,
       updated_at   INTEGER NOT NULL,
       deleted_at   INTEGER
+    );
+
+    -- Shadow comparison of a native channel against its reference path (A3). Additive; kept 7 days.
+    CREATE TABLE IF NOT EXISTS channel_shadow_observations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(source IN ('native','reference')),
+      message_key TEXT NOT NULL,
+      fingerprint_json TEXT NOT NULL,
+      observed_at INTEGER NOT NULL,
+      UNIQUE(account, source, message_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_shadow_observations_account_time
+      ON channel_shadow_observations(account, observed_at);
+
+    CREATE TABLE IF NOT EXISTS channel_shadow_verdicts (
+      account TEXT PRIMARY KEY,
+      passed INTEGER NOT NULL CHECK(passed IN (0,1)),
+      report_json TEXT NOT NULL,
+      generated_at INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS contexts (
@@ -3699,6 +3741,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "instances", "defaults", "TEXT");
   ensureColumn(db, "instances", "default_contact_tags", "TEXT");
   ensureColumn(db, "channels", "enabled", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(db, "channels", "mode", "TEXT NOT NULL DEFAULT 'active' CHECK(mode IN ('active','shadow'))");
+  ensureColumn(db, "channels", "mode_since", "INTEGER");
   ensureColumn(db, "channels", "credential_connection", "TEXT");
   ensureColumn(db, "channels", "defaults", "TEXT");
   ensureColumn(db, "channels", "deleted_at", "INTEGER");
@@ -6692,6 +6736,7 @@ interface PreparedStatements {
   // Channels
   upsertChannel: Statement;
   getChannelByName: Statement;
+  getChannelRawByName: Statement;
   listChannels: Statement;
   updateChannel: Statement;
   softDeleteChannel: Statement;
@@ -6952,23 +6997,28 @@ function getStatements(): PreparedStatements {
     // Channels
     upsertChannel: database.prepare(`
       INSERT INTO channels (
-        name, provider, enabled, credential_connection, defaults, created_at, updated_at
+        name, provider, enabled, mode, credential_connection, defaults, created_at, updated_at, mode_since
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         provider = excluded.provider,
         enabled = excluded.enabled,
+        mode = CASE WHEN channels.deleted_at IS NOT NULL THEN ? ELSE COALESCE(?, channels.mode) END,
+        mode_since = ?,
         credential_connection = excluded.credential_connection,
         defaults = excluded.defaults,
         updated_at = excluded.updated_at,
         deleted_at = NULL
     `),
     getChannelByName: database.prepare("SELECT * FROM channels WHERE name = ? AND deleted_at IS NULL"),
+    getChannelRawByName: database.prepare("SELECT * FROM channels WHERE name = ?"),
     listChannels: database.prepare("SELECT * FROM channels WHERE deleted_at IS NULL ORDER BY name"),
     updateChannel: database.prepare(`
       UPDATE channels SET
         provider = ?,
         enabled = ?,
+        mode = ?,
+        mode_since = ?,
         credential_connection = ?,
         defaults = ?,
         updated_at = ?
@@ -7165,9 +7215,12 @@ function rowToChannel(row: ChannelRow): ChannelConfig {
     name: row.name,
     provider: row.provider,
     enabled: row.enabled !== 0,
+    // The CHECK constraint keeps the column to the two values; anything else reads as `active`, the pre-column behavior.
+    mode: row.mode === "shadow" ? "shadow" : "active",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+  if (typeof row.mode_since === "number") result.modeSince = row.mode_since;
   if (row.credential_connection) result.credentialConnection = row.credential_connection;
   if (row.defaults) {
     try {
@@ -10817,14 +10870,31 @@ export function dbUpsertChannel(input: z.input<typeof ChannelInputSchema>): Chan
   const validated = ChannelInputSchema.parse(input);
   const s = getStatements();
   const now = Date.now();
+  const mode = validated.mode ?? defaultChannelModeFor(validated.provider);
+  // `mode_since` moves only when the mode really changes: a new row or a revived (soft-deleted) one starts over
+  // (it does not inherit the stamp it had), a live row upserted without a mode keeps the stored mode and its stamp, and
+  // a legacy row that keeps its mode keeps its absent stamp ("since always").
+  const previous = s.getChannelRawByName.get(validated.name) as ChannelRow | undefined;
+  const previousMode: ChannelMode = previous?.mode === "shadow" ? "shadow" : "active";
+  const startsOver = !previous || previous.deleted_at !== null;
+  const nextMode: ChannelMode = startsOver ? mode : (validated.mode ?? previousMode);
+  const modeChanged = startsOver || nextMode !== previousMode;
+  const modeSince = modeChanged ? now : (previous?.mode_since ?? null);
   s.upsertChannel.run(
     validated.name,
     validated.provider,
     validated.enabled ? 1 : 0,
+    mode,
     validated.credentialConnection ?? null,
     validated.defaults ? JSON.stringify(validated.defaults) : null,
     now,
     now,
+    modeSince ?? now,
+    // Recreating a soft-deleted row starts over (the mode it had when deleted is not inherited); a live row that is
+    // upserted without a mode keeps the stored one.
+    mode,
+    validated.mode ?? null,
+    modeSince,
   );
   log.info("Upserted channel", { name: validated.name, provider: validated.provider });
   return dbGetChannel(validated.name)!;
@@ -10842,6 +10912,83 @@ export function dbListChannels(): ChannelConfig[] {
   return rows.map(rowToChannel);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Shadow comparison (A3): what the native path and the reference path each saw, and the last verdict per account.
+
+export interface ShadowObservationRecord {
+  account: string;
+  source: "native" | "reference";
+  messageKey: string;
+  fingerprintJson: string;
+  observedAt: number;
+}
+
+export interface ShadowVerdictRecord {
+  account: string;
+  passed: boolean;
+  reportJson: string;
+  generatedAt: number;
+}
+
+/** First observation of an (account, source, message key) wins; a redelivery stores nothing. Returns whether a row was stored. */
+export function dbRecordShadowObservation(input: ShadowObservationRecord): boolean {
+  const db = getDb();
+  db.prepare(
+    `INSERT OR IGNORE INTO channel_shadow_observations (account, source, message_key, fingerprint_json, observed_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(input.account, input.source, input.messageKey, input.fingerprintJson, input.observedAt);
+  return getDbChanges() > 0;
+}
+
+export function dbListShadowObservations(account: string, sinceMs: number): ShadowObservationRecord[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT account, source, message_key, fingerprint_json, observed_at
+         FROM channel_shadow_observations
+        WHERE account = ? AND observed_at >= ?
+        ORDER BY observed_at ASC, id ASC`,
+    )
+    .all(account, sinceMs) as Array<{
+    account: string;
+    source: "native" | "reference";
+    message_key: string;
+    fingerprint_json: string;
+    observed_at: number;
+  }>;
+  return rows.map((row) => ({
+    account: row.account,
+    source: row.source,
+    messageKey: row.message_key,
+    fingerprintJson: row.fingerprint_json,
+    observedAt: row.observed_at,
+  }));
+}
+
+/** Deletes observations older than `beforeMs`; returns how many. */
+export function dbPruneShadowObservations(beforeMs: number): number {
+  getDb().prepare("DELETE FROM channel_shadow_observations WHERE observed_at < ?").run(beforeMs);
+  return getDbChanges();
+}
+
+export function dbSaveShadowVerdict(input: ShadowVerdictRecord): void {
+  getDb()
+    .prepare(
+      `INSERT INTO channel_shadow_verdicts (account, passed, report_json, generated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(account) DO UPDATE SET passed = excluded.passed, report_json = excluded.report_json,
+         generated_at = excluded.generated_at`,
+    )
+    .run(input.account, input.passed ? 1 : 0, input.reportJson, input.generatedAt);
+}
+
+export function dbGetShadowVerdict(account: string): ShadowVerdictRecord | null {
+  const row = getDb()
+    .prepare("SELECT account, passed, report_json, generated_at FROM channel_shadow_verdicts WHERE account = ?")
+    .get(account) as { account: string; passed: number; report_json: string; generated_at: number } | undefined;
+  return row
+    ? { account: row.account, passed: row.passed === 1, reportJson: row.report_json, generatedAt: row.generated_at }
+    : null;
+}
+
 export function dbUpdateChannel(
   name: string,
   updates: Partial<Omit<ChannelConfig, "name" | "createdAt" | "updatedAt" | "credentialConnection" | "defaults">> & {
@@ -10853,9 +11000,15 @@ export function dbUpdateChannel(
   const row = s.getChannelByName.get(name) as ChannelRow | undefined;
   if (!row) throw new Error(`Channel not found: ${name}`);
   const now = Date.now();
+  const currentMode: ChannelMode = row.mode === "shadow" ? "shadow" : "active";
+  const nextMode: ChannelMode =
+    updates.mode !== undefined ? (ChannelInputSchema.shape.mode.parse(updates.mode) ?? currentMode) : currentMode;
   s.updateChannel.run(
     updates.provider ?? row.provider,
     updates.enabled !== undefined ? (updates.enabled ? 1 : 0) : (row.enabled ?? 1),
+    nextMode,
+    // The instant the mode changed: the owner of each message is decided against it (`channelOwnsMessageAt`).
+    nextMode !== currentMode ? now : (row.mode_since ?? null),
     updates.credentialConnection !== undefined ? (updates.credentialConnection ?? null) : row.credential_connection,
     updates.defaults !== undefined ? (updates.defaults ? JSON.stringify(updates.defaults) : null) : row.defaults,
     now,
