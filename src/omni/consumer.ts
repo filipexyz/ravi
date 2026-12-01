@@ -56,7 +56,7 @@ import { dispatchInbound } from "../channels/whatsapp/semantics/inbound-dispatch
 import type { MessageTarget } from "../runtime/message-types.js";
 import type { OmniSender } from "./sender.js";
 import { formatOmniGroupMembersForPrompt, resolveOmniGroupMetadata } from "./group-metadata-cache.js";
-import { extractInboundMentionTargets, normalizeInboundMentionText } from "./mentions.js";
+import { normalizeInboundMentionText } from "../channels/whatsapp/semantics/mentions.js";
 import { TypingPresenceHeartbeat, type TypingPresenceEvent } from "./typing-presence.js";
 import { fetchCachedOmniMedia, fetchOmniMedia } from "../utils/media.js";
 import { firstProviderTimestampMs, timestampLikeToMs } from "../utils/provider-timestamp.js";
@@ -899,7 +899,6 @@ export class OmniConsumer {
         timing: { pluginReceivedAtMs, handlerStartedAt, consumerLagMs },
         message: payload,
         editInfo,
-        mentionTargets: isGroup ? extractInboundMentionTargets(rawPayload) : [],
         quoteReplyAnnounced: announcedQuoteReply,
       },
       {

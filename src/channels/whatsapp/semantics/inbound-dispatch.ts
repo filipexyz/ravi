@@ -43,7 +43,7 @@
 
 import { channelMessagePrefixDelivery, parseChannelMessagePrefix } from "../../message-prefix.js";
 import { expandRaviCommandPrompt, RaviCommandError } from "../../../commands/index.js";
-import { buildMentionedContactPromptContexts, getContactName, recordInbound } from "../../../contacts.js";
+import { getContactName, recordInbound } from "../../../contacts.js";
 import { nats } from "../../../nats.js";
 import { expandHome } from "../../../router/index.js";
 import { dbGetMessageMeta } from "../../../router/router-db.js";
@@ -67,7 +67,8 @@ import { inspectAgentWorkspaceChanges, type WorkspaceChangeInspection } from "..
 import { handleSlashCommand } from "../../../slash/index.js";
 import { logger } from "../../../utils/logger.js";
 import type { ResolvedChannelIngressRequest, ChannelIngressRequest } from "../../backend.js";
-import { resolveGroupMembers, resolveGroupName } from "./group-labels.js";
+import { buildInboundGroupContext } from "./group-context.js";
+import { resolveGroupName } from "./group-labels.js";
 import type { MessageEditInfo } from "./inbound-edit.js";
 import {
   inboundMediaMetadata,
@@ -115,8 +116,6 @@ export interface InboundDispatchInput
   message: InboundDispatchMessage;
   /** The edit this message makes, when it is one. */
   editInfo: MessageEditInfo | null;
-  /** The participants the message mentions (`extractInboundMentionTargets`); only used in groups. */
-  mentionTargets: ReadonlyArray<{ id: string; displayName?: string }>;
   /** Set when the quote reply was already announced before routing. */
   quoteReplyAnnounced: boolean;
 }
@@ -245,16 +244,15 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
         fallbackName: rawGroupName,
       })
     : null;
-  const groupName = groupMetadata?.name ?? rawGroupName;
-  const groupMembers =
-    ports.formatGroupMembers(groupMetadata) ?? (isGroup ? resolveGroupMembers(rawPayload) : undefined);
-  const mentionedContactsContext = isGroup
-    ? buildMentionedContactPromptContexts({
-        channel: sessionChannel,
-        instanceId,
-        mentions: [...input.mentionTargets],
-      })
-    : [];
+  const { groupName, groupMembers, mentionedContactsContext } = buildInboundGroupContext({
+    isGroup,
+    rawPayload,
+    channel: sessionChannel,
+    instanceId,
+    rawGroupName,
+    transportName: groupMetadata?.name,
+    transportMembers: ports.formatGroupMembers(groupMetadata),
+  });
 
   // Process media (download from omni disk → agent attachments, transcribe audio)
   const agentCwd = expandHome(agent.cwd);

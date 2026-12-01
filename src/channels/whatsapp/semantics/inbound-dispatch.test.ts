@@ -116,7 +116,6 @@ function input(overrides: Partial<InboundDispatchInput> = {}): InboundDispatchIn
     timing: { pluginReceivedAtMs: null, handlerStartedAt: 1, consumerLagMs: null },
     message: base,
     editInfo: null,
-    mentionTargets: [],
     quoteReplyAnnounced: false,
     ...overrides,
   };

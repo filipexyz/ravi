@@ -420,6 +420,8 @@ type Scenario = {
   payload?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
   setup?: () => void;
+  /** What the transport knows about the group; the consumer receives it from its metadata resolver. */
+  groupMetadata?: Record<string, unknown> | null;
   /** Drives the consumer itself (several events, reactions); replaces the single message event. */
   run?: (consumer: OmniConsumerInstance) => Promise<void>;
 };
@@ -461,7 +463,23 @@ async function deliverReaction(
 }
 
 /** Lets the queued tag-rule microtask run before the snapshot. */
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = async () => {
+  // The typing heartbeat starts without being awaited and the tag-rule job is a microtask, so both can finish after
+  // the handler returns, and later on a loaded machine. Every dispatched prompt is followed by one typing emit: wait
+  // for them, then until the emits stop arriving.
+  const typingEmits = () => natsEmitCalls.filter(([topic]) => topic === "ravi.presence.typing").length;
+  for (let attempt = 0; attempt < 300 && typingEmits() < promptCalls.length; attempt++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  let stable = 0;
+  let seen = -1;
+  for (let attempt = 0; attempt < 200 && stable < 3; attempt++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    const count = natsEmitCalls.length + tagRuleCalls.length;
+    stable = count === seen ? stable + 1 : 0;
+    seen = count;
+  }
+};
 
 /** Raw payload of a quote reply: the provider puts the quoted message in `contextInfo`. */
 const quotedReplyPayload = (quotedId: string, quotedMessage: Record<string, unknown>) => ({
@@ -1712,6 +1730,265 @@ const scenarios: Scenario[] = [
       });
     },
   },
+  {
+    name: "group mention of two participants takes their names from the mentioned contacts",
+    payload: {
+      externalId: "m-n1",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} e @5511999990003 vejam` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [
+          { jid: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" },
+          { id: "5511999990003", displayName: "Carla" },
+        ],
+      },
+    },
+  },
+  {
+    name: "group mention takes the name from the contact book",
+    payload: {
+      externalId: "m-n2",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "@5511947879044 olha isto" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedJids: ["5511947879044@s.whatsapp.net"],
+      },
+    },
+  },
+  {
+    name: "group mention of a contact the payload does not name takes the name from the contact book",
+    payload: {
+      externalId: "m-n15",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "@5511947879044 sem nome no payload" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [{ jid: "5511947879044@s.whatsapp.net" }],
+      },
+    },
+  },
+  {
+    name: "group mention of someone with no known name stays numeric",
+    payload: {
+      externalId: "m-n3",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} sem nome` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedJids: [`${PHONE_B}@s.whatsapp.net`],
+      },
+    },
+  },
+  {
+    name: "group mention placeholder that is not in the mention list stays",
+    payload: {
+      externalId: "m-n4",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} e @5511999990077` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [{ jid: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" }],
+      },
+    },
+  },
+  {
+    name: "dm mention is renamed but gets no mentioned-contact context",
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-n5",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `fala com @${PHONE_B}` },
+      rawPayload: {
+        pushName: "Alice",
+        mentionedContacts: [{ jid: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" }],
+      },
+    },
+  },
+  {
+    name: "group mention with a raw identifier as its name is not renamed",
+    payload: {
+      externalId: "m-n6",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} id cru` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [{ jid: `${PHONE_B}@s.whatsapp.net`, name: "5511999990002" }],
+      },
+    },
+  },
+  {
+    name: "group mention list with invalid records and a repeated target: the text takes the last name",
+    payload: {
+      externalId: "m-n7",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: `@${PHONE_B} repetido` },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Grupo Teste",
+        isGroup: true,
+        mentionedContacts: [
+          123,
+          {},
+          { jid: `${PHONE_B}@s.whatsapp.net`, name: "-" },
+          { jid: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" },
+          { jid: `${PHONE_B}@s.whatsapp.net`, name: "Outro Nome" },
+        ],
+        message: {
+          extendedTextMessage: { contextInfo: { mentionedJid: [`${PHONE_B}@s.whatsapp.net`, "  ", 7] } },
+        },
+      },
+    },
+  },
+  {
+    name: "group name comes from the contact book when the payload has none",
+    payload: {
+      externalId: "m-n8",
+      chatId: "120363424772797713@g.us",
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "grupo conhecido" },
+      rawPayload: { pushName: "Alice", isGroup: true },
+    },
+  },
+  {
+    name: "group with no known name falls back to its id",
+    payload: {
+      externalId: "m-n9",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "grupo sem nome" },
+      rawPayload: { pushName: "Alice", isGroup: true },
+    },
+  },
+  {
+    name: "group name and members come from the transport metadata",
+    groupMetadata: {
+      accountId: "main",
+      instanceId: "instance-1",
+      chatId: GROUP,
+      name: "Nome vindo do omni",
+      participants: [
+        { platformUserId: PHONE_A, displayName: "Alice", role: "admin" },
+        { platformUserId: PHONE_B, displayName: "Bruno", role: "member" },
+        { platformUserId: "5511999990009", displayName: "5511999990009", role: "superadmin" },
+        { platformUserId: "5511999990004", displayName: "   " },
+        { platformUserId: "5511999990005", displayName: "Carla", role: "-" },
+      ],
+      fetchedAt: FIXED_TS,
+    },
+    payload: {
+      externalId: "m-n10",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "metadados do omni" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Nome do payload",
+        isGroup: true,
+        participants: [`${PHONE_A}@s.whatsapp.net`],
+      },
+    },
+  },
+  {
+    name: "transport metadata without a name or members falls back to the payload",
+    groupMetadata: {
+      accountId: "main",
+      instanceId: "instance-1",
+      chatId: GROUP,
+      name: null,
+      participants: [],
+      fetchedAt: FIXED_TS,
+    },
+    payload: {
+      externalId: "m-n11",
+      chatId: GROUP,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "cai no payload" },
+      rawPayload: {
+        pushName: "Alice",
+        chatName: "Nome do payload",
+        isGroup: true,
+        participants: [{ id: `${PHONE_B}@s.whatsapp.net`, name: "Bruno" }, `${PHONE_A}@s.whatsapp.net`],
+      },
+    },
+  },
+  {
+    name: "group members are read from groupParticipants, then members, without duplicates",
+    run: async (consumer) => {
+      const base = { chatId: GROUP, from: `${PHONE_A}@s.whatsapp.net`, content: { type: "text", text: "lista" } };
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-n12",
+        rawPayload: {
+          pushName: "Alice",
+          chatName: "Grupo Teste",
+          isGroup: true,
+          participants: "nao e lista",
+          groupParticipants: [
+            `${PHONE_A}@s.whatsapp.net`,
+            `${PHONE_A}@s.whatsapp.net`,
+            { jid: `${PHONE_B}:3@s.whatsapp.net` },
+            7,
+            null,
+          ],
+        },
+      });
+      await deliverMessage(consumer, {
+        ...base,
+        externalId: "m-n13",
+        rawPayload: {
+          pushName: "Alice",
+          chatName: "Grupo Teste",
+          isGroup: true,
+          members: [{ phone: PHONE_B }, { notify: "Carla" }],
+        },
+      });
+    },
+  },
+  {
+    name: "dm ignores the transport group metadata",
+    groupMetadata: {
+      accountId: "main",
+      instanceId: "instance-1",
+      chatId: GROUP,
+      name: "Nao deve aparecer",
+      participants: [{ platformUserId: PHONE_B, displayName: "Bruno" }],
+      fetchedAt: FIXED_TS,
+    },
+    setup: () => {
+      routeResult = dmRoute(PHONE_A);
+    },
+    payload: {
+      externalId: "m-n14",
+      chatId: `${PHONE_A}@s.whatsapp.net`,
+      from: `${PHONE_A}@s.whatsapp.net`,
+      content: { type: "text", text: "dm sem grupo" },
+      rawPayload: { pushName: "Alice", chatName: "Nome na dm", participants: [`${PHONE_B}@s.whatsapp.net`] },
+    },
+  },
 ];
 
 describe("OmniConsumer inbound pipeline golden", () => {
@@ -1777,7 +2054,7 @@ describe("OmniConsumer inbound pipeline golden", () => {
       scenario.setup?.();
       const sender = { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) };
       const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
-        resolveGroupMetadata: async () => null,
+        resolveGroupMetadata: async () => (scenario.groupMetadata ?? null) as never,
       });
       consumerUnderTest = consumer;
 
@@ -1792,12 +2069,14 @@ describe("OmniConsumer inbound pipeline golden", () => {
       await settle();
 
       const actual = snapshot();
+      // The heartbeat timers (20 s) outlive the scenario; left running they emit into the snapshot of a later one.
+      await consumer["typingPresence"].stopAll();
       if (writeMode) {
         goldenStore[scenario.name] = actual;
         return;
       }
       expect(actual, scenario.name).toEqual(expectedGolden[scenario.name] as never);
-    });
+    }, 30_000);
   }
 
   afterAll(() => {
