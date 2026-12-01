@@ -228,18 +228,21 @@ runtime emite "Channel mode forced without a passing shadow verdict".
 manda revogação, enquete nem mensagem de sistema durante a sombra (seção 4), **normalmente não deve haver "só na
 referência"**. **O relatório não diz o tipo do evento**: cada entrada é só uma chave `conta:chat:id`, o texto mostra as
 **10** primeiras, o `--json` guarda no máximo **50** (`SHADOW_LIST_CAP`) e o total aparece só como contagem. Se mesmo
-assim houver "só na referência", a regra para forçar é **por número**, não por leitura de chave:
+assim houver "só na referência", a contagem é só um **filtro** (ela pode vetar o `--force`, mas sozinha não o autoriza):
 
 1. Rode `ravi channels shadow-report <conta> --json` e leia `report.counts.onlyReference` (a contagem) e a lista
    `report.onlyReference` (até 50 chaves).
 2. Conte quantos desses eventos especiais (apagar para todos, enquete, mensagem de sistema) você mandou **de propósito**
    durante a sombra, apesar do aviso.
-3. **Só force** se a **contagem** for **menor ou igual** ao número de eventos especiais que você mandou **e** você
-   conferiu, no `--json` (até 50 chaves), que **cada chave listada** corresponde a um deles. Se a contagem for
-   **maior** que o número de eventos especiais enviados, ou houver **mais chaves que a lista mostra**, **há mensagem de
-   texto perdida de verdade: NÃO force; leve ao `main` com o `--json` inteiro.**
+3. Se a **contagem** for **maior** que o número de eventos especiais que você mandou, ou houver **mais chaves que a lista
+   mostra**, **há mensagem de texto perdida de verdade: NÃO force; leve ao `main` com o `--json` inteiro.**
+4. Mesmo com a contagem menor ou igual, **a contagem não prova o que cada chave é**: uma revogação enviada pode nem
+   aparecer na lista enquanto uma mensagem de texto comum aparece, e a contagem seria 1. A chave (`conta:chat:id`) não traz
+   o tipo do evento. **Só force se você tem evidência independente do evento para CADA chave listada** (você mesmo
+   conferiu qual evento é cada chave por outro meio que não a contagem). **Sem essa evidência, NÃO force por conta
+   própria: leve ao `main` com o `--json` inteiro** e é ele quem decide.
 
-Se isso fecha, `--force --execute` é aceitável e fica registrado como `forced: true`. **NUNCA** para tapar divergência de
+Se a evidência de cada chave fecha, `--force --execute` é aceitável e fica registrado como `forced: true`. **NUNCA** para tapar divergência de
 chat ou de remetente (isso é bug do dono por instante: leve ao `main`).
 
 ### 4.3 Release sem o relatório
