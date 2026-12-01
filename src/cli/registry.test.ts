@@ -3,7 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Command as CommanderCommand } from "commander";
 import { runWithContext } from "./context.js";
 import { Arg, Command, CommandAccess, CliOnly, Group, Option } from "./decorators.js";
+import { CONTRACT_EXIT_ERROR, ContractError, contractFail } from "./agent-contract.js";
 import { registerCommands } from "./registry.js";
+import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import type { ContextRecord } from "../router/router-db.js";
 
 @Group({ name: "demo.child", description: "Nested child", scope: "open" })
@@ -582,5 +584,109 @@ describe("registerCommands", () => {
 
       expect(capturedNested).toEqual([{ id: "id-789", json: undefined }]);
     });
+  });
+});
+
+@Group({ name: "failing", description: "Commands that fail", scope: "open" })
+class FailingCommands {
+  @Command({ name: "thrown", description: "Throws a ContractError nobody rendered" })
+  @CommandAccess({ kind: "read", resource: "failing", action: "thrown", risk: "low" })
+  @CliOnly()
+  async thrown(@Option({ flags: "--json", description: "JSON" }) _json?: boolean) {
+    await Promise.resolve();
+    throw new ContractError(
+      "failing thrown",
+      "CHANNEL_NOT_FOUND",
+      "There is no channel named 'demo'.",
+      CONTRACT_EXIT_ERROR,
+      {
+        ...errorDiagnostic("There is no channel named 'demo'.", {
+          operation: "failing thrown",
+          code: "CHANNEL_NOT_FOUND",
+        }),
+        retryable: false,
+      },
+    );
+  }
+
+  @Command({ name: "rendered", description: "Fails through contractFail, which renders once" })
+  @CommandAccess({ kind: "read", resource: "failing", action: "rendered", risk: "low" })
+  @CliOnly()
+  rendered() {
+    contractFail("failing rendered", "VALIDATION_ERROR", "Rendered by contractFail.", {
+      exitCode: 2,
+      diagnostic: errorDiagnostic("rendered", { operation: "failing rendered" }),
+    });
+  }
+}
+
+describe("a failed command is never silent", () => {
+  async function run(argv: string[]): Promise<{ exitCode: number | undefined; stderr: string[]; stdout: string[] }> {
+    const program = new CommanderCommand();
+    program.exitOverride();
+    registerCommands(program, [FailingCommands]);
+    const saved = {
+      gateway: process.env.RAVI_GATEWAY_URL,
+      context: process.env.RAVI_CONTEXT_KEY,
+      host: process.env.RAVI_HOST_CLI_GATEWAY,
+      audit: process.env.RAVI_SUPPRESS_AUDIT_EVENTS,
+    };
+    const originalExit = process.exit;
+    const originalError = console.error;
+    const originalLog = console.log;
+    const stderr: string[] = [];
+    const stdout: string[] = [];
+    let exitCode: number | undefined;
+    delete process.env.RAVI_GATEWAY_URL;
+    delete process.env.RAVI_CONTEXT_KEY;
+    process.env.RAVI_HOST_CLI_GATEWAY = "0";
+    process.env.RAVI_SUPPRESS_AUDIT_EVENTS = "1";
+    console.error = (...args: unknown[]) => stderr.push(args.map(String).join(" "));
+    console.log = (...args: unknown[]) => stdout.push(args.map(String).join(" "));
+    process.exit = ((code?: number) => {
+      exitCode = code;
+      throw new Error("__failed_command_exit__");
+    }) as typeof process.exit;
+    try {
+      await runWithContext({}, () => program.parseAsync(["node", "test", ...argv])).catch((error: unknown) => {
+        if (!(error instanceof Error) || error.message !== "__failed_command_exit__") throw error;
+      });
+    } finally {
+      process.exit = originalExit;
+      console.error = originalError;
+      console.log = originalLog;
+      for (const [key, name] of [
+        ["gateway", "RAVI_GATEWAY_URL"],
+        ["context", "RAVI_CONTEXT_KEY"],
+        ["host", "RAVI_HOST_CLI_GATEWAY"],
+        ["audit", "RAVI_SUPPRESS_AUDIT_EVENTS"],
+      ] as const) {
+        const value = saved[key];
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    return { exitCode, stderr, stdout };
+  }
+
+  it("renders a ContractError a command threw without showing it", async () => {
+    const result = await run(["failing", "thrown"]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.join("\n")).toContain("There is no channel named 'demo'.");
+    expect(result.stderr.join("\n")).toContain("code: CHANNEL_NOT_FOUND");
+  });
+
+  it("renders it as the JSON envelope with --json", async () => {
+    const result = await run(["failing", "thrown", "--json"]);
+    expect(result.exitCode).toBe(1);
+    const envelope = JSON.parse(result.stdout.join("\n")) as { success: boolean; error: { code: string } };
+    expect(envelope.success).toBe(false);
+    expect(envelope.error.code).toBe("CHANNEL_NOT_FOUND");
+  });
+
+  it("does not render twice what contractFail already showed", async () => {
+    const result = await run(["failing", "rendered"]);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.filter((line) => line.includes("Rendered by contractFail.")).length).toBe(1);
   });
 });

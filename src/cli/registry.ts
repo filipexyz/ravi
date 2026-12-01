@@ -26,6 +26,7 @@ import {
   mapExecutionErrorToContractError,
   permissionDeniedToContractError,
   renderContractError,
+  wasContractErrorRendered,
 } from "./agent-contract.js";
 import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError, commandOperation, renderCloudContractError } from "./cloud-error-contract.js";
@@ -384,10 +385,12 @@ function registerCommand(
               : mapExecutionErrorToContractError(op, err);
         if (contractError) {
           if (isCloudAuthError(err)) renderCloudContractError(contractError, input.json === true);
-          else if (!(err instanceof ContractError)) renderContractError(contractError, input.json === true);
           // contractFail/contractDryRun already emitted the envelope (or the
-          // legacy text); preserve the Manual v2 exit taxonomy (1 error ·
-          // 2 usage · 3 policy brake) instead of the generic error path.
+          // legacy text). A ContractError thrown with `new` and never shown (a
+          // command flow, a channel control refusal) is rendered here: a failure
+          // never leaves the terminal silent. Then preserve the Manual v2 exit
+          // taxonomy (1 error · 2 usage · 3 policy brake).
+          else if (!wasContractErrorRendered(contractError)) renderContractError(contractError, input.json === true);
           contractExitCode = contractError.exitCode;
           contractErrorCode = contractError.code;
           outcome = contractFailureOutcome(contractError);
