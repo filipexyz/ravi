@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "528005e04f26e807"
+    "version": "994d84b0c6680e39"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -151880,6 +151880,11 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "delivery": {
+                      "additionalProperties": {},
+                      "properties": {},
+                      "type": "object"
+                    },
                     "event": {
                       "additionalProperties": {},
                       "properties": {},
@@ -151926,7 +151931,6 @@
                       "type": "object"
                     },
                     "topic": {
-                      "const": "ravi.stickers.send",
                       "type": "string"
                     }
                   },

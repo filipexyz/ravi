@@ -25,6 +25,8 @@ import {
   type StickerCatalogEntry,
 } from "../../stickers/catalog.js";
 import { buildStickerSendEvent, type StickerSendTarget } from "../../stickers/send.js";
+import { sendStickerThroughNativeChannel } from "../media-send.js";
+import { NativeMediaSendError } from "../media-send-native-error.js";
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -89,7 +91,8 @@ const stickerRemoveReturnSchema = z.object({
 
 const stickerSendReturnSchema = z.object({
   success: z.literal(true),
-  topic: z.literal("ravi.stickers.send"),
+  // `ravi.stickers.send` for the event path (Omni accounts); `channel-outbound` when a native channel owns the account.
+  topic: z.string(),
   sticker: z.object({
     id: z.string(),
     label: z.string(),
@@ -100,6 +103,8 @@ const stickerSendReturnSchema = z.object({
     chatId: z.string(),
   }),
   event: looseObjectSchema,
+  /** Only for an account a native channel owns: what the channel runner reported (`delivered`, or `queued` if not yet). */
+  delivery: looseObjectSchema.optional(),
 });
 
 function parseCsv(value: string | undefined): string[] | undefined {
@@ -479,11 +484,49 @@ export class StickerCommands {
       );
     }
 
-    await nats.emit("ravi.stickers.send", { ...eventPayload });
+    // An account a native channel owns is sent through the channel runner, like `ravi media send`, and the command waits
+    // for the runner's receipt; any other account keeps the event it always had.
+    let nativeDelivery: Awaited<ReturnType<typeof sendStickerThroughNativeChannel>> = null;
+    try {
+      nativeDelivery = await sendStickerThroughNativeChannel({
+        filePath: sticker.media.path,
+        filename: eventPayload.filename,
+        target: {
+          channel: eventPayload.channel,
+          accountId: eventPayload.accountId,
+          chatId: eventPayload.chatId,
+          ...(eventPayload.threadId ? { threadId: eventPayload.threadId } : {}),
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof NativeMediaSendError)) throw error;
+      const code =
+        error.code === "invalid_media"
+          ? "INVALID_MEDIA"
+          : error.code === "queue_error"
+            ? "MEDIA_QUEUE_ERROR"
+            : "MEDIA_DELIVERY_FAILED";
+      contractFail("stickers send", code, error.message, {
+        asJson,
+        diagnostic: errorDiagnostic(error, {
+          operation: "stickers send",
+          provider: "channel-outbound",
+          code: error.code,
+        }),
+        details: {
+          retryable: error.retryable,
+          suggestedAction:
+            error.code === "invalid_media"
+              ? "The sticker must be a WebP image of at most 1 MiB outside the Ravi state directory; re-add it and re-run"
+              : "Check the channel status (ravi channels status) and re-run",
+        },
+      });
+    }
+    if (!nativeDelivery) await nats.emit("ravi.stickers.send", { ...eventPayload });
 
     const payload = {
-      success: true,
-      topic: "ravi.stickers.send",
+      success: true as const,
+      topic: nativeDelivery ? "channel-outbound" : "ravi.stickers.send",
       sticker: {
         id: sticker.id,
         label: sticker.label,
@@ -494,10 +537,18 @@ export class StickerCommands {
         chatId: eventPayload.chatId,
       },
       event: eventPayload,
+      ...(nativeDelivery ? { delivery: nativeDelivery.delivery } : {}),
     };
 
     if (asJson) {
       printJson(payload);
+    } else if (nativeDelivery) {
+      const delivery = nativeDelivery.delivery;
+      if (delivery.transport === "channel-outbound" && delivery.status === "queued") {
+        console.log(`… Sticker queued: ${sticker.id} (not confirmed yet: ${delivery.note ?? "waiting"})`);
+      } else {
+        console.log(`✓ Sticker sent: ${sticker.id}`);
+      }
     } else {
       console.log(`✓ Sticker queued: ${sticker.id}`);
     }

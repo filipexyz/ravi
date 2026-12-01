@@ -275,6 +275,37 @@ agent with nothing to act on, even when the app wrote a structured error.
   exit non-zero: that is the one form that keeps its code, reason, message, and
   next step intact.
 
+## Refusals Before Start
+
+The router refuses some runs before any app process exists (a few manifest
+checks run after the permission provider was evaluated): an operation the app does not declare, an app manifest that is
+invalid or that lacks a declared permission on a mutating operation, an operation
+reserved for the permission provider, and an interface or builtin handler the
+router does not support. Each refusal is a `RaviAppRefusalError` with a stable code:
+
+| Code | When |
+| --- | --- |
+| `APP_OPERATION_UNKNOWN` | the app declares no such operation |
+| `APP_MANIFEST_INVALID` | the manifest is invalid or missing, a mutating operation declares no permission, a CLI operation has no command or invokes `ravi` of its own app, or an interface or builtin handler is not supported (discovery already marks that manifest invalid, so this is the cause the caller sees) |
+| `APP_OPERATION_RESERVED` | the operation is reserved for permission-provider decisions |
+
+- The code, Ravi's own headline for it, and Ravi's own next step cross to the
+  caller. The cause (the error text, built from identifiers the caller sent or the
+  manifest validation accepted) travels as the envelope's `cause`. For
+  `APP_MANIFEST_INVALID` caused by a rejected manifest the cause is fixed text
+  that points to `ravi apps check <app-id>`: the validation errors can carry host
+  paths and a store's free-text quarantine reason, so they stay with the operator. None of it is
+  an app's own output, so it carries no `appReported` and no `appExitCode`.
+- A refusal MUST NOT fold into `APP_OPERATION_FAILED`. That code means the app
+  ran, or Ravi failed unexpectedly, and its fixed text hid why a run was refused
+  (27/11, group "cassia - omie": an operator saw only "Ravi app operation
+  failed." with HTTP 422 and no code to act on).
+- An error nobody classified keeps `APP_OPERATION_FAILED` and the fixed text;
+  its message is never forwarded.
+- Scope limit: a manifest whose JSON does not parse has no id inside it, so
+  discovery cannot match it to the requested app and `apps run` still answers
+  `not_found`. `ravi apps check` names the parse error.
+
 ## Resolution Order
 
 1. Registered static CLI commands.
