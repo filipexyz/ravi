@@ -1447,7 +1447,7 @@ describe("Gateway session trace instrumentation", () => {
     // Runtime activity continues after the card (a long reasoning step emits a status event).
     await handleRuntimePresence(gateway, sessionName, { type: "status", status: "thinking", _source: target });
     emitted.length = 0;
-    // POST_DELIVERY_RENEW_DELAY_MS is 1 s; wait with a wide margin so load does not make it flaky.
+    // The post-delivery renewal runs at 100 ms and 1 s; wait with a wide margin so load does not make it flaky.
     await wait(2_000);
 
     expect(emitted).toContainEqual([
