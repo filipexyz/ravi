@@ -79,6 +79,14 @@ ravi whatsapp pair luis
 4. Sucesso: o CLI mostra o JID pareado e `ravi channels status` passa a mostrar `whatsapp:luis: connected`.
 5. Já pareado e quer refazer: `ravi whatsapp pair luis --relink` (pede confirmação, apaga o aparelho).
 6. O QR nunca vai para log, NATS ou chat: não procure nem cole em lugar nenhum.
+7. **O QR "pisca" e muda: não é erro.** A janela rotaciona (primeiro código ~60 s, depois trocas de ~20 s, janela total
+   ~160 s) e o CLI já tolera a troca (folga de 5 s). Leia sempre o QR que está na tela agora.
+8. **Celular que pede PASSKEY ao vincular não é suportado:** o sidecar devolve `pairing.failed` e a janela fecha. Se o
+   celular pedir passkey, use `--phone` ou outro aparelho.
+9. **Não escaneie um QR que você cancelou.** `Ctrl+C` fecha a janela do lado do Ravi, mas o sidecar pode manter o código
+   vivo até o fim da janela, e esse QR ainda pode parear.
+10. `pair` com uma janela já aberta devolve a janela como está (não abre outra). `expired` por timeout é só demora:
+    rode de novo.
 
 Conferir a saúde:
 
@@ -104,6 +112,8 @@ Em `shadow`, o Omni responde e o nativo só registra. Do **outro aparelho** (out
 4. O objetivo do desenho é pelo menos 50 mensagens e 1 grupo com participante LID.
 
 ### 4.1 Veredito (depende da A3, ainda sem PR)
+
+Forma esperada (a conferir quando a PR da A3 sair): `ravi channels shadow-report <conta> [--since <duração>] [--json]`.
 
 ```bash
 ravi channels shadow-report luis
@@ -157,7 +167,17 @@ Limites de projeto (de `legacy-omni-bridge.ts`):
   `ravi channels restart` e confira `ravi channels status`. Desligar: `ravi channels set luis defaults -`.
 - `defaults` é um objeto só: o `set` **substitui** tudo. Se a linha já tinha outras chaves em `defaults`, junte-as no mesmo JSON.
 
-Quando a entrada nativa própria entrar (#1157), desligue a ponte.
+### Despachante próprio do driver `(depende da #1157)`
+
+A #1157 (aberta) dá ao driver o despachante próprio. Só vale se a release instalada a trouxer; confira no código/CLI
+antes de usar. Pelo corpo da PR, a entrada passa a ser ligada por
+`ravi channels set luis defaults '{"neutralDispatch":true}'` seguido de `ravi channels restart` (o driver lê o flag da
+linha quando o runtime sobe) `(o nome do flag ainda não está no dev: confira em driver.ts depois do merge)`. Se a ponte e
+o despachante próprio estiverem ligados, o despachante próprio ganha; deixe a ponte como plano B. Limite do corpo da PR:
+só mensagem **direta de texto**; grupo, mídia, edição e reação não são servidos ali (ficam `retry`, não somem).
+Lembre que `defaults` é um objeto só: junte `legacyOmniBridge` e `neutralDispatch` no mesmo JSON se quiser os dois.
+
+Quando a entrada nativa própria entrar (#1157), desligue a ponte se o teste for só dela.
 
 ## 7. A volta
 
