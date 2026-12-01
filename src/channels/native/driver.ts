@@ -284,6 +284,11 @@ export interface NativeChannelDriverChannelConfig {
   readonly provider: string;
   readonly credentialConnection?: string;
   readonly defaults?: Readonly<Record<string, unknown>>;
+  /**
+   * The channel row's `mode` (`active` or `shadow`) as it was when the runtime started. A driver reads it once per start:
+   * a change of mode applies when the channel runtime restarts. Absent reads as `active`.
+   */
+  readonly mode?: string;
 }
 
 export interface NativeChannelDriverHost {
@@ -654,12 +659,15 @@ export class NativeChannelDriverManager {
     try {
       lease = createHostLease(channel, provider);
       const driverDescriptor = parseDriverDescriptor(driver.descriptor);
+      const rowMode = (channel as { mode?: unknown }).mode;
       runtime = await driver.createRuntime({
         channel: {
           name: channel.name,
           provider,
           ...(channel.credentialConnection ? { credentialConnection: channel.credentialConnection } : {}),
           ...(channel.defaults ? { defaults: channel.defaults } : {}),
+          // The row's `mode` column belongs to the channel mode change; read loosely so this does not depend on it.
+          ...(typeof rowMode === "string" ? { mode: rowMode } : {}),
         },
         host: lease.host,
       });

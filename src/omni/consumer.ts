@@ -46,7 +46,6 @@ import { configStore } from "../config-store.js";
 import {
   getContact,
   getContactName,
-  buildMentionedContactPromptContexts,
   isContactAllowedForAgent,
   recordInbound,
   saveAccountPending,
@@ -65,12 +64,9 @@ import {
 import { recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
 import { logger } from "../utils/logger.js";
 import { isBroadcastJid } from "../utils/phone.js";
-import {
-  resolveGroupMembers,
-  resolveGroupName,
-  resolveMentionDisplayName,
-} from "../channels/whatsapp/semantics/group-labels.js";
+import { resolveGroupName, resolveMentionDisplayName } from "../channels/whatsapp/semantics/group-labels.js";
 import { resolveRoutePeer, resolveSenderPhone, stripJid } from "../channels/whatsapp/semantics/identity.js";
+import { buildInboundGroupContext } from "../channels/whatsapp/semantics/group-context.js";
 import {
   buildSourceActor,
   recordInboundLedger,
@@ -116,7 +112,7 @@ import {
 import type { AgentConfig } from "../router/types.js";
 import type { OmniSender } from "./sender.js";
 import { formatOmniGroupMembersForPrompt, resolveOmniGroupMetadata } from "./group-metadata-cache.js";
-import { extractInboundMentionTargets, normalizeInboundMentionText } from "./mentions.js";
+import { normalizeInboundMentionText } from "../channels/whatsapp/semantics/mentions.js";
 import { TypingPresenceHeartbeat, type TypingPresenceEvent } from "./typing-presence.js";
 import { fetchCachedOmniMedia, fetchOmniMedia } from "../utils/media.js";
 import { firstProviderTimestampMs, timestampLikeToMs } from "../utils/provider-timestamp.js";
@@ -168,6 +164,8 @@ interface OmniEvent {
     channelType?: string;
     personId?: string;
     source?: string;
+    /** Set only by the native driver's LEGACY Omni bridge: the one event that may enter for an account its native row owns. */
+    nativeBridge?: boolean;
     ingestMode?: "realtime" | "history-sync";
     pluginReceivedAt?: number | string;
     receivedAt?: number | string;
@@ -724,7 +722,13 @@ export class OmniConsumer {
     }
     // A registered account whose native channel row is `active` is delivered by the native driver: this path only
     // discards it. (`omni.ignoreInstanceIds` cannot do this: it is read only for an unmapped instance, above.)
-    if (!isNativeOnlyProvider(channelType) && nativeOwnsAccount(routerConfig, channelType, effectiveAccountId)) {
+    // The native driver's LEGACY bridge hands its own messages back through this path (until the neutral dispatcher exists),
+    // flagged `metadata.nativeBridge === true`: those are not discarded. Any other event of the account still is.
+    if (
+      event.metadata?.nativeBridge !== true &&
+      !isNativeOnlyProvider(channelType) &&
+      nativeOwnsAccount(routerConfig, channelType, effectiveAccountId)
+    ) {
       log.debug("Ignoring omni event: account owned by its native channel", {
         instanceId,
         accountId: effectiveAccountId,
@@ -1487,15 +1491,15 @@ export class OmniConsumer {
           fallbackName: rawGroupName,
         })
       : null;
-    const groupName = groupMetadata?.name ?? rawGroupName;
-    const groupMembers = formatGroupMembers(groupMetadata) ?? (isGroup ? resolveGroupMembers(rawPayload) : undefined);
-    const mentionedContactsContext = isGroup
-      ? buildMentionedContactPromptContexts({
-          channel: sessionChannel,
-          instanceId,
-          mentions: extractInboundMentionTargets(rawPayload),
-        })
-      : [];
+    const { groupName, groupMembers, mentionedContactsContext } = buildInboundGroupContext({
+      isGroup,
+      rawPayload,
+      channel: sessionChannel,
+      instanceId,
+      rawGroupName,
+      transportName: groupMetadata?.name,
+      transportMembers: formatGroupMembers(groupMetadata),
+    });
 
     // Process media (download from omni disk → agent attachments, transcribe audio)
     const agentCwd = expandHome(agent.cwd);

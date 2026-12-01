@@ -32,6 +32,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
     "src/channels/whatsapp/semantics/inbound-edit.test.ts",
     "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
+    // The group context of an inbound WhatsApp message: name, members and the people mentioned.
+    "src/channels/whatsapp/semantics/group-context.test.ts",
+    "src/omni/mentions.test.ts",
     // WhatsApp identity and id normalization, transport-neutral: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
     // Owner DM guard: no one else's DM lands in an agent's shared DM session, on the key the commit lands in.
@@ -47,6 +50,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/whatsapp/driver.test.ts",
     // WhatsApp inbound: the ack contract, the shared dedup claim, the neutral layer wiring and the shadow sink.
     "src/channels/whatsapp/inbound.test.ts",
+    // LEGACY bridge from the native WhatsApp driver back to the Omni consumer (off by default), until the neutral dispatcher.
+    "src/channels/whatsapp/legacy-omni-bridge.test.ts",
     "src/channels/whatsapp/chat-id.test.ts",
     "src/channels/whatsapp/transport/sidecar.test.ts",
     "src/channels/whatsapp/transport/fake.test.ts",
@@ -144,6 +149,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // The edits and reactions of an inbound WhatsApp message: target, new text, inherited author, reaction ledger row.
     "src/channels/whatsapp/semantics/inbound-edit.test.ts",
     "src/channels/whatsapp/semantics/inbound-reaction.test.ts",
+    // The group context of an inbound WhatsApp message: name, members and the people mentioned.
+    "src/channels/whatsapp/semantics/group-context.test.ts",
     // WhatsApp identity semantics shared with the native driver: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
     "src/omni/workspace-inspection.test.ts",
