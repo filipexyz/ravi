@@ -53,6 +53,8 @@ type WMTransport struct {
 	st   ConnState
 
 	clientSent map[string]sentEntry
+	// sentAt remembers when this process sent a message, so an edit past WhatsApp's window is refused up front.
+	sentAt map[string]time.Time
 }
 
 type sentEntry struct {
@@ -330,6 +332,7 @@ func (t *WMTransport) SendText(ctx context.Context, a SendTextArgs) (Sent, error
 		return Sent{}, mapSendError(err)
 	}
 	out := Sent{MessageID: resp.ID, Timestamp: resp.Timestamp.UnixMilli()}
+	t.noteSent(resp.ID, resp.Timestamp)
 	if a.ClientID != "" {
 		t.mu.Lock()
 		t.clientSent[a.ClientID] = sentEntry{Sent: out, at: time.Now()}
