@@ -10,9 +10,6 @@
 import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetStreamManager } from "nats";
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
-import { expandRaviCommandPrompt, RaviCommandError } from "../commands/index.js";
-import { channelMessagePrefixDelivery, parseChannelMessagePrefix } from "../channels/message-prefix.js";
-import { handleSlashCommand } from "../slash/index.js";
 import {
   handleLinkingDirectMessage,
   isLinkingDirectMessage,
@@ -26,25 +23,13 @@ const CONSUMER_RETRY_DELAY_MS = 2_000;
 const UNREGISTERED_COOLDOWN_MS = 5 * 60_000; // 5 min cooldown per instanceId
 const CONSUMER_LAG_WARN_MS = 10_000;
 const unregisteredCooldowns = new Map<string, number>();
-import { expandHome } from "../router/index.js";
 import { configStore } from "../config-store.js";
-import {
-  getContactName,
-  buildMentionedContactPromptContexts,
-  recordInbound,
-  upsertAgentPlatformIdentity,
-} from "../contacts.js";
+import { upsertAgentPlatformIdentity } from "../contacts.js";
 import { dbGetMessageMeta } from "../router/router-db.js";
-import { resetSession } from "../router/sessions.js";
 import { recordPresenceTrace } from "../session-trace/channel-trace.js";
-import { recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
 import { logger } from "../utils/logger.js";
 import { isBroadcastJid } from "../utils/phone.js";
-import {
-  resolveGroupMembers,
-  resolveGroupName,
-  resolveMentionDisplayName,
-} from "../channels/whatsapp/semantics/group-labels.js";
+import { resolveMentionDisplayName } from "../channels/whatsapp/semantics/group-labels.js";
 import { resolveRoutePeer, resolveSenderPhone, stripJid } from "../channels/whatsapp/semantics/identity.js";
 import {
   buildSourceActor,
@@ -53,15 +38,8 @@ import {
   resolveInboundChat,
 } from "../channels/whatsapp/semantics/inbound-ledger.js";
 import {
-  inboundMediaMetadata,
-  processInboundMedia,
-  recoverQuotedMedia,
-  type InboundMediaResult,
-} from "../channels/whatsapp/semantics/inbound-media.js";
-import {
   extractMessageEditInfo,
   resolveEditedMessageActorMetadata,
-  type MessageEditInfo,
 } from "../channels/whatsapp/semantics/inbound-edit.js";
 import {
   reactionDedupKey,
@@ -74,27 +52,8 @@ import {
   inboundDedupKey,
   linkingDirectMessage,
 } from "../channels/whatsapp/semantics/inbound-guards.js";
-import { resolveInboundRoute, saveInboundMessageMeta } from "../channels/whatsapp/semantics/inbound-route.js";
-import {
-  buildInboundContext,
-  extractReplyContext,
-  formatEditedMessageRestartNotice,
-  formatInboundEnvelope,
-} from "../channels/whatsapp/semantics/inbound-prompt.js";
-import { rawPayloadString } from "../channels/whatsapp/semantics/raw-payload.js";
-import type {
-  MessageActorMetadata,
-  MessageContext,
-  MessageTarget,
-  RaviCommandPromptMetadata,
-} from "../runtime/message-types.js";
-import {
-  buildRuntimeMessageEditRebasePlan,
-  renderRuntimeMessageEditRebasePrompt,
-  summarizeRuntimeMessageEditRebasePlan,
-  type RuntimeMessageEditRebasePlan,
-} from "../runtime/session-rebase.js";
-import type { AgentConfig } from "../router/types.js";
+import { dispatchInbound } from "../channels/whatsapp/semantics/inbound-dispatch.js";
+import type { MessageTarget } from "../runtime/message-types.js";
 import type { OmniSender } from "./sender.js";
 import { formatOmniGroupMembersForPrompt, resolveOmniGroupMetadata } from "./group-metadata-cache.js";
 import { extractInboundMentionTargets, normalizeInboundMentionText } from "./mentions.js";
@@ -102,7 +61,6 @@ import { TypingPresenceHeartbeat, type TypingPresenceEvent } from "./typing-pres
 import { fetchCachedOmniMedia, fetchOmniMedia } from "../utils/media.js";
 import { firstProviderTimestampMs, timestampLikeToMs } from "../utils/provider-timestamp.js";
 import type { RuntimeAbortProvenance } from "../runtime/session-dispatcher.js";
-import { inspectAgentWorkspaceChanges, type WorkspaceChangeInspection } from "./workspace-inspection.js";
 
 const log = logger.child("omni:consumer");
 const sc = StringCodec();
@@ -208,18 +166,6 @@ function isProviderSelfEcho(rawPayload: Record<string, unknown> | undefined): bo
     messageKey?.fromMe,
     messageKey?.isFromMe,
   ].some((value) => value === true);
-}
-
-function isUrgentInboundText(text: string): boolean {
-  const normalized = text.trim().toLowerCase();
-  if (!normalized) return false;
-  return (
-    normalized.startsWith("urgent") ||
-    normalized.startsWith("urgent:") ||
-    normalized.startsWith("urgente") ||
-    normalized.startsWith("urgente:") ||
-    normalized.startsWith("p0:")
-  );
 }
 
 function resolveMessageProviderTimestampMs(payload: MessageReceivedPayload, envelopeTimestamp: number): number {
@@ -918,161 +864,92 @@ export class OmniConsumer {
       return;
     }
 
-    const routeOutcome = resolveInboundRoute({
-      routerConfig,
-      event: { id: event.id, subject, type: event.type, timestamp: event.timestamp },
-      channelType,
-      instanceId,
-      sessionChannel,
-      effectiveAccountId,
-      chatJid,
-      canonicalChatId: canonicalChat.id,
-      isGroup,
-      sessionGroupId,
-      threadId,
-      peerKind,
-      routePhone,
-      routePhoneAliases,
-      senderPhone,
-      resolvedSenderPhone,
-      externalId: payload.externalId,
-      contentType: payload.content?.type ?? null,
-      contentPreview: payload.content?.text ?? null,
-      rawPayload,
-      msgTs,
-      providerSelfEcho,
-      actor: {
-        metadata: effectiveActorMetadata,
-        type: effectiveActorType,
-        agentId: effectiveActorAgentId,
-        contactId: effectiveContactId,
-        platformIdentityId: effectivePlatformIdentityId,
-        rawSenderId: effectiveRawSenderId,
-        normalizedSenderId: effectiveNormalizedSenderId,
-      },
-      editedMessageId: editInfo && editOriginalMessageMeta ? editOriginalMessageMeta.messageId : null,
-      timing: { pluginReceivedAtMs, handlerStartedAt, consumerLagMs },
-    });
-    if (routeOutcome.kind !== "routed") {
-      // Held for review, or stopped by a gate: a terminal outcome, nothing to retry.
-      this.completeInboundMessage(dedupKey);
-      return;
-    }
-    const { resolved, agentMode } = routeOutcome;
-
-    const { sessionName, agent } = resolved;
-    this.recordInboundContactInteraction(effectiveActorMetadata);
-
-    // Resolve sender display name: pushName (from rawPayload) → contacts DB → phone
-    const pushName = rawPayloadString(rawPayload, "pushName");
-    const senderName =
-      pushName || getContactName(resolvedSenderPhone) || getContactName(senderPhone) || resolvedSenderPhone;
-
-    // Resolve group metadata from local Omni cache/API, then fall back to the inbound payload.
-    const rawGroupName = isGroup ? resolveGroupName(rawPayload, chatJid) : undefined;
-    const resolveGroupMetadata = this.options.resolveGroupMetadata ?? resolveOmniGroupMetadata;
-    const formatGroupMembers = this.options.formatGroupMembers ?? formatOmniGroupMembersForPrompt;
-    const groupMetadata = isGroup
-      ? await resolveGroupMetadata({
-          omniApiUrl: this.omniApiUrl,
-          omniApiKey: this.omniApiKey,
-          accountId: effectiveAccountId,
-          instanceId,
-          chatId: chatJid,
-          channel: channelType,
-          fallbackName: rawGroupName,
-        })
-      : null;
-    const groupName = groupMetadata?.name ?? rawGroupName;
-    const groupMembers = formatGroupMembers(groupMetadata) ?? (isGroup ? resolveGroupMembers(rawPayload) : undefined);
-    const mentionedContactsContext = isGroup
-      ? buildMentionedContactPromptContexts({
-          channel: sessionChannel,
-          instanceId,
-          mentions: extractInboundMentionTargets(rawPayload),
-        })
-      : [];
-
-    // Process media (download from omni disk → agent attachments, transcribe audio)
-    const agentCwd = expandHome(agent.cwd);
-    const mediaResult = await this.processMedia(payload, agentCwd, instanceId);
-
-    try {
-      saveInboundMessageMeta({
-        externalId: payload.externalId,
-        chatJid,
-        actorMetadata: effectiveActorMetadata,
-        extra: inboundMediaMetadata(payload.content, mediaResult),
-      });
-    } catch (error) {
-      this.releaseInboundMessage(dedupKey);
-      throw error;
-    }
-
-    // Extract reply/quoted message context (works across all channels)
-    const replyContext = extractReplyContext(payload.replyToId, rawPayload);
-
-    // If reply references media, recover durable metadata from the quoted message.
-    const replyMediaPath = replyContext
-      ? await recoverQuotedMedia({
-          replyContext,
-          replyMeta: replyContext.quotedId ? dbGetMessageMeta(replyContext.quotedId) : null,
-          agentCwd,
-        })
-      : undefined;
-
-    const rawText = editInfo?.newText ?? payload.content.text ?? "";
-    const leadingPrefix = editInfo ? null : parseChannelMessagePrefix(payload.content.text);
-    const prefixDelivery = channelMessagePrefixDelivery(leadingPrefix);
-    const skipTurn = prefixDelivery._skipTurn === true;
-    const promptPayload = leadingPrefix
-      ? { ...payload, content: { ...payload.content, text: leadingPrefix.body } }
-      : payload;
-    const promptText = leadingPrefix?.body ?? rawText;
-    const humanUrgent = !leadingPrefix && isUrgentInboundText(rawText);
-    const context = buildInboundContext({
-      channelType,
-      accountId: effectiveAccountId,
-      instanceId,
-      payload,
-      isGroup,
-      senderPhone,
-      resolvedSenderPhone,
-      senderName,
-      groupName,
-      groupMembers,
-      mentionedContactsContext,
-      chatJid,
-      timestamp: event.timestamp,
-      actorMetadata: effectiveActorMetadata,
-      editInfo,
-    });
-
-    if (agentMode === "sentinel") {
-      const sentinelEnvelope = formatInboundEnvelope({
+    const dispatch = await dispatchInbound(
+      {
+        routerConfig,
+        event: { id: event.id, subject, type: event.type, timestamp: event.timestamp },
         channelType,
-        payload: promptPayload,
-        isGroup,
-        senderPhone,
-        senderName,
-        groupName,
+        instanceId,
+        sessionChannel,
+        effectiveAccountId,
         chatJid,
-        timestamp: event.timestamp,
+        canonicalChatId: canonicalChat.id,
+        isGroup,
+        sessionGroupId,
         threadId,
-        mediaResult,
-        replyContext,
-        replyMediaPath,
-      });
+        peerKind,
+        routePhone,
+        routePhoneAliases,
+        senderPhone,
+        resolvedSenderPhone,
+        externalId: payload.externalId,
+        rawPayload,
+        msgTs,
+        providerSelfEcho,
+        actor: {
+          metadata: effectiveActorMetadata,
+          type: effectiveActorType,
+          agentId: effectiveActorAgentId,
+          contactId: effectiveContactId,
+          platformIdentityId: effectivePlatformIdentityId,
+          rawSenderId: effectiveRawSenderId,
+          normalizedSenderId: effectiveNormalizedSenderId,
+        },
+        editedMessageId: editInfo && editOriginalMessageMeta ? editOriginalMessageMeta.messageId : null,
+        timing: { pluginReceivedAtMs, handlerStartedAt, consumerLagMs },
+        message: payload,
+        editInfo,
+        mentionTargets: isGroup ? extractInboundMentionTargets(rawPayload) : [],
+        quoteReplyAnnounced: announcedQuoteReply,
+      },
+      {
+        resolveGroupMetadata: (groupInput) =>
+          (this.options.resolveGroupMetadata ?? resolveOmniGroupMetadata)({
+            omniApiUrl: this.omniApiUrl,
+            omniApiKey: this.omniApiKey,
+            ...groupInput,
+          }),
+        formatGroupMembers: (metadata) =>
+          (this.options.formatGroupMembers ?? formatOmniGroupMembersForPrompt)(metadata),
+        loadMedia: ({ instanceId: mediaInstanceId, chatId, externalId, mediaUrl, maxBytes, mimeType }) =>
+          mediaUrl?.startsWith("http")
+            ? fetchCachedOmniMedia(
+                { instanceId: mediaInstanceId, chatExternalId: chatId, externalId },
+                this.omniApiUrl,
+                this.omniApiKey,
+                maxBytes,
+                mimeType,
+              ).then(
+                (cached) => cached ?? fetchOmniMedia(mediaUrl, this.omniApiUrl, this.omniApiKey, maxBytes, mimeType),
+              )
+            : fetchOmniMedia(mediaUrl as string, this.omniApiUrl, this.omniApiKey, maxBytes, mimeType),
+        sendText: async (chatId, text) => {
+          await this.sender.send(instanceId, chatId, text);
+        },
+        abortRuntimeSession: (sessionName, provenance) =>
+          this.options.abortRuntimeSession?.(sessionName, provenance) ?? false,
+      },
+    );
+
+    switch (dispatch.kind) {
+      case "pending":
+      case "ignored":
+        // Held for review, stopped by a gate or answered as a `/slash` command: a terminal outcome.
+        this.completeInboundMessage(dedupKey);
+        return;
+      case "failed":
+        this.releaseInboundMessage(dedupKey);
+        if (dispatch.reason === "message_meta_save_failed") throw dispatch.error;
+        return;
+      case "publish":
+        break;
+    }
+
+    if (dispatch.delivery === "sentinel") {
       // Sentinel: observe silently, no typing indicator, no source
       let sentinelPublished = false;
       try {
-        const sentinelPrompt = `${sentinelEnvelope}\n(sentinel — observe, use whatsapp dm send --execute to reply if instructed)`;
-        await publishSessionPrompt(sessionName, {
-          prompt: sentinelPrompt,
-          _humanUrgent: humanUrgent,
-          context,
-          ...prefixDelivery,
-        });
+        await publishSessionPrompt(dispatch.session.name, dispatch.payload);
         sentinelPublished = true;
       } catch (err) {
         log.error("Failed to publish sentinel prompt", err);
@@ -1082,115 +959,18 @@ export class OmniConsumer {
       return;
     }
 
-    // Check for slash commands before emitting to agent
-    if (rawText.startsWith("/")) {
-      const handled = await handleSlashCommand({
-        text: rawText,
-        messageId: payload.externalId,
-        senderId: senderPhone,
-        chatId: chatJid,
-        isGroup,
-        channelType,
-        accountId: effectiveAccountId,
-        routerConfig,
-        send: async (_accId, cId, text) => {
-          await this.sender.send(instanceId, cId, text);
-        },
-      });
-      if (handled) {
-        this.completeInboundMessage(dedupKey);
-        return;
-      }
-    }
-
-    // Active mode: send typing indicator, emit prompt with source
-    const source: MessageTarget = {
-      channel: channelType,
-      accountId: effectiveAccountId,
-      instanceId,
-      chatId: chatJid,
-      canonicalChatId: canonicalChat.id,
-      ...(threadId ? { threadId } : {}),
-      ...(payload.externalId ? { sourceMessageId: payload.externalId } : {}),
-      ...effectiveActorMetadata,
-    };
-
-    const commandExpansion = await this.expandInboundRaviCommand({
-      rawText: promptText,
-      sessionName,
-      sessionKey: resolved.sessionKey,
-      agent,
-      source,
-      context,
-    });
-    if (commandExpansion.status === "failed") {
-      this.releaseInboundMessage(dedupKey);
-      return;
-    }
-
-    const envelope = formatInboundEnvelope({
-      channelType,
-      payload: promptPayload,
-      isGroup,
-      senderPhone,
-      senderName,
-      groupName,
-      chatJid,
-      timestamp: event.timestamp,
-      threadId,
-      mediaResult,
-      replyContext,
-      replyMediaPath,
-      contentOverride: commandExpansion.content,
-    });
-    const editRebasePlan = editInfo
-      ? buildRuntimeMessageEditRebasePlan({
-          sessionName,
-          sessionKey: resolved.sessionKey,
-          agentId: agent.id,
-          chatId: chatJid,
-          editedMessageId: editInfo.editedMessageId,
-          editEventId: editInfo.editEventId,
-          editedPrompt: envelope,
-        })
-      : null;
-    const editRestart =
-      editInfo && editRebasePlan
-        ? await this.prepareEditedMessageRestart({
-            sessionName,
-            sessionKey: resolved.sessionKey,
-            agent,
-            source,
-            context,
-            editInfo,
-            agentCwd,
-            rebasePlan: editRebasePlan,
-          })
-        : null;
-    const finalEnvelope =
-      editRestart && editInfo && editRebasePlan
-        ? renderRuntimeMessageEditRebasePrompt({
-            restartNotice: formatEditedMessageRestartNotice(editInfo, editRestart),
-            plan: editRebasePlan,
-          })
-        : envelope;
+    const sessionName = dispatch.session.name;
+    const skipTurn = dispatch.payload._skipTurn === true;
 
     // Emit inbound reply event when message is a quote-reply (for approval/poll resolution)
-    if (!announcedQuoteReply && payload.replyToId && payload.content.text) {
+    if (dispatch.replyAnnouncement) {
       nats
-        .emit("ravi.inbound.reply", {
-          targetMessageId: payload.replyToId,
-          text: payload.content.text,
-          senderId: senderPhone,
-          senderJid: payload.from,
-          instanceId,
-          accountId: effectiveAccountId,
-        })
+        .emit("ravi.inbound.reply", dispatch.replyAnnouncement)
         .catch((error: unknown) => this.logQuoteReplyEmitFailure(error));
     }
 
-    if (!skipTurn) {
-      await this.activateTarget(sessionName, source, instanceId, chatJid);
+    if (!skipTurn && dispatch.source) {
+      await this.activateTarget(sessionName, dispatch.source, instanceId, chatJid);
     }
 
     // Read receipts are real only on WhatsApp-compatible channels. Slack,
@@ -1201,14 +981,7 @@ export class OmniConsumer {
     }
 
     try {
-      await publishSessionPrompt(sessionName, {
-        prompt: finalEnvelope,
-        commands: commandExpansion.commands,
-        source,
-        _humanUrgent: humanUrgent || Boolean(editInfo),
-        context,
-        ...prefixDelivery,
-      });
+      await publishSessionPrompt(sessionName, dispatch.payload);
       this.completeInboundMessage(dedupKey);
     } catch (err) {
       log.error("Failed to publish prompt", err);
@@ -1216,209 +989,6 @@ export class OmniConsumer {
         await this.clearActiveTarget(sessionName);
       }
       this.releaseInboundMessage(dedupKey);
-    }
-  }
-
-  private async expandInboundRaviCommand(input: {
-    rawText: string;
-    sessionName: string;
-    sessionKey: string;
-    agent: AgentConfig;
-    source: MessageTarget;
-    context: MessageContext;
-  }): Promise<{ status: "ready"; content?: string; commands?: RaviCommandPromptMetadata[] } | { status: "failed" }> {
-    if (!input.rawText.trimStart().startsWith("#")) {
-      return { status: "ready" };
-    }
-
-    try {
-      const expanded = expandRaviCommandPrompt(
-        {
-          prompt: input.rawText,
-          source: input.source,
-          context: input.context,
-        },
-        { agent: input.agent },
-      );
-      const commandMetadata = expanded.commands?.at(-1);
-      if (!commandMetadata) {
-        return { status: "ready" };
-      }
-
-      recordRuntimeTraceEvent({
-        sessionKey: input.sessionKey,
-        sessionName: input.sessionName,
-        agentId: input.agent.id,
-        eventType: "command.invoked",
-        eventGroup: "command",
-        status: "expanded",
-        source: input.source,
-        messageId: input.context.messageId,
-        payloadJson: commandMetadata,
-      });
-
-      return {
-        status: "ready",
-        content: expanded.prompt,
-        commands: expanded.commands,
-      };
-    } catch (error) {
-      if (error instanceof RaviCommandError) {
-        await this.emitInboundRaviCommandFailure(input, error);
-        return { status: "failed" };
-      }
-      throw error;
-    }
-  }
-
-  private async emitInboundRaviCommandFailure(
-    input: {
-      rawText: string;
-      sessionName: string;
-      sessionKey: string;
-      agent: AgentConfig;
-      source: MessageTarget;
-      context: MessageContext;
-    },
-    error: RaviCommandError,
-  ): Promise<void> {
-    recordRuntimeTraceEvent({
-      sessionKey: input.sessionKey,
-      sessionName: input.sessionName,
-      agentId: input.agent.id,
-      eventType: "command.failed",
-      eventGroup: "command",
-      status: "failed",
-      source: input.source,
-      messageId: input.context.messageId,
-      error: error.message,
-      payloadJson: {
-        code: error.code,
-        commandId: error.commandId ?? null,
-        originalText: input.rawText,
-      },
-    });
-
-    await nats
-      .emit(`ravi.session.${input.sessionName}.runtime`, {
-        type: "command.failed",
-        code: error.code,
-        commandId: error.commandId ?? null,
-        error: error.message,
-        source: input.source,
-        context: input.context,
-        timestamp: new Date().toISOString(),
-      })
-      .catch((emitError) => {
-        log.warn("Failed to emit command failure runtime event", {
-          sessionName: input.sessionName,
-          error: emitError,
-        });
-      });
-
-    await nats
-      .emit(`ravi.session.${input.sessionName}.response`, {
-        error: error.message,
-        target: input.source,
-        _emitId: Math.random().toString(36).slice(2, 8),
-        _instanceId: input.source.instanceId,
-        _pid: process.pid,
-        _v: 2,
-      })
-      .catch((emitError) => {
-        log.warn("Failed to emit command failure response", {
-          sessionName: input.sessionName,
-          error: emitError,
-        });
-      });
-  }
-
-  private async prepareEditedMessageRestart(input: {
-    sessionName: string;
-    sessionKey: string;
-    agent: AgentConfig;
-    source: MessageTarget;
-    context: MessageContext;
-    editInfo: MessageEditInfo;
-    agentCwd: string;
-    rebasePlan: RuntimeMessageEditRebasePlan;
-  }): Promise<{
-    aborted: boolean;
-    reset: boolean;
-    workspace: WorkspaceChangeInspection;
-  }> {
-    const aborted =
-      this.options.abortRuntimeSession?.(input.sessionName, {
-        source: "omni",
-        action: "message.edited",
-        reason: "message_edited_restart",
-        actor: input.source.normalizedSenderId ?? input.context.senderId,
-        correlationId: input.editInfo.editEventId,
-        request: {
-          messageId: input.editInfo.editedMessageId,
-          editEventId: input.editInfo.editEventId,
-        },
-      }) ?? false;
-    const reset = resetSession(input.sessionKey);
-    const workspace = await this.inspectWorkspaceChanges(input.agentCwd);
-
-    try {
-      recordRuntimeTraceEvent({
-        sessionKey: input.sessionKey,
-        sessionName: input.sessionName,
-        agentId: input.agent.id,
-        eventType: "channel.message.edited",
-        eventGroup: "channel",
-        status: "restarted",
-        source: input.source,
-        messageId: input.editInfo.editedMessageId,
-        payloadJson: {
-          editEventId: input.editInfo.editEventId,
-          editSource: input.editInfo.source,
-          editedAt: input.editInfo.editedAt ?? null,
-          aborted,
-          reset,
-          workspace,
-          rebase: summarizeRuntimeMessageEditRebasePlan(input.rebasePlan),
-        },
-      });
-    } catch (error) {
-      log.warn("Failed to record message edit restart trace", {
-        sessionName: input.sessionName,
-        messageId: input.editInfo.editedMessageId,
-        error,
-      });
-    }
-
-    log.info("Message edit restarted runtime session", {
-      sessionName: input.sessionName,
-      sessionKey: input.sessionKey,
-      agentId: input.agent.id,
-      editedMessageId: input.editInfo.editedMessageId,
-      editEventId: input.editInfo.editEventId,
-      aborted,
-      reset,
-      workspaceState: workspace.state,
-      changedFiles: workspace.changedFiles,
-      rebase: summarizeRuntimeMessageEditRebasePlan(input.rebasePlan),
-    });
-
-    return { aborted, reset, workspace };
-  }
-
-  private async inspectWorkspaceChanges(cwd: string): Promise<WorkspaceChangeInspection> {
-    return inspectAgentWorkspaceChanges(cwd);
-  }
-
-  private recordInboundContactInteraction(actorMetadata: MessageActorMetadata): void {
-    if (actorMetadata.actorType !== "contact" || !actorMetadata.contactId) return;
-    try {
-      recordInbound(actorMetadata.contactId);
-    } catch (error) {
-      log.warn("Failed to record inbound contact interaction", {
-        contactId: actorMetadata.contactId,
-        error,
-      });
     }
   }
 
@@ -1662,40 +1232,5 @@ export class OmniConsumer {
   async clearActiveTarget(sessionName: string): Promise<void> {
     this.activeTargets.delete(sessionName);
     await this.typingPresence.stop(sessionName);
-  }
-
-  // ============================================================================
-  // Helpers
-  // ============================================================================
-
-  /**
-   * Process media: the transport side only fetches the bytes from omni; saving the
-   * attachment and transcribing audio are the same for any transport.
-   */
-  private async processMedia(
-    payload: MessageReceivedPayload,
-    agentCwd: string,
-    instanceId: string,
-  ): Promise<InboundMediaResult | null> {
-    const { content } = payload;
-    return processInboundMedia({
-      content,
-      externalId: payload.externalId,
-      agentCwd,
-      loadBuffer: ({ maxBytes, mimeType }) =>
-        content.mediaUrl?.startsWith("http")
-          ? fetchCachedOmniMedia(
-              { instanceId, chatExternalId: payload.chatId, externalId: payload.externalId },
-              this.omniApiUrl,
-              this.omniApiKey,
-              maxBytes,
-              mimeType,
-            ).then(
-              (cached) =>
-                cached ??
-                fetchOmniMedia(content.mediaUrl as string, this.omniApiUrl, this.omniApiKey, maxBytes, mimeType),
-            )
-          : fetchOmniMedia(content.mediaUrl as string, this.omniApiUrl, this.omniApiKey, maxBytes, mimeType),
-    });
   }
 }
