@@ -166,6 +166,15 @@ a success claim.
   retryable: repeating the same publication gives the same refusal. A reason
   hidden behind "rerun the same publication" is what hid, on 24/11, a
   deterministic refusal of the follow in every thread turn.
+- A GitHub refusal MUST carry the phase, the object (type and file path when it
+  is a blob) and GitHub's own message, in the message, `details.cause` and the
+  journal row. A definitive 4xx refusal (not 408/429) is not retryable and is
+  journaled `failed`, not `uncertain`: GitHub answered and nothing was written.
+  A secret-scanning push-protection refusal is `GITHUB_SECRET_DETECTED`, naming
+  the file and the token type; the bypass placeholders GitHub returns MUST NOT
+  leave the GitHub client. On 01/12 a test fixture shaped like a Slack token
+  read as "HTTP 422 ... check repository rules and credentials" and was retried
+  four times. Test fixtures build token-shaped strings at runtime.
 - Reconcile through `ensureGhWatchFollow`, with a local active CI producer,
   using its local-only path without requiring or creating a Console watch,
   enabled correctly routed trigger and live runner confirmation of the loaded
