@@ -434,11 +434,14 @@ describe("native dispatcher: opaque backend ids and the row flag", () => {
     expect(opaqueBackendId(`${"a".repeat(200)}@y`)).not.toBe(long);
   });
 
-  it("is on only for a literal true in channels.defaults", () => {
-    expect(isNeutralDispatchEnabled({})).toBe(false);
-    expect(isNeutralDispatchEnabled({ defaults: { neutralDispatch: "true" } })).toBe(false);
-    expect(isNeutralDispatchEnabled({ defaults: { neutralDispatch: 1 } })).toBe(false);
+  it("is on by default and off only for a literal false in channels.defaults", () => {
+    expect(isNeutralDispatchEnabled({})).toBe(true);
+    expect(isNeutralDispatchEnabled({ defaults: {} })).toBe(true);
+    expect(isNeutralDispatchEnabled({ defaults: { account: { agent: "main" } } })).toBe(true);
     expect(isNeutralDispatchEnabled({ defaults: { neutralDispatch: true } })).toBe(true);
+    expect(isNeutralDispatchEnabled({ defaults: { neutralDispatch: "false" } })).toBe(true);
+    expect(isNeutralDispatchEnabled({ defaults: { neutralDispatch: 0 } })).toBe(true);
+    expect(isNeutralDispatchEnabled({ defaults: { neutralDispatch: false } })).toBe(false);
   });
 });
 
@@ -529,6 +532,24 @@ describe("native dispatcher: picked by the channel row, through the driver", () 
     await runtime.stop();
   });
 
+  it("dispatches natively with no flag at all, and with only the account config in the defaults", async () => {
+    for (const defaults of [undefined, { account: { agent: "main", dmPolicy: "closed" } }]) {
+      const { fake, runtime, accepts, bridged } = await runtimeFor(defaults);
+      expect(await fake.emit("message", wire())).toEqual({ status: "accepted" });
+      expect(accepts).toHaveLength(1);
+      expect(bridged).toHaveLength(0);
+      await runtime.stop();
+    }
+  });
+
+  it("keeps the legacy bridge out of a line that only sets legacyOmniBridge: the native dispatcher wins by default", async () => {
+    const { fake, runtime, accepts, bridged } = await runtimeFor({ legacyOmniBridge: true });
+    expect(await fake.emit("message", wire())).toEqual({ status: "accepted" });
+    expect(accepts).toHaveLength(1);
+    expect(bridged).toHaveLength(0);
+    await runtime.stop();
+  });
+
   it("prefers the native dispatcher over the legacy bridge when the row sets both", async () => {
     const { fake, runtime, accepts, bridged } = await runtimeFor({ neutralDispatch: true, legacyOmniBridge: true });
     expect(await fake.emit("message", wire())).toEqual({ status: "accepted" });
@@ -537,17 +558,17 @@ describe("native dispatcher: picked by the channel row, through the driver", () 
     await runtime.stop();
   });
 
-  it("still uses the legacy bridge when only that flag is set", async () => {
-    const { fake, runtime, accepts, bridged } = await runtimeFor({ legacyOmniBridge: true });
+  it("uses the legacy bridge only when the row switches the native dispatcher off and the bridge on", async () => {
+    const { fake, runtime, accepts, bridged } = await runtimeFor({ neutralDispatch: false, legacyOmniBridge: true });
     expect(await fake.emit("message", wire())).toEqual({ status: "accepted" });
     expect(accepts).toHaveLength(0);
     expect(bridged).toHaveLength(1);
     await runtime.stop();
   });
 
-  it("stays inert without either flag: held before any write, nothing published", async () => {
+  it("stays inert when the row switches the native dispatcher off and the bridge is not on: held before any write", async () => {
     ledgerWrites = 0;
-    const { fake, runtime, accepts, bridged } = await runtimeFor(undefined);
+    const { fake, runtime, accepts, bridged } = await runtimeFor({ neutralDispatch: false });
     expect(await fake.emit("message", wire())).toEqual({ status: "retry", reason: "dispatch_unavailable" });
     expect(ledgerWrites).toBe(0);
     expect(accepts).toHaveLength(0);
@@ -576,7 +597,7 @@ describe("native dispatcher: picked by the channel row, through the driver", () 
       }
     }
 
-    async function mediaRuntime(): Promise<{
+    async function mediaRuntime(defaults: Record<string, unknown> = { neutralDispatch: true }): Promise<{
       fake: DownloadingFake;
       runtime: NativeChannelDriverRuntime;
       accepts: unknown[];
@@ -623,7 +644,7 @@ describe("native dispatcher: picked by the channel row, through the driver", () 
         },
       });
       const runtime = (await driver.createRuntime({
-        channel: { name: "main", provider: "whatsapp", defaults: { neutralDispatch: true } },
+        channel: { name: "main", provider: "whatsapp", defaults },
         host: hostLease,
       } as never)) as NativeChannelDriverRuntime;
       await runtime.start();
@@ -645,6 +666,18 @@ describe("native dispatcher: picked by the channel row, through the driver", () 
         expect(
           fake.downloads[0]?.destPath.startsWith(join(stateDir, "channels", "whatsapp", "main", "media") + "/"),
         ).toBe(true);
+        expect(accepts).toHaveLength(1);
+      } finally {
+        await runtime.stop();
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it("serves the same media message on a line with no dispatcher flag at all", async () => {
+      const { fake, runtime, accepts, loaded, stateDir } = await mediaRuntime({ account: { agent: "main" } });
+      try {
+        expect(await fake.emit("message", mediaMessage)).toEqual({ status: "accepted" });
+        expect(loaded).toHaveLength(1);
         expect(accepts).toHaveLength(1);
       } finally {
         await runtime.stop();
