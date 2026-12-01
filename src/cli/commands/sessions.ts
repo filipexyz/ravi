@@ -162,7 +162,7 @@ import {
   publishChannelOutboundJobDurably,
 } from "../../channels/outbound-publish-outbox.js";
 import { resolveRouteSeededSlackChat } from "../../channels/slack/route-seeded-chat.js";
-import { buildThreadFromContext } from "../../sessions/thread-reuse.js";
+import { buildThreadFromContext, THREAD_SEND_DEDUPE_WINDOW_SECONDS } from "../../sessions/thread-reuse.js";
 import {
   createSlackThreadLifecycle,
   findRecentSlackThreadRequest,
@@ -831,6 +831,19 @@ export const sessionThreadSendReturnSchema = z
       .optional(),
     // Recorded decision waits this message did not close: only `decisions answer` closes them.
     openDecisionWaits: z.array(z.object({ handoffId: z.string(), decisionId: z.string() }).strict()).optional(),
+    // What the sender can rely on after the command: the instruction is in the delivery queue ("queued") or an
+    // identical send already put it there ("duplicate"), and what makes a repeated send safe. Additive: an
+    // older daemon does not send it.
+    receipt: z
+      .object({
+        state: z.enum(["queued", "duplicate"]),
+        messageId: z.string(),
+        deduplicatedBy: z.enum(["key", "content"]),
+        idempotencyKey: z.string().nullable(),
+        dedupeWindowSeconds: z.number().int().positive(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const threadRuntimeOverridesSchema = z
@@ -9108,6 +9121,12 @@ export class SessionCommands {
         "The message continues this thread's own objective. Needed to send to a closed thread (it reopens) or one idle for 72 h; new work goes to a new thread (create-thread --from)",
     })
     continueThread?: boolean,
+    @Option({
+      flags: "--idempotency-key <key>",
+      description:
+        "Makes a repeated send safe: the same key for the same thread queues the instruction once (default: the message content, within 60 s)",
+    })
+    idempotencyKey?: string,
   ) {
     if (!message.trim()) {
       throw new CliExpectedError("Thread message is required", "USAGE_ERROR", 2);
@@ -9143,6 +9162,7 @@ export class SessionCommands {
         deliveryBarrier: delivery.barrier,
         deliveryBarrierSource: delivery.source,
         ...(continueThread ? { continueRequested: true } : {}),
+        ...(idempotencyKey?.trim() ? { idempotencyKey } : {}),
       });
     } catch (error) {
       rethrowSlackThreadError(error);
@@ -9170,6 +9190,13 @@ export class SessionCommands {
       ...(typeof result.continued === "boolean" ? { continued: result.continued } : {}),
       thread: summarizeSlackThread(result.record),
       delivery: { barrier: delivery.barrier, barrierSource: delivery.source },
+      receipt: {
+        state: result.duplicate ? ("duplicate" as const) : ("queued" as const),
+        messageId: result.messageId,
+        deduplicatedBy: result.deduplicatedBy,
+        idempotencyKey: idempotencyKey?.trim() || null,
+        dedupeWindowSeconds: THREAD_SEND_DEDUPE_WINDOW_SECONDS,
+      },
       ...(openDecisionWaits.length ? { openDecisionWaits } : {}),
     };
     if (asJson) printJson(payload);
@@ -9177,6 +9204,11 @@ export class SessionCommands {
       const name = result.record.childSessionName ?? result.record.requestId;
       const explicitBarrier = delivery.source === "explicit" ? ` (${delivery.barrier})` : "";
       console.log(`Sent to ${name}${result.reopened ? " (reopened)" : ""}${explicitBarrier}`);
+      console.log(
+        result.duplicate
+          ? `Receipt: duplicate. An identical send (same ${result.deduplicatedBy === "key" ? "--idempotency-key" : "message"}) already queued it within the last ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s; nothing new was queued. Message ${result.messageId}`
+          : `Receipt: queued. Message ${result.messageId}. Repeating this exact command within ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s is safe: it reports duplicate instead of queueing it twice.`,
+      );
       for (const wait of openDecisionWaits)
         console.log(
           `Decision ${wait.decisionId} is still open: a message does not answer it. Record the answer with ravi decisions answer ${wait.decisionId} --text "..." --execute`,

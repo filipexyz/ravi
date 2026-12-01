@@ -18,6 +18,11 @@ import { toTransportChatJid } from "./chat-id.js";
 import { createWhatsAppControlHandler } from "./control.js";
 import { WhatsAppPairingSession } from "./pairing.js";
 import { clearAllPairingSecrets } from "./pairing-secret.js";
+import {
+  isLegacyOmniBridgeEnabled,
+  LegacyOmniBridgeDispatcher,
+  type LegacyOmniBridgeDeps,
+} from "./legacy-omni-bridge.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { ChatSendLanes, type ChatSendLanesOptions } from "./send-lanes.js";
 import { WhatsAppTransportError, type WhatsAppTransport, type WhatsAppTransportSnapshot } from "./transport/port.js";
@@ -29,6 +34,7 @@ import {
   type WhatsAppInboundGuardEffects,
   type WhatsAppInboundMode,
   type WhatsAppShadowSink,
+  unavailableInboundDispatcher,
 } from "./inbound.js";
 
 const log = logger.child("channels:whatsapp:driver");
@@ -60,6 +66,8 @@ export interface WhatsAppNativeChannelDriverOptions {
    */
   readonly inbound?: {
     readonly dispatcher?: WhatsAppInboundDispatcher;
+    /** Replaces the legacy Omni bridge's config reader and publisher (tests). */
+    readonly legacyBridge?: Partial<LegacyOmniBridgeDeps>;
     readonly shadowSink?: WhatsAppShadowSink;
     readonly deps?: Partial<WhatsAppInboundDeps>;
     readonly guardEffects?: WhatsAppInboundGuardEffects;
@@ -105,14 +113,16 @@ export function createWhatsAppNativeChannelDriver(
       });
       const transport = await (options.createTransport ?? createSidecarTransportFor(options))({ instance, env });
       const lanes = new ChatSendLanes(options.sendLanes);
+      const legacyBridge = new LegacyOmniBridgeDispatcher(options.inbound?.legacyBridge);
       const unregisterInbound = transport.onEvent(
         createWhatsAppInboundHandler({
           instance,
           mode: () => readChannelMode(context.channel),
-          ...(options.inbound?.dispatcher ? { dispatcher: options.inbound.dispatcher } : {}),
+          dispatcher: options.inbound?.dispatcher ?? legacyBridgeDispatcherFor(context.channel, legacyBridge),
           ...(options.inbound?.shadowSink ? { shadowSink: options.inbound.shadowSink } : {}),
           ...(options.inbound?.deps ? { deps: options.inbound.deps } : {}),
           ...(options.inbound?.guardEffects ? { guardEffects: options.inbound.guardEffects } : {}),
+          markRead: ({ chat, messageId }) => transport.markRead({ chat, messageIds: [messageId] }),
           sendReply: (chat, text, idempotencyKey) =>
             lanes.run(chat, () =>
               transport.sendText({ to: chat, text, clientId: clientIdForIdempotencyKey(idempotencyKey) }),
@@ -139,6 +149,19 @@ export function createWhatsAppNativeChannelDriver(
         health: () => whatsappNativeRuntimeHealth(transport.snapshot()),
       };
     },
+  };
+}
+
+/**
+ * With no dispatcher injected, an instance answers `retry` to every message, unless its row opts into the LEGACY bridge
+ * (`channels.defaults.legacyOmniBridge`). Read at each event, so switching it applies without restarting the driver.
+ */
+function legacyBridgeDispatcherFor(channel: object, bridge: LegacyOmniBridgeDispatcher): WhatsAppInboundDispatcher {
+  return {
+    dispatch: (input) =>
+      isLegacyOmniBridgeEnabled(channel as { defaults?: Record<string, unknown> })
+        ? bridge.dispatch(input)
+        : unavailableInboundDispatcher.dispatch(input),
   };
 }
 

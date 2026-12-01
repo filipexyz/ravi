@@ -158,10 +158,10 @@ func TestRequestsAreValidatedAndTypedErrorsComeBack(t *testing.T) {
 	h.req("c", "sendText", map[string]any{"to": "5511900000002@s.whatsapp.net", "text": ""})
 	h.req("d", "sendText", map[string]any{"to": "5511900000002@s.whatsapp.net", "text": "x", "surprise": 1})
 	h.req("e", "teleport", map[string]any{})
-	h.req("f", "sendMedia", map[string]any{"to": "5511900000002@s.whatsapp.net", "kind": "image", "path": "/x", "mimeType": "image/jpeg"})
+	h.req("f", "groupAdmin", map[string]any{"action": "dance", "group": "120363000000000001@g.us"})
 	h.req("g", "pair", map[string]any{"mode": "code", "phone": "12"})
 	h.req("h", "markRead", map[string]any{"chat": "5511900000002@s.whatsapp.net", "messageIds": []string{}})
-	for id, want := range map[string]string{"b": "invalid_args", "c": "invalid_args", "d": "invalid_args", "e": "invalid_args", "f": "unsupported", "g": "invalid_args", "h": "invalid_args"} {
+	for id, want := range map[string]string{"b": "invalid_args", "c": "invalid_args", "d": "invalid_args", "e": "invalid_args", "f": "invalid_args", "g": "invalid_args", "h": "invalid_args"} {
 		r := h.res(id)
 		if r["ok"] != false || errCode(r) != want {
 			t.Errorf("request %s: ok=%v code=%q, want %q", id, r["ok"], errCode(r), want)
