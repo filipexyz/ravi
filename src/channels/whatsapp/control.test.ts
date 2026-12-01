@@ -11,7 +11,7 @@ import {
 } from "../native/driver.js";
 import { dispatchNativeChannelControl } from "../control.js";
 import { createWhatsAppControlHandler, WHATSAPP_CONTROL_ACTIONS } from "./control.js";
-import { PAIRING_FIRST_SECRET_DEADLINE_MS, WhatsAppPairingSession } from "./pairing.js";
+import { PAIRING_FIRST_SECRET_DEADLINE_MS, PAIRING_ROTATION_GRACE_MS, WhatsAppPairingSession } from "./pairing.js";
 import { pairingDirFor, pairingSecretPathFor, readPairingSecret } from "./pairing-secret.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
 import { WhatsAppTransportError } from "./transport/port.js";
@@ -147,9 +147,110 @@ describe("whatsapp control actions", () => {
     await call("whatsapp.pair.start");
     await transport.emit("pairing.qr", { code: SECRET_QR, expiresAt: clock + 60_000 });
     expect(existsSync(pairingSecretPathFor(stateDir, "main"))).toBe(true);
-    advance(61_000);
+    // The local expiry is only a safety net: it waits the rotation grace past the code's validity.
+    advance(60_000 + PAIRING_ROTATION_GRACE_MS);
     expect(existsSync(pairingDirFor(stateDir, "main"))).toBe(false);
     expect((await call("whatsapp.pair.poll")).result).toMatchObject({ state: "expired" });
+  });
+
+  it("QR rotation: a poll at the instant a code expires does not close a live window (the sidecar decides the end)", async () => {
+    const { transport, call } = newHarness();
+    await transport.start();
+    await call("whatsapp.pair.start");
+    const expiresAt = clock + 60_000;
+    await transport.emit("pairing.qr", { code: SECRET_QR, expiresAt });
+    for (const offset of [0, 250]) {
+      advance(expiresAt + offset - clock);
+      const polled = await call("whatsapp.pair.poll");
+      expect(polled.result).toMatchObject({ state: "waiting", seq: 1 });
+      // The secret is never missing in the middle of a window.
+      expect(readPairingSecret(stateDir, "main")).toBe(SECRET_QR);
+    }
+    // whatsmeow sends the next code after the previous one expired; the sidecar stamps 20 s from receipt.
+    await transport.emit("pairing.qr", { code: SECRET_QR_2, expiresAt: clock + 20_000 });
+    const rotated = await call("whatsapp.pair.poll");
+    expect(rotated.result).toMatchObject({ state: "waiting", seq: 2, expiresAt: clock + 20_000 });
+    expect(readPairingSecret(stateDir, "main")).toBe(SECRET_QR_2);
+  });
+
+  it("the safety net still closes a window whose sidecar went silent, in the timer and in poll alike", async () => {
+    const { transport, call } = newHarness();
+    await transport.start();
+    await call("whatsapp.pair.start");
+    const expiresAt = clock + 60_000;
+    await transport.emit("pairing.qr", { code: SECRET_QR, expiresAt });
+    // No timer fires here: only the poll path decides.
+    clock = expiresAt + PAIRING_ROTATION_GRACE_MS - 1;
+    expect((await call("whatsapp.pair.poll")).result).toMatchObject({ state: "waiting" });
+    clock = expiresAt + PAIRING_ROTATION_GRACE_MS;
+    expect((await call("whatsapp.pair.poll")).result).toMatchObject({ state: "expired" });
+    expect(existsSync(pairingDirFor(stateDir, "main"))).toBe(false);
+  });
+
+  it("the timer closes a silent window at the grace, not before and not never (no poll needed)", async () => {
+    const { transport, call } = newHarness();
+    await transport.start();
+    await call("whatsapp.pair.start");
+    const expiresAt = clock + 60_000;
+    await transport.emit("pairing.qr", { code: SECRET_QR, expiresAt });
+    advance(expiresAt + PAIRING_ROTATION_GRACE_MS - 1 - clock);
+    expect(existsSync(pairingSecretPathFor(stateDir, "main"))).toBe(true);
+    advance(1);
+    expect(existsSync(pairingDirFor(stateDir, "main"))).toBe(false);
+  });
+
+  it("the sidecar's own end of the window (`pairing.failed` with reason timeout) is expired, not failed", async () => {
+    const { transport, call } = newHarness();
+    await transport.start();
+    await call("whatsapp.pair.start");
+    await transport.emit("pairing.qr", { code: SECRET_QR, expiresAt: clock + 60_000 });
+    await transport.emit("pairing.failed", { reason: "timeout" });
+    const polled = await call("whatsapp.pair.poll");
+    expect(polled.result).toMatchObject({ state: "expired" });
+    expect(polled.result).not.toHaveProperty("reason");
+    expect(existsSync(pairingDirFor(stateDir, "main"))).toBe(false);
+  });
+
+  it("a timeout that only contains the word is still a failure (exact comparison)", async () => {
+    const { transport, call } = newHarness();
+    await transport.start();
+    await call("whatsapp.pair.start");
+    await transport.emit("pairing.qr", { code: SECRET_QR, expiresAt: clock + 60_000 });
+    await transport.emit("pairing.failed", { reason: "timeout while talking to 5511987654321" });
+    expect((await call("whatsapp.pair.poll")).result).toMatchObject({ state: "failed", reason: "pairing_failed" });
+  });
+
+  it("a start after the first-secret deadline opens a new window instead of answering the dead one", async () => {
+    const { transport, call } = newHarness();
+    await transport.start();
+    await call("whatsapp.pair.start");
+    advance(PAIRING_FIRST_SECRET_DEADLINE_MS + 1);
+    const again = await call("whatsapp.pair.start");
+    expect(again.result).toMatchObject({ state: "starting", seq: 0 });
+    expect(transport.calls.filter((c) => c.op === "pair")).toHaveLength(2);
+  });
+
+  it("a late rejection of an old pair() does not reset a newer window to idle", async () => {
+    const transport = new FakeWhatsAppTransport({ initialConnection: "disconnected" });
+    const pending: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
+    const original = transport.pair.bind(transport);
+    let calls = 0;
+    transport.pair = (args) => {
+      calls += 1;
+      if (calls > 1) return original(args);
+      return new Promise((resolve, reject) => pending.push({ resolve: () => resolve({ started: true }), reject }));
+    };
+    const pairing = new WhatsAppPairingSession({ instance: "main", stateDir, transport });
+    await transport.start();
+    const first = pairing.start({ mode: "qr" });
+    first.catch(() => undefined);
+    pairing.cancel();
+    await pairing.start({ mode: "qr" });
+    expect(pairing.status().state).toBe("starting");
+    pending[0]?.reject(new WhatsAppTransportError("timeout", "late", true));
+    await first.catch(() => undefined);
+    expect(pairing.status().state).toBe("starting");
+    pairing.dispose();
   });
 
   it("the window ends when the sidecar goes back to disconnected after a secret was issued", async () => {
@@ -292,39 +393,39 @@ describe("the pairing secret never leaves the file", () => {
     );
     const results: unknown[] = [];
     try {
-      const { transport, call } = newHarness();
+      const { transport, call, handler } = newHarness();
       await transport.start();
-      const routes = [
-        {
-          channel: "main",
-          handler: createWhatsAppControlHandler({
-            transport,
-            pairing: new WhatsAppPairingSession({ instance: "main", stateDir, transport }),
-          }),
-        },
-      ];
-      results.push(await call("whatsapp.pair.start"));
-      await transport.emit("pairing.qr", { code: SECRET_QR, expiresAt: Date.now() + 60_000 });
-      results.push(await call("whatsapp.pair.poll"));
-      await transport.emit("pairing.code", { code: SECRET_CODE, expiresAt: Date.now() + 60_000 });
-      results.push(await call("whatsapp.pair.poll"));
-      results.push(await call("whatsapp.pair.cancel"));
-      // The same path the runner takes (audit log, schema parse): the dispatcher must not echo the secret either.
-      results.push(
-        await dispatchNativeChannelControl(
+      // The runner's own path (audit log, deadline, schema parse) on the SAME session the secrets are written by.
+      const routes = [{ channel: "main", handler }];
+      let sequence = 0;
+      const dispatch = (action: string) =>
+        dispatchNativeChannelControl(
           routes,
           NativeChannelControlRequestSchema.parse({
             protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
             schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
-            requestId: "req-dispatch",
+            requestId: `req-dispatch-${++sequence}`,
             channel: "main",
-            action: "whatsapp.pair.poll",
+            action,
             args: {},
             actor: { kind: "operator", source: "local-cli" },
             requestedAt: "2026-12-01T00:00:00.000Z",
           }),
-        ),
-      );
+        );
+      results.push(await dispatch("whatsapp.pair.start"));
+      await transport.emit("pairing.qr", { code: SECRET_QR, expiresAt: Date.now() + 60_000 });
+      results.push(await dispatch("whatsapp.pair.poll"));
+      expect(readPairingSecret(stateDir, "main")).toBe(SECRET_QR);
+      await transport.emit("pairing.qr", { code: SECRET_QR_2, expiresAt: Date.now() + 20_000 });
+      results.push(await dispatch("whatsapp.pair.poll"));
+      expect(readPairingSecret(stateDir, "main")).toBe(SECRET_QR_2);
+      results.push(await dispatch("whatsapp.pair.cancel"));
+      // And a code window, through the direct handler.
+      results.push(await call("whatsapp.pair.start", { phone: PHONE }));
+      await transport.emit("pairing.code", { code: SECRET_CODE, expiresAt: Date.now() + 60_000 });
+      results.push(await dispatch("whatsapp.pair.poll"));
+      expect(readPairingSecret(stateDir, "main")).toBe(SECRET_CODE);
+      results.push(await call("whatsapp.pair.cancel"));
     } finally {
       stdout.mockRestore();
       stderr.mockRestore();

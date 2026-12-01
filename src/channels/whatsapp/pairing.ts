@@ -26,6 +26,14 @@ export interface WhatsAppPairingStatus {
 /** How long the sidecar may take to issue the first QR or code before the window counts as failed. */
 export const PAIRING_FIRST_SECRET_DEADLINE_MS = 60_000;
 
+/**
+ * The sidecar decides when a window ends (a final `pairing.failed` or `connection: disconnected` after the secret).
+ * whatsmeow sends the next QR only when the previous one expires, and the sidecar stamps `expiresAt` on receipt, so the
+ * next code reaches the host a little AFTER `expiresAt`. The local expiry by validity is only a safety net for a
+ * sidecar that went silent, and it waits this long past `expiresAt`: the same value in the timer and in `status()`.
+ */
+export const PAIRING_ROTATION_GRACE_MS = 5_000;
+
 export interface WhatsAppPairingSessionOptions {
   readonly instance: string;
   readonly stateDir: string;
@@ -51,6 +59,8 @@ export class WhatsAppPairingSession {
   private jid: string | undefined;
   private reason: string | undefined;
   private startedAt = 0;
+  /** Identifies the window a pending `pair()` belongs to, so a late rejection cannot reset a newer one. */
+  private windowId = 0;
   private timer: unknown;
   private unsubscribe: (() => void) | undefined;
 
@@ -91,7 +101,7 @@ export class WhatsAppPairingSession {
         this.onSuccess(event.data);
         return;
       case "pairing.failed":
-        this.onFailed();
+        this.onFailed(event.data);
         return;
       case "connection":
         this.onConnection(event.data);
@@ -138,8 +148,21 @@ export class WhatsAppPairingSession {
     this.finish("paired");
   }
 
-  private onFailed(): void {
+  /**
+   * `pairing.failed` also carries the natural end of the QR window (`reason: "timeout"`, compared exactly, the text is
+   * never echoed): the operator only took too long, which is `expired`, not a failure.
+   *
+   * Known limit (review N2): the sidecar forwards passkey steps (`passkey-request`, `passkey-confirmation`) as
+   * `pairing.failed` WITHOUT ending its own window, and codes may keep coming. The host closes the window and removes
+   * the secret anyway. The sidecar does not answer passkeys, so such a pairing cannot finish in any case. Runbook: a
+   * phone that asks for a passkey when linking is not supported; only a real number proves that path.
+   */
+  private onFailed(data: Record<string, unknown>): void {
     if (!this.open()) return;
+    if (data.reason === "timeout") {
+      this.finish("expired");
+      return;
+    }
     this.finish("failed", "pairing_failed");
   }
 
@@ -158,11 +181,18 @@ export class WhatsAppPairingSession {
 
   private armExpiry(expiresAt: number): void {
     this.clearTimerHandle();
-    this.timer = this.setTimer(() => this.expireIfDue(), Math.max(0, expiresAt - this.now()) + 250);
+    this.timer = this.setTimer(
+      () => this.expireIfDue(),
+      Math.max(0, expiresAt + PAIRING_ROTATION_GRACE_MS - this.now()),
+    );
   }
 
   private expireIfDue(): void {
-    if (this.state === "waiting" && this.expiresAt !== undefined && this.now() >= this.expiresAt)
+    if (
+      this.state === "waiting" &&
+      this.expiresAt !== undefined &&
+      this.now() >= this.expiresAt + PAIRING_ROTATION_GRACE_MS
+    )
       this.finish("expired");
   }
 
@@ -196,8 +226,11 @@ export class WhatsAppPairingSession {
    */
   async start(args: PairArgs): Promise<WhatsAppPairingStatus> {
     this.attach();
+    // Settle the old window first: one that already ran out of time must not be returned as if it were open.
+    this.status();
     if (this.open()) return this.status();
     this.discardSecret();
+    const windowId = ++this.windowId;
     this.state = "starting";
     this.seq = 0;
     this.mode = args.mode;
@@ -208,7 +241,8 @@ export class WhatsAppPairingSession {
     try {
       await this.options.transport.pair(args);
     } catch (error) {
-      this.state = "idle";
+      // A rejection that arrives after cancel + a newer start belongs to the old window: leave the new one alone.
+      if (this.windowId === windowId && this.state === "starting") this.state = "idle";
       throw error;
     }
     return this.status();
