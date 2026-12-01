@@ -69,6 +69,22 @@ describe("parseCronTurnOutcome", () => {
     });
   });
 
+  it("leaves the run open when the runtime re-runs the same input as a new turn", () => {
+    const silentFailure = {
+      type: "turn.failed",
+      provider: "pi",
+      error: "Provider produced no model output for 180000ms.",
+      recoverable: true,
+      reason: "provider_turn_inactive",
+      _turnProvenance: cronProvenance("aa70c391"),
+    };
+    expect(
+      parseCronTurnOutcome({ topic: "ravi.session.journal.runtime", data: { ...silentFailure, turnReplayed: true } }),
+    ).toBeNull();
+    // Without the replay the failure is the run's outcome, as before.
+    expect(parseCronTurnOutcome({ topic: "ravi.session.journal.runtime", data: silentFailure })?.kind).toBe("failed");
+  });
+
   it("maps a completed cron turn", () => {
     const outcome = parseCronTurnOutcome({
       topic: "ravi.session.main.runtime",

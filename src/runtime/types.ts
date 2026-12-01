@@ -356,6 +356,23 @@ export interface RuntimeTerminalEventCapabilities {
   guarantee: RuntimeTerminalEventGuarantee;
 }
 
+/**
+ * What a provider promises about a live turn, so the host can tell a dead stream from a slow one.
+ * Omitted: the host only applies the generic idle watchdog and never re-runs a silent turn.
+ */
+export interface RuntimeTurnLivenessCapabilities {
+  /**
+   * A healthy turn shows model output (text, a tool call, or thinking activity) within this window
+   * of the last runtime event. Silence past it, before any output, means the provider stream is dead.
+   */
+  firstOutputTimeoutMs: number;
+  /**
+   * Every tool call passes a host gate that durably marks the turn attempt before the tool may run,
+   * so an attempt with no tool marker provably ran no tool and may be re-run once.
+   */
+  toolGate: "durable_before_execute";
+}
+
 export interface RuntimeSkillVisibilityCapabilities {
   availability: RuntimeSkillAvailabilityMode;
   loadedState: RuntimeSkillLoadedStateMode;
@@ -668,6 +685,8 @@ export interface RuntimeCapabilities {
   skillVisibility: RuntimeSkillVisibilityCapabilities;
   /** Omitted when unsupported; `principalIsolation: "none"` is explicitly disabled. */
   modelBroker?: RuntimeModelBrokerCapabilities;
+  /** Omitted when the provider makes no liveness promise; see RuntimeTurnLivenessCapabilities. */
+  turnLiveness?: RuntimeTurnLivenessCapabilities;
   supportsSessionResume: boolean;
   supportsSessionFork: boolean;
   supportsPartialText: boolean;
