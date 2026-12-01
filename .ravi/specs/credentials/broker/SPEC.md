@@ -280,7 +280,14 @@ audit surfaces while still allowing Ravi to perform approved external actions.
 3. Explain required capabilities.
 4. Authorize credential usage.
 5. Authorize provider action execution.
-6. Request approval if required.
+6. Request approval if required. The call blocks until the decision: the
+   secret is not read while the card is pending, and an approval resumes the
+   same call (it does not re-run the command). The card names the action and,
+   when the host declares it, the write's `target`: where it lands, the item
+   it changes and the first characters it writes. The target is host-declared
+   from the same request sent to the provider, flattened to one bounded line
+   per field with `<`, `>` and `&` neutralized, and it never changes the
+   decision.
 7. Resolve the secret through the configured backend.
 8. Execute the provider adapter.
 9. Clear secret material from local scope as soon as possible.

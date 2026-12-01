@@ -45,6 +45,11 @@ Tests MUST cover:
 - Missing `execute:<provider>:<action>` denies before backend read.
 - Sensitive action requests approval before backend read.
 - Approval denial prevents backend read.
+- The approval card text carries the declared target (`Where:`, `Item:`,
+  `Content: "..."`), one line each, bounded, with `<`, `>` and `&`
+  neutralized; with no target it is the bare question. `ravi slack`
+  mutations derive the target from the request they send and keep only a
+  file's name, never its local path.
 - On the author's own human turn, with the contact holding both
   capabilities, a non-destructive write reads without a card and is audited
   as `actor_authorized` with `approval_required = 1`.
