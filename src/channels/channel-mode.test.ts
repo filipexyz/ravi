@@ -6,6 +6,7 @@ import {
   parseChannelMode,
   registerShadowVerdictLookup,
 } from "./channel-mode.js";
+import { defaultChannelModeFor, isNativeOnlyProvider } from "./native-only.js";
 
 function channel(mode: ChannelConfig["mode"]): ChannelConfig {
   return { name: "luis", provider: "whatsapp", enabled: true, mode, createdAt: 1, updatedAt: 1 };
@@ -33,6 +34,16 @@ describe("channel mode", () => {
     }
     expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "shadow" })).not.toThrow();
     expect(() => assertModeTransitionAllowed({ name: "luis", current: null, to: "paused" as never })).toThrow();
+  });
+
+  it("starts a native-only provider active and every other provider in shadow", () => {
+    expect(defaultChannelModeFor("slack")).toBe("active");
+    expect(defaultChannelModeFor("Slack")).toBe("active");
+    for (const provider of ["whatsapp", "whatsapp-baileys", "telegram", "discord", "", undefined]) {
+      expect(defaultChannelModeFor(provider)).toBe("shadow");
+    }
+    expect(isNativeOnlyProvider("slack")).toBe(true);
+    expect(isNativeOnlyProvider("whatsapp")).toBe(false);
   });
 });
 
