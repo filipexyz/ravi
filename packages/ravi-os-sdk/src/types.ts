@@ -25670,6 +25670,7 @@ export type StickersSendInput = {
 
 /** Return shape for `stickers.send`. */
 export type StickersSendReturn = {
+  delivery?: Record<string, unknown>;
   event: Record<string, unknown>;
   sticker: {
     id: string;
@@ -25681,7 +25682,7 @@ export type StickersSendReturn = {
     channel: string;
     chatId: string;
   };
-  topic: "ravi.stickers.send";
+  topic: string;
 };
 
 /** Input shape for `stickers.show`. */

@@ -17,6 +17,7 @@ import * as slackTextSend from "./channels/slack/text-send.js";
 import type { ResponseMessage } from "./runtime/message-types.js";
 import { dbUpsertChannel, dbUpsertInstance, getDb } from "./router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "./test/ravi-state.js";
+import { tinyWebp } from "./test/webp.js";
 
 const publishedJobs: ChannelOutboundJob[] = [];
 const slackMediaSends: Array<Record<string, unknown>> = [];
@@ -1580,5 +1581,186 @@ describe("Gateway media producers route by the account's owner", () => {
 
     expect(publishedJobs).toHaveLength(0);
     expect(stagedFiles()).toHaveLength(0);
+  });
+});
+
+describe("Gateway sticker producer routes by the account's owner", () => {
+  const CHAT = "5511900000001@s.whatsapp.net";
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function registerWhatsAppAccount(mode?: "active" | "shadow") {
+    dbUpsertInstance({ name: "main", instanceId: OMNI_UUID, channel: "whatsapp" });
+    if (mode) dbUpsertChannel({ name: "main", provider: "whatsapp", mode });
+    configStore.refresh();
+  }
+
+  /** A sticker file outside the Ravi state directory, like a catalog entry the operator keeps in a folder of their own. */
+  function stickerFile(name: string, bytes: Buffer = tinyWebp()): string {
+    const dir = mkdtempSync(join(tmpdir(), "gateway-sticker-producers-"));
+    tempDirs.push(dir);
+    const path = join(dir, name);
+    writeFileSync(path, bytes);
+    return path;
+  }
+
+  function stagedFiles(): string[] {
+    const root = join(process.env.RAVI_STATE_DIR as string, "channels", "outbound-media");
+    return existsSync(root) ? readdirSync(root) : [];
+  }
+
+  function stickerEvent(filePath: string, extra: Record<string, unknown> = {}): StickerTestRequest {
+    return {
+      channel: "whatsapp",
+      accountId: "main",
+      chatId: CHAT,
+      stickerId: "wave",
+      label: "Wave",
+      filePath,
+      mimeType: "image/webp",
+      filename: "wave.webp",
+      ...extra,
+    } as StickerTestRequest;
+  }
+
+  // GOLDEN: the first three tests describe what the original code does for every account that is NOT owned by an
+  // active native channel. They pass on the code before this change (checked against origin/dev), and must keep passing.
+  it("an Omni account sends the sticker with the same arguments as before", async () => {
+    registerWhatsAppAccount();
+    const file = stickerFile("wave.webp");
+    const { gateway, omniSendSticker, omniSendMedia, emitted } = await createGateway();
+
+    await handleSticker(gateway, stickerEvent(file, { replyTopic: "ravi.reply.sticker" }));
+
+    expect(omniSendSticker).toHaveBeenCalledTimes(1);
+    expect(omniSendSticker).toHaveBeenCalledWith(OMNI_UUID, CHAT, file);
+    expect(omniSendMedia).not.toHaveBeenCalled();
+    expect(publishedJobs).toHaveLength(0);
+    expect(emitted).toEqual([["ravi.reply.sticker", { success: true, messageId: "omni-sticker-1" }]]);
+  });
+
+  it("a shadow account keeps the sticker on the Omni, with the same arguments as before", async () => {
+    registerWhatsAppAccount("shadow");
+    const file = stickerFile("wave.webp");
+    const { gateway, omniSendSticker } = await createGateway();
+
+    await handleSticker(gateway, stickerEvent(file));
+
+    expect(publishedJobs).toHaveLength(0);
+    expect(omniSendSticker).toHaveBeenCalledTimes(1);
+    expect(omniSendSticker).toHaveBeenCalledWith(OMNI_UUID, CHAT, file);
+  });
+
+  it("a group chat id is normalized for the Omni exactly as before", async () => {
+    registerWhatsAppAccount();
+    const file = stickerFile("wave.webp");
+    const { gateway, omniSendSticker } = await createGateway();
+
+    await handleSticker(gateway, stickerEvent(file, { chatId: "group:120363407390920496" }));
+
+    expect(omniSendSticker).toHaveBeenCalledWith(OMNI_UUID, "120363407390920496@g.us", file);
+  });
+
+  it("an active native account queues a sticker job and never calls the Omni", async () => {
+    registerWhatsAppAccount("active");
+    const file = stickerFile("wave.webp", tinyWebp(200));
+    const { gateway, omniSendSticker, omniSendMedia, emitted } = await createGateway();
+
+    await handleSticker(
+      gateway,
+      stickerEvent(file, { replyTopic: "ravi.reply.sticker", mimeType: "application/octet-stream" }),
+    );
+
+    expect(omniSendSticker).not.toHaveBeenCalled();
+    expect(omniSendMedia).not.toHaveBeenCalled();
+    expect(publishedJobs).toHaveLength(1);
+    const job = publishedJobs[0]!;
+    expect(job.request).toMatchObject({ channelId: "whatsapp", accountId: "main", targetChatId: CHAT });
+    const content = job.request.content;
+    if (content.type !== "media") throw new Error("not media");
+    // Whatever mime type the catalog stored, a sticker travels as the WebP image it is checked to be.
+    expect(content.media).toMatchObject({ kind: "sticker", filename: "wave.webp", mimeType: "image/webp", size: 200 });
+    expect(content.media.caption).toBeUndefined();
+    expect(emitted).toEqual([["ravi.reply.sticker", { success: true, queued: true, jobId: job.jobId }]]);
+    // The sticker is the catalog's: it stays where it is. A copy sits in the outbound area for the runner.
+    expect(existsSync(file)).toBe(true);
+    expect(stagedFiles()).toHaveLength(1);
+  });
+
+  it("a sticker event with no reply topic is no longer dropped for an active native account", async () => {
+    registerWhatsAppAccount("active");
+    const file = stickerFile("wave.webp");
+    const { gateway } = await createGateway();
+
+    await handleSticker(gateway, stickerEvent(file));
+
+    expect(publishedJobs).toHaveLength(1);
+  });
+
+  it("refuses a file that is not a WebP image, before copying it, and says so on the reply topic", async () => {
+    registerWhatsAppAccount("active");
+    const png = stickerFile("wave.webp", Buffer.from("\x89PNG\r\n\x1a\n-----------"));
+    const { gateway, emitted, omniSendSticker } = await createGateway();
+
+    await handleSticker(gateway, stickerEvent(png, { replyTopic: "ravi.reply.sticker" }));
+
+    expect(publishedJobs).toHaveLength(0);
+    expect(stagedFiles()).toHaveLength(0);
+    expect(omniSendSticker).not.toHaveBeenCalled();
+    expect(emitted).toEqual([
+      ["ravi.reply.sticker", { success: false, error: "the sticker must be a WebP image (convert it to WebP first)" }],
+    ]);
+  });
+
+  it("refuses a sticker over the limit with the driver's own words", async () => {
+    registerWhatsAppAccount("active");
+    const big = stickerFile("big.webp", tinyWebp(1024 * 1024 + 1));
+    const { gateway, emitted } = await createGateway();
+
+    await handleSticker(gateway, stickerEvent(big, { replyTopic: "ravi.reply.sticker" }));
+
+    expect(publishedJobs).toHaveLength(0);
+    expect(stagedFiles()).toHaveLength(0);
+    expect(emitted).toEqual([
+      ["ravi.reply.sticker", { success: false, error: "the sticker is larger than 1048576 bytes" }],
+    ]);
+  });
+
+  it("refuses a sticker from the Ravi state directory", async () => {
+    registerWhatsAppAccount("active");
+    const dir = join(process.env.RAVI_STATE_DIR as string, "gateway-guard-sticker");
+    mkdirSync(dir, { recursive: true });
+    const inside = join(dir, "wave.webp");
+    writeFileSync(inside, tinyWebp());
+    const { gateway, emitted } = await createGateway();
+
+    await handleSticker(gateway, stickerEvent(inside, { replyTopic: "ravi.reply.sticker" }));
+
+    expect(publishedJobs).toHaveLength(0);
+    expect(stagedFiles()).toHaveLength(0);
+    expect(String(emitted[0]?.[1].error)).toContain("state directory");
+  });
+
+  it("Slack still says it does not support stickers", async () => {
+    seedNativeSlack();
+    const { gateway, emitted } = await createGateway();
+
+    await handleSticker(
+      gateway,
+      stickerEvent("/tmp/wave.webp", {
+        channel: "slack",
+        accountId: "hana-slack",
+        chatId: "C123",
+        replyTopic: "ravi.reply.sticker",
+      }),
+    );
+
+    expect(publishedJobs).toHaveLength(0);
+    expect(emitted).toEqual([
+      ["ravi.reply.sticker", { success: false, error: "Slack does not support Ravi stickers" }],
+    ]);
   });
 });

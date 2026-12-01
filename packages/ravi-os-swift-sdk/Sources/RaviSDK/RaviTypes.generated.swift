@@ -36678,13 +36678,15 @@ public struct StickersSendOptions: Codable, Sendable {
 }
 
 public struct StickersSendReturn: Codable, Sendable {
+  public var delivery: [String: RaviJSON]?
   public var event: [String: RaviJSON]
   public var sticker: RaviJSON
   public var success: Bool
   public var target: RaviJSON
   public var topic: String
 
-  public init(event: [String: RaviJSON], sticker: RaviJSON, success: Bool, target: RaviJSON, topic: String) {
+  public init(delivery: [String: RaviJSON]? = nil, event: [String: RaviJSON], sticker: RaviJSON, success: Bool, target: RaviJSON, topic: String) {
+    self.delivery = delivery
     self.event = event
     self.sticker = sticker
     self.success = success
@@ -36693,6 +36695,7 @@ public struct StickersSendReturn: Codable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
+    case delivery = "delivery"
     case event = "event"
     case sticker = "sticker"
     case success = "success"

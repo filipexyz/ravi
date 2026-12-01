@@ -49,8 +49,11 @@ export interface NativeChatActionDelivery {
   executeChatAction(request: NativeChatActionDeliveryRequest): Promise<NativeChatActionDeliveryResult>;
 }
 
-/** The kinds of file a native adapter is asked to deliver; they match `ResponseMediaAttachment.type`. */
-export type NativeMediaKind = "image" | "video" | "audio" | "document";
+/**
+ * The kinds of file a native adapter is asked to deliver: the response attachment kinds plus the sticker (a small image
+ * the chat shows as a sticker; no caption).
+ */
+export type NativeMediaKind = "image" | "video" | "audio" | "document" | "sticker";
 
 export interface NativeMediaDeliveryRequest {
   readonly sessionName: string;

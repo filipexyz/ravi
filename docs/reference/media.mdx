@@ -283,7 +283,7 @@ ravi stickers send wave --execute
 ravi stickers send wave --channel whatsapp --account wa-main --to "5511999999999@s.whatsapp.net" --execute
 ```
 
-`stickers add` also takes `--channels <csv>` (default `whatsapp`), `--agents <csv>` (default: all agents), `--disabled` and `--overwrite`. `stickers send` and `stickers remove` are dry-runs without `--execute`. Sending queues the sticker for the daemon to deliver.
+`stickers add` also takes `--channels <csv>` (default `whatsapp`), `--agents <csv>` (default: all agents), `--disabled` and `--overwrite`. `stickers send` and `stickers remove` are dry-runs without `--execute`. Sending queues the sticker for the daemon to deliver. For an account owned by an `active` native WhatsApp channel the command sends it through the channel runner instead and waits up to 30 s for the receipt (`delivered`, `failed`, or `queued` if the runner has not confirmed yet); that path needs a WebP file of at most 1 MiB outside the Ravi state directory, and refuses PNG or JPEG without converting them.
 
 Stickers are opt-in per agent: set `"stickers": {"enabled": true}` in the agent defaults (next section).
 
