@@ -258,7 +258,14 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   if (!real.startsWith(realRoot + sep)) throw new OutboundMediaStagingError("The staged media is outside its area");
 
   if (stat.size !== input.size) throw new OutboundMediaStagingError("The staged media size does not match");
-  const digest = sha256OfFile(real);
+  let digest: string;
+  try {
+    digest = sha256OfFile(real);
+  } catch {
+    // Opened with O_NOFOLLOW: a link swapped in after the checks, or a file that became unreadable, ends here as a final
+    // refusal, never as an untyped error that would be retried forever.
+    throw new OutboundMediaStagingError("The staged media cannot be read");
+  }
   if (digest !== input.sha256) throw new OutboundMediaStagingError("The staged media checksum does not match");
   return real;
 }
