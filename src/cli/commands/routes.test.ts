@@ -23,6 +23,7 @@ type RouteRecord = {
 
 let routes: RouteRecord[] = [];
 let instanceNames = new Set<string>(["main"]);
+let channelLines = new Map<string, { name: string; provider: string; deletedAt?: number }>();
 let deleteInstanceCalls: string[] = [];
 let deleteRouteCalls: Array<{ pattern: string; accountId: string }> = [];
 let contactStatuses = new Map<string, { status: string }>();
@@ -117,6 +118,7 @@ mock.module("../../router/router-db.js", () => ({
           instanceId: `omni-${name}`,
         }
       : null,
+  dbGetChannel: (name: string) => channelLines.get(name) ?? null,
   dbGetInstanceByInstanceId: () => null,
   dbListInstances: () =>
     [...instanceNames].map((name) => ({
@@ -296,6 +298,7 @@ describe("RoutesCommands", () => {
   beforeEach(() => {
     routes = [];
     instanceNames = new Set(["main"]);
+    channelLines = new Map();
     contactStatuses = new Map();
     allowContactCalls = [];
     routerConfigOverride = {};
@@ -1188,6 +1191,42 @@ describe("instances/routes agent-first contract", () => {
     expect(envelope.error.suggestions).toContain("main");
     expect((envelope.error.suggestions as string[]).length).toBeLessThanOrEqual(3);
     expect(deleteInstanceCalls).toHaveLength(0);
+  });
+
+  it("takes routes for a native account that has a channel line and no instance, and still refuses an unknown name", () => {
+    channelLines.set("hana", { name: "hana", provider: "whatsapp" });
+    routerConfigOverride = { agents: { main: { id: "main" } } };
+
+    const added = captureJson(() =>
+      new InstancesRoutesCommands().add(
+        "hana",
+        "5511900000003",
+        "main",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    );
+    expect((added.route as Record<string, unknown>).accountId).toBe("hana");
+
+    const listed = captureJson(() => new RoutesCommands().list("hana", true));
+    expect(listed.total).toBe(1);
+
+    captureLogs(() => new InstancesRoutesCommands().remove("hana", "5511900000003", undefined, true));
+    expect(deleteRouteCalls).toEqual([{ pattern: "5511900000003", accountId: "hana" }]);
+
+    const thrown = captureThrown(() => new RoutesCommands().list("nobody", true));
+    expect((thrown as InstanceType<typeof ContractError>).envelope().error.code).toBe("INSTANCE_NOT_FOUND");
+  });
+
+  it("does not treat a soft-deleted channel line as an account", () => {
+    channelLines.set("gone", { name: "gone", provider: "whatsapp", deletedAt: 1 });
+    const thrown = captureThrown(() => new RoutesCommands().list("gone", true));
+    expect((thrown as InstanceType<typeof ContractError>).envelope().error.code).toBe("INSTANCE_NOT_FOUND");
   });
 
   it("emits ROUTE_NOT_FOUND envelope with pattern suggestions on --json (exit 1)", () => {

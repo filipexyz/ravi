@@ -436,6 +436,29 @@ describe("channels config commands", () => {
     expect(commands.create("ravi-wa-bare", "whatsapp", undefined, true).channel.mode).toBe("shadow");
   });
 
+  it("keeps an account's default agent and policies on the line, beside the dispatcher flags", () => {
+    const commands = new ChannelsCommands();
+    commands.create("acct", "whatsapp", undefined, true);
+    commands.set("acct", "defaults", '{"neutralDispatch":true}', true);
+
+    commands.set("acct", "agent", "main", true);
+    const set = commands.set("acct", "dmPolicy", "closed", true);
+
+    expect(set.channel.defaults).toEqual({ neutralDispatch: true, account: { agent: "main", dmPolicy: "closed" } });
+
+    const cleared = commands.set("acct", "dmPolicy", "-", true);
+    expect(cleared.channel.defaults).toEqual({ neutralDispatch: true, account: { agent: "main" } });
+  });
+
+  it("refuses an unknown agent and a policy outside its set, and writes nothing", () => {
+    const commands = new ChannelsCommands();
+    commands.create("acct", "whatsapp", undefined, true);
+
+    expect(() => commands.set("acct", "agent", "no-such-agent", true)).toThrow(/Agent not found/);
+    expect(() => commands.set("acct", "groupPolicy", "everyone", true)).toThrow(/open, allowlist, closed/);
+    expect(dbGetChannel("acct")?.defaults ?? null).toBeNull();
+  });
+
   it("stores provider defaults on channel config", () => {
     const commands = new ChannelsCommands();
 

@@ -6,7 +6,8 @@ import {
   getOrCreateSession,
   listSessionSubscriptions,
 } from "../../../router/index.js";
-import { dbGetMessageMeta, dbUpsertChat, getDb } from "../../../router/router-db.js";
+import { applyChannelAccountConfigs } from "../../../router/config.js";
+import { dbGetMessageMeta, dbUpsertChat, getDb, type ChannelConfig } from "../../../router/router-db.js";
 import type { RouterConfig } from "../../../router/types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../../test/ravi-state.js";
 import { type InboundRouteInput, resolveInboundRoute, saveInboundMessageMeta } from "./inbound-route.js";
@@ -134,6 +135,50 @@ describe("resolveInboundRoute: routed", () => {
       attachedByType: "system",
       attachedReason: "inbound-route",
     });
+  });
+});
+
+describe("resolveInboundRoute: an account with no instance, configured on its channel line", () => {
+  const line = (account: Record<string, unknown>): ChannelConfig => ({
+    name: "acc",
+    provider: "whatsapp",
+    mode: "active",
+    defaults: { account },
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const nativeConfig = (account: Record<string, unknown>): RouterConfig => {
+    const instances: RouterConfig["instances"] = {};
+    const accountAgents: Record<string, string> = {};
+    applyChannelAccountConfigs(instances, accountAgents, [line(account)]);
+    return config({ instances, accountAgents });
+  };
+
+  it("routes a DM to the line's default agent, with no instance row and no route", () => {
+    const chatId = seedChat();
+    const outcome = resolveInboundRoute(
+      input({ canonicalChatId: chatId, routerConfig: nativeConfig({ agent: "main", dmPolicy: "open" }) }),
+    );
+    expect(outcome.kind).toBe("routed");
+    if (outcome.kind !== "routed") return;
+    expect(outcome.resolved.agent.id).toBe("main");
+  });
+
+  it("applies the line's dmPolicy and groupPolicy", () => {
+    expect(resolveInboundRoute(input({ routerConfig: nativeConfig({ agent: "main", dmPolicy: "closed" }) }))).toEqual({
+      kind: "ignored",
+      reason: "dm_closed",
+    });
+    expect(
+      resolveInboundRoute(
+        input({
+          routerConfig: nativeConfig({ agent: "main", groupPolicy: "closed" }),
+          isGroup: true,
+          chatJid: GROUP_JID,
+          sessionGroupId: "120363000000000001",
+        }),
+      ),
+    ).toEqual({ kind: "ignored", reason: "group_closed" });
   });
 });
 

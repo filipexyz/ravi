@@ -38,6 +38,7 @@ import {
   runPm2,
   type Pm2EnvOptions,
 } from "../../pm2.js";
+import { isAccountConfigKey, patchChannelAccountDefaults } from "../../channels/account-config.js";
 import {
   assertModeTransitionAllowed,
   parseChannelMode,
@@ -51,6 +52,7 @@ import {
 } from "../../channels/shadow.js";
 import { parseDurationMs } from "../../cron/schedule.js";
 import {
+  dbGetAgent,
   dbGetChannel,
   dbListChannels,
   dbUpdateChannel,
@@ -840,7 +842,11 @@ export class ChannelsCommands {
   @Returns(channelMutationReturnSchema)
   set(
     @Arg("name", { description: "Channel config name" }) name: string,
-    @Arg("key", { description: "Property key: provider|enabled|mode|credentialConnection|defaults" }) key: string,
+    @Arg("key", {
+      description:
+        "Property key: provider|enabled|mode|credentialConnection|defaults, or an account setting kept on the line: agent|dmPolicy|groupPolicy|dmScope|contactIntakeMode",
+    })
+    key: string,
     @Arg("value", { description: "Property value, or '-' to clear nullable fields" }) value: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
     @Option({
@@ -897,8 +903,22 @@ export class ChannelsCommands {
           fail(`defaults must be valid JSON object, e.g. '{"subscriptionScope":"chat_and_thread"}'`);
         }
       }
+    } else if (isAccountConfigKey(key)) {
+      // The account's default agent and policies, for an account that has no instance row. They sit under
+      // `defaults.account`, so the dispatcher flags in the same `defaults` are never touched.
+      let nextDefaults: Record<string, unknown> | null;
+      try {
+        if (key === "agent" && !clear && !dbGetAgent(value.trim())) fail(`Agent not found: ${value.trim()}`);
+        nextDefaults = patchChannelAccountDefaults(existing.defaults, key, clear ? null : value);
+      } catch (error) {
+        if (error instanceof ContractError) throw error;
+        fail(error instanceof Error ? error.message : String(error));
+      }
+      dbUpdateChannel(name, { defaults: nextDefaults });
     } else {
-      fail("Invalid key. Valid: provider, enabled, mode, credentialConnection, defaults");
+      fail(
+        "Invalid key. Valid: provider, enabled, mode, credentialConnection, defaults, agent, dmPolicy, groupPolicy, dmScope, contactIntakeMode",
+      );
     }
     emitConfigChanged();
     const channel = dbGetChannel(name)!;
