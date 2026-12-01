@@ -38,7 +38,14 @@ import {
   runPm2,
   type Pm2EnvOptions,
 } from "../../pm2.js";
-import { dbGetChannel, dbListChannels, dbUpdateChannel, dbUpsertChannel } from "../../router/router-db.js";
+import { assertModeTransitionAllowed, parseChannelMode } from "../../channels/channel-mode.js";
+import {
+  dbGetChannel,
+  dbListChannels,
+  dbUpdateChannel,
+  dbUpsertChannel,
+  type ChannelMode,
+} from "../../router/router-db.js";
 import { contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { Arg, CliOnly, Command, CommandAccess, Group, Option, Returns, Scope } from "../decorators.js";
 import { fail } from "../context.js";
@@ -183,6 +190,7 @@ const channelConfigReturnSchema = z
     name: z.string(),
     provider: z.string(),
     enabled: z.boolean().optional(),
+    mode: z.enum(["active", "shadow"]).optional(),
     credentialConnection: z.string().optional(),
     defaults: jsonObjectSchema.optional(),
     createdAt: z.number(),
@@ -599,7 +607,8 @@ export class ChannelsCommands {
       for (const channel of page.items) {
         const credential = channel.credentialConnection ? ` credential=${channel.credentialConnection}` : "";
         const status = channel.enabled === false ? "disabled" : "enabled";
-        console.log(`${channel.name} (${channel.provider}, ${status})${credential}`);
+        const mode = channel.mode === "shadow" ? ", shadow" : "";
+        console.log(`${channel.name} (${channel.provider}, ${status}${mode})${credential}`);
       }
       console.log(
         `\nTotal: ${page.total} channels (${page.items.length} returned, limit ${page.limit}, offset ${page.offset})`,
@@ -626,6 +635,7 @@ export class ChannelsCommands {
       console.log(`Channel: ${channel.name}`);
       console.log(`  provider: ${channel.provider}`);
       console.log(`  enabled: ${channel.enabled === false ? "false" : "true"}`);
+      console.log(`  mode: ${channel.mode ?? "active"}`);
       console.log(`  credentialConnection: ${channel.credentialConnection ?? "(not set)"}`);
     }
     return channel;
@@ -643,14 +653,30 @@ export class ChannelsCommands {
     @Option({ flags: "--credential-connection <id>", description: "Credential Manager connection id" })
     credentialConnection?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({
+      flags: "--mode <mode>",
+      description:
+        "active (the native channel owns the account, default) or shadow (it observes, the reference path delivers)",
+    })
+    mode?: string,
   ) {
     const resolvedProvider = provider?.trim();
     if (!resolvedProvider) fail("Missing --provider <provider>");
+    let resolvedMode: ChannelMode | undefined;
+    if (mode !== undefined) {
+      try {
+        resolvedMode = parseChannelMode(mode);
+        assertModeTransitionAllowed({ name, current: dbGetChannel(name), to: resolvedMode });
+      } catch (error) {
+        fail(error instanceof Error ? error.message : String(error));
+      }
+    }
     const connection = credentialConnection?.trim();
     if (connection) requireCredentialConnectionForChannel("channels create", resolvedProvider, connection, asJson);
     const channel = dbUpsertChannel({
       name,
       provider: resolvedProvider,
+      ...(resolvedMode ? { mode: resolvedMode } : {}),
       credentialConnection: connection || undefined,
     });
     emitConfigChanged();
@@ -665,7 +691,7 @@ export class ChannelsCommands {
   @Returns(channelMutationReturnSchema)
   set(
     @Arg("name", { description: "Channel config name" }) name: string,
-    @Arg("key", { description: "Property key: provider|enabled|credentialConnection|defaults" }) key: string,
+    @Arg("key", { description: "Property key: provider|enabled|mode|credentialConnection|defaults" }) key: string,
     @Arg("value", { description: "Property value, or '-' to clear nullable fields" }) value: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
@@ -678,6 +704,16 @@ export class ChannelsCommands {
     } else if (key === "enabled") {
       if (clear) fail("enabled cannot be cleared");
       dbUpdateChannel(name, { enabled: parseEnabledValue(value) });
+    } else if (key === "mode") {
+      if (clear) fail("mode cannot be cleared");
+      let nextMode: ChannelMode;
+      try {
+        nextMode = parseChannelMode(value);
+        assertModeTransitionAllowed({ name, current: existing, to: nextMode });
+      } catch (error) {
+        fail(error instanceof Error ? error.message : String(error));
+      }
+      dbUpdateChannel(name, { mode: nextMode });
     } else if (key === "credentialConnection") {
       if (clear) {
         dbUpdateChannel(name, { credentialConnection: null });
@@ -702,7 +738,7 @@ export class ChannelsCommands {
         }
       }
     } else {
-      fail("Invalid key. Valid: provider, enabled, credentialConnection, defaults");
+      fail("Invalid key. Valid: provider, enabled, mode, credentialConnection, defaults");
     }
     emitConfigChanged();
     const channel = dbGetChannel(name)!;

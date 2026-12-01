@@ -73,8 +73,15 @@ func runSelftest(out io.Writer) error {
 	if _, err := out.Write(buf.Bytes()); err != nil {
 		return err
 	}
-	if !strings.Contains(buf.String(), `"code":"unsupported"`) {
-		return fmt.Errorf("selftest: sendMedia did not answer unsupported")
+	// sendMedia is implemented: it must reach the transport and answer ok, never `unsupported`.
+	if strings.Contains(buf.String(), `"code":"unsupported"`) {
+		return fmt.Errorf("selftest: sendMedia answered unsupported")
+	}
+	fake.mu.Lock()
+	media := len(fake.Media)
+	fake.mu.Unlock()
+	if media != 1 {
+		return fmt.Errorf("selftest: sendMedia reached the transport %d times, want 1", media)
 	}
 	return nil
 }

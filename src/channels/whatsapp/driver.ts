@@ -16,14 +16,16 @@ import type { NativePresenceDelivery, NativeTextDelivery } from "../native/types
 import { toTransportChatJid } from "./chat-id.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { ChatSendLanes, type ChatSendLanesOptions } from "./send-lanes.js";
-import {
-  retryEvent,
-  WhatsAppTransportError,
-  type WhatsAppEventHandler,
-  type WhatsAppTransport,
-  type WhatsAppTransportSnapshot,
-} from "./transport/port.js";
+import { WhatsAppTransportError, type WhatsAppTransport, type WhatsAppTransportSnapshot } from "./transport/port.js";
 import { SidecarTransport } from "./transport/sidecar.js";
+import {
+  createWhatsAppInboundHandler,
+  type WhatsAppInboundDeps,
+  type WhatsAppInboundDispatcher,
+  type WhatsAppInboundGuardEffects,
+  type WhatsAppInboundMode,
+  type WhatsAppShadowSink,
+} from "./inbound.js";
 
 export const WHATSAPP_NATIVE_PROVIDER = "whatsapp" as const;
 export const WHATSAPP_NATIVE_DRIVER_ID = "ravi.whatsapp" as const;
@@ -46,12 +48,23 @@ export interface WhatsAppNativeChannelDriverOptions {
   readonly stateDir?: string;
   /** How a chat is held while the sidecar answers `rate_limited`. Tests inject timers; production uses the defaults. */
   readonly sendLanes?: ChatSendLanesOptions;
+  /**
+   * Inbound wiring. Without a dispatcher the driver normalizes and records, but an active instance answers `retry`
+   * (`dispatch_unavailable`) to every message: nothing is acknowledged that did not reach the backend.
+   */
+  readonly inbound?: {
+    readonly dispatcher?: WhatsAppInboundDispatcher;
+    readonly shadowSink?: WhatsAppShadowSink;
+    readonly deps?: Partial<WhatsAppInboundDeps>;
+    readonly guardEffects?: WhatsAppInboundGuardEffects;
+  };
 }
 
 /**
- * The native `whatsapp` channel driver. Slice 1a-i: it brings the transport up, reports health and delivers text.
- * Inbound is not declared yet (slice 1a-ii), so any event that asks for an ack is answered `retry`: nothing here may
- * take a message it cannot yet hand to the backend.
+ * The native `whatsapp` channel driver: it brings the transport up, reports health, delivers text and takes inbound
+ * direct messages through `inbound.ts` (the ack contract, the neutral layer, and the dispatcher port). Event types and
+ * chats the neutral layer cannot handle yet (groups, edits, reactions) are answered `retry`: nothing is acknowledged
+ * that did not reach the backend.
  *
  * It is inert: it only runs for a channel configured with provider `whatsapp`, and none exists until the per-instance
  * cutover (slice 5). Existing WhatsApp instances keep using the Omni path.
@@ -65,7 +78,7 @@ export function createWhatsAppNativeChannelDriver(
     schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
     driverId: WHATSAPP_NATIVE_DRIVER_ID,
     provider: WHATSAPP_NATIVE_PROVIDER,
-    capabilities: ["text_delivery", "presence"],
+    capabilities: ["inbound", "text_delivery", "presence"],
   });
 
   return {
@@ -85,15 +98,28 @@ export function createWhatsAppNativeChannelDriver(
         capabilities: [...descriptor.capabilities],
       });
       const transport = await (options.createTransport ?? createSidecarTransportFor(options))({ instance, env });
-      const unregisterInboundGuard = transport.onEvent(inboundNotEnabledHandler);
       const lanes = new ChatSendLanes(options.sendLanes);
+      const unregisterInbound = transport.onEvent(
+        createWhatsAppInboundHandler({
+          instance,
+          mode: () => readChannelMode(context.channel),
+          ...(options.inbound?.dispatcher ? { dispatcher: options.inbound.dispatcher } : {}),
+          ...(options.inbound?.shadowSink ? { shadowSink: options.inbound.shadowSink } : {}),
+          ...(options.inbound?.deps ? { deps: options.inbound.deps } : {}),
+          ...(options.inbound?.guardEffects ? { guardEffects: options.inbound.guardEffects } : {}),
+          sendReply: (chat, text, idempotencyKey) =>
+            lanes.run(chat, () =>
+              transport.sendText({ to: chat, text, clientId: clientIdForIdempotencyKey(idempotencyKey) }),
+            ),
+        }),
+      );
       return {
         descriptor: runtimeDescriptor,
         delivery: createWhatsAppTextDelivery(instance, transport, lanes),
         presence: createWhatsAppPresenceDelivery(instance, transport),
         start: () => transport.start(),
         async stop() {
-          unregisterInboundGuard();
+          unregisterInbound();
           lanes.close();
           await transport.stop();
         },
@@ -103,9 +129,10 @@ export function createWhatsAppNativeChannelDriver(
   };
 }
 
-/** Until inbound exists, an event that needs an ack comes back (`retry`), never `accepted` and never `rejected`. */
-const inboundNotEnabledHandler: WhatsAppEventHandler = (event) =>
-  event.ack ? retryEvent("inbound_not_enabled") : undefined;
+/** `channels.mode` (column added by the instance model); a channel without it, or with another value, is `active`. */
+function readChannelMode(channel: object): WhatsAppInboundMode {
+  return (channel as { mode?: unknown }).mode === "shadow" ? "shadow" : "active";
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Delivery
