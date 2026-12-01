@@ -1367,6 +1367,77 @@ describe("OmniConsumer channel context", () => {
     expect(promptCalls).toHaveLength(0);
   });
 
+  it("does not open a turn for a WhatsApp album envelope, and numbers the album items", async () => {
+    // 01/12 (health): an album arrived as "[Unknown] Unknown message type: albumMessage" and the agent answered
+    // that nothing had arrived; the two photos came 12 s and 39 s later as their own messages.
+    platformIdentityByUser.set("5500000000101", {
+      id: "pi_album_human",
+      ownerType: "contact",
+      ownerId: "contact_album",
+      channel: "whatsapp",
+      platformUserId: "5500000000101",
+      confidence: 1,
+    });
+    contactByRef.set("contact_album", { id: "contact_album", status: "allowed", name: "Album Sender" });
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      { resolveGroupMetadata: async () => null },
+    );
+    const chatId = "120363424772797713@g.us";
+    const sender = { pushName: "Album Sender", resolvedSenderPhone: "5500000000101", isGroup: true };
+    const subject = "message.received.whatsapp-baileys.instance-1";
+    const metadata = { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" as const };
+    const item = (externalId: string) => ({
+      id: `evt-${externalId}`,
+      type: "message.received" as const,
+      payload: {
+        externalId,
+        chatId,
+        from: "5500000000101@s.whatsapp.net",
+        content: { type: "image" },
+        rawPayload: {
+          ...sender,
+          message: {
+            imageMessage: { mimetype: "image/jpeg" },
+            messageContextInfo: {
+              messageAssociation: { associationType: "MEDIA_ALBUM", parentMessageKey: { id: "ALBUM-ENVELOPE-1" } },
+            },
+          },
+        },
+      },
+      metadata,
+      timestamp: Date.now(),
+    });
+
+    await consumer["handleMessageEvent"](subject, {
+      id: "evt-album-envelope",
+      type: "message.received",
+      payload: {
+        externalId: "ALBUM-ENVELOPE-1",
+        chatId,
+        from: "5500000000101@s.whatsapp.net",
+        content: { type: "unknown", text: "Unknown message type: albumMessage" },
+        rawPayload: {
+          ...sender,
+          message: { albumMessage: { expectedImageCount: 2, expectedVideoCount: 0 }, messageContextInfo: {} },
+        },
+      },
+      metadata,
+      timestamp: Date.now(),
+    });
+    expect(promptCalls).toHaveLength(0);
+
+    await consumer["handleMessageEvent"](subject, item("ALBUM-ITEM-1"));
+    await consumer["handleMessageEvent"](subject, item("ALBUM-ITEM-2"));
+
+    expect(promptCalls).toHaveLength(2);
+    expect(String(promptCalls[0][1].prompt)).toContain("[Album item 1 of 2]\n[Image]");
+    expect(String(promptCalls[1][1].prompt)).toContain("[Album item 2 of 2]\n[Image]");
+    expect(String(promptCalls[0][1].prompt)).not.toContain("Unknown message type");
+  });
+
   it("does not open a second turn when the same inbound is redelivered", async () => {
     platformIdentityByUser.set("5511947879044", {
       id: "pi_luis_human",

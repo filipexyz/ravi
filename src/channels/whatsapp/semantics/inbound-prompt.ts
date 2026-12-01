@@ -183,6 +183,8 @@ export interface FormatInboundEnvelopeInput {
   replyMediaPath?: string;
   /** Replaces the message content (an expanded `#command`). */
   contentOverride?: string;
+  /** Says the message is one item of a media album (`formatAlbumNote`). */
+  albumNote?: string;
 }
 
 export function formatInboundEnvelope(input: FormatInboundEnvelopeInput): string {
@@ -200,6 +202,7 @@ export function formatInboundEnvelope(input: FormatInboundEnvelopeInput): string
     replyContext,
     replyMediaPath,
     contentOverride,
+    albumNote,
   } = input;
   const channelName = channelDisplayName(channelType);
   const dt = new Date(timestamp);
@@ -218,7 +221,8 @@ export function formatInboundEnvelope(input: FormatInboundEnvelopeInput): string
     })
     .toLowerCase();
 
-  const content = contentOverride ?? formatInboundContent(payload.content, mediaResult);
+  const baseContent = contentOverride ?? formatInboundContent(payload.content, mediaResult);
+  const content = albumNote ? `${albumNote}\n${baseContent}` : baseContent;
   const midTag = payload.externalId ? ` mid:${payload.externalId}` : "";
   const threadTag = threadId ? ` thread:${threadId}` : "";
 

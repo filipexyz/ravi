@@ -104,6 +104,16 @@ describe("formatInboundEnvelope", () => {
     expect(text).toMatch(/^\[WhatsApp \+5511999990001 Alice mid:m-1 \d{2}\/\d{2}\/\d{4}, \d{2}:\d{2} [a-z]{3}\] olá$/);
   });
 
+  it("puts the album note above the content of an album item", () => {
+    const text = formatInboundEnvelope({
+      ...base,
+      payload: { externalId: "m-1", content: { type: "image" } },
+      albumNote: "[Album item 2 of 3]",
+    });
+    expect(text).toMatch(/\] \[Album item 2 of 3\]\n\[Image\]$/);
+    expect(formatInboundEnvelope(base)).not.toContain("[Album");
+  });
+
   it("leaves the name out when it is the phone", () => {
     expect(formatInboundEnvelope({ ...base, senderName: base.senderPhone })).toContain(
       "[WhatsApp +5511999990001 mid:m-1 ",
