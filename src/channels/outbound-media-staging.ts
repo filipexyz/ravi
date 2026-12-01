@@ -59,16 +59,31 @@ export interface ChannelMediaOutboundContent {
   readonly media: ChannelMediaDescriptor;
 }
 
-export type OutboundMediaStagingErrorCode = "invalid_media";
+/**
+ * `invalid_media`: the file cannot be sent as it is. `media_expired`: the file is gone from the area, which is what a
+ * job that waited in retry past the retention window finds (the boot sweep removes it after 24 hours), so the receipt
+ * says what happened instead of calling an old job a bad file.
+ */
+export type OutboundMediaStagingErrorCode = "invalid_media" | "media_expired";
 
 /** A staged file that cannot be sent as it is. Never retryable: sending again changes nothing. */
 export class OutboundMediaStagingError extends Error {
-  readonly code: OutboundMediaStagingErrorCode = "invalid_media";
+  readonly code: OutboundMediaStagingErrorCode;
   readonly retryable = false as const;
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(message: string, options?: ErrorOptions & { code?: OutboundMediaStagingErrorCode }) {
     super(message, options);
     this.name = "OutboundMediaStagingError";
+    this.code = options?.code ?? "invalid_media";
   }
+}
+
+/** A file that is not there (`ENOENT`) is expired; every other failure to look at it is an invalid file. */
+function missingFileError(cause: unknown): OutboundMediaStagingError {
+  const gone = (cause as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+  return new OutboundMediaStagingError("The staged media is no longer available", {
+    cause,
+    code: gone ? "media_expired" : "invalid_media",
+  });
 }
 
 export function outboundMediaRoot(stateDir: string = getRaviStateDir()): string {
@@ -236,7 +251,7 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   try {
     realRoot = realpathSync(root);
   } catch (error) {
-    throw new OutboundMediaStagingError("The staged media is no longer available", { cause: error });
+    throw missingFileError(error);
   }
   const path = join(realRoot, input.stagedRef);
 
@@ -244,7 +259,7 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   try {
     stat = lstatSync(path);
   } catch (error) {
-    throw new OutboundMediaStagingError("The staged media is no longer available", { cause: error });
+    throw missingFileError(error);
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new OutboundMediaStagingError("The staged media is not a regular file");
@@ -254,7 +269,7 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   try {
     real = realpathSync(path);
   } catch (error) {
-    throw new OutboundMediaStagingError("The staged media is no longer available", { cause: error });
+    throw missingFileError(error);
   }
   if (!real.startsWith(realRoot + sep)) throw new OutboundMediaStagingError("The staged media is outside its area");
 

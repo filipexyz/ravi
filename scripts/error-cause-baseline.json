@@ -374,13 +374,6 @@
       "count": 1
     },
     {
-      "id": "src/channels/outbound-consumer.ts:d058fca965fd50db8493d159",
-      "file": "src/channels/outbound-consumer.ts",
-      "boundary": "channels",
-      "rule": "surface-bypasses-constructor",
-      "count": 1
-    },
-    {
       "id": "src/channels/outbound-stream.ts:3ea26c872925cc655444c796",
       "file": "src/channels/outbound-stream.ts",
       "boundary": "channels",
@@ -5709,7 +5702,7 @@
     }
   ],
   "totals": {
-    "violations": 854,
+    "violations": 853,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5723,7 +5716,7 @@
       "src/bridge": 4,
       "src/bug-report": 2,
       "src/calendar": 2,
-      "src/channels": 24,
+      "src/channels": 23,
       "src/channels/native": 5,
       "src/channels/slack": 14,
       "src/ci": 1,

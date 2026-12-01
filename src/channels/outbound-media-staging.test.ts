@@ -169,10 +169,27 @@ describe("outbound media staging: resolve", () => {
     expect(() => resolveStagedOutboundMedia({ ...input, sha256: "not-a-hash" })).toThrow(OutboundMediaStagingError);
   });
 
-  it("refuses a file that vanished", () => {
+  it("refuses a file that vanished with its own code, media_expired, and everything else as invalid_media", () => {
     const { input } = stageOne();
     removeStagedOutboundMedia(input.stagedRef, root);
-    expect(() => resolveStagedOutboundMedia(input)).toThrow(OutboundMediaStagingError);
+    const codeOf = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (error) {
+        return (error as OutboundMediaStagingError).code;
+      }
+      return undefined;
+    };
+    expect(codeOf(() => resolveStagedOutboundMedia(input))).toBe("media_expired");
+    // A bad reference, a wrong checksum or a changed file is not an expired one.
+    expect(codeOf(() => resolveStagedOutboundMedia({ ...input, stagedRef: "../x" }))).toBe("invalid_media");
+    const other = stageOutboundMedia({ sourcePath: source("o.bin", "other"), root });
+    writeFileSync(join(root, other.stagedRef), "OTHER");
+    expect(
+      codeOf(() =>
+        resolveStagedOutboundMedia({ stagedRef: other.stagedRef, sha256: other.sha256, size: other.size, root }),
+      ),
+    ).toBe("invalid_media");
   });
 
   it("refuses a file whose bytes changed after staging, even with the same size", () => {
