@@ -9,7 +9,7 @@
  * Nada aqui é usado em produção.
  */
 
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { getRaviStateDir } from "../../utils/paths.js";
 import {
   isDetachRunLogPath,
@@ -67,6 +67,13 @@ if (process.env.RAVI_TEST_FAKE_CLI_REMOTE_CHECKS === "1" && subcommand === "regi
   if (!isDetachRunLogPath(log, getRaviStateDir())) {
     process.stderr.write(`fake-cli: log outside runs dir: ${log}\n`);
     process.exit(5);
+  }
+  const runDir = log.slice(0, log.lastIndexOf("/"));
+  const recordedId = readFileSync(`${runDir}/job_id`, "utf8").trim();
+  const recordedPid = readFileSync(`${runDir}/pid`, "utf8").trim();
+  if (recordedId !== String(flags.id) || recordedPid !== String(flags.pid)) {
+    process.stderr.write(`fake-cli: run files do not match id ${String(flags.id)} / pid ${String(flags.pid)}\n`);
+    process.exit(7);
   }
   if (!isDetachRunnerFor(Number(flags.pid), log)) {
     process.stderr.write(`fake-cli: pid ${String(flags.pid)} is not the runner of ${log}\n`);

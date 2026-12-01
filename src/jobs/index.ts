@@ -14,6 +14,7 @@ export {
 export {
   dbCreateJob,
   dbFinishJob,
+  dbFindJobsByLogPath,
   dbGetJob,
   dbListJobs,
   dbListRunningJobs,
@@ -30,6 +31,8 @@ export {
   isDetachEnabled,
   isDetachRunLogPath,
   isDetachRunnerFor,
+  readDetachRunFile,
+  DETACH_WRAPPER_FILENAME,
   jobExitStatePath,
   jobStatusFromExitCode,
   readJobExitState,

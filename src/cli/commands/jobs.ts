@@ -11,6 +11,7 @@ import { getContext } from "../context.js";
 import { canAccessResource, canModifySession, getScopeContext, isScopeEnforced } from "../../permissions/scope.js";
 import {
   dbCreateJob,
+  dbFindJobsByLogPath,
   dbFinishJob,
   dbGetJob,
   dbListJobs,
@@ -18,6 +19,7 @@ import {
   isDetachRunLogPath,
   isDetachRunnerFor,
   isJobTerminal,
+  readDetachRunFile,
   JOB_FINISHED_TOPIC,
   JOB_KILL_TOPIC,
   JOB_START_TOPIC,
@@ -184,20 +186,38 @@ function isGatewayCall(): boolean {
 
 /**
  * Integridade de um registro remoto. O daemon lê o log registrado e mata o pid
- * registrado, então o registro só aceita o log do wrapper, no state dir do
- * daemon, e o runner vivo desse log (ou `--exit`, quando o comando já terminou).
+ * registrado, então o registro tem de provar que a run é de quem registra, não só
+ * que é "uma run do wrapper":
+ *
+ * - log no formato do wrapper, por realpath, dentro do state dir do daemon;
+ * - o `job_id` que o próprio wrapper gravou na run é o id registrado;
+ * - o pid é o que o runner gravou em `pid` e a linha de comando dele termina com
+ *   os argumentos fixos desta run (o texto do comando não forja isso);
+ * - um log pertence a um job só: quem chega depois do dono é recusado.
+ *
+ * Com `--exit` o comando já terminou e não há runner para conferir: o pid não é
+ * gravado (ver `register`).
  */
 function assertRemoteRegistration(input: { id: string; logPath: string; pid: number | null; finished: boolean }): void {
   if (!/^job_[A-Za-z0-9_]{1,64}$/.test(input.id)) fail(`jobs register: id inválido: ${input.id}`);
   if (!isDetachRunLogPath(input.logPath, getRaviStateDir())) {
     fail(`jobs register: log fora do diretório de jobs do Ravi: ${input.logPath}`);
   }
-  if (!input.finished && (input.pid === null || !isDetachRunnerFor(input.pid, input.logPath))) {
-    fail(`jobs register: o pid ${input.pid ?? "-"} não é o runner deste log`);
+  if (readDetachRunFile(input.logPath, "job_id") !== input.id) {
+    fail(`jobs register: a run deste log não é do job ${input.id}`);
+  }
+  if (!input.finished) {
+    const runnerPid = readDetachRunFile(input.logPath, "pid");
+    if (input.pid === null || runnerPid !== String(input.pid) || !isDetachRunnerFor(input.pid, input.logPath)) {
+      fail(`jobs register: o pid ${input.pid ?? "-"} não é o runner deste log`);
+    }
   }
   const existing = dbGetJob(input.id);
   if (existing && (existing.logPath !== input.logPath || !canUseJob(existing, "mutate"))) {
     fail(`jobs register: o id ${input.id} já pertence a outro job`);
+  }
+  if (dbFindJobsByLogPath(input.logPath).some((job) => job.id !== input.id)) {
+    fail(`jobs register: o log ${input.logPath} já pertence a outro job`);
   }
 }
 
@@ -501,7 +521,8 @@ a linha nasce terminal e nenhum desfecho é entregue (a saída já voltou no tur
     const jobSessionName = resolveSessionName(sessionName);
     const jobAgentId = resolveAgentId(agentId);
     assertJobTargetAuthorized(jobAgentId, jobSessionName);
-    if (isGatewayCall()) {
+    const remote = isGatewayCall();
+    if (remote) {
       assertRemoteRegistration({
         id: id!,
         logPath: logPath!,
@@ -517,7 +538,9 @@ a linha nasce terminal e nenhum desfecho é entregue (a saída já voltou no tur
       command: command ?? "",
       cwd: cwd ?? null,
       logPath: logPath!,
-      pid: Number.isFinite(parsedPid) ? parsedPid : null,
+      // Pelo gateway, um registro já terminado não tem runner para conferir: o
+      // pid não conferido não é gravado (nem por um instante, com `running`).
+      pid: Number.isFinite(parsedPid) && !(remote && parsedExit !== null) ? parsedPid : null,
       exit:
         parsedExit === null
           ? null

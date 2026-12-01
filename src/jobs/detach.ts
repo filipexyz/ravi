@@ -180,10 +180,18 @@ export function readProcessCommandLine(pid: number): string | null {
 }
 
 /**
- * O pid é o runner do wrapper (`ravi-jobs-exec --__runner <comando> <log> ...`)
- * para este log. O runner publica o próprio pid antes de rodar o comando, então
- * no registro ele está vivo, a não ser que o comando já tenha terminado, caso em
- * que quem registra passa `--exit` e o pid deixa de importar.
+ * O pid é o runner do wrapper para ESTE log, conferido pela linha de comando
+ * inteira, não por pedaços dela.
+ *
+ * O runner nasce como `<sh> <...>/ravi-jobs-exec.sh --__runner <comando> <log>
+ * <log>.exit <run>/detach <run>/job_id <run>/pid`. O `<comando>` é texto do
+ * agente e pode conter qualquer coisa, inclusive o caminho do log de outra run.
+ * Por isso a linha precisa (1) ter o script do wrapper logo antes do primeiro
+ * `--__runner` e (2) TERMINAR exatamente com os cinco argumentos fixos desta
+ * run: o texto do comando vem antes deles e não consegue ocupar essas posições.
+ *
+ * `ps` devolve o argv juntado por espaço; os argumentos fixos são caminhos sem
+ * espaço gerados pelo próprio wrapper, então o sufixo é exato.
  */
 export function isDetachRunnerFor(
   pid: number,
@@ -192,5 +200,28 @@ export function isDetachRunnerFor(
 ): boolean {
   const commandLine = readCommandLine(pid);
   if (!commandLine) return false;
-  return commandLine.includes(" --__runner ") && commandLine.includes(` ${logPath} `);
+  const marker = commandLine.indexOf(" --__runner ");
+  if (marker < 0) return false;
+  if (!commandLine.slice(0, marker).endsWith(`/${DETACH_WRAPPER_FILENAME}`)) return false;
+  const runDir = dirname(logPath);
+  // Concatenação literal, como o shell faz (`$run_dir/detach`): `join` normaliza
+  // e deixaria de casar com um state dir que tenha `//` no caminho.
+  const fixedArgs = [logPath, `${logPath}.exit`, `${runDir}/detach`, `${runDir}/job_id`, `${runDir}/pid`];
+  return commandLine.endsWith(` ${fixedArgs.join(" ")}`);
+}
+
+/**
+ * Nome do script do wrapper. Igual a `DETACH_SCRIPT_FILENAME` (detach-script.ts,
+ * que importa este módulo); um teste confere que os dois não divergem.
+ */
+export const DETACH_WRAPPER_FILENAME = "ravi-jobs-exec.sh";
+
+/** Conteúdo de um arquivo de estado da run (`job_id`, `pid`), sem espaço nas pontas. */
+export function readDetachRunFile(logPath: string, name: "job_id" | "pid"): string | null {
+  try {
+    return readFileSync(join(dirname(logPath), name), "utf8").trim() || null;
+  } catch {
+    // no-cause: A run file that cannot be read does not prove ownership; the caller refuses the registration and says why.
+    return null;
+  }
 }

@@ -98,6 +98,13 @@ export function dbGetJob(id: string): JobRecord | null {
   return row ? rowToJob(row) : null;
 }
 
+/** Outros jobs com este log: um log de detach pertence a um job só. */
+export function dbFindJobsByLogPath(logPath: string): JobRecord[] {
+  ensureJobsSchema();
+  const rows = getDb().prepare("SELECT * FROM jobs WHERE log_path = ?").all(logPath) as JobRow[];
+  return rows.map(rowToJob);
+}
+
 export function dbListJobs(
   input: { sessionName?: string | null; status?: JobStatus | null; limit?: number } = {},
 ): JobRecord[] {
