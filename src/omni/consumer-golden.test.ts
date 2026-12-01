@@ -382,6 +382,17 @@ function scrub(value: unknown): unknown {
   return JSON.parse(scrubbed);
 }
 
+/**
+ * The 20 s typing heartbeat of any consumer that is still alive emits through the shared nats mock: one of another test
+ * file in the same process fires into whichever scenario is running. The golden pins the first ("start") typing emit of
+ * its own consumers, which it stops after each snapshot, so heartbeat emits are never part of it.
+ */
+const goldenNatsEmits = () =>
+  natsEmitCalls.filter(
+    ([topic, data]) =>
+      !(topic === "ravi.presence.typing" && (data as { reason?: string } | null | undefined)?.reason === "heartbeat"),
+  );
+
 /** Buffers become their size, so the golden pins what was fetched without storing the bytes. */
 const describeMediaArgs = (args: unknown[]) =>
   args.map((arg) => (Buffer.isBuffer(arg) ? `<buffer ${arg.length}>` : arg));
@@ -404,7 +415,7 @@ function snapshot() {
     chatUpserts: chatUpsertCalls,
     chatCanonicalizations: chatCanonicalizeCalls,
     tagRules: tagRuleCalls,
-    natsEmits: natsEmitCalls,
+    natsEmits: goldenNatsEmits(),
     commitRoute: commitMatchedRouteCalls,
     channelTrace: channelMessageTraceCalls,
   });
@@ -465,7 +476,7 @@ const settle = async () => {
   // The typing heartbeat starts without being awaited and the tag-rule job is a microtask, so both can finish after
   // the handler returns, and later on a loaded machine. Every dispatched prompt is followed by one typing emit: wait
   // for them, then until the emits stop arriving.
-  const typingEmits = () => natsEmitCalls.filter(([topic]) => topic === "ravi.presence.typing").length;
+  const typingEmits = () => goldenNatsEmits().filter(([topic]) => topic === "ravi.presence.typing").length;
   for (let attempt = 0; attempt < 300 && typingEmits() < promptCalls.length; attempt++) {
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
   }
@@ -473,7 +484,7 @@ const settle = async () => {
   let seen = -1;
   for (let attempt = 0; attempt < 200 && stable < 3; attempt++) {
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    const count = natsEmitCalls.length + tagRuleCalls.length;
+    const count = goldenNatsEmits().length + tagRuleCalls.length;
     stable = count === seen ? stable + 1 : 0;
     seen = count;
   }
