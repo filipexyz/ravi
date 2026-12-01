@@ -4044,6 +4044,12 @@ public struct JobsNamespace: Sendable {
     self.transport = transport
   }
 
+  public func finish(_ options: JobsFinishOptions = .init()) async throws -> JobsFinishReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["jobs"], command: "finish", body: requestBody, as: JobsFinishReturn.self)
+  }
+
   public func kill(_ id: String) async throws -> JobsKillReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
@@ -4054,6 +4060,12 @@ public struct JobsNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["jobs"], command: "list", body: requestBody, as: JobsListReturn.self)
+  }
+
+  public func register(_ options: JobsRegisterOptions = .init()) async throws -> JobsRegisterReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["jobs"], command: "register", body: requestBody, as: JobsRegisterReturn.self)
   }
 
   public func run(_ command: [String], _ options: JobsRunOptions = .init()) async throws -> JobsRunReturn {

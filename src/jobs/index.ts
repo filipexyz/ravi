@@ -14,6 +14,7 @@ export {
 export {
   dbCreateJob,
   dbFinishJob,
+  dbFindJobsByLogPath,
   dbGetJob,
   dbListJobs,
   dbListRunningJobs,
@@ -28,6 +29,10 @@ export {
   DETACH_DISABLED_ENV,
   buildWrappedBashCommand,
   isDetachEnabled,
+  isDetachRunLogPath,
+  isDetachRunnerFor,
+  readDetachRunFile,
+  DETACH_WRAPPER_FILENAME,
   isTurnBoundCommand,
   TURN_BOUND_COMMAND_PATTERNS,
   TURN_BOUND_TOOL_TIMEOUT_MS,
