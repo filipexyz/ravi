@@ -19,6 +19,12 @@ import {
   LegacyOmniBridgeDispatcher,
   type LegacyOmniBridgeDeps,
 } from "./legacy-omni-bridge.js";
+import {
+  directMessagePorts,
+  isNeutralDispatchEnabled,
+  type NeutralDispatcherDeps,
+  NeutralInboundDispatcher,
+} from "./neutral-dispatcher.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { ChatSendLanes, type ChatSendLanesOptions } from "./send-lanes.js";
 import { WhatsAppTransportError, type WhatsAppTransport, type WhatsAppTransportSnapshot } from "./transport/port.js";
@@ -62,6 +68,8 @@ export interface WhatsAppNativeChannelDriverOptions {
     readonly dispatcher?: WhatsAppInboundDispatcher;
     /** Replaces the legacy Omni bridge's config reader and publisher (tests). */
     readonly legacyBridge?: Partial<LegacyOmniBridgeDeps>;
+    /** Replaces the native dispatcher's config reader, backend and publisher (tests). */
+    readonly neutralDispatch?: Partial<NeutralDispatcherDeps>;
     readonly shadowSink?: WhatsAppShadowSink;
     readonly deps?: Partial<WhatsAppInboundDeps>;
     readonly guardEffects?: WhatsAppInboundGuardEffects;
@@ -108,11 +116,22 @@ export function createWhatsAppNativeChannelDriver(
       const transport = await (options.createTransport ?? createSidecarTransportFor(options))({ instance, env });
       const lanes = new ChatSendLanes(options.sendLanes);
       const legacyBridge = new LegacyOmniBridgeDispatcher(options.inbound?.legacyBridge);
+      let clientCounter = 0;
+      const neutral = new NeutralInboundDispatcher(
+        directMessagePorts(async (chat, text) => {
+          // A `/slash` command's answer: ordered with the chat's other sends, one `clientId` per answer.
+          clientCounter += 1;
+          const clientId = clientIdForIdempotencyKey(`slash:${instance}:${chat}:${Date.now()}:${clientCounter}`);
+          await lanes.run(chat, () => transport.sendText({ to: chat, text, clientId }));
+        }),
+        options.inbound?.neutralDispatch,
+      );
       const unregisterInbound = transport.onEvent(
         createWhatsAppInboundHandler({
           instance,
           mode: () => readChannelMode(context.channel),
-          dispatcher: options.inbound?.dispatcher ?? legacyBridgeDispatcherFor(context.channel, legacyBridge),
+          dispatcher:
+            options.inbound?.dispatcher ?? selectDispatcher(context.channel, { bridge: legacyBridge, neutral }),
           ...(options.inbound?.shadowSink ? { shadowSink: options.inbound.shadowSink } : {}),
           ...(options.inbound?.deps ? { deps: options.inbound.deps } : {}),
           ...(options.inbound?.guardEffects ? { guardEffects: options.inbound.guardEffects } : {}),
@@ -140,15 +159,26 @@ export function createWhatsAppNativeChannelDriver(
 }
 
 /**
- * With no dispatcher injected, an instance answers `retry` to every message, unless its row opts into the LEGACY bridge
- * (`channels.defaults.legacyOmniBridge`). The flag is read from the channel row the runner passed when the runtime started, so a change applies when the channel runtime restarts.
+ * With no dispatcher injected the channel row picks one: the native dispatcher (`channels.defaults.neutralDispatch`), else
+ * the LEGACY Omni bridge (`channels.defaults.legacyOmniBridge`), else none, and an instance answers `retry` to every
+ * message before it writes anything. Both flags come from the channel row the runner passed when the runtime started,
+ * so a change applies when the channel runtime restarts. The native dispatcher wins when both are set.
  */
-function legacyBridgeDispatcherFor(channel: object, bridge: LegacyOmniBridgeDispatcher): WhatsAppInboundDispatcher {
-  const enabled = (): boolean => isLegacyOmniBridgeEnabled(channel as { defaults?: Record<string, unknown> });
+function selectDispatcher(
+  channel: object,
+  dispatchers: { bridge: LegacyOmniBridgeDispatcher; neutral: NeutralInboundDispatcher },
+): WhatsAppInboundDispatcher {
+  const row = channel as { defaults?: Record<string, unknown> };
+  const chosen = (): WhatsAppInboundDispatcher | undefined =>
+    isNeutralDispatchEnabled(row)
+      ? dispatchers.neutral
+      : isLegacyOmniBridgeEnabled(row)
+        ? dispatchers.bridge
+        : undefined;
   return {
     // Off means inert: the handler holds the message before it writes anything.
-    isAvailable: enabled,
-    dispatch: (input) => (enabled() ? bridge.dispatch(input) : unavailableInboundDispatcher.dispatch(input)),
+    isAvailable: () => chosen() !== undefined,
+    dispatch: (input) => (chosen() ?? unavailableInboundDispatcher).dispatch(input),
   };
 }
 

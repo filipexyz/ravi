@@ -4,6 +4,7 @@ import type { ContactIntakeMode } from "../../contacts.js";
 import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
 import { handleLinkingDirectMessage, isLinkingDirectMessage } from "../../identity-link/link-dm-flow.js";
 import { nats } from "../../nats.js";
+import type { MessageActorMetadata } from "../../runtime/message-types.js";
 import { logger } from "../../utils/logger.js";
 import { isBroadcastJid } from "../../utils/phone.js";
 import {
@@ -115,6 +116,10 @@ export interface WhatsAppInboundDispatchInput {
   readonly replyToId: string | undefined;
   readonly msgTs: number;
   readonly actor: EffectiveActor;
+  /** The actor metadata the ledger recorded: the dispatch routes and prompts with it. */
+  readonly actorMetadata: MessageActorMetadata;
+  /** The message is the echo of the linked account's own send. */
+  readonly providerSelfEcho: boolean;
   readonly rawPayload: Record<string, unknown>;
   readonly provenance: InboundProvenance;
   /** The quote reply was already announced to the grant request flow; the dispatcher must not announce it again. */
@@ -623,6 +628,8 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
           replyToId: message.quotedId,
           msgTs: message.timestamp,
           actor,
+          actorMetadata: source.sourceActorMetadata,
+          providerSelfEcho,
           rawPayload,
           provenance,
           announcedQuoteReply: announcement !== null,
