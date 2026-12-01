@@ -3773,6 +3773,9 @@ describe("SessionCommands attach hints", () => {
       expect(again.handoff).toMatchObject({ kind: "review", status: "acknowledged" });
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBefore + 1);
       expect(again.reviewDispatch.requestId).toBe(green.reviewDispatch.requestId);
+      // The repeat says it is the same review: no gate was read now, so none is printed (30/11: "null success").
+      expect(reportedSlackThreads.at(-1)?.message).toContain("Revisão deste head já tinha sido aberta pelo runtime:");
+      expect(reportedSlackThreads.at(-1)?.message).not.toContain("null");
 
       // A review whose thread closed is not "dispatched" any more: the wait goes back to the parent.
       storedSlackThreadRequests.get(green.reviewDispatch.requestId)!.status = "closed";

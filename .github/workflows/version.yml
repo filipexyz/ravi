@@ -61,7 +61,8 @@ jobs:
           CHANGED_FILES="$(mktemp)"
           git diff --name-only "${BASE}"..HEAD | tee "$CHANGED_FILES"
 
-          if grep -Eq '^(src/|bin/|scripts/|package\.json$|bun\.lock$|tsconfig\.json$)' "$CHANGED_FILES"; then
+          # sidecars/ is in the list because the WhatsApp sidecar binary ships inside the package.
+          if grep -Eq '^(src/|bin/|scripts/|sidecars/|package\.json$|bun\.lock$|tsconfig\.json$)' "$CHANGED_FILES"; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
             echo "Publishable changes detected."
           else
@@ -175,8 +176,22 @@ jobs:
             echo "::warning::Push direto para ${BRANCH} recusado (protecao de branch). O bump fica para o proximo promote; a release segue."
           fi
 
+      # The WhatsApp sidecar ships inside the package (dist/sidecars/whatsapp, listed in package.json "files"). It is pure
+      # Go, so this one runner builds every platform. The version it stamps is the package.json version that
+      # `Sync version files` bumped above, and the commit is the one just tagged, which SOURCE.md names as its source.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecars/whatsapp/go.mod
+          cache-dependency-path: sidecars/whatsapp/go.sum
+
+      - name: Build WhatsApp sidecar
+        run: bash scripts/build-whatsapp-sidecar.sh
+
       - name: Build package
         run: bun run build
+
+      - name: Verify the package carries the WhatsApp sidecar
+        run: bash scripts/verify-whatsapp-sidecar-package.sh
 
       - name: Publish to npm
         env:

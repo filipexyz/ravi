@@ -31,6 +31,12 @@
 - `bun test src/cli/commands/pr.test.ts` covers an expired or revoked session
   context returning `RUNTIME_CONTEXT_INACTIVE` (never `PERMISSION_DENIED`) while
   a missing grant stays `PERMISSION_DENIED`.
+- `bun test src/jobs/detach.test.ts src/hooks/jobs-promote.test.ts` covers
+  `ravi pr publish` (every shell form agents use) never being wrapped into a
+  job, provider background turned off and the tool timeout raised to 600 s,
+  while other commands still detach.
+- `bun test src/pr/follow-health.test.ts` covers a runner that loads the new
+  follow after 5 s (publish waits) and one that never does (retryable failure).
 - `bun test src/cli/commands/pr-process.test.ts` runs the real CLI as a
   process and verifies that a terminal refusal is printed once, as the JSON
   envelope on stdout or as text on stderr, with its exit code.

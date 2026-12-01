@@ -242,8 +242,14 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
-      - name: Cross-compile every release target
-        run: bash scripts/build-whatsapp-sidecar.sh --check
+      # The release ships these binaries inside the npm package, so CI builds exactly what the release builds: every
+      # target, with the GPL-3.0 text, the license files and SOURCE.md, then proves the tarball carries them and that the
+      # packaged binary of this runner runs. The sizes it prints are the cost of shipping the four platforms.
+      - name: Build every release target with its licenses
+        run: bash scripts/build-whatsapp-sidecar.sh
+
+      - name: Verify the npm package carries the sidecar
+        run: bash scripts/verify-whatsapp-sidecar-package.sh
 
   quality-gate:
     name: Quality Gate

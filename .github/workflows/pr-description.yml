@@ -107,6 +107,25 @@ jobs:
           }
 
           if (errors.length > 0) {
+            // The check-run shows only annotations and the step summary; a bare stderr line
+            // leaves its output empty and the cause buried in the Actions log.
+            const minimum = 20;
+            const lines = [
+              ...(missing.length > 0 ? [`Missing required sections: ${missing.join(", ")}`] : []),
+              ...(empty.length > 0
+                ? [`Sections need concrete content (at least ${minimum} characters each): ${empty.join(", ")}`]
+                : []),
+              ...(placeholder.length > 0 ? [`Remove template markers from: ${placeholder.join(", ")}`] : []),
+            ];
+            for (const line of lines) {
+              console.log(`::error title=PR description::${line}`);
+            }
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                `### PR description is not ready\n\n${lines.map((line) => `- ${line}`).join("\n")}\n`,
+              );
+            }
             console.error(errors.join("\n"));
             process.exit(1);
           }
