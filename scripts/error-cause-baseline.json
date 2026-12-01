@@ -2264,13 +2264,6 @@
       "count": 1
     },
     {
-      "id": "src/hooks/gh-follow-sweep.ts:f3bf41d6556d70accdf2d57c",
-      "file": "src/hooks/gh-follow-sweep.ts",
-      "boundary": "hooks",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/hooks/gh-watch.ts:23d0acda26def2baf561fcf1",
       "file": "src/hooks/gh-watch.ts",
       "boundary": "hooks",
@@ -5688,7 +5681,7 @@
     }
   ],
   "totals": {
-    "violations": 851,
+    "violations": 850,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5722,7 +5715,7 @@
       "src/eval": 3,
       "src/events": 1,
       "src/hooks-runtime": 1,
-      "src/hooks": 12,
+      "src/hooks": 11,
       "src/identity-link": 9,
       "src/identity": 2,
       "src/image": 1,

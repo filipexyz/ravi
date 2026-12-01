@@ -717,6 +717,7 @@ async function reconcileThreadWait(
     try {
       ciState = await dependencies.probeCiWait(wait.ref);
     } catch {
+      // no-cause: An unread PR state keeps the thread's recheck, the behaviour before the probe existed.
       ciState = null;
     }
   }

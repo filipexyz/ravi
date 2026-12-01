@@ -233,6 +233,7 @@ function defaultReadPrState(repo: string, prNumber: number): string | null {
     const parsed = JSON.parse(raw) as { state?: unknown };
     return typeof parsed.state === "string" ? parsed.state : null;
   } catch {
+    // no-cause: An unreadable PR stays unknown and its follow is kept; the next tick reads it again.
     return null;
   }
 }
@@ -255,6 +256,7 @@ function defaultListRecentPrStates(repo: string): Map<number, string> | null {
     }
     return states;
   } catch {
+    // no-cause: Without the listing every followed PR is read directly or stays unknown (kept).
     return null;
   }
 }

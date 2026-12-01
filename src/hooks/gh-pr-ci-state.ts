@@ -69,6 +69,7 @@ export async function readPrCiState(ref: string, ghApi: GhApiReader): Promise<Pr
     if (!Array.isArray(checks?.check_runs)) return null;
     return { pr, headSha, checks: summarizeCheckRuns(checks.check_runs) };
   } catch {
+    // no-cause: A state that could not be read is never declared finished; the caller keeps the recheck.
     return null;
   }
 }
