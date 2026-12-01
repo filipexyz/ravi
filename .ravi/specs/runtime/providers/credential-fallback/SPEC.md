@@ -212,6 +212,20 @@ The generic refresh layer MUST run before pool selection. It MAY recover expired
 
 When a retryable credential failure happens before any unsafe side effect is committed, Ravi SHOULD stash the materialized turn input, refresh or recover the failed slot when possible, close the current runtime process, and restart the same session so pool selection can choose the refreshed credential or the next eligible same-provider credential. This retry path MUST NOT emit a user-visible intermediate provider error before the replay attempt.
 
+### Empty Pool At Start
+
+When a start finds no usable credential in a managed pool, the session MUST NOT drop what it was carrying. The launcher MUST keep the start's own queue (the launch prompt, unless the start was rebuilt from held messages, and every message that arrived while it was starting, in order) after the session's held messages, and MUST hold the session until a credential is usable for the same selection (runtime provider, upstream, model, agent), for at most `RETAINED_REQUEST_TTL_MS` (4 h) per message. Automation turns (cron, trigger, heartbeat, follow-up, observer, MCP call) MUST NOT be held for a later replay; they report their own failure, the same rule a daemon restart applies.
+
+The hold MUST recheck the pool locally (the same pre-selection refresh a start runs, database reads only, no provider call) on a fixed cadence, and MUST resume the held session from its held messages as soon as the pool has a candidate. Recovery MUST NOT depend on a daemon or runner restart: the pool is read on every start, so a credential that is added, enabled or whose usage window ended is enough. A hold MUST end when nothing is held any more or another start owns the session (checked again after the pool read, right before resuming); that start holds again if it also finds the pool empty. The resume MUST go through normal runtime admission: a full runtime pool refuses it and the hold keeps waiting, it never starts above the pool limit.
+
+A held message is worth running for 4 h, the same deadline as a start refused for lack of capacity (`RETAINED_REQUEST_TTL_MS`, shared). Every recheck MUST drop the held messages past that deadline before asking the pool, without running them, emit `dispatch.resume_expired` and tell each chat once with the receipt (only a person is told, never automation). Newer messages keep waiting; the hold ends when none is left.
+
+The chat notice for an empty pool MUST say the kind of outage (usage limit, rate limit, needs sign-in, rejected, disabled, not allowed) and, when known, for how long the pool has been empty and when the first credential frees up, and that the held message will run by itself within the deadline. It MUST NOT name a credential label or a pool reason. Every new message from someone gets the notice; a resumed start that fails again does not repeat it within 30 minutes.
+
+`ravi doctor` MUST report each provider pool with no usable credential as a failure, with the labels, the reason of each and the first reset time (`runtime.credential_pools`). A credential refused only for its allowlists counts as usable there (the probe has no agent or model), and a pool whose usage windows all ended is a warning that it recovers on the next start, not a failure.
+
+Incident (01/12/2026): both Claude OAuth credentials hit the weekly limit at 14:14Z; every Claude session failed to start with "no model credential is available" and nothing tried again. A third credential was added at 14:43Z, but the held messages only ran after the daemon restarted at 14:50Z (~36 min down).
+
 OAuth refresh operations MUST be protected by a lock at the credential/profile boundary because refresh tokens may be single-use. If a concurrent process refreshes first and the external store now contains fresher tokens, Ravi SHOULD adopt the fresher state instead of retrying with the stale refresh token.
 
 A refresh failure MUST NOT reseed the same dead token into the pool. The slot must carry `lastErrorCode`, `lastErrorReason`, `lastErrorMessageRedacted`, and a terminal or cooldown status so later attempts skip it until recovery.

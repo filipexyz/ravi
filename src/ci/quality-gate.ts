@@ -319,6 +319,12 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-event-loop.reset-failure.test.ts",
     // Exhausted credential cooldown ends at the provider's real reset (event, header or notice), not 24 h later.
     "src/runtime/credential-reset-time.test.ts",
+    // An empty credential pool holds the session and resumes it when a credential is usable, without a restart.
+    "src/runtime/credential-unavailable.test.ts",
+    "src/runtime/credential-wait.test.ts",
+    "src/runtime/credential-wait-dispatcher.test.ts",
+    "src/runtime/session-launcher-credential-hold.test.ts",
+    "src/runtime/retained-request-expiry.test.ts",
     // Real host/generator retention, owner and cancellation fences under memory-only isolation.
     "src/runtime/direct-interrupted-retention.test.ts",
     "src/channels/backend.test.ts",

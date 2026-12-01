@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
+import { isRuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { isTransportFailureMessage } from "./transport-failure.js";
 
 const MAX_TURN_FAILURE_RESPONSE = 320;
@@ -81,6 +82,9 @@ export function isRuntimeCredentialResolutionFailure(detail: string): boolean {
 }
 
 export function publicRuntimeFailureDetail(error: unknown): string {
+  // The pool's outage (kind, since, next reset) is computed without labels, so
+  // chat learns how long and why, not which credential.
+  if (isRuntimeCredentialUnavailableError(error)) return error.publicMessage;
   const raw = runtimeFailureText(error);
   if (raw === null) {
     return INTERNAL_RUNTIME_FAILURE_MESSAGE;

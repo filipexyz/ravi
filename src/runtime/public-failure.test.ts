@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
+import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import {
   formatUserFacingTurnFailure,
   isOpenToolsTurnFailure,
@@ -87,6 +88,22 @@ describe("public runtime failures", () => {
     expect(formatted).not.toContain("agent_not_allowed");
     expect(formatted).not.toContain("status:disabled");
     expect(formatted).not.toContain("Rejected credentials");
+  });
+
+  it("tells chat the pool outage of a typed credential failure, still without labels", () => {
+    const now = Date.now();
+    const error = new RuntimeCredentialUnavailableError({
+      message:
+        "No managed runtime credential could be resolved for provider claude model sonnet. Rejected credentials: claude-oauth-luis: status:exhausted.",
+      selection: { runtimeProvider: "claude", model: "sonnet" },
+      outage: { kind: "usage_limit", since: now - 36 * 60_000 },
+      now,
+    });
+    const formatted = formatUserFacingTurnFailure(error);
+    expect(formatted).toBe(
+      "Error: The agent could not start because every model credential it can use has reached its usage limit (for 36 min). Please contact the operator.",
+    );
+    expect(formatted).not.toContain("claude-oauth-luis");
   });
 
   it.each([

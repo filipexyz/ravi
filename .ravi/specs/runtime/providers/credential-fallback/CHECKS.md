@@ -128,3 +128,10 @@ normative: false
 
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/runtime/delivery-queue.test.ts` verifies authority release on restored retry expiry and cancellation during preparation.
 - The same delivery-queue suite verifies live and restored report cohorts with and without queued human successors, retaining retry budget and excluding fresh reports.
+
+## Empty Pool Hold
+
+- `bun test src/runtime/credential-wait-dispatcher.test.ts`: an exhausted pool keeps the new message, tells the chat the outage and that the message waits (no label), and the waiter's own pool read resumes the held session after the credential's health is reset, without a restart.
+- `bun test src/runtime/credential-wait.test.ts src/runtime/session-launcher-credential-hold.test.ts`: the hold resumes only with a usable credential, ends when nothing is held or another start owns the session, never holds automation turns, and tells the chat once per 30 min for its own resumes.
+- `bun test src/runtime/credential-unavailable.test.ts src/runtime/public-failure.test.ts`: the outage kind, since and next reset; chat text without labels.
+- `bun test src/cli/commands/doctor.test.ts -t buildRuntimeCredentialPoolsCheck`: an empty provider pool fails `runtime.credential_pools` with labels, reasons and the first reset.

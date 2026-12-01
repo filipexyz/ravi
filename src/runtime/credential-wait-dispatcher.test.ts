@@ -1,0 +1,304 @@
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { configStore } from "../config-store.js";
+import { nats } from "../nats.js";
+import { getOrCreateSession } from "../router/sessions.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import {
+  createRuntimeCredential,
+  recordRuntimeCredentialFailure,
+  resetRuntimeCredentialHealth,
+} from "./credential-store.js";
+import { inspectRuntimeCredentialPools } from "./credential-pool.js";
+import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
+import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
+import type { RuntimeUserMessage } from "./host-session.js";
+import * as runtimeRequestBuilder from "./runtime-request-builder.js";
+import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
+import { startRuntimeSession } from "./session-launcher.js";
+import { RuntimeStartCapacityError } from "./start-admission.js";
+
+const crashRecoveryStub = { acceptingDeliveries: true } as unknown as RuntimeCrashRecoveryCoordinator;
+const SESSION_KEY = "agent:main:main";
+const SOURCE = { channel: "slack", accountId: "ravi-slack", chatId: "C0CREDWAIT" };
+
+let stateDir: string | null = null;
+let responses: Array<Record<string, unknown>>;
+let runtimeEvents: Array<Record<string, unknown>>;
+
+beforeEach(async () => {
+  stateDir = await createIsolatedRaviState("ravi-credential-wait-dispatcher-");
+  getOrCreateSession(SESSION_KEY, "main", stateDir, { name: "main" });
+  configStore.refresh();
+  const config = configStore.getConfig();
+  spyOn(configStore, "getConfig").mockReturnValue({
+    ...config,
+    defaultAgent: "main",
+    agents: { main: { id: "main", cwd: stateDir, provider: "claude", model: "sonnet" } },
+  });
+  responses = [];
+  runtimeEvents = [];
+  spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+    if (topic.endsWith(".response")) responses.push(data);
+  });
+});
+
+afterEach(async () => {
+  mock.restore();
+  await cleanupIsolatedRaviState(stateDir);
+  stateDir = null;
+});
+
+function exhaustedClaudeCredential(): string {
+  createRuntimeCredential({
+    id: "rcred_wait_claude",
+    label: "claude-oauth-internal-label",
+    runtimeProvider: "claude",
+    bindings: [
+      {
+        sourceKind: "env",
+        targetKind: "env",
+        targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+        secretRef: "env:RAVI_TEST_WAIT_CLAUDE_TOKEN",
+        sourceHint: "RAVI_TEST_WAIT_CLAUDE_TOKEN",
+        sensitive: true,
+        remoteForward: false,
+      },
+    ],
+  });
+  recordRuntimeCredentialFailure(
+    "rcred_wait_claude",
+    {
+      kind: "quota_exhausted",
+      confidence: "high",
+      runtimeProvider: "claude",
+      resetAt: Date.now() + 3 * 24 * 60 * 60_000,
+      source: "sdk-error",
+    },
+    Date.now() - 2 * 60_000,
+  );
+  return "rcred_wait_claude";
+}
+
+describe("a session whose start finds the credential pool empty", () => {
+  it("keeps the message, tells the chat once with the outage, and resumes by itself when a credential is usable (no restart)", async () => {
+    const credentialId = exhaustedClaudeCredential();
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+
+    await dispatcher.handlePromptImmediate("main", { prompt: "continua", source: SOURCE });
+
+    // The chat learns the kind of outage and that the message waits, not the label.
+    expect(responses).toHaveLength(1);
+    const notice = String(responses[0]!.response);
+    expect(notice).toContain("reached its usage limit");
+    expect(notice).toContain("for 2 min");
+    expect(notice).toContain("Your message is kept for up to 4 h and will run as soon as a credential is available.");
+    expect(notice).not.toContain("claude-oauth-internal-label");
+    expect(runtimeEvents.find((event) => event.type === "turn.failed")).toMatchObject({ credentialHold: true });
+
+    // The message is held and the session waits for the pool.
+    expect(dispatcher.stashedMessages.get("main")?.map((message) => message.message.content)).toEqual([
+      expect.stringContaining("continua"),
+    ]);
+    expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+
+    // Still empty: nothing starts.
+    const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+    expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+    expect(start).not.toHaveBeenCalled();
+
+    // A credential becomes usable (operator added one, or the window reset): the
+    // waiter's own pool read sees it and the held message starts again.
+    resetRuntimeCredentialHealth(credentialId);
+    expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+    expect(start).toHaveBeenCalledTimes(1);
+    const [sessionName, resumePrompt] = start.mock.calls[0]!;
+    expect(sessionName).toBe("main");
+    expect(resumePrompt._resumeStashedMessages).toBe(true);
+    expect(resumePrompt.prompt).toContain("continua");
+    dispatcher.stopPoolReclaimer();
+  });
+
+  it("drops a held message past the 4 h deadline with the expiry notice, and does not run it when a credential returns", async () => {
+    const credentialId = exhaustedClaudeCredential();
+    let now = Date.now();
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      now: () => now,
+    });
+    const expiryEvents: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expiryEvents.push(data);
+      },
+    );
+
+    await dispatcher.handlePromptImmediate("main", { prompt: "mergeia", source: SOURCE });
+    const held = dispatcher.stashedMessages.get("main");
+    expect(held).toHaveLength(1);
+    const receipt = held![0]!.pendingId;
+    expect(receipt).toBeTruthy();
+
+    // The pool comes back only after the deadline (a weekly limit resets days later).
+    resetRuntimeCredentialHealth(credentialId);
+    now = held![0]!.queuedAt! + 4 * 60 * 60_000 + 60_000;
+    const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+    expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+
+    expect(start).not.toHaveBeenCalled();
+    expect(dispatcher.stashedMessages.has("main")).toBe(false);
+    expect(expiryEvents).toEqual([expect.objectContaining({ receipt, cause: "credential" })]);
+    expect(responses.at(-1)).toMatchObject({
+      response: `Seu pedido salvo (recibo ${receipt}) não pôde ser retomado a tempo por falta de credencial do modelo. Se ainda precisar, envie de novo.`,
+      target: SOURCE,
+    });
+    dispatcher.stopPoolReclaimer();
+  });
+
+  function heldDispatcher() {
+    return new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+  }
+
+  it("keeps every message sent while the failing start was running (none is lost)", async () => {
+    exhaustedClaudeCredential();
+    const dispatcher = heldDispatcher();
+    await Promise.all([
+      dispatcher.handlePromptImmediate("main", { prompt: "first", source: SOURCE }),
+      dispatcher.handlePromptImmediate("main", { prompt: "second", source: SOURCE }),
+      dispatcher.handlePromptImmediate("main", { prompt: "third", source: SOURCE }),
+    ]);
+    // Messages that reach the dispatcher while the start runs are held by it
+    // (ahead of the launch prompt, as a successful start would deliver them);
+    // the launch prompt and anything in the start's own queue join them.
+    const held = (dispatcher.stashedMessages.get("main") ?? []).map((message) =>
+      String(message.message.content).split("\n").at(-1),
+    );
+    expect([...held].sort()).toEqual(["first", "second", "third"]);
+    expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+    dispatcher.stopPoolReclaimer();
+  });
+
+  it("resumes through normal admission and keeps holding when the runtime pool is full", async () => {
+    const credentialId = exhaustedClaudeCredential();
+    const dispatcher = heldDispatcher();
+    await dispatcher.handlePromptImmediate("main", { prompt: "continua", source: SOURCE });
+    resetRuntimeCredentialHealth(credentialId);
+
+    const start = spyOn(dispatcher, "startStreamingSession").mockImplementation(async () => {
+      throw new RuntimeStartCapacityError({ reason: "pool_full", active: 1, reserved: 0, max: 1 } as never);
+    });
+    expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+    // No retained slot: the resume asked for a normal one.
+    expect(start.mock.calls[0]![2]).toEqual({ retainReleasedSlot: false });
+    expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+    expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+
+    start.mockResolvedValue();
+    expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+    dispatcher.stopPoolReclaimer();
+  });
+});
+
+describe("startRuntimeSession with an empty credential pool", () => {
+  it("holds a message appended to the starting session's own queue (backoff hand-off, restart resume)", async () => {
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      // What appendUniqueRuntimeMessages does for a live, not-done session while it starts.
+      options.streamingSession.pendingMessages.push(
+        createQueuedRuntimeUserMessage({ prompt: "arrived during start", source: SOURCE }),
+      );
+      throw new RuntimeCredentialUnavailableError({
+        message: "No managed runtime credential could be resolved for provider claude model sonnet.",
+        selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+        outage: { kind: "usage_limit" },
+        now: Date.now(),
+      });
+    });
+    const stashedMessages = new Map<string, RuntimeUserMessage[]>();
+    const holds: string[] = [];
+    await startRuntimeSession({
+      sessionName: "main",
+      prompt: { prompt: "launch", source: SOURCE },
+      configModel: "sonnet",
+      instanceId: "test",
+      streamingSessions: new Map(),
+      stashedMessages,
+      safeEmit: async () => {},
+      drainPendingStarts: () => {},
+      holdForRuntimeCredential: ({ sessionName }) => {
+        holds.push(sessionName);
+        return true;
+      },
+      crashRecovery: crashRecoveryStub,
+    });
+    expect(holds).toEqual(["main"]);
+    const held = (stashedMessages.get("main") ?? []).map((message) =>
+      String(message.message.content).split("\n").at(-1),
+    );
+    expect(held).toEqual(["launch", "arrived during start"]);
+    expect(String(responses.at(-1)?.response)).toContain("Your message is kept for up to 4 h");
+  });
+});
+
+describe("inspectRuntimeCredentialPools", () => {
+  it("counts a credential refused only for its allowlists as usable (the probe has no agent)", () => {
+    createRuntimeCredential({
+      id: "rcred_scoped_claude",
+      label: "claude-main-only",
+      runtimeProvider: "claude",
+      agentAllowlist: ["main"],
+      bindings: [
+        {
+          sourceKind: "env",
+          targetKind: "env",
+          targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+          secretRef: "env:RAVI_TEST_SCOPED_CLAUDE_TOKEN",
+          sourceHint: "RAVI_TEST_SCOPED_CLAUDE_TOKEN",
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    const [pool] = inspectRuntimeCredentialPools();
+    expect(pool).toMatchObject({ runtimeProvider: "claude", total: 1, usable: 1, rejected: [] });
+    expect(pool!.outage).toBeUndefined();
+  });
+
+  it("reports the outage when every usable credential failed", () => {
+    exhaustedClaudeCredential();
+    const [pool] = inspectRuntimeCredentialPools();
+    expect(pool).toMatchObject({ runtimeProvider: "claude", total: 1, usable: 0 });
+    expect(pool!.outage?.kind).toBe("usage_limit");
+  });
+});

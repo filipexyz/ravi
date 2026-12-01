@@ -24,6 +24,7 @@ import {
   type DeliveryBarrier,
   type DeliveryBarrierSource,
 } from "../delivery-barriers.js";
+import { randomUUID } from "node:crypto";
 import { nats } from "../nats.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
 import { withKnowledgePreamble } from "../knowledge/turn/preamble.js";
@@ -45,6 +46,11 @@ import {
 import { logger } from "../utils/logger.js";
 import { resolveRuntimeContext, revokeAgentRuntimeContextsForSession } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import { selectRuntimeCredential } from "./credential-pool.js";
+import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
+import type { RuntimeCredentialWaitSelection } from "./credential-unavailable.js";
+import { RuntimeCredentialWaiter } from "./credential-wait.js";
+import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
 import {
   createQueuedRuntimeUserMessage,
@@ -209,6 +215,11 @@ export interface RuntimeSessionDispatcherOptions {
   notifyRuntimeRecoveryExhausted(input: RuntimeRecoveryExhaustedAlertInput): Promise<void>;
   getConfigModel(): string;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
+  /** Test seam: ask the credential pool whether a held session can start again. */
+  isRuntimeCredentialAvailable?: (selection: RuntimeCredentialWaitSelection) => Promise<boolean>;
+  runtimeCredentialRecheckMs?: number;
+  /** Test seam: the clock of the credential hold (deadline of held messages). */
+  now?: () => number;
   pendingStartTimeoutMs?: number;
   idleSessionTtlMs?: number;
   /** How long a session with pending background work may sit without a turn. */
@@ -273,8 +284,50 @@ export class RuntimeSessionDispatcher {
   private readonly pendingApprovalHoldNoticed = new Map<string, string>();
   private reclaimTimer: ReturnType<typeof setInterval> | null = null;
   private reclaiming = false;
+  /** Sessions whose start found the credential pool empty, held until a credential is usable. */
+  readonly credentialWaiter: RuntimeCredentialWaiter;
 
-  constructor(private readonly options: RuntimeSessionDispatcherOptions) {}
+  constructor(private readonly options: RuntimeSessionDispatcherOptions) {
+    this.credentialWaiter = new RuntimeCredentialWaiter({
+      hasHeldMessages: (sessionName) => (this.stashedMessages.get(sessionName)?.length ?? 0) > 0,
+      isSessionBusy: (sessionName) => {
+        const live = this.streamingSessions.get(sessionName);
+        return (
+          Boolean(live && !live.done) ||
+          this.startingSessions.has(sessionName) ||
+          this.pendingStartSessions.has(sessionName)
+        );
+      },
+      isCredentialAvailable:
+        options.isRuntimeCredentialAvailable ??
+        (async (selection) => {
+          // The same pre-selection refresh a start runs, so a usage window that
+          // ended is seen without a start attempt. Today it is local only: no
+          // provider refresh hook is registered in production, so this reads the
+          // database. A provider hook registered later (OAuth refresh) would run
+          // here once per held session per recheck; gate it before adding one.
+          await refreshRuntimeCredentialPool({ ...selection, reason: "preselect" });
+          return selectRuntimeCredential(selection).credential !== null;
+        }),
+      // The failed start already gave its slot back, so the resume goes through
+      // normal admission (no retained slot): a full pool refuses it and the
+      // hold keeps waiting instead of starting above maxConcurrentSessions.
+      resume: async (sessionName) => {
+        try {
+          await this.restartStashedSession(sessionName, "runtime_credential_available", {
+            retainReleasedSlot: false,
+          });
+          return "started";
+        } catch (error) {
+          if (error instanceof RuntimeStartCapacityError) return "capacity_full";
+          throw error;
+        }
+      },
+      expireHeldMessages: (sessionName, input) => this.expireCredentialHeldMessages(sessionName, input),
+      ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
+      ...(options.now ? { now: options.now } : {}),
+    });
+  }
 
   private pendingStartTimeoutMs(): number {
     return this.options.pendingStartTimeoutMs ?? resolveRuntimePendingStartTimeoutMs();
@@ -307,7 +360,46 @@ export class RuntimeSessionDispatcher {
     this.reclaimTimer.unref?.();
   }
 
+  /**
+   * Drops messages held for an empty credential pool past the retained-request
+   * deadline, without running them, and tells each chat once with the same
+   * expiry notice a capacity refusal uses.
+   */
+  private async expireCredentialHeldMessages(
+    sessionName: string,
+    input: { cutoff: number; holdSince: number },
+  ): Promise<void> {
+    const held = this.stashedMessages.get(sessionName);
+    if (!held || held.length === 0) return;
+    const expired = held.filter((message) => (message.queuedAt ?? input.holdSince) < input.cutoff);
+    if (expired.length === 0) return;
+    const kept = held.filter((message) => !expired.includes(message));
+    if (kept.length > 0) this.stashedMessages.set(sessionName, kept);
+    else this.stashedMessages.delete(sessionName);
+    log.warn("Dropped messages held for a runtime credential past their deadline", {
+      sessionName,
+      expired: expired.length,
+      kept: kept.length,
+    });
+    const notifiedChats = new Set<string>();
+    for (const message of expired) {
+      const prompt = message.launchPrompt ?? { prompt: message.message.content };
+      const chatKey = prompt.source
+        ? [prompt.source.channel, prompt.source.accountId, prompt.source.chatId, prompt.source.threadId ?? ""].join(":")
+        : undefined;
+      if (chatKey && notifiedChats.has(chatKey)) continue;
+      const { notified } = await notifyRetainedRequestExpired((topic, payload) => nats.emit(topic, payload), {
+        sessionName,
+        prompt,
+        receipt: message.pendingId ?? `credwait-${randomUUID().slice(0, 8)}`,
+        cause: "credential",
+      });
+      if (notified && chatKey) notifiedChats.add(chatKey);
+    }
+  }
+
   stopPoolReclaimer(): void {
+    this.credentialWaiter.stop();
     this.reclaiming = false;
     if (this.reclaimTimer) {
       clearInterval(this.reclaimTimer);
@@ -1963,6 +2055,8 @@ export class RuntimeSessionDispatcher {
         restartStashedSession: ({ sessionName: stashedSessionName, reason }) =>
           this.restartStashedSession(stashedSessionName, reason),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
+        holdForRuntimeCredential: ({ sessionName: heldSessionName, selection, userPrompt }) =>
+          this.credentialWaiter.arm(heldSessionName, selection, { userPrompt }),
         crashRecovery: this.options.crashRecovery,
       });
     } finally {
@@ -2310,7 +2404,11 @@ export class RuntimeSessionDispatcher {
     await new Promise<void>((resolve) => setTimeout(resolve, backoffMs));
   }
 
-  private async restartStashedSession(sessionName: string, reason: string): Promise<void> {
+  private async restartStashedSession(
+    sessionName: string,
+    reason: string,
+    options: { retainReleasedSlot?: boolean } = {},
+  ): Promise<void> {
     const stashed = this.stashedMessages.get(sessionName);
     if (!stashed || stashed.length === 0) {
       return;
@@ -2517,7 +2615,9 @@ export class RuntimeSessionDispatcher {
       },
     });
 
-    await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot: true });
+    await this.startStreamingSession(sessionName, prompt, {
+      retainReleasedSlot: options.retainReleasedSlot ?? true,
+    });
   }
 
   drainPendingStarts(): void {

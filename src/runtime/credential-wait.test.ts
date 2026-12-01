@@ -1,0 +1,225 @@
+import { describe, expect, it } from "bun:test";
+import { RuntimeCredentialWaiter, type RuntimeCredentialWaitDeps } from "./credential-wait.js";
+
+const SELECTION = { runtimeProvider: "claude" as const, model: "sonnet", agentId: "main" };
+
+function harness(overrides: Partial<RuntimeCredentialWaitDeps> = {}) {
+  const timers: Array<{ callback: () => void; ms: number; cleared: boolean }> = [];
+  const resumed: string[] = [];
+  let available = false;
+  let held = true;
+  let busy = false;
+  let now = 1_000_000;
+  // Queue times of the held messages; undefined = the default single message, never expired.
+  let heldAt: number[] | undefined;
+  const expiries: Array<{ cutoff: number; holdSince: number }> = [];
+  const deps: RuntimeCredentialWaitDeps = {
+    hasHeldMessages: () => (heldAt ? heldAt.length > 0 : held),
+    expireHeldMessages: async (_sessionName, input) => {
+      expiries.push(input);
+      if (heldAt) heldAt = heldAt.filter((at) => at >= input.cutoff);
+    },
+    isSessionBusy: () => busy,
+    isCredentialAvailable: async () => available,
+    resume: async (sessionName) => {
+      resumed.push(sessionName);
+      return "started";
+    },
+    now: () => now,
+    setTimer: (callback, ms) => {
+      const timer = { callback, ms, cleared: false };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimer: (timer) => {
+      (timer as { cleared: boolean }).cleared = true;
+    },
+    ...overrides,
+  };
+  const waiter = new RuntimeCredentialWaiter(deps);
+  return {
+    waiter,
+    timers,
+    resumed,
+    setAvailable: (value: boolean) => (available = value),
+    setHeld: (value: boolean) => (held = value),
+    setBusy: (value: boolean) => (busy = value),
+    advance: (ms: number) => (now += ms),
+    holdAt: (times: number[]) => (heldAt = times),
+    heldAt: () => heldAt,
+    expiries,
+    now: () => now,
+  };
+}
+
+describe("RuntimeCredentialWaiter", () => {
+  it("keeps waiting while the pool is empty and resumes the held session once a credential is usable", async () => {
+    const h = harness();
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    expect(h.timers).toHaveLength(1);
+    expect(h.timers[0]!.ms).toBe(60_000);
+
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.resumed).toEqual([]);
+    expect(h.timers).toHaveLength(2);
+
+    h.setAvailable(true);
+    expect(await h.waiter.check("s1")).toBe("resumed");
+    expect(h.resumed).toEqual(["s1"]);
+    expect(h.waiter.has("s1")).toBe(false);
+  });
+
+  it("releases the wait when nothing is held any more or another start owns the session", async () => {
+    const h = harness();
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.setBusy(true);
+    h.setAvailable(true);
+    expect(await h.waiter.check("s1")).toBe("released");
+    expect(h.resumed).toEqual([]);
+
+    h.setBusy(false);
+    h.waiter.arm("s2", SELECTION, { userPrompt: true });
+    h.setHeld(false);
+    expect(await h.waiter.check("s2")).toBe("released");
+    expect(h.resumed).toEqual([]);
+  });
+
+  it("asks the pool with the selection of the latest failed start", async () => {
+    const seen: unknown[] = [];
+    const h = harness({
+      isCredentialAvailable: async (selection) => {
+        seen.push(selection);
+        return false;
+      },
+    });
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.waiter.arm("s1", { ...SELECTION, model: "opus" }, { userPrompt: true });
+    expect(h.timers).toHaveLength(1);
+    await h.waiter.check("s1");
+    expect(seen).toEqual([{ ...SELECTION, model: "opus" }]);
+  });
+
+  it("tells the chat for every new message but only once per window for its own resumes", () => {
+    const h = harness();
+    expect(h.waiter.arm("s1", SELECTION, { userPrompt: false })).toBe(true);
+    expect(h.waiter.arm("s1", SELECTION, { userPrompt: false })).toBe(false);
+    expect(h.waiter.arm("s1", SELECTION, { userPrompt: true })).toBe(true);
+    h.advance(29 * 60_000);
+    expect(h.waiter.arm("s1", SELECTION, { userPrompt: false })).toBe(false);
+    h.advance(2 * 60_000);
+    expect(h.waiter.arm("s1", SELECTION, { userPrompt: false })).toBe(true);
+  });
+
+  it("survives a failing pool read and stops scheduling after stop()", async () => {
+    let calls = 0;
+    const h = harness({
+      isCredentialAvailable: async () => {
+        calls += 1;
+        throw new Error("database is locked");
+      },
+    });
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(calls).toBe(1);
+    h.waiter.stop();
+    expect(h.timers.at(-1)!.cleared).toBe(true);
+    expect(h.waiter.has("s1")).toBe(false);
+    h.waiter.arm("s3", SELECTION, { userPrompt: true });
+    expect(h.waiter.has("s3")).toBe(false);
+  });
+
+  it("keeps a held message up to the 4 h deadline", async () => {
+    const h = harness();
+    h.holdAt([h.now()]);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.advance(4 * 60 * 60_000 - 1);
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.heldAt()).toEqual([1_000_000]);
+  });
+
+  it("drops held messages past the 4 h deadline before asking the pool, instead of running them days later", async () => {
+    const asked: unknown[] = [];
+    const h = harness({
+      isCredentialAvailable: async (selection) => {
+        asked.push(selection);
+        return true;
+      },
+    });
+    const armedAt = h.now();
+    h.holdAt([armedAt]);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.advance(4 * 60 * 60_000 + 1);
+    expect(await h.waiter.check("s1")).toBe("released");
+    expect(h.heldAt()).toEqual([]);
+    expect(h.expiries.at(-1)).toEqual({ cutoff: armedAt + 1, holdSince: armedAt });
+    expect(asked).toEqual([]);
+    expect(h.resumed).toEqual([]);
+  });
+
+  it("keeps the fresh messages and drops only the expired ones", async () => {
+    const h = harness();
+    const start = h.now();
+    h.holdAt([start, start + 3 * 60 * 60_000]);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.advance(4 * 60 * 60_000 + 60_000);
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.heldAt()).toEqual([start + 3 * 60 * 60_000]);
+  });
+
+  it("does not resume when a new message started the session during the pool read", async () => {
+    let busy = false;
+    const resumed: string[] = [];
+    const h = harness({
+      isSessionBusy: () => busy,
+      isCredentialAvailable: async () => {
+        busy = true; // a new prompt started the session while the pool was read
+        return true;
+      },
+      resume: async (sessionName) => {
+        resumed.push(sessionName);
+        return "started";
+      },
+    });
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    expect(await h.waiter.check("s1")).toBe("released");
+    expect(resumed).toEqual([]);
+    expect(h.waiter.has("s1")).toBe(false);
+  });
+
+  it("keeps holding when the runtime pool has no slot for the resume", async () => {
+    let attempts = 0;
+    const h = harness({
+      resume: async () => {
+        attempts += 1;
+        return attempts === 1 ? "capacity_full" : "started";
+      },
+    });
+    h.setAvailable(true);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.waiter.has("s1")).toBe(true);
+    expect(h.timers.filter((timer) => !timer.cleared).length).toBeGreaterThan(0);
+    expect(await h.waiter.check("s1")).toBe("resumed");
+    expect(attempts).toBe(2);
+    expect(h.waiter.has("s1")).toBe(false);
+  });
+
+  it("expires held messages past the deadline even when another start owns the session", async () => {
+    const h = harness();
+    h.holdAt([h.now()]);
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.setBusy(true);
+    h.advance(4 * 60 * 60_000 + 1);
+    expect(await h.waiter.check("s1")).toBe("released");
+    expect(h.heldAt()).toEqual([]);
+  });
+
+  it("runs the recheck from its own timer", async () => {
+    const h = harness();
+    h.waiter.arm("s1", SELECTION, { userPrompt: true });
+    h.setAvailable(true);
+    h.timers[0]!.callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.resumed).toEqual(["s1"]);
+  });
+});
