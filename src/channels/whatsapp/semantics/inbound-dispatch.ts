@@ -88,6 +88,7 @@ import {
   resolveInboundRoute,
   saveInboundMessageMeta,
 } from "./inbound-route.js";
+import { formatAlbumNote, inboundAlbums, readAlbumItem } from "./inbound-album.js";
 import { rawPayloadString } from "./raw-payload.js";
 
 const log = logger.child("whatsapp:inbound-dispatch");
@@ -341,6 +342,12 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
   });
   const canonical = { chatId: canonicalChatId, messageId: payload.externalId };
   const session = { key: resolved.sessionKey, name: sessionName };
+  const albumItem = readAlbumItem(rawPayload);
+  const albumNote = albumItem
+    ? formatAlbumNote(
+        payload.externalId ? inboundAlbums.recordItem(chatJid, albumItem.parentId, payload.externalId) : null,
+      )
+    : undefined;
 
   if (agentMode === "sentinel") {
     const sentinelEnvelope = formatInboundEnvelope({
@@ -356,6 +363,7 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
       mediaResult,
       replyContext,
       replyMediaPath,
+      albumNote,
     });
     // Sentinel: observe silently, no typing indicator, no source
     return {
@@ -432,6 +440,7 @@ async function buildInboundPublication<TGroupMetadata extends { name?: string | 
     replyContext,
     replyMediaPath,
     contentOverride: commandExpansion.content,
+    albumNote,
   });
   const editRebasePlan = editInfo
     ? buildRuntimeMessageEditRebasePlan({

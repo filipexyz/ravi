@@ -55,6 +55,7 @@ import {
   inboundDedupKey,
   linkingDirectMessage,
 } from "../channels/whatsapp/semantics/inbound-guards.js";
+import { inboundAlbums, readAlbumEnvelope } from "../channels/whatsapp/semantics/inbound-album.js";
 import { dispatchInbound } from "../channels/whatsapp/semantics/inbound-dispatch.js";
 import type { MessageTarget } from "../runtime/message-types.js";
 import type { OmniSender } from "./sender.js";
@@ -536,6 +537,26 @@ export class OmniConsumer {
     if (payload.content.type === "delete") {
       log.debug("Skipping deletion notice: not a conversation turn", { subject });
       return;
+    }
+
+    // A WhatsApp album arrives as an envelope (`albumMessage`, no media) and then one media message per item. The
+    // envelope is not a turn: the gateway forwards it as "Unknown message type: albumMessage", which woke the agent to
+    // say nothing had arrived before the photos came (health, 01/12). The native driver drops it too. Remember the
+    // expected count so each item can say it belongs to the album.
+    if (channelType.replace(/-baileys$/, "") === "whatsapp") {
+      const albumEnvelope = readAlbumEnvelope(
+        payload.rawPayload as Record<string, unknown> | undefined,
+        payload.content,
+      );
+      if (albumEnvelope) {
+        if (payload.externalId) inboundAlbums.recordEnvelope(payload.chatId, payload.externalId, albumEnvelope);
+        log.debug("Skipping album envelope: its items arrive as their own messages", {
+          subject,
+          expectedImages: albumEnvelope.expectedImages,
+          expectedVideos: albumEnvelope.expectedVideos,
+        });
+        return;
+      }
     }
 
     // WhatsApp Status and broadcast-list feeds are not conversations. Treating
