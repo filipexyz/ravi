@@ -56,10 +56,36 @@ original**, nunca o wrapper. A reescrita é aplicada depois da autorização.
 - O runner avisa o Ravi (`ravi jobs finish`) quando o job foi destacado; o runner
   de jobs escuta `ravi.jobs.finished`, fecha a linha e entrega o desfecho. O
   reconcile cobre job cujo processo sumiu sem avisar.
+- `ravi jobs register` e `ravi jobs finish` são chamados de dentro do turno, onde
+  o CLI tem `RAVI_CONTEXT_KEY` e manda tudo para o gateway. Por isso os dois NÃO
+  são `@CliOnly()`. Até 30/11 eram, o gateway recusava com `CLI_ONLY_COMMAND`, e
+  4.020 de 4.063 jobs destacados na máquina de produção ficaram sem registro: o
+  comando seguia, o desfecho nunca voltava, e o agente via `[detached-untracked]`
+  sem saber se o comando tinha dado certo.
+- Pelo gateway, o registro precisa provar que a run é de quem registra, não só
+  que é "uma run do wrapper" (revisão da #1128, N1). O daemon lê esse log e mata
+  esse pid; sem as checagens, registrar seria um jeito de ler o log ou matar o
+  runner de outra sessão:
+  - id `job_*` igual ao `job_id` que o wrapper gravou na run;
+  - log `<state>/jobs/runs/run_<n>_<n>/log` (realpath dentro do state dir do
+    daemon) que nenhum outro job tem;
+  - pid igual ao `pid` que o runner gravou na run, e linha de comando desse pid
+    com o script do wrapper antes do primeiro `--__runner` e TERMINANDO com os
+    cinco argumentos fixos da run (`<log> <log>.exit <run>/detach <run>/job_id
+    <run>/pid`). O texto do comando do agente vem antes desses argumentos e por
+    isso não forja o casamento, mesmo citando o log de outra run;
+  - sessão/agente que o chamador pode alterar.
+  Com `--exit` (o comando já terminou) não há runner a conferir e o pid não é
+  gravado.
+- O `finish` do runner pode chegar depois de o contexto do turno expirar e ser
+  recusado; o reconcile do daemon (30 s) fecha o job pelo `<log>.exit` e entrega.
+- Quando o registro falha mesmo assim, `[detached-untracked]` traz o motivo
+  (`register.log`) e o caminho do `.exit`, e diz para não repetir o comando.
 
 ## Invariantes
 
 - O handle que o agente recebe aponta para uma linha que já existe no banco.
+- Comando que o wrapper chama de dentro do turno nunca é `@CliOnly()`.
 - Nenhum job nasce com pid de processo que não seja o dono real do comando.
 - Entregar o desfecho é idempotente: tópico, reconcile e kill não duplicam.
 - Falha do detach nunca derruba a tool call: sem wrapper, o comando roda igual.

@@ -9,6 +9,7 @@ import {
   dbGetSessionDefaultChatId,
   dbMarkChatMessageDeleted,
   dbMarkChatMessageEdited,
+  dbRecordChatMessageDeliveredPlatformId,
   dbSaveMessageMeta,
   dbUpsertChatMessage,
   type ChatMessageRecord,
@@ -1205,6 +1206,8 @@ export interface PersistDeliveredMessageDependencies {
   getChatMessage(id: string): ChatMessageRecord | null;
   saveMessageMeta: typeof dbSaveMessageMeta;
   upsertChatMessage(input: Parameters<typeof dbUpsertChatMessage>[0]): UpsertChatMessageResult;
+  /** Keeps the delivered platform id on a canonical row whose own provider id is semantic. */
+  recordDeliveredPlatformId?(canonicalMessageId: string, platformMessageId: string): unknown;
 }
 
 class CanonicalOutboundMessageContractError extends Error {
@@ -1237,6 +1240,7 @@ const DEFAULT_PERSISTENCE_DEPENDENCIES: PersistDeliveredMessageDependencies = {
   getChatMessage: dbGetChatMessage,
   saveMessageMeta: dbSaveMessageMeta,
   upsertChatMessage: dbUpsertChatMessage,
+  recordDeliveredPlatformId: dbRecordChatMessageDeliveredPlatformId,
 };
 
 export function persistDeliveredMessage(
@@ -1307,6 +1311,9 @@ export function persistDeliveredMessage(
   });
 
   if (existingCanonicalMessage) {
+    if (existingCanonicalMessage.providerMessageId !== platformMessageId) {
+      dependencies.recordDeliveredPlatformId?.(existingCanonicalMessage.id, platformMessageId);
+    }
     return {
       canonicalMessageId: existingCanonicalMessage.id,
       platformMessageId,

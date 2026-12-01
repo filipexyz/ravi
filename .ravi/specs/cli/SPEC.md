@@ -440,6 +440,13 @@ runtime history; an emergency interrupt remains immediate.
 - Public SDK/OpenAPI commands declare `@Returns(...)` or
   `@Returns.binary()`. Commands that cannot be request/response calls use
   `@CliOnly()`.
+- A command that Ravi itself invokes from inside a session turn (a hook, the
+  job detach wrapper, a generated script) MUST NOT be `@CliOnly()`: in a turn
+  the CLI carries `RAVI_CONTEXT_KEY` and goes through the gateway, which refuses
+  CLI-only commands with `CLI_ONLY_COMMAND`. `jobs register` and `jobs finish`
+  were CLI-only until 30/11 and almost no detached job was ever registered.
+  Such a command validates its inputs when the call arrives through the gateway
+  (`ToolContext.transport === "gateway"`), since the daemon acts on them.
 - New public commands MUST NOT increase either return-schema debt baseline.
 - A public return schema is concrete: no final `unknown`, `any`, unknown array,
   empty passthrough object or arbitrary `additionalProperties` contract.

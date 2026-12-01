@@ -24,7 +24,9 @@
  * do arquivo de saída. O shell mora em `detach-script.ts`.
  */
 
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 /** Limiar padrão. 25s é folgado para comando rápido e curto para o turno parecer vivo. */
 export const DEFAULT_DETACH_AFTER_MS = 25_000;
@@ -170,3 +172,86 @@ export function jobStatusFromExitCode(exitCode: number): "succeeded" | "failed" 
  * o shell é quem decide e quem responde, e duplicar a frase em dois lugares
  * garante que um dia os dois vão divergir.
  */
+
+/**
+ * O único log que o wrapper de detach cria: `<state>/jobs/runs/run_<pid>_<epoch>/log`.
+ *
+ * `jobs register` chega pelo gateway quando o wrapper roda dentro de um turno. O
+ * daemon lê esse log (`jobs tail`, entrega do desfecho) e mata o pid registrado
+ * (`jobs kill`), então um registro remoto só vale para um log desse formato, dentro
+ * do state dir do daemon, e para um pid que é o runner desse mesmo log. Sem isso,
+ * registrar seria um jeito de o daemon ler um arquivo qualquer ou matar um
+ * processo qualquer em nome de quem chamou.
+ */
+export function isDetachRunLogPath(logPath: string, stateDir: string): boolean {
+  let realLog: string;
+  let realRuns: string;
+  try {
+    realLog = realpathSync(logPath);
+    realRuns = realpathSync(join(stateDir, "jobs", "runs"));
+  } catch {
+    // no-cause: A path that does not resolve is not the wrapper's log; the caller refuses the registration and says why.
+    return false;
+  }
+  if (!statSync(realLog, { throwIfNoEntry: false })?.isFile()) return false;
+  if (basename(realLog) !== "log") return false;
+  const runDir = dirname(realLog);
+  if (dirname(runDir) !== realRuns) return false;
+  return /^run_\d+_\d+$/.test(basename(runDir));
+}
+
+/** Linha de comando completa de um processo vivo, ou null. */
+export function readProcessCommandLine(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  const result = spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+  if (result.status !== 0) return null;
+  const line = result.stdout.trim();
+  return line ? line : null;
+}
+
+/**
+ * O pid é o runner do wrapper para ESTE log, conferido pela linha de comando
+ * inteira, não por pedaços dela.
+ *
+ * O runner nasce como `<sh> <...>/ravi-jobs-exec.sh --__runner <comando> <log>
+ * <log>.exit <run>/detach <run>/job_id <run>/pid`. O `<comando>` é texto do
+ * agente e pode conter qualquer coisa, inclusive o caminho do log de outra run.
+ * Por isso a linha precisa (1) ter o script do wrapper logo antes do primeiro
+ * `--__runner` e (2) TERMINAR exatamente com os cinco argumentos fixos desta
+ * run: o texto do comando vem antes deles e não consegue ocupar essas posições.
+ *
+ * `ps` devolve o argv juntado por espaço; os argumentos fixos são caminhos sem
+ * espaço gerados pelo próprio wrapper, então o sufixo é exato.
+ */
+export function isDetachRunnerFor(
+  pid: number,
+  logPath: string,
+  readCommandLine: (pid: number) => string | null = readProcessCommandLine,
+): boolean {
+  const commandLine = readCommandLine(pid);
+  if (!commandLine) return false;
+  const marker = commandLine.indexOf(" --__runner ");
+  if (marker < 0) return false;
+  if (!commandLine.slice(0, marker).endsWith(`/${DETACH_WRAPPER_FILENAME}`)) return false;
+  const runDir = dirname(logPath);
+  // Concatenação literal, como o shell faz (`$run_dir/detach`): `join` normaliza
+  // e deixaria de casar com um state dir que tenha `//` no caminho.
+  const fixedArgs = [logPath, `${logPath}.exit`, `${runDir}/detach`, `${runDir}/job_id`, `${runDir}/pid`];
+  return commandLine.endsWith(` ${fixedArgs.join(" ")}`);
+}
+
+/**
+ * Nome do script do wrapper. Igual a `DETACH_SCRIPT_FILENAME` (detach-script.ts,
+ * que importa este módulo); um teste confere que os dois não divergem.
+ */
+export const DETACH_WRAPPER_FILENAME = "ravi-jobs-exec.sh";
+
+/** Conteúdo de um arquivo de estado da run (`job_id`, `pid`), sem espaço nas pontas. */
+export function readDetachRunFile(logPath: string, name: "job_id" | "pid"): string | null {
+  try {
+    return readFileSync(join(dirname(logPath), name), "utf8").trim() || null;
+  } catch {
+    // no-cause: A run file that cannot be read does not prove ownership; the caller refuses the registration and says why.
+    return null;
+  }
+}

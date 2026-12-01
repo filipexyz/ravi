@@ -266,11 +266,15 @@ fi
 
 if [ "$register_status" -ne 0 ]; then
   # Não mentir: o processo está vivo, mas nenhum job existe para entregar nada.
+  # O motivo vai junto: sem ele o agente não distingue recusa de falha do comando.
+  register_reason=$(head -n 3 "$run_dir/register.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)
   cat <<EOF
 [detached-untracked] o comando continua rodando, mas o job não foi registrado (exit $register_status).
-  log: $log
-  parar: kill -TERM -$job_pid
-O desfecho não volta para esta sessão automaticamente; use o log.
+  motivo: ${register_reason:-sem detalhe}
+  log:    $log
+  exit:   $exit_file (aparece quando o comando terminar)
+  parar:  kill -TERM -$job_pid
+O desfecho não volta para esta sessão automaticamente. Não repita o comando: leia o log e o exit.
 EOF
   exit 1
 fi
