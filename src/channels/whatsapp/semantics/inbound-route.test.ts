@@ -16,7 +16,7 @@ const CHAT_JID = `${PEER}@s.whatsapp.net`;
 const GROUP_JID = "120363000000000001@g.us";
 
 let stateDir: string | null = null;
-let emitSpy: ReturnType<typeof spyOn> | null = null;
+let emitSpy: ReturnType<typeof spyOn<typeof nats, "emit">> | null = null;
 
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-inbound-route-");
@@ -103,7 +103,7 @@ describe("resolveInboundRoute: no route", () => {
   it("holds the sender as pending and announces it once", () => {
     const first = resolveInboundRoute(input({ routerConfig: unrouted() }));
     expect(first).toEqual({ kind: "pending", isNew: true });
-    expect(emitSpy?.mock.calls.map(([topic]) => topic)).toEqual(["ravi.contacts.pending"]);
+    expect(emitSpy?.mock.calls.map((call) => call[0])).toEqual(["ravi.contacts.pending"]);
 
     const second = resolveInboundRoute(input({ routerConfig: unrouted() }));
     expect(second).toEqual({ kind: "pending", isNew: false });
@@ -115,7 +115,7 @@ describe("resolveInboundRoute: no route", () => {
       input({ routerConfig: unrouted(), isGroup: true, chatJid: GROUP_JID, sessionGroupId: "120363000000000001" }),
     );
     expect(outcome).toEqual({ kind: "pending", isNew: true });
-    expect(emitSpy?.mock.calls.map(([topic]) => topic)).toEqual(["ravi.chats.pending", "ravi.contacts.pending"]);
+    expect(emitSpy?.mock.calls.map((call) => call[0])).toEqual(["ravi.chats.pending", "ravi.contacts.pending"]);
   });
 });
 
