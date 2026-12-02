@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +27,8 @@ describe("provider unavailable mapping", () => {
     for (const error of [missing, denied]) {
       expect(error?.suggestedAction.length).toBeGreaterThan(20);
       expect(`${error?.message} ${error?.suggestedAction}`).not.toContain("/secret");
-      expect(publicRuntimeFailureDetail(error?.message ?? "")).toBe(error?.message ?? "");
+      // A person reads a Portuguese sentence; the provider name and the reason stay with the operator.
+      expect(publicRuntimeFailureDetail(error?.message ?? "")).toBe(PERSON_FAILURE_SENTENCES.runtimeUnavailable);
     }
     expect(toRuntimeProviderUnavailableError(new Error("boom"), "codex")).toBeNull();
     expect(toRuntimeProviderUnavailableError(errno("EMFILE"), "codex")).toBeNull();

@@ -522,3 +522,61 @@ describe("gateway error correlation", () => {
     expect(error.contractBody.error.argument).toBeUndefined();
   });
 });
+
+describe("correlation ids the encoded-token rule must not hide (WA-9)", () => {
+  // Fake ids only: 32 hex characters, the digest `buildNativeIngressRequest` puts after `whatsapp_request_`.
+  const HEX = "ca978112ca1bbdcafac231b39a23dc4d";
+  const REQUEST_ID = `whatsapp_request_${HEX}`;
+  // A credential-shaped token (48+ characters, mixed case and digits) built at run time.
+  const CREDENTIAL = ["q8Xz3Lm0Vb7Nc2Rt5Yh9", "Jd4Kf6Sg1Wp0Aa8Uu3Ee", "7Oo2Ii5TyZx9Cv4Bn6Mm"].join("");
+
+  it("keeps the request id of a native ingress request readable, alone and as the value of a label", () => {
+    expect(redactDiagnosticText(REQUEST_ID)).toBe(REQUEST_ID);
+    expect(redactDiagnosticText(`refused requestId=${REQUEST_ID} code=INVALID_REQUEST`)).toBe(
+      `refused requestId=${REQUEST_ID} code=INVALID_REQUEST`,
+    );
+  });
+
+  it("still redacts a real credential next to the id, with or without a separator", () => {
+    for (const text of [
+      `requestId=${REQUEST_ID} token ${CREDENTIAL}`,
+      `${CREDENTIAL} requestId=${REQUEST_ID}`,
+      `${CREDENTIAL}=${REQUEST_ID}`,
+      `${CREDENTIAL}${REQUEST_ID}`,
+      `${REQUEST_ID}${CREDENTIAL}`,
+      `${REQUEST_ID}-${CREDENTIAL}`,
+    ]) {
+      const redacted = redactDiagnosticText(text);
+      expect(redacted).not.toContain(CREDENTIAL);
+      expect(redacted).toContain("[redacted:encoded-credential]");
+    }
+    // The id alone survives while the credential beside it goes.
+    expect(redactDiagnosticText(`requestId=${REQUEST_ID} secret=${CREDENTIAL}`)).toContain(`requestId=${REQUEST_ID}`);
+  });
+
+  it("is exact: the another prefix, a hex of another length or case, or something glued to the id stays redacted (the bare hex is below the rule's threshold and unchanged)", () => {
+    // 48+ characters of high entropy, so every one of these is an encoded token to the rule.
+    const hex48 = "ca978112ca1bbdcafac231b39a23dc4d3e23e8160039594a";
+    for (const token of [
+      `whatsapp_ingress_${HEX}`, // another prefix of the same builder
+      `whatsapp_request_${HEX.slice(0, 31)}`, // 31 hex characters
+      `whatsapp_request_${HEX}0`, // 33 hex characters
+      `whatsapp_request_${hex48}`, // 48 hex characters
+      `whatsapp_request_${HEX.toUpperCase()}`, // not lowercase hex
+      `x_whatsapp_request_${HEX}`, // a longer prefix
+      `whatsapp_request_${HEX}_${CREDENTIAL}`, // the id with something glued after it
+    ]) {
+      expect(redactDiagnosticText(`id ${token}`)).toBe("id [redacted:encoded-credential]");
+    }
+  });
+
+  it("leaves the bare hex exactly as it was: it is not an encoded token without the prefix", () => {
+    expect(redactDiagnosticText(HEX)).toBe(HEX);
+    expect(redactDiagnosticText(`requestId=${HEX}`)).toBe(`requestId=${HEX}`);
+  });
+
+  it("does not let a long label carry a credential past the exception", () => {
+    const longLabel = `${CREDENTIAL.slice(0, 40)}=${REQUEST_ID}`;
+    expect(redactDiagnosticText(longLabel)).toBe("[redacted:encoded-credential]");
+  });
+});

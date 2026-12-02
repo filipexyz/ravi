@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,6 +27,7 @@ import {
   type NeutralDispatcherDeps,
 } from "./neutral-dispatcher.js";
 import type { InboundDispatchInput, InboundDispatchResult } from "./semantics/inbound-dispatch.js";
+import { logger } from "../../utils/logger.js";
 
 const CHAT = "5511900000002@s.whatsapp.net";
 
@@ -365,6 +366,37 @@ describe("native dispatcher: the ack answers what really happened", () => {
     expect(logged).not.toContain("segredo");
     expect(logged).not.toContain("5511900000002");
     expect(logged).not.toContain("Contact Two");
+  });
+
+  it("prints the request id of a refusal in the real log line, not [redacted:encoded-credential] (WA-9)", async () => {
+    // The id the real builder makes for this message: `whatsapp_request_` and 32 hex characters, 49 characters of high
+    // entropy that the redactor used to take for a credential, so the operator could not match this line to the backend's.
+    const requestId = buildNativeIngressRequest({ message: input(), agentId: "main", receivedAtMs: 1 }).requestId;
+    expect(requestId).toMatch(/^whatsapp_request_[0-9a-f]{32}$/);
+    // The dispatcher's own logger (no `warn`/`error` injected), read on stderr as the operator reads it.
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const spy = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    let lines = "";
+    try {
+      const h = harness(publishResult(), {
+        accept: async () =>
+          ({
+            ...accepted,
+            requestId,
+            disposition: "rejected",
+            binding: undefined,
+            error: { code: "INVALID_REQUEST", category: "validation", retryable: false },
+          }) as never,
+      });
+      await h.dispatcher.dispatch(input());
+    } finally {
+      lines = spy.mock.calls.map((call) => String(call[0] ?? "")).join("");
+      spy.mockRestore();
+    }
+    expect(lines).toContain("The channel backend refused the message and a retry cannot fix it");
+    expect(lines).toContain(`requestId=${requestId}`);
+    expect(lines).not.toContain("[redacted:encoded-credential]");
   });
 
   it("warns about a retryable refusal and does not mark the line, then marks it on a final one until a message goes through", async () => {
