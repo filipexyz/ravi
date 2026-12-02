@@ -212,8 +212,10 @@ ravi sessions thread-configure <thread> [--provider <provider|clear>] [--model <
 - The shared error path for `report`, `close-thread`, `thread-send`, and
   `thread-configure` MUST preserve the original throwable and nested causes.
   Typed refusals retain their code, exit, and suggested action; unexpected
-  failures reach the shared CLI boundary for classification as `UNHANDLED_ERROR` or
-  `SQLITE_CAPACITY`, rather than a message-only `COMMAND_FAILED`.
+  failures reach the shared CLI boundary for classification (`BUS_TIMEOUT`,
+  `BUS_UNAVAILABLE`, `DISK_FULL`, `SQLITE_CAPACITY`, or `UNHANDLED_ERROR` with the
+  cause in its headline; see `quality/error-contract`), rather than a
+  message-only `COMMAND_FAILED`.
 - A thread record can outlive its child session. `threads` MUST mark that
   thread with `childSessionMissing: true` and MUST NOT report it as unstarted.
 - Renaming a session MUST update the thread registry's saved child and parent

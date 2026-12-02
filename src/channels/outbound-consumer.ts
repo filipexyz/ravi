@@ -15,6 +15,8 @@ import {
   type ChatMessageRecord,
   type UpsertChatMessageResult,
 } from "../router/router-db.js";
+// Namespace import: a test that mocks the router database partially must still load this module.
+import * as sentRecord from "../router/router-db.js";
 import { recordDeliveryTrace } from "../session-trace/channel-trace.js";
 import { type GuardedSession, guardedSessionForChat, guardTextForGuardedSession } from "../knowledge/egress/guard.js";
 import { logger } from "../utils/logger.js";
@@ -1208,6 +1210,8 @@ export interface PersistDeliveredMessageDependencies {
   upsertChatMessage(input: Parameters<typeof dbUpsertChatMessage>[0]): UpsertChatMessageResult;
   /** Keeps the delivered platform id on a canonical row whose own provider id is semantic. */
   recordDeliveredPlatformId?(canonicalMessageId: string, platformMessageId: string): unknown;
+  /** Records that Ravi sent this provider id: the proof a sibling account reads before calling a message agent-origin. */
+  recordSentMessage?(input: Parameters<typeof sentRecord.dbRecordChannelSentMessage>[0]): void;
 }
 
 class CanonicalOutboundMessageContractError extends Error {
@@ -1241,7 +1245,26 @@ const DEFAULT_PERSISTENCE_DEPENDENCIES: PersistDeliveredMessageDependencies = {
   saveMessageMeta: dbSaveMessageMeta,
   upsertChatMessage: dbUpsertChatMessage,
   recordDeliveredPlatformId: dbRecordChatMessageDeliveredPlatformId,
+  recordSentMessage: (input) => sentRecord.dbRecordChannelSentMessage(input),
 };
+
+/**
+ * Never fails a delivery that already happened: without the record, a sibling account of Ravi that receives this
+ * message in a direct chat treats it as written by a person, so the failure is reported with its cause.
+ */
+function recordSentProof(
+  dependencies: PersistDeliveredMessageDependencies,
+  input: Parameters<typeof sentRecord.dbRecordChannelSentMessage>[0],
+): void {
+  try {
+    dependencies.recordSentMessage?.(input);
+  } catch (error) {
+    reportErrorDiagnostic(log, "Could not record the provider id of a sent message", error, {
+      operation: "record_sent_message",
+      provider: input.channel ?? undefined,
+    });
+  }
+}
 
 export function persistDeliveredMessage(
   job: ChannelOutboundJob,
@@ -1308,6 +1331,13 @@ export function persistDeliveredMessage(
       idempotencyKey: job.request.idempotencyKey,
       responsePhase: job.request.origin.responsePhase ?? null,
     },
+  });
+
+  recordSentProof(dependencies, {
+    channel: target.channel,
+    providerMessageId: platformMessageId,
+    instanceId,
+    agentId: persistedAgentId ?? null,
   });
 
   if (existingCanonicalMessage) {

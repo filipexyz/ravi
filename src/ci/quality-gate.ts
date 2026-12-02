@@ -19,7 +19,7 @@ const REQUIRED_COMPANIONS = ["WHY.md", "RUNBOOK.md", "CHECKS.md"] as const;
  * Each prefix maps to a list of known test file glob patterns.
  */
 export const RUNTIME_PATH_MAP: Record<string, string[]> = {
-  "src/channels/health.ts": ["src/channels/health.test.ts"],
+  "src/channels/health.ts": ["src/channels/health.test.ts", "src/cli/commands/channels.test.ts"],
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   // The full loop of a native WhatsApp line (real components, fake WhatsApp server): its harness changes with it.
@@ -51,6 +51,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/omni/mentions.test.ts",
     // WhatsApp identity and id normalization, transport-neutral: golden captured from the Omni consumer.
     "src/channels/whatsapp/semantics/identity.golden.test.ts",
+    // A person's number another instance's agent also uses: agent-origin only with Ravi's send record (WA-3).
+    "src/channels/whatsapp/semantics/identity-agent-proof.test.ts",
+    "src/channels/whatsapp/agent-origin.e2e.test.ts",
     // Owner DM guard: no one else's DM lands in an agent's shared DM session, on the key the commit lands in.
     "src/channels/owner-dm-guard.test.ts",
     "src/channels/owner-dm-guard.routing.test.ts",
@@ -179,8 +182,13 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/cli/commands/whatsapp-pair.test.ts",
     // Subscription x route's forced session, decided once for the Slack service and the Omni consumer.
     "src/channels/subscription-precedence.test.ts",
+    // What a line holds (answered retry, not accepted since): the durable registry and the WhatsApp adapter (WA-6).
+    "src/channels/held-messages.test.ts",
+    "src/channels/whatsapp/held-recorder.test.ts",
   ],
   "src/omni/": [
+    // Every id the daemon sends through Omni goes to Ravi's send record.
+    "src/omni/sender.test.ts",
     // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
     "src/channels/whatsapp/semantics/inbound-guards.test.ts",
     // The inbound ledger of the WhatsApp semantics layer: who the sender is and which actor the message records.
@@ -268,6 +276,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/backend.test.ts",
     "src/channels/runtime-events.test.ts",
     "src/router/router.test.ts",
+    // Ravi's send record: the provider ids its own accounts sent, read to tell an agent account from a person.
+    "src/router/channel-sent-messages.test.ts",
     "src/router/chat-schema.test.ts",
     "src/router/sessions.test.ts",
     "src/router/resolver.test.ts",
@@ -307,6 +317,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Skill-grant store (dbUpsert/List/DeleteSkillGrant*) is exercised here.
     "src/cli/commands/skills.test.ts",
     "src/runtime/allowed-skills.test.ts",
+    // The held-message table of a channel line (WA-6).
+    "src/router/router-db.held-messages.test.ts",
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [

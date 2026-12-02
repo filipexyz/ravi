@@ -2314,6 +2314,19 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_permission_denials_session
       ON permission_denials(session_key, session_name, created_at DESC);
 
+    -- Provider ids of the messages Ravi itself sent, written by the send paths only (never by an inbound).
+    -- Proof that a message which reaches another of Ravi's accounts came from Ravi, not from a person
+    -- whose number an agent account also uses. Self-pruned on write (7 days).
+    -- Keyed by the provider id alone: the sending platform generates it, and the Omni sender does not know the channel.
+    CREATE TABLE IF NOT EXISTS channel_sent_messages (
+      provider_message_id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      instance_id TEXT NOT NULL,
+      agent_id TEXT,
+      sent_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_sent_messages_sent_at ON channel_sent_messages(sent_at);
+
     -- Message metadata (transcriptions, media paths — for reply reinjection)
     CREATE TABLE IF NOT EXISTS message_metadata (
       message_id TEXT PRIMARY KEY,
@@ -3081,6 +3094,21 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       report_json TEXT NOT NULL,
       generated_at INTEGER NOT NULL
     );
+
+    -- Messages a channel line holds (answered retry) and has not accepted since (WA-6). Additive; pruned by age and
+    -- capped per line. Holds an opaque reference (a hash of the provider's redelivery key) and a stable reason, never the
+    -- chat, the sender or the text.
+    CREATE TABLE IF NOT EXISTS channel_held_messages (
+      channel_instance TEXT NOT NULL,
+      message_ref TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      first_held_at INTEGER NOT NULL,
+      last_held_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (channel_instance, message_ref)
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_held_messages_instance_last
+      ON channel_held_messages(channel_instance, last_held_at);
 
     CREATE TABLE IF NOT EXISTS contexts (
       context_id TEXT PRIMARY KEY,
@@ -11191,6 +11219,147 @@ export function dbPruneShadowObservations(beforeMs: number): number {
   return getDbChanges();
 }
 
+export interface HeldMessageRecord {
+  channelInstance: string;
+  messageRef: string;
+  reason: string;
+  heldAt: number;
+}
+
+export interface HeldMessageReasonCount {
+  reason: string;
+  count: number;
+}
+
+export interface HeldMessageSummaryRecord {
+  channelInstance: string;
+  count: number;
+  /** When the oldest message still held was first held. */
+  oldestHeldAt: number | null;
+  /** The last time any message of the line was held. */
+  lastHeldAt: number | null;
+  /** The reasons, most frequent first (at most `reasonLimit`). */
+  reasons: HeldMessageReasonCount[];
+}
+
+/** One more hold of a message: the first hold creates the row; a redelivery bumps `attempts` and keeps the first time. */
+export function dbRecordHeldMessage(input: HeldMessageRecord): void {
+  getDb()
+    .prepare(
+      `INSERT INTO channel_held_messages (channel_instance, message_ref, reason, first_held_at, last_held_at, attempts)
+       VALUES (?, ?, ?, ?, ?, 1)
+       ON CONFLICT(channel_instance, message_ref) DO UPDATE SET
+         reason = excluded.reason,
+         last_held_at = MAX(channel_held_messages.last_held_at, excluded.last_held_at),
+         attempts = channel_held_messages.attempts + 1`,
+    )
+    .run(input.channelInstance, input.messageRef, input.reason, input.heldAt, input.heldAt);
+}
+
+/** The message went through (or is gone for good): it is no longer held. Returns whether a row was removed. */
+export function dbClearHeldMessage(channelInstance: string, messageRef: string): boolean {
+  getDb()
+    .prepare("DELETE FROM channel_held_messages WHERE channel_instance = ? AND message_ref = ?")
+    .run(channelInstance, messageRef);
+  return getDbChanges() > 0;
+}
+
+/**
+ * Retention: drops rows last held before `beforeMs`, then keeps only the `maxPerInstance` most recent of the line.
+ * Returns how many rows went.
+ */
+export function dbPruneHeldMessages(channelInstance: string, beforeMs: number, maxPerInstance: number): number {
+  const db = getDb();
+  db.prepare("DELETE FROM channel_held_messages WHERE last_held_at < ?").run(beforeMs);
+  let removed = getDbChanges();
+  db.prepare(
+    `DELETE FROM channel_held_messages
+      WHERE channel_instance = ?
+        AND message_ref NOT IN (
+          SELECT message_ref FROM channel_held_messages
+           WHERE channel_instance = ?
+           ORDER BY last_held_at DESC, message_ref DESC
+           LIMIT ?
+        )`,
+  ).run(channelInstance, channelInstance, Math.max(0, Math.floor(maxPerInstance)));
+  removed += getDbChanges();
+  return removed;
+}
+
+/** What a line holds now, newer than `sinceMs`. */
+export function dbSummarizeHeldMessages(
+  channelInstance: string,
+  sinceMs: number,
+  reasonLimit = 5,
+): HeldMessageSummaryRecord {
+  const db = getDb();
+  const totals = db
+    .prepare(
+      `SELECT COUNT(*) AS count, MIN(first_held_at) AS oldest, MAX(last_held_at) AS last
+         FROM channel_held_messages
+        WHERE channel_instance = ? AND last_held_at >= ?`,
+    )
+    .get(channelInstance, sinceMs) as { count: number | null; oldest: number | null; last: number | null } | undefined;
+  const reasons = db
+    .prepare(
+      `SELECT reason, COUNT(*) AS count
+         FROM channel_held_messages
+        WHERE channel_instance = ? AND last_held_at >= ?
+        GROUP BY reason
+        ORDER BY count DESC, reason ASC
+        LIMIT ?`,
+    )
+    .all(channelInstance, sinceMs, Math.max(1, Math.floor(reasonLimit))) as Array<{ reason: string; count: number }>;
+  return {
+    channelInstance,
+    count: Number(totals?.count ?? 0),
+    oldestHeldAt: totals?.oldest ?? null,
+    lastHeldAt: totals?.last ?? null,
+    reasons: reasons.map((row) => ({ reason: row.reason, count: Number(row.count) })),
+  };
+}
+
+/** Every row a line holds, most recently held first (tests and diagnostics; never message data). */
+export function dbListHeldMessages(channelInstance: string): Array<{
+  messageRef: string;
+  reason: string;
+  firstHeldAt: number;
+  lastHeldAt: number;
+  attempts: number;
+}> {
+  const rows = getDb()
+    .prepare(
+      `SELECT message_ref, reason, first_held_at, last_held_at, attempts
+         FROM channel_held_messages
+        WHERE channel_instance = ?
+        ORDER BY last_held_at DESC, message_ref DESC`,
+    )
+    .all(channelInstance) as Array<{
+    message_ref: string;
+    reason: string;
+    first_held_at: number;
+    last_held_at: number;
+    attempts: number;
+  }>;
+  return rows.map((row) => ({
+    messageRef: row.message_ref,
+    reason: row.reason,
+    firstHeldAt: row.first_held_at,
+    lastHeldAt: row.last_held_at,
+    attempts: row.attempts,
+  }));
+}
+
+/** The lines that hold at least one message newer than `sinceMs`. */
+export function dbListHeldMessageInstances(sinceMs: number): string[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT DISTINCT channel_instance FROM channel_held_messages WHERE last_held_at >= ? ORDER BY channel_instance`,
+    )
+    .all(sinceMs) as Array<{ channel_instance: string }>;
+  return rows.map((row) => row.channel_instance);
+}
+
 export function dbSaveShadowVerdict(input: ShadowVerdictRecord): void {
   getDb()
     .prepare(
@@ -12270,6 +12439,52 @@ async function deleteExpiredRowsInBatches(
     }
   }
   return total;
+}
+
+const CHANNEL_SENT_MESSAGE_TTL_MS = MESSAGE_META_TTL_MS;
+
+/**
+ * Records the provider id of a message Ravi sent through a channel account. Only send paths call this: an inbound copy
+ * of the same message (an echo, a sibling account receiving it) never writes here, so the row stays proof of who wrote
+ * it. The first send wins; rows older than 7 days are pruned on the same write.
+ */
+export function dbRecordChannelSentMessage(input: {
+  providerMessageId: string;
+  instanceId: string;
+  /** Unknown to the Omni sender; informational only, the proof is the provider id. */
+  channel?: string | null;
+  agentId?: string | null;
+  sentAt?: number;
+}): void {
+  const providerMessageId = input.providerMessageId.trim();
+  if (!providerMessageId) return;
+  const sentAt = input.sentAt ?? Date.now();
+  const database = getDb();
+  database
+    .prepare(
+      `INSERT INTO channel_sent_messages (provider_message_id, channel, instance_id, agent_id, sent_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(provider_message_id) DO NOTHING`,
+    )
+    .run(
+      providerMessageId,
+      normalizeChannelId(input.channel),
+      input.instanceId.trim(),
+      input.agentId?.trim() || null,
+      sentAt,
+    );
+  database.prepare("DELETE FROM channel_sent_messages WHERE sent_at < ?").run(sentAt - CHANNEL_SENT_MESSAGE_TTL_MS);
+}
+
+/** True when Ravi itself sent a message with this provider id, through any of its accounts (see the record above). */
+export function dbWasMessageSentByRavi(providerMessageId: string): boolean {
+  const id = providerMessageId.trim();
+  if (!id) return false;
+  const row = getDb()
+    .prepare("SELECT 1 AS found FROM channel_sent_messages WHERE provider_message_id = ? LIMIT 1")
+    .get(id) as { found: number } | null;
+  // bun:sqlite answers a missing row with null, not undefined.
+  return row !== null && row !== undefined;
 }
 
 /**
