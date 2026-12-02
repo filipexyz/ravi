@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   closeRouterDb,
@@ -54,6 +57,7 @@ import { createNativeChannelDriverHostLease } from "./native/host.js";
 import type { NativeChannelDriverRuntime } from "./native/driver.js";
 import { processChannelOutboundJob } from "./outbound-consumer.js";
 import type { ChannelOutboundJob } from "./outbound-stream.js";
+import { formatInboundContent, processInboundMedia } from "./whatsapp/semantics/inbound-media.js";
 import { logger } from "../utils/logger.js";
 
 let stateDir: string | null = null;
@@ -1376,4 +1380,165 @@ describe("native WhatsApp direct message, agent reply back to the chat", () => {
       line.lease.dispose();
     }
   });
+});
+
+describe("native WhatsApp media with no caption, ledger to backend to agent", () => {
+  // Fake ids only (public repo). A voice note, an audio or a sticker never has a caption; most photos have none.
+  const lid = "100000000000003@lid";
+  const at = Date.parse("2026-12-02T14:00:00.000Z");
+  const KINDS = [
+    { kind: "voice note", content: { type: "audio", mimeType: "audio/ogg", isVoiceNote: true }, named: "[Audio]" },
+    { kind: "audio", content: { type: "audio", mimeType: "audio/mpeg" }, named: "[Audio]" },
+    { kind: "image", content: { type: "image", mimeType: "image/jpeg" }, named: "[Image]" },
+    { kind: "video", content: { type: "video", mimeType: "video/mp4" }, named: "[Video]" },
+    { kind: "document", content: { type: "document", mimeType: "application/pdf" }, named: "[Document]" },
+    { kind: "sticker", content: { type: "sticker", mimeType: "image/webp" }, named: "[Sticker]" },
+  ] as const;
+
+  for (const [index, { kind, content, named }] of KINDS.entries()) {
+    it(`a ${kind} reaches the agent once, described, and a redelivery is not a second turn`, async () => {
+      const agentCwd = mkdtempSync(join(tmpdir(), "ravi-native-media-agent-"));
+      const savedKeys = { groq: process.env.GROQ_API_KEY, openai: process.env.OPENAI_API_KEY };
+      // The transcription is unavailable, as on a machine with no key: the audio must still reach the agent.
+      delete process.env.GROQ_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      try {
+        const providerId = `3EB0MEDIA0${index}`;
+        dbCreateAgent({ id: "native-agent", name: "Native Agent", cwd: agentCwd });
+        const chat = dbUpsertChat({
+          channel: "whatsapp",
+          instanceId: "hana",
+          platformChatId: lid,
+          chatType: "dm",
+          seenAt: at,
+        });
+        const session = getOrCreateSession("agent:native-agent:dm:5511900000020", "native-agent", agentCwd, {
+          name: "native-agent-dm-000020",
+        });
+        const ledgerInput = {
+          canonicalChatId: chat.id,
+          channel: "whatsapp",
+          instanceId: "hana",
+          accountId: "hana",
+          chatJid: lid,
+          isGroup: false,
+          from: lid,
+          externalId: providerId,
+          content,
+          replyToId: undefined,
+          editInfo: null,
+          editOriginalMessageMessageId: null,
+          rawPayload: {},
+          resolvedSenderPhone: "5511900000020",
+          actor: {
+            actorType: "unknown",
+            actorAgentId: undefined,
+            contactId: undefined,
+            platformIdentityId: undefined,
+            rawSenderId: "100000000000003",
+            normalizedSenderId: "100000000000003",
+          },
+          msgTs: at,
+          provenance: {
+            source: "whatsapp.native.message.received",
+            eventId: `evt-media-${index}`,
+            subject: "whatsapp.native",
+            channelType: "whatsapp",
+            ingestMode: "realtime",
+          },
+        } as Parameters<typeof recordInboundLedger>[0];
+        // The message was first seen before the fix (its ledger row exists, the backend refused it), and comes back
+        // on the redelivery the WhatsApp does at reconnection.
+        const firstSeen = recordInboundLedger(ledgerInput);
+        const ledger = recordInboundLedger(ledgerInput);
+        expect(ledger.canonicalMessageId).toBe(firstSeen.canonicalMessageId);
+
+        // What the agent reads: the real media block over the downloaded bytes, the prompt words of the Omni path.
+        const media = await processInboundMedia({
+          content: { ...content, mediaUrl: "ref-1" },
+          externalId: providerId,
+          agentCwd,
+          loadBuffer: async () => Buffer.from(`${kind} bytes`),
+        });
+        const agentText = formatInboundContent(content, media);
+
+        const published: Array<{ sessionName: string; prompt: unknown }> = [];
+        setChannelBackendPromptPublisherForTests(async (sessionName, payload) => {
+          published.push({ sessionName, prompt: payload.prompt });
+        });
+        const sessionName = session.name ?? "native-agent-dm-000020";
+        const dispatcher = new NeutralInboundDispatcher(
+          directMessagePorts(async () => {}),
+          {
+            readConfig: () => ({}) as never,
+            dispatch: (async () => ({
+              kind: "publish",
+              delivery: "active",
+              session: { key: session.sessionKey, name: sessionName },
+              canonical: { chatId: chat.id, messageId: providerId },
+              source: { channel: "whatsapp", accountId: "hana", chatId: lid },
+              replyAnnouncement: null,
+              payload: {
+                prompt: agentText,
+                source: { channel: "whatsapp", accountId: "hana", chatId: lid },
+                context: {},
+              },
+            })) as never,
+            sessionAgentId: async () => "native-agent",
+          },
+        );
+        const message = {
+          instance: "hana",
+          accountId: "hana",
+          chatJid: lid,
+          canonicalChatId: chat.id,
+          canonicalMessageId: ledger.canonicalMessageId,
+          externalId: providerId,
+          dedupKey: `hana:${lid}:${providerId}`,
+          from: lid,
+          senderPhone: "5511900000020",
+          resolvedSenderPhone: "5511900000020",
+          routePhone: "5511900000020",
+          text: undefined,
+          content,
+          mediaRef: "ref-1",
+          replyToId: undefined,
+          msgTs: at,
+          actor: { actorType: "unknown", rawSenderId: "100000000000003", normalizedSenderId: "100000000000003" },
+          actorMetadata: { actorType: "unknown" },
+          providerSelfEcho: false,
+          rawPayload: {},
+          provenance: { source: "whatsapp.native.message.received", eventId: `evt-media-${index}` },
+          announcedQuoteReply: false,
+        } as unknown as WhatsAppInboundDispatchInput;
+
+        expect(await dispatcher.dispatch(message)).toEqual({ status: "accepted" });
+        expect(dispatcher.heldIngressRefusal()).toBeUndefined();
+        expect(published).toEqual([{ sessionName, prompt: agentText }]);
+        if (content.type === "audio") {
+          // No transcript without a key: the agent gets the audio file to work with.
+          expect(media?.transcript).toBeUndefined();
+          expect(agentText).toBe(`[Audio]\nfile: ${media?.localPath}`);
+        } else {
+          expect(agentText).toBe(`${named.slice(0, -1)}: ${media?.localPath}]`);
+        }
+        const request = buildNativeIngressRequest({ message, agentId: "native-agent", receivedAtMs: at });
+        expect(request.content).toEqual([{ type: "text", text: named }]);
+        expect(dbGetChannelBackendIngressReceipt("hana", request.idempotencyKey)).toMatchObject({
+          state: "published",
+          messageId: ledger.canonicalMessageId,
+        });
+
+        // The WhatsApp redelivers it again (the ack was lost): the same request, no second turn.
+        expect(await dispatcher.dispatch(message)).toEqual({ status: "accepted" });
+        expect(published).toHaveLength(1);
+      } finally {
+        if (savedKeys.groq === undefined) delete process.env.GROQ_API_KEY;
+        else process.env.GROQ_API_KEY = savedKeys.groq;
+        if (savedKeys.openai === undefined) delete process.env.OPENAI_API_KEY;
+        else process.env.OPENAI_API_KEY = savedKeys.openai;
+        rmSync(agentCwd, { recursive: true, force: true });
+      }
+    });
+  }
 });

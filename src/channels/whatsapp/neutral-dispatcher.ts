@@ -16,9 +16,11 @@ import type { ChannelIngressRequest, ChannelIngressResult, ResolvedChannelIngres
 import { configStore } from "../../config-store.js";
 import { nats } from "../../nats.js";
 import type { RouterConfig } from "../../router/types.js";
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { logger } from "../../utils/logger.js";
 import type { WhatsAppInboundDispatchInput, WhatsAppInboundDispatcher } from "./inbound.js";
 import { InboundMediaLoadError, type InboundMediaLoadRequest } from "./inbound-media-loader.js";
+import { formatInboundContent } from "./semantics/inbound-media-format.js";
 import type {
   dispatchInbound,
   InboundDispatchInput,
@@ -165,6 +167,65 @@ export function decodeOpaqueBackendId(opaque: string): string | undefined {
   return found.size === 1 ? [...found][0] : undefined;
 }
 
+/**
+ * The text the backend records for a message. A message with text keeps it. A media message without a caption (a voice
+ * note, an audio, a sticker, most photos and videos) has no text, and the backend refuses an empty text block: it is
+ * named with the words the prompt uses for it (`[Audio]`, `[Image]`, `[Sticker]`), from `formatInboundContent`, so
+ * there is one description of media, not two. It is built from the message alone, never from the transcript or the
+ * saved file, so a redelivery gives the same request and the same idempotency fingerprint; the agent reads the prompt,
+ * which carries the transcript and the file. Never empty.
+ */
+export function nativeIngressText(message: Pick<WhatsAppInboundDispatchInput, "text" | "content">): string {
+  if (message.text !== undefined && message.text.length > 0) return message.text;
+  const described = formatInboundContent({ type: message.content.type, text: message.content.text }, null);
+  return described.length > 0 ? described : "[message]";
+}
+
+/** At most this many schema issues of one failure reach the log. */
+const MAX_LOGGED_ISSUES = 5;
+
+/** A WhatsApp address (`<digits>@s.whatsapp.net`, `<digits>@lid`, a group) or a run of digits long enough to be a phone. */
+const ADDRESS_PATTERN = /[^\s@"'`]+@(?:s\.whatsapp\.net|c\.us|g\.us|lid|newsletter)\b/gi;
+const LONG_NUMBER_PATTERN = /\d{7,}/g;
+
+function maskAddresses(text: string): string {
+  return text.replace(ADDRESS_PATTERN, "[redacted:address]").replace(LONG_NUMBER_PATTERN, "[redacted:number]");
+}
+
+function schemaIssues(error: unknown): Array<{ code: string; path: string; message: string }> | undefined {
+  if (!(error instanceof Error) || error.name !== "ZodError") return undefined;
+  const issues = (error as Error & { issues?: unknown }).issues;
+  if (!Array.isArray(issues)) return undefined;
+  return issues.slice(0, MAX_LOGGED_ISSUES).map((issue) => {
+    const item = (issue ?? {}) as { code?: unknown; path?: unknown; message?: unknown };
+    const path = Array.isArray(item.path)
+      ? item.path.filter((part) => typeof part === "string" || typeof part === "number").join(".")
+      : "";
+    return {
+      code: typeof item.code === "string" ? item.code : "unknown",
+      path: maskAddresses(path),
+      message: maskAddresses(typeof item.message === "string" ? item.message : "").slice(0, 200),
+    };
+  });
+}
+
+/**
+ * The stable cause of a failure the dispatcher holds a message for, as log fields: the error kind; for a schema refusal,
+ * each issue's code, field path and message (Zod issues carry no input value); otherwise the error's code (an SQLite
+ * code) and its bounded, redacted cause chain. Any WhatsApp address or long number in it is masked: the log never
+ * carries the message text, the sender, a phone number or a LID.
+ */
+export function dispatchFailureCause(error: unknown): Record<string, unknown> {
+  const issues = schemaIssues(error);
+  if (issues) return { errorKind: "ZodError", issues };
+  const diagnostic = errorDiagnostic(error);
+  return {
+    errorKind: error instanceof Error ? error.name : typeof error,
+    ...(diagnostic.context.code ? { code: diagnostic.context.code } : {}),
+    cause: maskAddresses(diagnostic.cause).slice(0, 400),
+  };
+}
+
 export function buildNativeIngressRequest(input: {
   readonly message: WhatsAppInboundDispatchInput;
   readonly agentId: string;
@@ -190,7 +251,7 @@ export function buildNativeIngressRequest(input: {
       senderId: opaqueBackendId(message.from),
       messageId: opaqueBackendId(message.externalId),
     },
-    content: [{ type: "text", text: message.text ?? "" }],
+    content: [{ type: "text", text: nativeIngressText(message) }],
     receivedAt: new Date(input.receivedAtMs).toISOString(),
   };
 }
@@ -230,9 +291,9 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
         });
         return retryEvent(error.reason);
       }
-      log.warn("The native dispatch failed; the message will be retried", {
+      this.deps.warn("The native dispatch failed; the message will be retried", {
         instance: input.instance,
-        error: error instanceof Error ? error.name : typeof error,
+        ...dispatchFailureCause(error),
       });
       return retryEvent("dispatch_failed");
     }
@@ -318,9 +379,9 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
       try {
         await this.deps.publishSentinel(result.session.name, result.payload);
       } catch (error) {
-        log.warn("The sentinel prompt could not be published; the message will be retried", {
+        this.deps.warn("The sentinel prompt could not be published; the message will be retried", {
           instance: input.instance,
-          error: error instanceof Error ? error.name : typeof error,
+          ...dispatchFailureCause(error),
         });
         return retryEvent("publish_failed");
       }
@@ -343,9 +404,9 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
       const canonical = { chatId: result.canonical.chatId, messageId: input.canonicalMessageId };
       ingress = await this.deps.accept(await this.deps.toResolved(request, { ...result, canonical }));
     } catch (error) {
-      log.warn("The channel backend did not take the message; it will be retried", {
+      this.deps.warn("The channel backend did not take the message; it will be retried", {
         instance: input.instance,
-        error: error instanceof Error ? error.name : typeof error,
+        ...dispatchFailureCause(error),
       });
       return retryEvent("ingress_failed");
     }
@@ -383,9 +444,9 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
     announcement: NonNullable<Extract<InboundDispatchResult, { kind: "publish" }>["replyAnnouncement"]>,
   ): void {
     const failed = (error: unknown): void =>
-      log.warn("Quote reply announcement failed", {
+      this.deps.warn("Quote reply announcement failed", {
         instance: input.instance,
-        error: error instanceof Error ? error.name : "unknown",
+        ...dispatchFailureCause(error),
       });
     try {
       Promise.resolve(this.deps.emitQuoteReply({ ...announcement })).catch((error: unknown) => failed(error));
