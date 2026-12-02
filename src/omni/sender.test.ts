@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { OmniSender } from "./sender.js";
+import { dbWasMessageSentByRavi } from "../router/router-db.js";
+import { createRecordingOmniSender, OmniSender } from "./sender.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -104,5 +105,20 @@ describe("OmniSender", () => {
     expect(await failing.send("instance-1", "5500000000501@s.whatsapp.net", "oi")).toEqual({
       messageId: "3EB0OMNI0001",
     });
+  });
+
+  it("the daemon's sender writes each sent id to Ravi's send record", async () => {
+    const stateDir = await createIsolatedRaviState("ravi-omni-recording-");
+    try {
+      globalThis.fetch = mock(async () =>
+        Response.json({ data: { messageId: "3EB0DAEMON001", status: "sent" } }),
+      ) as unknown as typeof fetch;
+      const sender = createRecordingOmniSender("http://omni.local", "test-key");
+      expect(dbWasMessageSentByRavi("3EB0DAEMON001")).toBe(false);
+      await sender.send("instance-1", "5500000000501@s.whatsapp.net", "oi");
+      expect(dbWasMessageSentByRavi("3EB0DAEMON001")).toBe(true);
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
   });
 });

@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { createOmniClient, type OmniClient } from "./client.js";
 import { logger } from "../utils/logger.js";
+import { dbRecordChannelSentMessage } from "../router/router-db.js";
 import type { OmniUserMention } from "./mentions.js";
 import {
   type GuardedSession,
@@ -291,4 +292,12 @@ export class OmniSender {
   getClient(): OmniClient {
     return this.client;
   }
+}
+
+/**
+ * The daemon's Omni sender: every id it sends goes to Ravi's send record, which a sibling account that receives the
+ * message in a direct chat reads to tell an agent account of Ravi from a person who shares the number.
+ */
+export function createRecordingOmniSender(apiUrl: string, apiKey: string): OmniSender {
+  return new OmniSender(apiUrl, apiKey, { recordSentMessage: (input) => dbRecordChannelSentMessage(input) });
 }
