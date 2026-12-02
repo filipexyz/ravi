@@ -100,6 +100,31 @@ async function sendDm(
   return { eventId, messageId, ack: loop.server.acksFor(eventId)[0]! };
 }
 
+/** The test agent's sessions that belong to the owner (by number or LID); other tests' senders never count. */
+function ownerSessions() {
+  return listSessions().filter(
+    (session) =>
+      session.agentId === "wa-agent" &&
+      (session.sessionKey.includes(OWNER_PN) || session.sessionKey.includes(OWNER_LID_NUM)),
+  );
+}
+
+/**
+ * The log lines since `mark` that carry message text (`text`: a prefix every test message starts with, since the
+ * runtime logs only the first characters of an answer), a number or the LID. Operator config lines are excluded.
+ */
+function leakingLines(loop: FullLoop, mark: number, text: string): string[] {
+  return loop.logs
+    .slice(mark)
+    .join("")
+    .split("\n")
+    .filter((line) => !line.includes("[ravi:router:db]"))
+    .filter(
+      (line) =>
+        line.includes(text) || line.includes(OWNER_PN) || line.includes(OWNER_LID_NUM) || line.includes(STRANGER_PN),
+    );
+}
+
 function promptsWith(loop: FullLoop, marker: string) {
   return loop.agent.seen.filter((prompt) => prompt.content.includes(marker));
 }
@@ -151,8 +176,7 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
         .server.requestsOf("markRead")
         .some((r) => JSON.stringify(r.args).includes(sent.messageId)),
     ).toBe(true);
-    const sessions = listSessions().filter((session) => session.agentId === "wa-agent");
-    expect(sessions).toHaveLength(1);
+    expect(ownerSessions()).toHaveLength(1);
   });
 
   it.failing(`the agent's answer reaches sendText once, in the chat it came from [${REPLY_SINK_DEFECT}]`, async () => {
@@ -182,10 +206,11 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
   });
 
   it("the turn of a native DM knows its actor: the owner's turn is not run with no capabilities", async () => {
+    const mark = loop().logMark();
     await sendDm(loop(), "texto m-actor-1");
     await waitForPrompt(loop(), "m-actor-1");
     await quietFor(500);
-    expect(loop().logLinesWith("Turn runs with no capabilities")).toEqual([]);
+    expect(loop().logLinesWith("Turn runs with no capabilities", mark)).toEqual([]);
   });
 
   it("a DM whose chat arrives as a LID reaches the agent, with the owner's identity", async () => {
@@ -197,7 +222,9 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     expect(sent.ack.status).toBe("accepted");
     await waitForPrompt(loop(), "m-lid-1");
     // Same person, same session: a LID chat must not open a second session for the owner.
-    expect(listSessions().filter((session) => session.agentId === "wa-agent")).toHaveLength(1);
+    const sessions = ownerSessions();
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.sessionKey).toContain(OWNER_PN);
   });
 
   it("an unknown sender is held for review: acked, no prompt, no session, no answer", async () => {
@@ -328,30 +355,40 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     expect(adapter?.status).toBe("connected");
   });
 
+  /** One owner DM, one stranger DM and one own message: the three message-path lines that name a number. */
+  async function messagesThatLog(marker: string): Promise<number> {
+    const mark = loop().logMark();
+    await sendDm(loop(), `texto ${marker}`);
+    await waitForPrompt(loop(), marker);
+    await sendDm(loop(), `texto ${marker}-stranger`, { chat: STRANGER, sender: { jid: STRANGER, pn: STRANGER } });
+    const ownEvent = loop().server.emitMessage({
+      instance: LINE,
+      chat: OWNER,
+      sender: { jid: OWNER, pn: OWNER },
+      isFromMe: true,
+      messageId: nextId("me"),
+      body: { type: "text", text: `texto ${marker}-own` },
+    });
+    await loop().server.waitFor("the ack of the own message", () => loop().server.acksFor(ownEvent).length > 0);
+    await quietFor(1_000);
+    return mark;
+  }
+
   it("today the routing and runtime logs carry the number and the start of the answer (WA-4, pins the lines)", async () => {
-    const leaking = loop()
-      .logs.join("")
-      .split("\n")
-      .filter((line) => !line.includes("[ravi:router:db]"))
-      .filter((line) => line.includes(OWNER_PN) || line.includes(STRANGER_PN) || line.includes("texto m-"));
-    const sources = new Set(leaking.map((line) => /\[(ravi:[^\]]+)\]/.exec(line)?.[1] ?? "?"));
-    // The pending-review line names the stranger's number and the agent-origin line the owner's; the session launcher
-    // logs the session key, which is built from the number; the runtime logs the first characters of every answer, and
-    // the answer quotes the message.
-    expect([...sources].sort()).toEqual(["ravi:bot", "ravi:runtime:session-launcher", "ravi:whatsapp:inbound-route"]);
+    const mark = await messagesThatLog("m-log-1");
+    const sources = new Set(
+      leakingLines(loop(), mark, "texto m-").map((line) => /\[(ravi:[^\]]+)\]/.exec(line)?.[1] ?? "?"),
+    );
+    // The pending-review line names the stranger's number and the agent-origin line the owner's; the runtime logs the
+    // first characters of every answer, and the answer quotes the message. (The session launcher also logs the session
+    // key, built from the number, but only when the session starts.)
+    expect([...sources]).toContain("ravi:whatsapp:inbound-route");
+    expect([...sources]).toContain("ravi:bot");
   });
 
   it.failing("no log line of the message path carries the message text, the number or the LID [WA-4]", async () => {
-    // The operator's own configuration lines (a route created by pattern) are not the message path.
-    const all = loop()
-      .logs.join("")
-      .split("\n")
-      .filter((line) => !line.includes("[ravi:router:db]"))
-      .join("\n");
-    expect(all.includes("texto m-text-1")).toBe(false);
-    expect(all.includes(OWNER_PN)).toBe(false);
-    expect(all.includes(OWNER_LID_NUM)).toBe(false);
-    expect(all.includes(STRANGER_PN)).toBe(false);
+    const mark = await messagesThatLog("m-log-2");
+    expect(leakingLines(loop(), mark, "texto m-")).toEqual([]);
   });
 });
 

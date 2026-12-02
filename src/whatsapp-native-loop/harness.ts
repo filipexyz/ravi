@@ -10,6 +10,10 @@
  * to `FakeWhatsAppServer`. The agent is the deterministic `TestAgent` provider.
  *
  * Nothing here reads `~/.ravi` or the machine's NATS.
+ *
+ * What the fake does NOT enforce: the binary's own refusals by media kind (a caption on audio, a `fileName` outside a
+ * document, a voice note that is not `audio/ogg`, a sticker over its size), its timeouts and its rate limit. Those rules
+ * are proven against the real binary (`outbound-sticker.real-sidecar.test.ts` and the sidecar's Go tests), not here.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -60,6 +64,9 @@ export async function startTestNats(): Promise<TestNats> {
   const child: ChildProcess = spawn(natsServerBinary(), ["-a", "127.0.0.1", "-p", "-1", "-js", "-sd", store], {
     stdio: ["ignore", "pipe", "pipe"],
   });
+  // A suite that dies (a timeout, a crash) must not leave its NATS server behind: it holds a port and a store.
+  const killOnExit = () => child.kill("SIGKILL");
+  process.once("exit", killOnExit);
   const url = await new Promise<string>((resolveUrl, rejectUrl) => {
     let output = "";
     const timer = setTimeout(() => rejectUrl(new Error(`nats-server did not start: ${output.slice(-500)}`)), 15_000);
@@ -81,6 +88,7 @@ export async function startTestNats(): Promise<TestNats> {
   return {
     url,
     async stop() {
+      process.removeListener("exit", killOnExit);
       child.kill("SIGTERM");
       await new Promise<void>((resolveExit) => {
         if (child.exitCode !== null) return resolveExit();
@@ -150,6 +158,9 @@ export class FullLoop {
   /** Every log line the loop wrote while it ran (the logger writes to stderr). */
   readonly logs: string[] = [];
   private restoreStderr: (() => void) | null = null;
+  /** `NATS_URL` before this loop pointed it at the test server; `stop()` puts it back. */
+  private previousNatsUrl: string | undefined;
+  private natsUrlOverridden = false;
 
   constructor(
     private readonly nats: TestNats,
@@ -159,7 +170,19 @@ export class FullLoop {
   /** Creates the isolated state and the line, and boots everything. `prepare` runs on the fresh state first. */
   async start(prepare?: (loop: FullLoop) => void | Promise<void>): Promise<void> {
     this.captureLogs();
+    try {
+      await this.startLoop(prepare);
+    } catch (error) {
+      // A half-booted loop must not leave the process pointed at a test NATS or with stderr captured.
+      await this.stop().catch((stopError: unknown) => this.recordShutdownError(stopError));
+      throw error;
+    }
+  }
+
+  private async startLoop(prepare?: (loop: FullLoop) => void | Promise<void>): Promise<void> {
     this.stateDir = await createIsolatedRaviState("ravi-wa-loop-");
+    this.previousNatsUrl = process.env.NATS_URL;
+    this.natsUrlOverridden = true;
     process.env.NATS_URL = this.nats.url;
     await this.server.start();
     this.binDir = mkdtempSync(join(tmpdir(), "ravi-wa-loop-bin-"));
@@ -212,6 +235,8 @@ export class FullLoop {
     await ensureSessionPromptsStream();
     await ensureRaviEventsStream();
     setChannelBackendEgressRequesterForRuntime(createChannelBackendEgressRequester());
+    // `startRefresh` only schedules refreshes: a process that booted another loop before still holds that loop's config.
+    configStore.refresh();
     await configStore.startRefresh();
     this.bot = new RaviBot({ config: loadConfig(), onFatalRuntimeError: (error) => this.fatalErrors.push(error) });
     await this.bot.start();
@@ -270,9 +295,15 @@ export class FullLoop {
     };
   }
 
-  /** The log lines that contain `needle`. */
-  logLinesWith(needle: string): string[] {
+  /** A mark in the log: `logLinesWith(needle, mark)` reads only what was written after it. */
+  logMark(): number {
+    return this.logs.length;
+  }
+
+  /** The log lines that contain `needle`, from `since` (a `logMark()`) on, or from the start. */
+  logLinesWith(needle: string, since = 0): string[] {
     return this.logs
+      .slice(since)
       .join("")
       .split("\n")
       .filter((line) => line.includes(needle));
@@ -282,9 +313,14 @@ export class FullLoop {
     await this.shutdown();
     this.restoreStderr?.();
     this.restoreStderr = null;
+    if (this.natsUrlOverridden) {
+      if (this.previousNatsUrl === undefined) delete process.env.NATS_URL;
+      else process.env.NATS_URL = this.previousNatsUrl;
+      this.natsUrlOverridden = false;
+    }
     this.agent.unregister();
     await this.server.stop();
-    rmSync(this.binDir, { recursive: true, force: true });
-    await cleanupIsolatedRaviState(this.stateDir);
+    if (this.binDir) rmSync(this.binDir, { recursive: true, force: true });
+    if (this.stateDir) await cleanupIsolatedRaviState(this.stateDir);
   }
 }
