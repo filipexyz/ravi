@@ -213,6 +213,9 @@ export class FullLoop {
     await ensureRaviEventsStream();
     setChannelBackendEgressRequesterForRuntime(createChannelBackendEgressRequester());
     await configStore.startRefresh();
+    // The config is a process-wide cache: a loop booted after another one in this process would otherwise route with
+    // the previous loop's lines, routes and DM policies until the next refresh. Read this loop's state now.
+    configStore.refresh();
     this.bot = new RaviBot({ config: loadConfig(), onFatalRuntimeError: (error) => this.fatalErrors.push(error) });
     await this.bot.start();
     this.gateway = createGateway({
