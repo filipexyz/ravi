@@ -46,7 +46,7 @@ import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./tas
 import { updateRuntimeLiveState } from "./live-state.js";
 import { applyProviderModelRule } from "./model-catalog.js";
 import { ensureObserverBindingsForSession } from "./observation-plane.js";
-import { formatUserFacingTurnFailure, publicRuntimeFailureDetail } from "./public-failure.js";
+import { formatUserFacingTurnFailure, operatorRuntimeFailureDetail } from "./public-failure.js";
 import {
   formatRuntimeCredentialWaitNotice,
   isRuntimeCredentialUnavailableError,
@@ -607,7 +607,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     drainPendingStarts();
     updateRuntimeLiveState(sessionName, {
       activity: "blocked",
-      summary: publicRuntimeFailureDetail(err),
+      // The live state is read by agents and the operator (`ravi sessions`): the cause, not the chat sentence.
+      summary: operatorRuntimeFailureDetail(err),
       agentId: agent.id,
       runId,
       provider: runtimeProviderId,
