@@ -47,7 +47,7 @@ import {
 import { attachApprovalRequestMessageId, createApprovalRequest, getApprovalRequest } from "./store.js";
 import { sameGrantTuple } from "./grant-metadata.js";
 import { dbGetContactChatGrant, dbListContactChatGrants } from "../permissions/contact-chat-grants.js";
-import { getContact, getContactDetails, updateContact } from "../contacts.js";
+import { getContact, getContactDetails, listContactEvents, updateContact } from "../contacts.js";
 import { readAgentRuntimePermissionsConfig } from "../permissions/agent-default-capabilities-provider.js";
 import { recordPermissionDenial } from "../permissions/denials.js";
 import { dbCreateTagDefinition } from "../tags/index.js";
@@ -1827,6 +1827,12 @@ describe("approval service", () => {
       // Contact scope means the global contact tag, not a chat grant.
       expect(getContact(requester.id)?.tags).toContain("permission-use-tool-bash");
       expect(dbListContactChatGrants({ contactId: requester.id })).toEqual([]);
+      // The contact timeline names who approved: the verified person who clicked the card, not `system`.
+      const tagged = listContactEvents(requester.id, { limit: 20 }).items.find(
+        (event) => event.eventType === "profile.tag_added",
+      );
+      expect(tagged).toMatchObject({ actorType: "user", actorId: OWNER_SLACK_USER });
+      expect(tagged!.evidence).toMatchObject({ via: "approval.grant-card", channel: "slack" });
     });
 
     it("applies the grant once when the same click arrives twice", async () => {

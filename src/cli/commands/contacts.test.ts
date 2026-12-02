@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { setInteractiveTerminalProbeForTests } from "../../permissions/break-glass.js";
 
 afterAll(() => mock.restore());
 const actualCliContextModule = await import("../context.js");
@@ -574,9 +575,15 @@ describe("ContactsCommands info", () => {
   });
 
   it("adds a Slack platform identity without a prior DM", () => {
-    const payload = captureJson(() =>
-      new ContactsCommands().add("U0BAA2B1LTS", "Luis", undefined, undefined, "slack", "slack-main", true),
-    );
+    const restoreTerminal = setInteractiveTerminalProbeForTests(() => true);
+    let payload: ReturnType<typeof captureJson>;
+    try {
+      payload = captureJson(() =>
+        new ContactsCommands().add("U0BAA2B1LTS", "Luis", undefined, undefined, "slack", "slack-main", true),
+      );
+    } finally {
+      restoreTerminal();
+    }
     expect(platformIdentityAdds).toEqual([
       {
         channel: "slack",

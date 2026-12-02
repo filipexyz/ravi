@@ -1509,6 +1509,12 @@ async function applyGrantForDecision(
       ...(typeof grant.denialId === "number" ? { denialId: grant.denialId } : {}),
       idempotencyKey,
       createdBy: "approval.grant-card",
+      // The decider is the verified platform user who clicked the card.
+      policyActor: {
+        actorType: "user",
+        actorId: request.decidedBy ?? null,
+        evidence: { via: "approval.grant-card", channel: request.channel, requestId: request.id },
+      },
       now,
     });
   } catch (error) {

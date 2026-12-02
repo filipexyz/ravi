@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { createContact, getContact } from "../contacts.js";
+import { createContact, getContact, listContactEvents } from "../contacts.js";
 import { readAgentRuntimePermissionsConfig } from "../permissions/agent-default-capabilities-provider.js";
 import {
   readProfileCapabilityStrings,
@@ -492,5 +492,23 @@ describe("apply permission grant", () => {
         agentId: "grant-agent",
       }),
     ).toThrow("not provider-owned");
+  });
+
+  it("a global grant records who applied the permission tag on the contact timeline", () => {
+    const result = applyPermissionGrant({
+      intent: "exact",
+      scope: { type: "global" },
+      capability: CAPABILITY,
+      contactId,
+      idempotencyKey: "test:global-actor:1",
+      policyActor: { actorType: "contact", actorId: "person_approver", evidence: { via: "approval.grant-card" } },
+    });
+    expect(result.operations.map((operation) => operation.kind)).toContain("contact-profile-global");
+
+    const tagged = listContactEvents(contactId, { limit: 20 }).items.find(
+      (event) => event.eventType === "profile.tag_added",
+    );
+    expect(tagged).toMatchObject({ actorType: "contact", actorId: "person_approver" });
+    expect(tagged!.evidence).toMatchObject({ via: "approval.grant-card" });
   });
 });

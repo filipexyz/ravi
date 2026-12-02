@@ -12,6 +12,8 @@ import {
   updateContact,
   upsertContact,
 } from "../contacts.js";
+import { grantContactProfile } from "../permissions/apply-grant.js";
+import { setInteractiveTerminalProbeForTests } from "../permissions/break-glass.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { resolveContactPolicyActor } from "./contact-policy-actor.js";
 import { runWithContext, type ToolContext } from "./context.js";
@@ -130,12 +132,17 @@ describe("contact policy events name who changed the policy", () => {
     expect(events[0]).toMatchObject({ actorType: "agent", actorId: "nba-admin" });
   });
 
-  it("the terminal is the operator; a daemon-internal caller that passes nothing stays system", () => {
+  it("an interactive terminal is the operator; a daemon-internal caller that passes nothing stays system", () => {
     upsertContact("5511999990005", "Alvo5", "allowed", "manual");
     const target = getContact("5511999990005")!;
 
-    expect(resolveContactPolicyActor()).toMatchObject({ actorType: "user", actorId: null });
-    blockContact(target.id, resolveContactPolicyActor());
+    const restore = setInteractiveTerminalProbeForTests(() => true);
+    try {
+      expect(resolveContactPolicyActor()).toMatchObject({ actorType: "user", actorId: null });
+      blockContact(target.id, resolveContactPolicyActor());
+    } finally {
+      restore();
+    }
     allowContact(target.id);
 
     const events = policyEvents(target.id, "policy.status_changed");
@@ -160,5 +167,49 @@ describe("contact policy events name who changed the policy", () => {
       if (previous === undefined) delete process.env.RAVI_CONTACT_ID;
       else process.env.RAVI_CONTACT_ID = previous;
     }
+  });
+
+  it("a non-interactive caller with no runtime turn (a script, the default credential) is not recorded as a person", () => {
+    const restore = setInteractiveTerminalProbeForTests(() => false);
+    try {
+      expect(resolveContactPolicyActor()).toMatchObject({ actorType: "system", actorId: null });
+      runWithContext({ contextOrigin: "default-credential" }, () => {
+        expect(resolveContactPolicyActor()).toMatchObject({ actorType: "system", actorId: null });
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("name and email changes carry the actor like the policy events", () => {
+    upsertContact("5511999990006", "Alvo6", "allowed", "manual");
+    const target = getContact("5511999990006")!;
+
+    runWithContext(turn({ actorPrincipal: "contact:person_raphael" }), () => {
+      updateContact(target.id, { name: "Novo Nome", email: "novo@example.com" }, resolveContactPolicyActor());
+    });
+
+    for (const type of ["profile.name_changed", "profile.email_changed"]) {
+      const [event] = policyEvents(target.id, type);
+      expect(event, type).toMatchObject({ actorType: "contact", actorId: "person_raphael" });
+    }
+  });
+
+  it("the global permission profile tag a grant applies names who applied it", () => {
+    upsertContact("5511999990007", "Alvo7", "allowed", "manual");
+    const target = getContact("5511999990007")!;
+
+    const result = grantContactProfile({
+      contactId: target.id,
+      profile: "permission-chat-admin",
+      scope: { type: "global" },
+      createdBy: "permissions.allow",
+      policyActor: { actorType: "contact", actorId: "person_approver", evidence: { via: "permissions.request" } },
+    });
+    expect(result.status).toBe("applied");
+
+    const [tagged] = policyEvents(target.id, "profile.tag_added");
+    expect(tagged).toMatchObject({ actorType: "contact", actorId: "person_approver" });
+    expect(tagged!.evidence).toMatchObject({ via: "permissions.request" });
   });
 });
