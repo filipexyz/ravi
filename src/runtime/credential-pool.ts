@@ -29,6 +29,8 @@ export interface RuntimeCredentialSelectionResult {
     credentialId: string;
     label: string;
     reason: string;
+    /** Why, in one line naming the credential's configured value and what the request asked (never a secret). */
+    detail?: string;
   }>;
 }
 
@@ -45,7 +47,8 @@ export function selectRuntimeCredential(request: RuntimeCredentialSelectionReque
   for (const credential of page.items) {
     const reason = getIneligibilityReason(credential, request, now);
     if (reason) {
-      rejected.push({ credentialId: credential.id, label: credential.label, reason });
+      const detail = describeIneligibility(reason, credential, request);
+      rejected.push({ credentialId: credential.id, label: credential.label, reason, ...(detail ? { detail } : {}) });
       continue;
     }
     candidates.push(credential);
@@ -88,6 +91,41 @@ function getIneligibilityReason(
   if (!matchesAllowlist(credential.agentAllowlist, request.agentId)) return "agent_not_allowed";
   if (!matchesAllowlist(credential.taskProfileAllowlist, request.taskProfile)) return "task_profile_not_allowed";
   return null;
+}
+
+/**
+ * One line naming what the credential is configured for and what the request
+ * asked, so a refusal is explained instead of reduced to a code. Values come
+ * from the credential's own policy fields and the request; never a secret.
+ */
+export function describeIneligibility(
+  reason: string,
+  credential: Pick<
+    RuntimeCredentialRecord,
+    "upstreamProvider" | "modelAllowlist" | "modelDenylist" | "agentAllowlist" | "taskProfileAllowlist"
+  >,
+  request: Pick<RuntimeCredentialSelectionRequest, "upstreamProvider" | "model" | "agentId" | "taskProfile">,
+): string | undefined {
+  const asked = (value: string | undefined) => (value ? `"${value}"` : "none");
+  const list = (values: string[]) => values.map((value) => `"${value}"`).join(", ");
+  switch (reason) {
+    case "upstream_mismatch":
+      return `credential is pinned to upstream "${credential.upstreamProvider}"; the request asked for upstream ${asked(request.upstreamProvider)}`;
+    case "model_not_allowed":
+      return `credential only serves model ${list(credential.modelAllowlist)}; the request asked for model ${asked(request.model)}`;
+    case "model_denied":
+      return `credential denies model ${asked(request.model)}`;
+    case "agent_not_allowed":
+      return `credential only serves agent ${list(credential.agentAllowlist)}; the request came from agent ${asked(request.agentId)}`;
+    case "task_profile_not_allowed":
+      return `credential only serves task profile ${list(credential.taskProfileAllowlist)}; the request asked for ${asked(request.taskProfile)}`;
+    case "disabled":
+      return "credential is disabled";
+    case "cooldown":
+      return "credential is in cooldown after recent failures";
+    default:
+      return reason.startsWith("status:") ? `credential health is ${reason.slice("status:".length)}` : undefined;
+  }
 }
 
 function matchesOptional(configured: string | undefined, requested: string | undefined): boolean {

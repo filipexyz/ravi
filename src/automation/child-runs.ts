@@ -502,7 +502,9 @@ async function publishToParent(
           childSessionName: run.childSessionName,
         },
       },
-      options: { messageId },
+      // A return's id is the run's (repeating the close repeats it); a progress report's id is new on every call,
+      // so only a return may tell a caller that repeating the command is safe.
+      options: { messageId, repeatable: kind !== "progress" },
     },
     options.dependencies?.publishPrompt,
   );

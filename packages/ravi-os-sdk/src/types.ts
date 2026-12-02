@@ -22792,6 +22792,7 @@ export type SessionsThreadSendReturn = {
     handoffId: string;
   }>;
   receipt?: {
+    confirmedAfterTimeout?: true;
     dedupeWindowSeconds: number;
     deduplicatedBy: "key" | "content";
     idempotencyKey: string | null;

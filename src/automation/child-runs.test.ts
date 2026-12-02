@@ -5,7 +5,11 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 afterAll(() => mock.restore());
 
 const emittedEvents: Array<{ topic: string; data: Record<string, unknown> }> = [];
-const publishCalls: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+const publishCalls: Array<{
+  sessionName: string;
+  payload: Record<string, unknown>;
+  options?: { messageId?: string; repeatable?: boolean };
+}> = [];
 let publishFails = false;
 
 mock.module("../nats.js", () => ({
@@ -26,10 +30,16 @@ mock.module("../nats.js", () => ({
 }));
 
 mock.module("../omni/session-stream.js", () => ({
-  publishSessionPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
-    if (publishFails) throw new Error("nats down");
-    publishCalls.push({ sessionName, payload });
-  }),
+  publishSessionPrompt: mock(
+    async (
+      sessionName: string,
+      payload: Record<string, unknown>,
+      options?: { messageId?: string; repeatable?: boolean },
+    ) => {
+      if (publishFails) throw new Error("nats down");
+      publishCalls.push({ sessionName, payload, options });
+    },
+  ),
 }));
 
 const {
@@ -48,6 +58,7 @@ const {
   openChildRun,
   pruneClosedChildRuns,
   reconcileChildRuns,
+  reportChildRunProgress,
 } = await import("./child-runs.js");
 const { getDb } = await import("../router/router-db.js");
 const { getDb: getChatDb, saveMessage } = await import("../db.js");
@@ -338,6 +349,24 @@ describe("pruning a renamed run", () => {
       n: number;
     };
     expect(kept.n).toBe(1);
+  });
+});
+
+describe("repeating a command after a publish timeout", () => {
+  it("calls a run's return repeatable, never a progress report whose id is new on every call", async () => {
+    const run = openRun("r-repeatable");
+    // `sessions report`: a random id per call, so a timeout must not tell the caller a repeat is safe.
+    const first = await reportChildRunProgress(run, "metade");
+    const second = await reportChildRunProgress(run, "metade");
+    expect(first.messageId).not.toBe(second.messageId);
+    expect(publishCalls[0]!.options?.messageId).toBe(first.messageId);
+    expect(publishCalls[0]!.options?.repeatable).not.toBe(true);
+    expect(publishCalls[1]!.options?.repeatable).not.toBe(true);
+    // The return's id is the run's: closing again publishes the same id.
+    await closeChildRun(run, { kind: "result", text: "pronto" });
+    const ret = publishCalls[2]!;
+    expect(ret.options?.messageId).toBe(`automation-run-return:${run.id}`);
+    expect(ret.options?.repeatable).toBe(true);
   });
 });
 

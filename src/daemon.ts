@@ -539,7 +539,9 @@ export async function startDaemon() {
   log.info("Starting Ravi daemon...");
   // A saturated loop turns every NATS round trip into a TIMEOUT (02/12); this names what kept it busy.
   stopEventLoopLagMonitor = startEventLoopLagMonitor({
-    report: (report) => log.warn("Daemon event loop is running late", { ...report }),
+    // `oldestInFlight` is what was running, not proof of what blocked: a long command waiting on I/O shows too.
+    report: (report) =>
+      log.warn("Daemon event loop is running late (in-flight work listed; not necessarily the cause)", { ...report }),
   });
 
   // Step 2: Start config store (NATS sub + periodic refresh)
