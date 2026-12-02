@@ -12,8 +12,14 @@ const log = logger.child("signals:cloud-login-owner-alert");
  * sent: `{"id": "<loss id>", "nextAt": <ms>}`. Durable across restarts.
  */
 export const CLOUD_LOGIN_OWNER_ALERT_SETTING = "signals.cloud_login.owner_alert_id";
-/** A link that was sent waits this long before another one goes out (it is still valid or still pending). */
-export const CLOUD_LOGIN_RENOTIFY_MS = 6 * 60 * 60 * 1000;
+/**
+ * After a link is sent, the next one may go out once the link expired plus
+ * this margin. The wait is written when the link is sent, so a daemon restart
+ * that drops the pending approval does not hold the next link for hours.
+ */
+export const CLOUD_LOGIN_LINK_GRACE_MS = 5 * 60 * 1000;
+/** Link validity assumed when the Console does not say. */
+export const CLOUD_LOGIN_DEFAULT_LINK_MS = 15 * 60 * 1000;
 /** After a link expired or was approved by the wrong account, the next one goes out after this. */
 export const CLOUD_LOGIN_RETRY_MS = 60 * 60 * 1000;
 
@@ -182,8 +188,9 @@ export async function runCloudLoginOwnerAlert(
     return { id: "signals.watch.cloud_login.owner", notified: false, error: failures.join("; ") };
   }
 
-  // A link stays valid for minutes; the long wait keeps a pending link from being followed by a second one.
-  writeMarker(lost.id, now + (relogin ? CLOUD_LOGIN_RENOTIFY_MS : CLOUD_LOGIN_RETRY_MS));
+  // A pending link blocks a second one only while it can still be approved.
+  const linkMs = relogin?.validMinutes ? relogin.validMinutes * 60_000 : CLOUD_LOGIN_DEFAULT_LINK_MS;
+  writeMarker(lost.id, now + (relogin ? linkMs + CLOUD_LOGIN_LINK_GRACE_MS : CLOUD_LOGIN_RETRY_MS));
   if (relogin) {
     void relogin.outcome.then(async (outcome) => {
       if (outcome.status !== "restored") writeMarker(lost.id, Date.now() + CLOUD_LOGIN_RETRY_MS);

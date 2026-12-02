@@ -101,3 +101,9 @@ Expected:
 - `src/signals/watch/cloud-login-owner-alert.test.ts`: the notice carries the
   approval link and no terminal; a pending link blocks a second one; the owner
   hears the outcome; after a wrong account a new link goes out an hour later.
+- `src/cloud-auth/chat-relogin.test.ts`: a loss record with no account gets no
+  link; a Console refusal that is not the account check is `failed`, not
+  `wrong_account`.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: with the approval still
+  pending (a restarted daemon), a new link goes out once the first link's
+  validity plus the margin has passed.
