@@ -1,4 +1,5 @@
 import { assertRuntimeMaintenanceInactive } from "./runtime-maintenance.js";
+import { startEventLoopLagMonitor } from "./utils/event-loop-lag.js";
 import { stopRuntimeComponents } from "./runtime/shutdown.js";
 import { reportErrorDiagnostic } from "./utils/error-reporting.js";
 /**
@@ -288,11 +289,14 @@ export function getBotInstance(): RaviBot | null {
   return bot;
 }
 
+let stopEventLoopLagMonitor: (() => void) | null = null;
+
 async function shutdown(signal: string, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
 
   log.info(`Received ${signal}, shutting down...`, { pid: process.pid });
+  stopEventLoopLagMonitor?.();
 
   // Global shutdown guard — force exit if graceful shutdown hangs
   const shutdownTimeout = setTimeout(() => {
@@ -533,6 +537,10 @@ export async function startDaemon() {
   logger.setLevel(config.logLevel);
 
   log.info("Starting Ravi daemon...");
+  // A saturated loop turns every NATS round trip into a TIMEOUT (02/12); this names what kept it busy.
+  stopEventLoopLagMonitor = startEventLoopLagMonitor({
+    report: (report) => log.warn("Daemon event loop is running late", { ...report }),
+  });
 
   // Step 2: Start config store (NATS sub + periodic refresh)
   await configStore.startRefresh();
