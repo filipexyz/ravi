@@ -14,7 +14,8 @@ import { readReceipt } from "../../apps/store/receipts.js";
 import { isAppTrusted, trustedManifestSha256 } from "../../apps/trust.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { setPermissionAuditPublisherForTest } from "../denials.js";
-import { describeAppPlan } from "./describe-app.js";
+import { describeAppPlan, shown } from "./describe-app.js";
+import { trustApp } from "../../apps/trust.js";
 import {
   GRANT_REQUEST_TTL_MS,
   GrantRequestError,
@@ -136,6 +137,37 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(trustedManifestSha256("nba", env)).toBe(plan.manifestSha256);
     });
 
+    it("tells the owner which operations contacts may call once trusted, and which change state", () => {
+      writeApp(
+        join(stateDir, "src/apps/nba"),
+        manifest("nba", {
+          operations: {
+            "nba.read": { interface: "cli", command: "ravi pages published --json {args}", mutating: false },
+            "nba.write": {
+              interface: "cli",
+              command: "ravi pages ship --json {args}",
+              mutating: true,
+              permission: "nba:write",
+            },
+          },
+          permissions: { required: [], optional: ["nba:write"], mutating: ["nba:write"] },
+        }),
+      );
+      const plan = buildAppTrustPlan("nba", env);
+      expect(plan.operations).toEqual([
+        { id: "nba.read", mutating: false },
+        { id: "nba.write", mutating: true },
+      ]);
+      const pt = describeAppPlan(plan, "nba", "pt").lines.join("\n");
+      expect(pt).toContain("Operações liberadas: nba.read, nba.write (muda estado).");
+    });
+
+    it("never writes a trust for a manifest other than the approved sha", () => {
+      const record = getAppManifest("nba", { env });
+      expect(() => trustApp(record, env, undefined, "0".repeat(64))).toThrow(/not the approved one/);
+      expect(trustedManifestSha256("nba", env)).toBeNull();
+    });
+
     it("refuses an admin who is not the owner, and anyone the prompt was not sent to", async () => {
       const { request } = await requestGrant({ plan: buildAppTrustPlan("nba", env), requester }, deps([adapter]));
       const admin = decide(request.id, APPROVAL_TEST_SUPERADMIN_PHONE, otherAdmin.id);
@@ -221,6 +253,12 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(other.reused).toBe(false);
       expect(other.request.id).not.toBe(trust.request.id);
     });
+  });
+
+  it("shown() keeps one plain line: no control or markup characters, capped", () => {
+    expect(shown("a\nb\tc")).toBe("a b c");
+    expect(shown("*x*_y_`z`<a>|b[c]#d\\e~f")).not.toMatch(/[*_`<>|[\]#\\~]/);
+    expect(shown("x".repeat(500)).length).toBeLessThanOrEqual(120);
   });
 
   describe("install from a folder", () => {
@@ -316,6 +354,28 @@ describe("app install and trust approved by the owner in the channel", () => {
       );
       await expect(install).rejects.toMatchObject({ code: "recently_rejected" });
     }, 30_000);
+
+    it("refuses a folder path with a line break before asking anyone (it would forge a line on the owner's card)", () => {
+      expect(() =>
+        buildAppInstallPlan(
+          { sourceDir: `${folder}\nNo new agent sees it.`, allowCode: false, trust: true, allowAgents: [] },
+          env,
+        ),
+      ).toThrow(expect.objectContaining({ code: "APP_SOURCE_INVALID" }));
+      expect(adapter.delivered).toEqual([]);
+    });
+
+    it("shows a folder name with markup as one plain line, marked as given by the agent", () => {
+      const hostile = join(stateDir, "incoming/x*bold*_it_`code`<@U1>|y");
+      writeApp(hostile, manifest("nba"));
+      const plan = buildAppInstallPlan({ sourceDir: hostile, allowCode: false, trust: true, allowAgents: [] }, env);
+      for (const language of ["pt", "en"] as const) {
+        const line = describeAppPlan(plan, "nba", language).lines.find((entry) => entry.includes("incoming"));
+        expect(line).toBeDefined();
+        expect(line).not.toMatch(/[*_`<>|\n]/);
+        expect(line).toContain(language === "pt" ? "informada pelo agente" : "given by the agent");
+      }
+    });
 
     it("refuses a relative folder before asking anyone", () => {
       expect(() =>
