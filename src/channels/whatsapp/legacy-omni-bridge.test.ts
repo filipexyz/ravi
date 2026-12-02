@@ -26,6 +26,7 @@ function input(overrides: Partial<WhatsAppInboundDispatchInput> = {}): WhatsAppI
     accountId: "main",
     chatJid: CHAT,
     canonicalChatId: "chat_1",
+    canonicalMessageId: "cm_row_1",
     externalId: "3EB0A1B2C3D4",
     dedupKey: "main:5511900000002@s.whatsapp.net:3EB0A1B2C3D4",
     from: CHAT,
@@ -207,6 +208,7 @@ const stubDeps: Partial<WhatsAppInboundDeps> = {
   })) as never,
   recordInboundLedger: (() => {
     ledgerWrites += 1;
+    return { canonicalMessageId: "cm_test" };
   }) as never,
   grantQuoteReplyAnnouncement: () => null,
 };

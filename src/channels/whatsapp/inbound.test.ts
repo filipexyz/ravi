@@ -89,6 +89,7 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
     }) as unknown as WhatsAppInboundDeps["resolveInboundChat"],
     recordInboundLedger: ((input: Record<string, unknown>) => {
       ledger.push(input);
+      return { canonicalMessageId: `cm_${ledger.length}` };
     }) as unknown as WhatsAppInboundDeps["recordInboundLedger"],
     grantQuoteReplyAnnouncement: () => null,
     emitQuoteReply: (announcement) => {
@@ -147,6 +148,7 @@ describe("whatsapp inbound: direct message text", () => {
       instance: "main",
       chatJid: CHAT,
       canonicalChatId: "chat_1",
+      canonicalMessageId: "cm_1",
       externalId: "3EB0A1B2C3D4",
       dedupKey: `main:${CHAT}:3EB0A1B2C3D4`,
       text: "oi",
@@ -590,6 +592,7 @@ describe("whatsapp inbound: who owns a claim", () => {
           })) as unknown as WhatsAppInboundDeps["resolveInboundChat"],
           recordInboundLedger: ((input: unknown) => {
             ledger.push(input);
+            return { canonicalMessageId: "cm_test" };
           }) as unknown as WhatsAppInboundDeps["recordInboundLedger"],
           grantQuoteReplyAnnouncement: () => null,
           emitQuoteReply: () => {},

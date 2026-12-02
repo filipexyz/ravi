@@ -41,7 +41,13 @@ import {
   createChannelOutputHandoffIdentity,
   type ChannelOutputEmissionContext,
 } from "./output-handoff.js";
-import { buildNativeIngressRequest } from "./whatsapp/neutral-dispatcher.js";
+import {
+  buildNativeIngressRequest,
+  NeutralInboundDispatcher,
+  directMessagePorts,
+} from "./whatsapp/neutral-dispatcher.js";
+import type { WhatsAppInboundDispatchInput } from "./whatsapp/inbound.js";
+import { recordInboundLedger } from "./whatsapp/semantics/inbound-ledger.js";
 import { logger } from "../utils/logger.js";
 
 let stateDir: string | null = null;
@@ -926,5 +932,180 @@ describe("channel backend ingress from a native channel line", () => {
     expect(frames[0]).toBe("at fn0 (/Users/[redacted:user]/src/file.ts:0:1)");
     expect(frames.join(" ")).not.toContain("secret-looking");
     expect(ingressFailureFrames("not an error")).toEqual([]);
+  });
+});
+
+describe("native WhatsApp direct message, ledger to backend", () => {
+  // Fake ids only (public repo). The line is a native channel line with no Omni instance.
+  const lid = "100000000000002@lid";
+  const providerId = "3EB0NATIVE02";
+  const at = Date.parse("2026-12-02T12:02:41.000Z");
+
+  it("hands the backend the ledger's canonical row, not the provider id, and the message reaches the agent", async () => {
+    dbCreateAgent({ id: "native-agent", name: "Native Agent", cwd: "/tmp/ravi-native-agent" });
+    const chat = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "hana",
+      platformChatId: lid,
+      chatType: "dm",
+      seenAt: at,
+    });
+    const session = getOrCreateSession(
+      "agent:native-agent:dm:5511900000010",
+      "native-agent",
+      "/tmp/ravi-native-agent",
+      {
+        name: "native-agent-dm-000010",
+      },
+    );
+
+    // The real ledger write, as the native inbound does it.
+    const ledger = recordInboundLedger({
+      canonicalChatId: chat.id,
+      channel: "whatsapp",
+      instanceId: "hana",
+      accountId: "hana",
+      chatJid: lid,
+      isGroup: false,
+      from: lid,
+      externalId: providerId,
+      content: { type: "text", text: "oi" },
+      replyToId: undefined,
+      editInfo: null,
+      editOriginalMessageMessageId: null,
+      rawPayload: {},
+      resolvedSenderPhone: "5511900000010",
+      actor: {
+        actorType: "unknown",
+        actorAgentId: undefined,
+        contactId: undefined,
+        platformIdentityId: undefined,
+        rawSenderId: "100000000000002",
+        normalizedSenderId: "100000000000002",
+      },
+      msgTs: at,
+      provenance: {
+        source: "whatsapp.native.message.received",
+        eventId: "evt-native-2",
+        subject: "whatsapp.native",
+        channelType: "whatsapp",
+        ingestMode: "realtime",
+      },
+    });
+    expect(ledger.canonicalMessageId).not.toBe(providerId);
+
+    const published: string[] = [];
+    setChannelBackendPromptPublisherForTests(async (sessionName) => {
+      published.push(sessionName);
+    });
+    // The neutral dispatch only knows the provider id: its `canonical.messageId` is the WhatsApp id, as in production.
+    const dispatcher = new NeutralInboundDispatcher(
+      directMessagePorts(async () => {}),
+      {
+        readConfig: () => ({}) as never,
+        dispatch: (async () => ({
+          kind: "publish",
+          delivery: "active",
+          session: { key: session.sessionKey, name: session.name ?? "native-agent-dm-000010" },
+          canonical: { chatId: chat.id, messageId: providerId },
+          source: { channel: "whatsapp", accountId: "hana", chatId: lid },
+          replyAnnouncement: null,
+          payload: { prompt: "oi", source: { channel: "whatsapp", accountId: "hana", chatId: lid }, context: {} },
+        })) as never,
+        sessionAgentId: async () => "native-agent",
+      },
+    );
+    const message = {
+      instance: "hana",
+      accountId: "hana",
+      chatJid: lid,
+      canonicalChatId: chat.id,
+      canonicalMessageId: ledger.canonicalMessageId,
+      externalId: providerId,
+      dedupKey: `hana:${lid}:${providerId}`,
+      from: lid,
+      senderPhone: "5511900000010",
+      resolvedSenderPhone: "5511900000010",
+      routePhone: "5511900000010",
+      text: "oi",
+      content: { type: "text", text: "oi" },
+      replyToId: undefined,
+      msgTs: at,
+      actor: { actorType: "unknown", rawSenderId: "100000000000002", normalizedSenderId: "100000000000002" },
+      actorMetadata: { actorType: "unknown" },
+      providerSelfEcho: false,
+      rawPayload: {},
+      provenance: { source: "whatsapp.native.message.received", eventId: "evt-native-2" },
+      announcedQuoteReply: false,
+    } as unknown as WhatsAppInboundDispatchInput;
+
+    expect(await dispatcher.dispatch(message)).toEqual({ status: "accepted" });
+    expect(dispatcher.heldIngressRefusal()).toBeUndefined();
+    expect(published).toEqual([session.name ?? "native-agent-dm-000010"]);
+    const request = buildNativeIngressRequest({ message, agentId: "native-agent", receivedAtMs: at });
+    expect(dbGetChannelBackendIngressReceipt("hana", request.idempotencyKey)).toMatchObject({
+      state: "published",
+      messageId: ledger.canonicalMessageId,
+    });
+  });
+
+  it("names the key it did not find when the canonical message id is not a row id", async () => {
+    dbCreateAgent({ id: "native-agent", name: "Native Agent", cwd: "/tmp/ravi-native-agent" });
+    const chat = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "hana",
+      platformChatId: lid,
+      chatType: "dm",
+      seenAt: at,
+    });
+    const session = getOrCreateSession(
+      "agent:native-agent:dm:5511900000011",
+      "native-agent",
+      "/tmp/ravi-native-agent",
+      {
+        name: "native-agent-dm-000011",
+      },
+    );
+    const request = buildNativeIngressRequest({
+      message: {
+        instance: "hana",
+        accountId: "hana",
+        chatJid: lid,
+        externalId: providerId,
+        dedupKey: `hana:${lid}:${providerId}`,
+        from: lid,
+        senderPhone: "5511900000011",
+        text: "oi",
+        actor: { actorType: "unknown" },
+      } as never,
+      agentId: "native-agent",
+      receivedAtMs: at,
+    });
+    const stderr: string[] = [];
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const spy = spyOn(process.stderr, "write").mockImplementation(((chunk: unknown) => {
+      stderr.push(String(chunk));
+      return true;
+    }) as never);
+    let result: Awaited<ReturnType<typeof acceptResolvedChannelIngress>>;
+    try {
+      result = await acceptResolvedChannelIngress(
+        {
+          request,
+          canonical: { chatId: chat.id, messageId: providerId },
+          session: { key: session.sessionKey, name: session.name ?? "native-agent-dm-000011" },
+          prompt: { prompt: "oi", source: { channel: "whatsapp", accountId: "hana", chatId: lid }, context: {} },
+        } as never,
+        { publishPrompt: async () => {} },
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(result).toMatchObject({ disposition: "rejected", error: { code: "INTERNAL" } });
+    const log = stderr.join("");
+    expect(log).toContain(`Canonical Channel ingress Message not found: messageId=${providerId} chatId=${chat.id}`);
+    expect(log).toContain("channel=whatsapp channelInstanceId=hana");
+    expect(log).not.toContain("5511900000011");
   });
 });

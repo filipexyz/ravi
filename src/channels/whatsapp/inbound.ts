@@ -99,6 +99,11 @@ export interface WhatsAppInboundDispatchInput {
   readonly accountId: string;
   readonly chatJid: string;
   readonly canonicalChatId: string;
+  /**
+   * Id of the canonical `chat_messages` row the ledger wrote for this message. The channel backend looks the message up
+   * by this id; the provider id (`externalId`) is not a row id.
+   */
+  readonly canonicalMessageId: string;
   /** Provider message id. */
   readonly externalId: string;
   /** `instância:chat:externalId`, the neutral layer's dedup key (also the shared claim of the cutover). */
@@ -525,7 +530,7 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
         senderPhone,
         normalizedSenderId,
       });
-      deps.recordInboundLedger({
+      const ledger = deps.recordInboundLedger({
         canonicalChatId: canonicalChat.id,
         channel: WHATSAPP_INBOUND_CHANNEL,
         instanceId: instance,
@@ -625,6 +630,7 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
           accountId,
           chatJid,
           canonicalChatId: canonicalChat.id,
+          canonicalMessageId: ledger.canonicalMessageId,
           externalId: message.messageId,
           dedupKey,
           from,
