@@ -851,6 +851,10 @@ const DIGEST_TEXT_MAX = 300;
 // With detail on, the agent's last message may be longer than a preview, but it is still one line:
 // a newline in observed text must never start a forged `end:` line or `turn` block.
 const DIGEST_DETAIL_MAX = 2_000;
+// A failed turn's cause is already bounded at 600 characters plus " [truncated]"
+// (operatorRuntimeFailureDetail). The `end:` line must not cut it again: the end of a cause chain
+// is where the reset time or the credential pool's reason usually is.
+const DIGEST_FAILURE_MAX = 620;
 
 function oneLine(value: string, max = DIGEST_TEXT_MAX): string {
   // `\s` misses U+0085 (NEL) and other C0/C1 controls, which some readers split lines on.
@@ -876,7 +880,7 @@ function digestEnd(event: ObserverProfileRenderEvent): string {
   const reason =
     payloadString(payload, "error") ?? payloadString(payload, "reason") ?? payloadString(payload, "abortReason");
   const label = event.type === "turn.failed" ? "failed" : "interrupted";
-  return reason ? `${label}: ${oneLine(reason, 160)}` : label;
+  return reason ? `${label}: ${oneLine(reason, DIGEST_FAILURE_MAX)}` : label;
 }
 
 /**

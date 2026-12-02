@@ -297,6 +297,38 @@ describe("startRuntimeSession with an empty credential pool", () => {
     expect(held).toEqual(["launch", "arrived during start"]);
     expect(String(responses.at(-1)?.response)).toContain("Sua mensagem fica guardada por até 4 horas");
   });
+
+  // The operator reading alone (their own direct chat) also reads why the start failed.
+  it.each([true, false])(
+    "adds the cause of a failed start only for the operator reading alone (%p)",
+    async (operator) => {
+      const cause = "No managed runtime credential could be resolved for provider claude model sonnet.";
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+        throw new RuntimeCredentialUnavailableError({
+          message: cause,
+          selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+          outage: { kind: "usage_limit" },
+          now: Date.now(),
+        });
+      });
+      await startRuntimeSession({
+        sessionName: "main",
+        prompt: { prompt: "launch", source: SOURCE, ...(operator ? { _operatorPrivateReader: true } : {}) },
+        configModel: "sonnet",
+        instanceId: "test",
+        streamingSessions: new Map(),
+        stashedMessages: new Map(),
+        safeEmit: async () => {},
+        drainPendingStarts: () => {},
+        holdForRuntimeCredential: () => true,
+        crashRecovery: crashRecoveryStub,
+      });
+      const notice = String(responses.at(-1)?.response);
+      expect(notice).toContain("Atingi o limite de uso do serviço de IA.");
+      if (operator) expect(notice).toContain(`Causa: ${cause}`);
+      else expect(notice).not.toContain("Causa:");
+    },
+  );
 });
 
 describe("inspectRuntimeCredentialPools", () => {
