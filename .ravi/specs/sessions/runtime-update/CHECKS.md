@@ -35,7 +35,7 @@ Validates:
 ## Probe Credential Parity
 
 ```bash
-bun test src/runtime/credential-probe-parity.test.ts src/cli/commands/sessions-update-probe-credential.test.ts src/cli/commands/runtime-credentials.test.ts
+bun test src/runtime/credential-probe-parity.test.ts src/cli/commands/sessions-update-probe-credential.test.ts src/cli/commands/runtime-credentials.test.ts src/utils/error-diagnostic.test.ts
 ```
 
 Validates:
@@ -44,6 +44,7 @@ Validates:
 - For every request shape (upstream given, derived, wrong; model allowed or not; agent allowed or not; a missing secret) the preview and the resolution MUST select the same credential and refuse the same entries for the same reasons
 - When the pool serves nobody, `error.runtimeProbe` MUST carry `phase: "credential"` and each refusal with `label`, `reason` and `detail`; the message MUST name the step and survive the diagnostic redactor with no `[redacted` marker; `suggestedAction` MUST carry the `runtime credentials select` command with provider, model, upstream and agent
 - A missing secret MUST be named (masked env var) as the cause, in the probe and in the preview
+- The diagnostic redactor MUST keep a pool refusal list under a credential label (`Rejected credentials: <id>: <reason>; ...`) when every reason is a known pool code; any other value under a credential label MUST still be redacted, and token signatures inside the list MUST still be redacted
 
 ## Write-path Enforcement
 

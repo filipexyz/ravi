@@ -195,7 +195,7 @@ describe("runtime credential: probe and preview ask the pool the same question",
     }
   });
 
-  it("formats refusals so the diagnostic redactor keeps them (the old wording was swallowed whole)", () => {
+  it("formats refusals so the diagnostic redactor keeps them, and the old wording survives too", () => {
     const rejected = [
       {
         label: "claude-opus-shared",
@@ -213,9 +213,9 @@ describe("runtime credential: probe and preview ask the pool the same question",
     expect(egress).toBe(text);
     expect(egress).toContain("Pool refused 2 entries");
     expect(egress).toContain("nba-michael-test refused (status exhausted) because the credential health is exhausted");
-    // The wording that reached the NBA customer: the redactor treats "credentials:" as a secret assignment.
-    expect(redactDiagnosticText("Rejected credentials: claude-opus-shared: upstream_mismatch")).toContain(
-      "[redacted:credentials]",
-    );
+    // The wording that reached the NBA customer as "Rejected credentials: [redacted:credentials]":
+    // a refusal list under a credential label is entry ids and reason codes, not a secret.
+    const legacy = "Rejected credentials: claude-opus-shared: upstream_mismatch; nba-michael-test: status:exhausted.";
+    expect(redactDiagnosticText(legacy)).toBe(legacy);
   });
 });
