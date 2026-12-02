@@ -24,14 +24,18 @@ import {
 } from "../../apps/index.js";
 
 import { contractDryRun, contractFail, errorDiagnostic } from "../agent-contract.js";
+import { AppRequestPlanError, buildAppTrustPlan } from "../../apps/owner-request.js";
+import { appsOwnerRequestReturnSchema, failAppRequestPlan, sendAppOwnerRequest } from "../app-owner-request.js";
+import type { AppTrustGrantPlan } from "../../permissions/grant-requests/types.js";
 import { trustApp, untrustApp } from "../../apps/trust.js";
 
 function requireTrustOperator(op: string, asJson?: boolean): void {
   if (hasRuntimeInvocationContext()) {
-    contractFail(op, "APP_TRUST_OPERATOR_ONLY", "App trust is managed only in the operator's local terminal.", {
+    contractFail(op, "APP_TRUST_OPERATOR_ONLY", "Revoking app trust is done from the operator's local terminal.", {
       asJson,
       exitCode: 3,
       diagnostic: errorDiagnostic("Runtime invocations cannot manage app trust", { operation: op }),
+      details: { suggestedAction: "Tell the owner which app to untrust." },
     });
   }
 }
@@ -362,17 +366,34 @@ function printAppLine(record: z.infer<typeof appSummarySchema>): void {
 export class AppsCommands {
   @Command({
     name: "trust",
-    description: "Trust this exact app manifest for restricted turns (operator terminal only)",
+    description:
+      "Trust this exact app manifest for restricted turns. From the operator's terminal it applies; from a turn it asks the installation owner, who approves in their channel",
   })
-  @CliOnly()
   @CommandAccess({ kind: "mutate", resource: "apps", action: "trust", risk: "high", requiresConfirmation: true })
-  @Returns(z.object({ id: z.string(), trusted: z.boolean(), changed: z.boolean() }))
+  @Returns(
+    z.union([z.object({ id: z.string(), trusted: z.boolean(), changed: z.boolean() }), appsOwnerRequestReturnSchema]),
+  )
   trust(
     @Arg("id", { description: "App id" }) id: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
-    @Option({ flags: "--execute", description: "Confirm trust in the current manifest" }) execute?: boolean,
+    @Option({
+      flags: "--execute",
+      description:
+        "Trust it (terminal), or send the request to the owner (turn). Without it, prints the plan and exits 3",
+    })
+    execute?: boolean,
   ) {
-    requireTrustOperator("apps trust", asJson);
+    if (hasRuntimeInvocationContext()) {
+      // A turn never writes trust itself and is never sent to a terminal: the owner approves the exact plan.
+      let plan: AppTrustGrantPlan;
+      try {
+        plan = buildAppTrustPlan(id);
+      } catch (error) {
+        if (error instanceof AppRequestPlanError) failAppRequestPlan("apps trust", error, asJson);
+        failAppsCommand("apps trust", error, asJson);
+      }
+      return sendAppOwnerRequest("apps trust", plan, { asJson, execute: execute === true });
+    }
     let record: RaviAppManifestRecord;
     try {
       record = getAppManifest(id);

@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildAppTrustPlan } from "../../apps/owner-request.js";
+import { getAppManifest } from "../../apps/service.js";
+import { isAppTrusted } from "../../apps/trust.js";
 import { answerSlackApprovalClick } from "../../approval/slack-click-feedback.js";
 import { listSlackInstanceScopeAliases, setApprovalGrantorRouterConfigForTest } from "./grantors.js";
 import type { RouterConfig } from "../../router/types.js";
@@ -36,6 +41,27 @@ import {
 } from "./grant-request-adapter.js";
 
 let stateDir: string | null = null;
+
+function writeNbaApp(root: string): void {
+  const dir = join(root, "src/apps/nba");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "ravi.app.json"),
+    JSON.stringify({
+      schema: "ravi.app/v1",
+      id: "nba",
+      name: "NBA query",
+      version: "1.0.0",
+      description: "Fixture",
+      interfaces: { cli: { command: "ravi pages", json: true } },
+      context: { allow: [] },
+      operations: { "nba.read": { interface: "cli", command: "ravi pages published --json {args}", mutating: false } },
+      permissions: { required: [], optional: [], mutating: [] },
+      sandbox: { callableFromRestrictedTurns: true },
+    }),
+  );
+}
+
 let nowMs = 5_000_000;
 let sentRequests: Array<{ topic: string; data: Record<string, unknown> }> = [];
 let responses: Array<{ responseUrlId: string; payload: Record<string, unknown> }> = [];
@@ -208,6 +234,37 @@ describe("slack grant request adapter", () => {
       expect(getGrantRequest(request.id)).toMatchObject({ status: "approved", outcome: "applied" });
       expect(agentRuntimeProfileOf("xone")).toBe("full-access");
       expect(JSON.stringify(responses.at(-1)?.payload)).toContain("is now full-access");
+    });
+
+    it("sends the owner an app trust card with the manifest it pins, and trusts it on their click", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const oldCwd = process.cwd();
+      process.chdir(stateDir!);
+      try {
+        writeNbaApp(stateDir!);
+        const plan = buildAppTrustPlan("nba");
+        const { request } = await requestGrant(
+          { plan, requester: { agentId: "nba", channel: "whatsapp" } },
+          serviceDeps(),
+        );
+        const card = JSON.stringify(sentRequests.at(-1)?.data.blocks);
+        expect(card).toContain("App trust requested");
+        expect(card).toContain("app:nba");
+        expect(card).toContain(plan.manifestSha256.slice(0, 12));
+        expect(card).toContain("restricted turns");
+        // Nothing on the card says full access; the button says what it does.
+        expect(card).not.toContain("Full access");
+        expect(card).not.toContain("*full-access*");
+        expect(card).toContain('"text":"Approve"');
+
+        const outcome = await handleSlackGrantRequestInteraction(click(request.id), slackDeps);
+        expect(outcome).toEqual({ handled: true, result: "approved" });
+        expect(getGrantRequest(request.id)).toMatchObject({ status: "approved", outcome: "applied" });
+        expect(isAppTrusted(getAppManifest("nba"))).toBe(true);
+        expect(JSON.stringify(responses.at(-1)?.payload)).toContain("is now trusted in restricted turns");
+      } finally {
+        process.chdir(oldCwd);
+      }
     });
 
     it("sends the owner a contact-sandbox card for an agent and turns it on on their click", async () => {

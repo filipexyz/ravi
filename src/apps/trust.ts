@@ -61,14 +61,26 @@ export function trustApp(
   record: RaviAppManifestRecord,
   env: NodeJS.ProcessEnv = process.env,
   now: () => Date = () => new Date(),
+  /**
+   * The manifest sha256 the owner approved. The file is read once here: if it is
+   * not that sha, nothing is written, and what is written is exactly that sha (a
+   * later edit leaves the app untrusted, since trust compares the live file).
+   */
+  expectedManifestSha256?: string,
 ): { entry: AppTrustEntry; changed: boolean } {
   if (!record.valid || record.manifest?.sandbox?.callableFromRestrictedTurns !== true) {
     throw new Error(`App ${record.id} must have a valid manifest requesting sandbox.callableFromRestrictedTurns.`);
   }
   const id = record.manifest.id;
+  const manifestSha256 = manifestFileSha256(record.path);
+  if (expectedManifestSha256 !== undefined && manifestSha256 !== expectedManifestSha256) {
+    throw new Error(
+      `The manifest of ${id} is not the approved one (sha256 ${manifestSha256.slice(0, 12)}, approved ${expectedManifestSha256.slice(0, 12)}); nothing was trusted.`,
+    );
+  }
   const previous = readAppTrust(id, env);
   const entry: AppTrustEntry = {
-    manifestSha256: manifestFileSha256(record.path),
+    manifestSha256,
     manifestPath: record.path,
     trustedAt: now().toISOString(),
   };
@@ -91,4 +103,9 @@ export function untrustApp(id: string, env: NodeJS.ProcessEnv = process.env): { 
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { changed: false };
     throw error;
   }
+}
+
+/** The manifest sha256 the operator trusted for this app, or null when it is not trusted. */
+export function trustedManifestSha256(id: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  return readAppTrust(id, env)?.manifestSha256 ?? null;
 }

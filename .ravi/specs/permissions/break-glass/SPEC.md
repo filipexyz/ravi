@@ -255,3 +255,31 @@ whose contacts already run in its own sandbox is refused with
   ask the owner.
 - If the agent's sandbox mode changed between the request and the approval,
   nothing is applied; if it is already on, nothing is written.
+
+## The owner approves app install and trust (02/12/2026)
+
+`apps trust` and `apps install` are `@CliOnly`: a turn could only be sent to the
+operator's terminal, so an owner on WhatsApp was told to SSH into the server
+(NBA, 02/12 18:11Z). Installing or trusting an app widens what restricted turns
+and agents may run, so it follows the same owner request as raising an agent:
+
+- `apps trust` and `apps install` are no longer `@CliOnly` (direction of
+  02/12 18:19Z: nothing in the CLI is refused for being CLI-only). From a turn,
+  `ravi apps trust <id>` and `ravi apps install --from <absolute folder>
+  [--allow <agents>] [--trust]` build plans `app-trust` and `app-install` in
+  the grant-request core and return `pending`; from the operator's terminal
+  they apply directly. Both need the owner
+  (`planNeedsOwner`). The plan pins what the owner reads: manifest path and
+  SHA-256 (and what was trusted before); folder tree hash, version, the version
+  it replaces, the grants added and dropped, the agents that will see it, and
+  whether it is trusted.
+- Both adapters render the plan from one core description (`describe-app.ts`):
+  the core does not know the channel.
+- Applying re-reads the disk; any difference from the plan applies nothing and
+  records the reason on the request (`request-status` shows it).
+- Request identity is a key per profile and every pinned field
+  (`planExactKey`); the cooldown after a "no" is per app (`planTargetKey`), so a
+  refused trust cannot be asked again through `install --trust`.
+- Not covered here (follow-ups, design in the PR): official-index install,
+  `apps allow`, `update`, `rollback` through the same owner request; ending
+  `CLI_ONLY_COMMAND` for every other command.

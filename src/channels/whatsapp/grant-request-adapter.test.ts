@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildAppTrustPlan } from "../../apps/owner-request.js";
+import { getAppManifest } from "../../apps/service.js";
+import { isAppTrusted } from "../../apps/trust.js";
 import {
   APPROVAL_TEST_FAMILY_PHONE,
   APPROVAL_TEST_SLACK_OWNER_PHONE,
@@ -34,6 +39,27 @@ import {
 } from "./grant-request-adapter.js";
 
 let stateDir: string | null = null;
+
+function writeNbaApp(root: string): void {
+  const dir = join(root, "src/apps/nba");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "ravi.app.json"),
+    JSON.stringify({
+      schema: "ravi.app/v1",
+      id: "nba",
+      name: "NBA query",
+      version: "1.0.0",
+      description: "Fixture",
+      interfaces: { cli: { command: "ravi pages", json: true } },
+      context: { allow: [] },
+      operations: { "nba.read": { interface: "cli", command: "ravi pages published --json {args}", mutating: false } },
+      permissions: { required: [], optional: [], mutating: [] },
+      sandbox: { callableFromRestrictedTurns: true },
+    }),
+  );
+}
+
 let nowMs = 7_000_000;
 let sent: Array<{ topic: string; data: Record<string, unknown> }> = [];
 
@@ -193,6 +219,36 @@ describe("whatsapp grant request adapter", () => {
       expect(getGrantRequest(asked.request.id)).toMatchObject({ status: "approved", outcome: "applied" });
       expect(agentRuntimeProfileOf("xone")).toBe("full-access");
       expect(String(sent.at(-1)?.data.text)).toContain("agora é full-access");
+    });
+
+    it("asks the owner to trust an app in plain Portuguese and trusts it on 'aprovo' (no terminal)", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const oldCwd = process.cwd();
+      process.chdir(stateDir!);
+      try {
+        writeNbaApp(stateDir!);
+        const asked = await requestGrant(
+          { plan: buildAppTrustPlan("nba"), requester: { agentId: "nba", channel: "whatsapp" } },
+          serviceDeps(),
+        );
+        const text = String(sent.at(-1)?.data.text);
+        expect(text).toContain("Pedido para confiar num app");
+        expect(text).toContain("app:nba");
+        expect(text).toContain("turnos restritos");
+        expect(text).toContain("aprovo");
+        expect(isAppTrusted(getAppManifest("nba"))).toBe(false);
+
+        const outcome = await handleWhatsAppGrantRequestReply(
+          reply("wamid-1", "aprovo", APPROVAL_TEST_SLACK_OWNER_PHONE),
+          deps,
+        );
+        expect(outcome).toEqual({ handled: true, result: "approved" });
+        expect(getGrantRequest(asked.request.id)).toMatchObject({ status: "approved", outcome: "applied" });
+        expect(isAppTrusted(getAppManifest("nba"))).toBe(true);
+        expect(String(sent.at(-1)?.data.text)).toContain("agora é confiável em turnos restritos");
+      } finally {
+        process.chdir(oldCwd);
+      }
     });
 
     it("asks the owner for an agent's contact sandbox and turns it on on 'aprovo'", async () => {

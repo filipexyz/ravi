@@ -1,0 +1,168 @@
+/**
+ * Apply an owner-approved app plan: trust an installed manifest for restricted
+ * turns, or install an app from a local folder (and optionally show it to agents
+ * and trust it). Channel-free: the adapters only render the plan and hand back
+ * the verified decision.
+ *
+ * Every plan pins what the owner saw (the manifest sha256, the folder's tree
+ * hash, the version it replaces). The plan is re-read here, at approval time,
+ * and anything that moved since the request is refused with nothing applied.
+ */
+import { isAbsolute } from "node:path";
+import { getAppManifest } from "../../apps/service.js";
+import { commitChange, prepareLocalInstall, setExposure, type GrantsDiff } from "../../apps/store/install.js";
+import { readReceipt } from "../../apps/store/receipts.js";
+import { manifestFileSha256, trustApp, trustedManifestSha256 } from "../../apps/trust.js";
+import type { RaviAppManifestRecord } from "../../apps/types.js";
+import type { AppInstallGrantPlan, AppTrustGrantPlan } from "./types.js";
+
+/** The approved plan no longer matches what is on disk: nothing was applied. */
+export class AppPlanStaleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AppPlanStaleError";
+  }
+}
+
+/** Flatten a store grants diff into the lines an approver reads. */
+export function describeGrantsDiff(diff: GrantsDiff | null): { added: string[]; removed: string[] } {
+  if (!diff) return { added: [], removed: [] };
+  return {
+    added: [
+      ...diff.contextAllow.added.map((entry) => `context ${entry}`),
+      ...diff.operations.added.map((entry) => `operation ${entry}`),
+      ...diff.operations.changed.map((entry) => `operation ${entry} (changed)`),
+    ],
+    removed: [
+      ...diff.contextAllow.removed.map((entry) => `context ${entry}`),
+      ...diff.operations.removed.map((entry) => `operation ${entry}`),
+    ],
+  };
+}
+
+function restrictedTurnsRequested(record: RaviAppManifestRecord): boolean {
+  return record.valid && record.manifest?.sandbox?.callableFromRestrictedTurns === true;
+}
+
+/** Whether the app's current manifest is the one already trusted. */
+export function appTrustHeld(plan: AppTrustGrantPlan, env: NodeJS.ProcessEnv = process.env): boolean {
+  return trustedManifestSha256(plan.appId, env) === plan.manifestSha256;
+}
+
+/**
+ * Trust the manifest the owner approved. Refused, with nothing written, when
+ * the app's manifest moved or changed after the request, or no longer asks for
+ * restricted-turn calls.
+ */
+export function applyAppTrustPlan(
+  plan: AppTrustGrantPlan,
+  env: NodeJS.ProcessEnv = process.env,
+): { readonly changed: boolean } {
+  let record: RaviAppManifestRecord;
+  try {
+    record = getAppManifest(plan.appId, { env });
+  } catch (error) {
+    throw new AppPlanStaleError(
+      `App ${plan.appId} cannot be read any more (${error instanceof Error ? error.message : String(error)}); nothing was applied.`,
+    );
+  }
+  if (record.path !== plan.manifestPath) {
+    throw new AppPlanStaleError(
+      `App ${plan.appId} now comes from ${record.path}, not ${plan.manifestPath}; nothing was applied. Ask again.`,
+    );
+  }
+  let sha: string;
+  try {
+    sha = manifestFileSha256(record.path);
+  } catch (error) {
+    throw new AppPlanStaleError(
+      `The manifest of ${plan.appId} cannot be read (${error instanceof Error ? error.message : String(error)}); nothing was applied.`,
+    );
+  }
+  if (sha !== plan.manifestSha256) {
+    throw new AppPlanStaleError(
+      `The manifest of ${plan.appId} changed after the request (sha256 ${sha.slice(0, 12)}, approved ${plan.manifestSha256.slice(0, 12)}); nothing was applied. Ask again.`,
+    );
+  }
+  if (!restrictedTurnsRequested(record)) {
+    throw new AppPlanStaleError(
+      `The manifest of ${plan.appId} does not request sandbox.callableFromRestrictedTurns, or is invalid; nothing was applied.`,
+    );
+  }
+  try {
+    return { changed: trustApp(record, env, undefined, plan.manifestSha256).changed };
+  } catch (error) {
+    throw new AppPlanStaleError(
+      `${error instanceof Error ? error.message : String(error)} The manifest changed after the request; ask again.`,
+    );
+  }
+}
+
+/**
+ * Install the folder the owner approved, show it to the agents the plan names,
+ * and trust it when the plan says so. The folder is read again and its tree hash
+ * must equal the approved one; the installed version must still be the one the
+ * plan replaces.
+ */
+export function applyAppInstallPlan(
+  plan: AppInstallGrantPlan,
+  env: NodeJS.ProcessEnv = process.env,
+): { readonly changed: boolean; readonly version: string; readonly trusted: boolean; readonly exposedTo: string[] } {
+  if (!isAbsolute(plan.sourceDir)) {
+    throw new AppPlanStaleError(`The folder ${plan.sourceDir} is not an absolute path; nothing was applied.`);
+  }
+  const installed = readReceipt(plan.appId, env);
+  const installedNow = installed ? { version: installed.version, treeHash: installed.treeHash } : null;
+  const unchanged = installedNow?.treeHash === plan.treeHash;
+  if (!unchanged && (installedNow?.treeHash ?? null) !== (plan.from?.treeHash ?? null)) {
+    throw new AppPlanStaleError(
+      `The installed ${plan.appId} changed after the request (now ${installedNow ? `${installedNow.version}` : "not installed"}, the plan replaces ${plan.from ? plan.from.version : "nothing"}); nothing was applied. Ask again.`,
+    );
+  }
+  if (!unchanged) {
+    const prepared = prepareLocalInstall(plan.sourceDir, { allowCode: plan.allowCode }, { env });
+    if (prepared.plan.id !== plan.appId) {
+      throw new AppPlanStaleError(
+        `The folder now holds app ${prepared.plan.id}, not ${plan.appId}; nothing was applied.`,
+      );
+    }
+    if (prepared.plan.treeHash !== plan.treeHash) {
+      throw new AppPlanStaleError(
+        `The folder ${plan.sourceDir} changed after the request (tree ${prepared.plan.treeHash.slice(0, 12)}, approved ${plan.treeHash.slice(0, 12)}); nothing was applied. Ask again.`,
+      );
+    }
+    commitChange(prepared, { env });
+  }
+  const exposedTo = new Set(readReceipt(plan.appId, env)?.exposedTo ?? []);
+  for (const agent of plan.allowAgents) {
+    const { receipt } = setExposure(plan.appId, agent, true, { env });
+    for (const entry of receipt.exposedTo) exposedTo.add(entry);
+  }
+  let trusted = false;
+  if (plan.trust) {
+    const record = getAppManifest(plan.appId, { env });
+    if (!restrictedTurnsRequested(record)) {
+      throw new AppPlanStaleError(
+        `${plan.appId} was installed, but its manifest does not request sandbox.callableFromRestrictedTurns: it was not trusted.`,
+      );
+    }
+    trustApp(record, env);
+    trusted = true;
+  }
+  return { changed: !unchanged, version: plan.version, trusted, exposedTo: [...exposedTo].sort() };
+}
+
+/** Everything the install plan would do is already in place. */
+export function appInstallHeld(plan: AppInstallGrantPlan, env: NodeJS.ProcessEnv = process.env): boolean {
+  const installed = readReceipt(plan.appId, env);
+  if (installed?.treeHash !== plan.treeHash) return false;
+  if (!plan.allowAgents.every((agent) => installed.exposedTo.includes(agent))) return false;
+  if (!plan.trust) return true;
+  try {
+    const record = getAppManifest(plan.appId, { env });
+    return trustedManifestSha256(plan.appId, env) === manifestFileSha256(record.path);
+  } catch {
+    // no-cause: an unreadable installed manifest is not trusted, so the plan still has work to do.
+    return false;
+  }
+}
