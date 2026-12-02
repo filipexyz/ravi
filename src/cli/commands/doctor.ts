@@ -2048,10 +2048,14 @@ function buildRegisteredAgentsCheck(agents: ReturnType<typeof dbListAgents>): Le
 export function buildContactSandboxCheck(
   agents: ReadonlyArray<Pick<AgentConfig, "id" | "provider" | "model" | "modelPresetId" | "defaults">>,
 ): LegacyDoctorCheck {
+  const unresolved: string[] = [];
   const codex = agents.filter((agent) => {
     try {
       return resolveAgentRuntimeDefaultProvider(agent) === "codex";
-    } catch {
+    } catch (error) {
+      // The provider could not be resolved (defaults unreadable, bad preset): fall back to the stored
+      // provider and say so in the check, instead of hiding the agent.
+      unresolved.push(`${agent.id}: ${error instanceof Error ? error.message : String(error)}`);
       return agent.provider === "codex";
     }
   });
@@ -2070,7 +2074,10 @@ export function buildContactSandboxCheck(
         codex.length === 0
           ? "no codex agents"
           : `all ${codex.length} codex agent(s) run their contacts in the restricted sandbox`,
-      data: { codexAgents: codex.length, openAgents: [], restrictedAgents: restricted },
+      ...(unresolved.length
+        ? { details: unresolved.map((line) => `provider unresolved, used stored value: ${line}`) }
+        : {}),
+      data: { codexAgents: codex.length, openAgents: [], restrictedAgents: restricted, unresolved },
     };
   }
   return {
@@ -2080,10 +2087,18 @@ export function buildContactSandboxCheck(
     status: "ok",
     severity: "info",
     summary: `${open.length} codex agent(s) run their contacts in the agent's own sandbox (contact sandbox off by default since 02/12): ${open.map((agent) => agent.id).join(", ")}`,
-    details: open.map((agent) => agent.id),
+    details: [
+      ...open.map((agent) => agent.id),
+      ...unresolved.map((line) => `provider unresolved, used stored value: ${line}`),
+    ],
     fixHint:
       "to keep a contact read-only and without network on an agent: ravi agents permissions <id> --contact-sandbox restricted --execute",
-    data: { codexAgents: codex.length, openAgents: open.map((agent) => agent.id), restrictedAgents: restricted },
+    data: {
+      codexAgents: codex.length,
+      openAgents: open.map((agent) => agent.id),
+      restrictedAgents: restricted,
+      unresolved,
+    },
   };
 }
 
