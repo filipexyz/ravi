@@ -8,6 +8,8 @@
 import { readFileSync } from "node:fs";
 import { createOmniClient, type OmniClient } from "./client.js";
 import { logger } from "../utils/logger.js";
+// Namespace import: a test that mocks the router database partially must still load this module.
+import * as sentRecord from "../router/router-db.js";
 import type { OmniUserMention } from "./mentions.js";
 import {
   type GuardedSession,
@@ -34,15 +36,35 @@ function isRetryable(err: unknown): boolean {
 export interface OmniSenderOptions {
   /** Knowledge guard row for (Omni instance UUID, normalized JID); defaults to the knowledge.db lookup. */
   knowledgeGuard?: (instanceId: string, to: string) => GuardedSession | null;
+  /**
+   * Records the provider id of a sent message as Ravi's (the daemon passes `dbRecordChannelSentMessage`). Off by
+   * default: a sender built elsewhere (a CLI command, a test) writes nothing.
+   */
+  recordSentMessage?: (input: { providerMessageId: string; instanceId: string }) => void;
 }
 
 export class OmniSender {
   private client: OmniClient;
   private knowledgeGuard: (instanceId: string, to: string) => GuardedSession | null;
+  private recordSentMessage: (input: { providerMessageId: string; instanceId: string }) => void;
 
   constructor(apiUrl: string, apiKey: string, options: OmniSenderOptions = {}) {
     this.client = createOmniClient({ baseUrl: apiUrl, apiKey });
     this.knowledgeGuard = options.knowledgeGuard ?? ((instanceId, to) => guardedSessionForInstanceChat(instanceId, to));
+    this.recordSentMessage = options.recordSentMessage ?? (() => {});
+  }
+
+  /**
+   * Proof for another account of Ravi that receives this message: Ravi wrote it, not the person whose number this
+   * instance uses. Never fails a send that already happened.
+   */
+  private recordSent(instanceId: string, messageId: string | undefined): void {
+    if (!messageId) return;
+    try {
+      this.recordSentMessage({ providerMessageId: messageId, instanceId });
+    } catch (err) {
+      log.warn("Failed to record the provider id of a sent message", { instanceId, error: err });
+    }
   }
 
   /**
@@ -120,6 +142,7 @@ export class OmniSender {
           }),
         `send(${instanceId})`,
       )) as { messageId?: string };
+      this.recordSent(instanceId, result.messageId);
       return { messageId: result.messageId };
     } catch (err) {
       log.error("Failed to send message", { instanceId, to, error: err });
@@ -217,6 +240,7 @@ export class OmniSender {
         caption,
         ...(voiceNote ? { voiceNote: true } : {}),
       });
+      this.recordSent(instanceId, result.messageId);
       return { messageId: result.messageId };
     } catch (err) {
       log.error("Failed to send media", { instanceId, to, localPath, type, error: err });
@@ -239,6 +263,7 @@ export class OmniSender {
         to,
         base64,
       });
+      this.recordSent(instanceId, result.messageId);
       return { messageId: result.messageId };
     } catch (err) {
       log.error("Failed to send sticker", { instanceId, to, localPath, error: err });
@@ -268,4 +293,12 @@ export class OmniSender {
   getClient(): OmniClient {
     return this.client;
   }
+}
+
+/**
+ * The daemon's Omni sender: every id it sends goes to Ravi's send record, which a sibling account that receives the
+ * message in a direct chat reads to tell an agent account of Ravi from a person who shares the number.
+ */
+export function createRecordingOmniSender(apiUrl: string, apiKey: string): OmniSender {
+  return new OmniSender(apiUrl, apiKey, { recordSentMessage: (input) => sentRecord.dbRecordChannelSentMessage(input) });
 }

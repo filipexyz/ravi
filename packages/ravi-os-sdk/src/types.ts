@@ -6651,10 +6651,13 @@ export type ChannelsRestartReturn = {
       warnings: string[];
     };
     health?: {
+      attempts?: number;
       checkedAt: number;
+      detail?: string;
       reachable: boolean;
       reason?: string;
       status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+      waitedMs?: number;
     };
     pm2Available: boolean;
     processName: string;
@@ -6674,6 +6677,15 @@ export type ChannelsRestartReturn = {
         channelId: string;
         connectedAt?: number;
         detail?: string;
+        held?: {
+          count: number;
+          lastHeldAt?: number;
+          oldestHeldAt?: number;
+          reasons: Array<{
+            count: number;
+            reason: string;
+          }>;
+        };
         id: string;
         lastPongAt?: number;
         reason?: string;
@@ -6891,10 +6903,13 @@ export type ChannelsStartReturn = {
       warnings: string[];
     };
     health?: {
+      attempts?: number;
       checkedAt: number;
+      detail?: string;
       reachable: boolean;
       reason?: string;
       status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+      waitedMs?: number;
     };
     pm2Available: boolean;
     processName: string;
@@ -6914,6 +6929,15 @@ export type ChannelsStartReturn = {
         channelId: string;
         connectedAt?: number;
         detail?: string;
+        held?: {
+          count: number;
+          lastHeldAt?: number;
+          oldestHeldAt?: number;
+          reasons: Array<{
+            count: number;
+            reason: string;
+          }>;
+        };
         id: string;
         lastPongAt?: number;
         reason?: string;
@@ -7031,10 +7055,13 @@ export type ChannelsStatusReturn = {
     warnings: string[];
   };
   health?: {
+    attempts?: number;
     checkedAt: number;
+    detail?: string;
     reachable: boolean;
     reason?: string;
     status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+    waitedMs?: number;
   };
   pm2Available: boolean;
   processName: string;
@@ -7054,6 +7081,15 @@ export type ChannelsStatusReturn = {
       channelId: string;
       connectedAt?: number;
       detail?: string;
+      held?: {
+        count: number;
+        lastHeldAt?: number;
+        oldestHeldAt?: number;
+        reasons: Array<{
+          count: number;
+          reason: string;
+        }>;
+      };
       id: string;
       lastPongAt?: number;
       reason?: string;
@@ -7175,10 +7211,13 @@ export type ChannelsStopReturn = {
       warnings: string[];
     };
     health?: {
+      attempts?: number;
       checkedAt: number;
+      detail?: string;
       reachable: boolean;
       reason?: string;
       status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+      waitedMs?: number;
     };
     pm2Available: boolean;
     processName: string;
@@ -7198,6 +7237,15 @@ export type ChannelsStopReturn = {
         channelId: string;
         connectedAt?: number;
         detail?: string;
+        held?: {
+          count: number;
+          lastHeldAt?: number;
+          oldestHeldAt?: number;
+          reasons: Array<{
+            count: number;
+            reason: string;
+          }>;
+        };
         id: string;
         lastPongAt?: number;
         reason?: string;

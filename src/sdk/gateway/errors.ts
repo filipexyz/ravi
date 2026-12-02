@@ -7,6 +7,7 @@ import {
   CONTRACT_EXIT_ERROR,
   contractFailureOutcome,
   sanitizePublicContractMessage,
+  unhandledFailureMessage,
   type ContractErrorEnvelope,
   type ContractFailureOutcome,
 } from "../../cli/agent-contract.js";
@@ -161,7 +162,7 @@ export function contractErrorResponse(
       ...envelope.error,
       message:
         error.code === "UNHANDLED_ERROR"
-          ? `${error.op} failed internally. Report the requestId to the operator before retrying.`
+          ? unhandledFailureMessage(error.op, envelope.error.cause, "requestId")
           : ((!legacyGeneric ? safeMessage : undefined) ??
             `${error.op} failed (${error.code}). Report this requestId to the operator.`),
       suggestedAction:

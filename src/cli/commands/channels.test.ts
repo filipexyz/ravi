@@ -793,6 +793,28 @@ describe("channels live status", () => {
     });
   });
 
+  it("says what unreachable means: no answer in N ms from a live PID, or nobody listening (WA-8)", async () => {
+    const busy = await buildChannelsLiveStatusJson({
+      pm2Available: true,
+      processes: [ONLINE_CHANNELS_PROCESS],
+      probe: async () => ({ reachable: false, reason: "timeout", waitedMs: 6_500, attempts: 2 }),
+      now: () => 1_721_563_204_000,
+    });
+    expect(busy).toMatchObject({
+      health: { status: "unreachable", reason: "timeout", waitedMs: 6_500, attempts: 2 },
+    });
+    expect((busy.health as { detail: string }).detail).toContain("no answer in 6500 ms (2 attempts)");
+    expect((busy.health as { detail: string }).detail).toContain("PM2 shows online");
+
+    const gone = await buildChannelsLiveStatusJson({
+      pm2Available: true,
+      processes: [ONLINE_CHANNELS_PROCESS],
+      probe: async () => ({ reachable: false, reason: "no_responders", waitedMs: 3, attempts: 1 }),
+      now: () => 1_721_563_204_000,
+    });
+    expect((gone.health as { detail: string }).detail).toContain("nothing listens");
+  });
+
   it("retries against a new PM2 PID when the runner restarts during the probe", async () => {
     const restartedSnapshot = createChannelRunnerHealthSnapshot({
       ...liveRunnerStatus(),

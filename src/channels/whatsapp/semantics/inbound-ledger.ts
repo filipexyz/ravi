@@ -85,6 +85,11 @@ export interface ResolveInboundChatInput {
   /** Contact intake policy of the instance. */
   intakeMode: ContactIntakeMode;
   defaultContactTags: string[] | null;
+  /**
+   * Proof that Ravi itself sent this message (see `resolveSenderPlatformIdentity`). Read in a direct chat only: in a
+   * group, an agent account's number keeps deciding by itself, so sibling accounts of Ravi never answer each other.
+   */
+  foreignAgentProof?: () => boolean;
 }
 
 export interface ResolvedInboundChat {
@@ -118,14 +123,17 @@ export function resolveInboundChat(input: ResolveInboundChatInput): ResolvedInbo
     provenance,
     intakeMode,
     defaultContactTags,
+    foreignAgentProof,
   } = input;
 
+  const directChat = !isGroup && !threadId && !isNonDmChannel;
   let senderPlatformIdentity = resolveSenderPlatformIdentity({
     channel,
     instanceId,
     normalizedSenderId,
     rawSenderId: senderPhone,
     rawProviderSenderId: from,
+    ...(foreignAgentProof && directChat ? { foreignAgentProof } : {}),
   });
   let senderContact =
     senderPlatformIdentity?.ownerType === "contact" && senderPlatformIdentity.ownerId

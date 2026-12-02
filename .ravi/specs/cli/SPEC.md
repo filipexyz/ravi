@@ -123,7 +123,11 @@ The canonical failure value is a `ContractError` and its envelope:
   an expected refusal without a throwable MUST state the concrete failed
   precondition and its operation/origin.
 - An unexpected exception is normalized as `UNHANDLED_ERROR`, exit `1`, with
-  the real operation, a stable headline and its original failure reason.
+  the real operation and its original failure reason. The headline states that
+  redacted reason (`<op> failed: <cause>`); the generic "failed internally"
+  sentence is reserved for a failure with no cause at all. Known infrastructure
+  failures (internal bus timeout or no responder, full disk) are classified
+  before this fallback (`quality/error-contract`).
   Internal throws retain the original throwable and nested cause chain.
   Integration wrappers may attach typed context and known credential values
   for later redaction; they MUST NOT replace the throwable with a sanitized
