@@ -30,19 +30,28 @@ export function hashOwnerClaimCode(normalized: string): string {
   return createHash("sha256").update(`ravi-owner-claim:${normalized}`).digest("hex");
 }
 
-// A message that is only a code, with an optional word before it ("código 7KQ2-9XHM-...").
-const CODE_MESSAGE =
-  /^(?:c[oó]digo|codigo|code|claim)?\s*:?\s*([0-9a-z]{4}[\s-]?[0-9a-z]{4}[\s-]?[0-9a-z]{4})\s*[.!]?$/i;
+// A message that is only a code, in the explicit shape the bot shows (`7KQ2-9XHM-4RTV`, the two hyphens
+// required), or after a fixed word ("código 7kq2 9xhm 4rtv"). A loose word of twelve letters ("desenvolvido")
+// or a bare number is never read as a code: it goes on to the agent and spends no attempt.
+const HYPHENATED_CODE = /^([0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})\s*[.!]?$/i;
+const PREFIXED_CODE = /^(?:c[oó]digo|code|claim)\s*:?\s+([0-9a-z]{4}[\s-]?[0-9a-z]{4}[\s-]?[0-9a-z]{4})\s*[.!]?$/i;
 
 /**
  * The code a person sent, when the message is just a code. A channel prompt
  * may carry a header line before the person's own text (`[Slack ... ] name: `);
  * only the last line counts, without that header.
  */
+function matchCode(candidate: string): RegExpExecArray | null {
+  const trimmed = candidate.trim();
+  return HYPHENATED_CODE.exec(trimmed) ?? PREFIXED_CODE.exec(trimmed);
+}
+
 export function extractOwnerClaimCode(text: string): string | null {
   const lines = text.trim().split("\n");
-  const last = (lines[lines.length - 1] ?? "").trim().replace(/^\[[^\]]*\]\s*[^:\n]{0,120}:\s*/, "");
-  const match = CODE_MESSAGE.exec(last.trim());
+  // The header is `[channel ... mid:...]`, then either the text (WhatsApp) or `name: text` (Slack).
+  const afterHeader = (lines[lines.length - 1] ?? "").trim().replace(/^\[[^\]]*\]\s*/, "");
+  const afterName = afterHeader.replace(/^[^:\n]{0,120}:\s*/, "");
+  const match = matchCode(afterHeader) ?? (afterName !== afterHeader ? matchCode(afterName) : null);
   if (!match?.[1]) return null;
   return normalizeOwnerClaimCode(match[1]);
 }

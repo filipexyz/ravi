@@ -51,6 +51,16 @@ function ensureTable(): void {
       )`,
     )
     .run();
+  getDb()
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS owner_claim_failures (
+        code_id TEXT NOT NULL,
+        sender_key TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (code_id, sender_key)
+      )`,
+    )
+    .run();
 }
 
 function toRecord(row: Row): OwnerClaimCodeRecord {
@@ -107,18 +117,59 @@ export function getLiveOwnerClaimCode(now: number): OwnerClaimCodeRecord | null 
   return row ? toRecord(row) : null;
 }
 
-/** Count one wrong guess against the live code; at the limit the code is locked for good. */
-export function recordOwnerClaimFailure(id: string, maxAttempts: number): OwnerClaimCodeRecord | null {
+/** Wrong guesses one verified sender already spent on this code. */
+export function getOwnerClaimSenderAttempts(codeId: string, senderKey: string): number {
   ensureTable();
-  getDb()
-    .prepare(
+  const row = getDb()
+    .prepare(`SELECT attempts FROM owner_claim_failures WHERE code_id = ? AND sender_key = ?`)
+    .get(codeId, senderKey) as { attempts: number } | undefined;
+  return row?.attempts ?? 0;
+}
+
+/**
+ * Count one wrong guess: against the sender who made it, and against the code
+ * as a whole. A sender who reaches `perSender` is locked out of this code
+ * alone; the code itself locks only at the much higher `total`, so one
+ * stranger cannot lock out the person the code was meant for.
+ */
+export function recordOwnerClaimFailure(input: {
+  readonly codeId: string;
+  readonly senderKey: string;
+  readonly perSender: number;
+  readonly total: number;
+}): { readonly senderLocked: boolean; readonly codeLocked: boolean; readonly senderAttempts: number } {
+  ensureTable();
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO owner_claim_failures (code_id, sender_key, attempts) VALUES (?, ?, 1)
+       ON CONFLICT(code_id, sender_key) DO UPDATE SET attempts = attempts + 1`,
+    ).run(input.codeId, input.senderKey);
+    db.prepare(
       `UPDATE owner_claim_codes
          SET failed_attempts = failed_attempts + 1,
              status = CASE WHEN failed_attempts + 1 >= ? THEN 'locked' ELSE status END
        WHERE id = ? AND status = 'active'`,
+    ).run(input.total, input.codeId);
+  })();
+  const senderAttempts = getOwnerClaimSenderAttempts(input.codeId, input.senderKey);
+  return {
+    senderAttempts,
+    senderLocked: senderAttempts >= input.perSender,
+    codeLocked: getOwnerClaimCode(input.codeId)?.status === "locked",
+  };
+}
+
+/** Undo a consume after the owner write failed: the code is live again, as it was. */
+export function reopenOwnerClaimCode(id: string): void {
+  ensureTable();
+  getDb()
+    .prepare(
+      `UPDATE owner_claim_codes
+         SET status = 'active', consumed_at = NULL, consumed_by_contact_id = NULL, consumed_via = NULL
+       WHERE id = ? AND status = 'consumed'`,
     )
-    .run(maxAttempts, id);
-  return getOwnerClaimCode(id);
+    .run(id);
 }
 
 /** Single use: true only for the one caller that moved the code from active to consumed. */

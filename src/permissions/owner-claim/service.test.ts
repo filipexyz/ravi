@@ -13,6 +13,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { extractOwnerClaimCode, normalizeOwnerClaimCode } from "./code.js";
 import {
   OWNER_CLAIM_MAX_FAILED_ATTEMPTS,
+  OWNER_CLAIM_MAX_TOTAL_FAILED_ATTEMPTS,
   OWNER_CLAIM_TTL_MS,
   OwnerClaimError,
   currentOwnerContactIds,
@@ -128,16 +129,91 @@ describe("owner claim (core, no channel)", () => {
     expect(() => issueOwnerClaimCode({ kind: "operator-terminal" }, deps)).not.toThrow();
   });
 
-  it("locks the code after five wrong guesses, and the right code no longer works", () => {
+  it("locks out a sender after five wrong guesses, and only that sender", () => {
     const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
     let last: ReturnType<typeof redeemOwnerClaimCode> = { kind: "not_a_claim" };
     for (let attempt = 0; attempt < OWNER_CLAIM_MAX_FAILED_ATTEMPTS; attempt += 1) {
       last = redeemOwnerClaimCode({ code: wrongCode(issued.code), sender: whatsapp(APPROVAL_TEST_LEAD_PHONE) }, deps);
     }
     expect(last).toEqual({ kind: "refused", reason: "locked", codeId: issued.id });
+    // The stranger who kept guessing is out, even with the right code.
+    expect(redeemOwnerClaimCode({ code: issued.code, sender: whatsapp(APPROVAL_TEST_LEAD_PHONE) }, deps)).toEqual({
+      kind: "refused",
+      reason: "locked",
+      codeId: issued.id,
+    });
+    // The person the code was meant for is not locked out by them.
+    expect(redeemOwnerClaimCode({ code: issued.code, sender: whatsapp(APPROVAL_TEST_STRANGER_PHONE) }, deps)).toEqual({
+      kind: "claimed",
+      contactId: pending.id,
+      codeId: issued.id,
+    });
+  });
+
+  it("locks the code itself only at the much higher total, and says so", () => {
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
+    const events: string[] = [];
+    const watched = { now: () => nowMs, emit: async (topic: string) => void events.push(topic) };
+    let last: ReturnType<typeof redeemOwnerClaimCode> = { kind: "not_a_claim" };
+    for (let attempt = 0; attempt < OWNER_CLAIM_MAX_TOTAL_FAILED_ATTEMPTS; attempt += 1) {
+      last = redeemOwnerClaimCode(
+        { code: wrongCode(issued.code), sender: whatsapp(`55119000${String(attempt).padStart(5, "0")}`) },
+        watched,
+      );
+    }
+    expect(last).toEqual({ kind: "refused", reason: "locked", codeId: issued.id });
+    expect(events).toContain("ravi.audit.owner_claim_locked");
     expect(redeemOwnerClaimCode({ code: issued.code, sender: whatsapp(APPROVAL_TEST_STRANGER_PHONE) }, deps)).toEqual({
       kind: "not_a_claim",
     });
+    expect(currentOwnerContactIds()).toEqual([]);
+  });
+
+  it("undoes a claim whose write fails half-way: status back, no tag, the code live again", () => {
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
+    const broken = {
+      now: () => nowMs,
+      writeOwner: (contactId: string) => {
+        setContactStatus(contactId, "allowed");
+        throw new Error("tag store unavailable");
+      },
+    };
+    expect(redeemOwnerClaimCode({ code: issued.code, sender: whatsapp(APPROVAL_TEST_STRANGER_PHONE) }, broken)).toEqual(
+      {
+        kind: "refused",
+        reason: "failed",
+        codeId: issued.id,
+      },
+    );
+    expect(getContactById(pending.id)?.status).toBe("pending");
+    expect(getContactById(pending.id)?.tags ?? []).not.toContain("permission-owner");
+    expect(currentOwnerContactIds()).toEqual([]);
+    expect(getOwnerClaimCode(issued.id)?.status).toBe("active");
+    // A second try, with the store back, claims normally.
+    expect(redeemOwnerClaimCode({ code: issued.code, sender: whatsapp(APPROVAL_TEST_STRANGER_PHONE) }, deps)).toEqual({
+      kind: "claimed",
+      contactId: pending.id,
+      codeId: issued.id,
+    });
+  });
+
+  it("undoes a tag that got in when the write fails after it", () => {
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
+    const broken = {
+      now: () => nowMs,
+      writeOwner: (contactId: string) => {
+        setContactStatus(contactId, "allowed");
+        addContactTag(contactId, "permission-owner");
+        throw new Error("crashed after the tag");
+      },
+    };
+    expect(
+      redeemOwnerClaimCode({ code: issued.code, sender: whatsapp(APPROVAL_TEST_STRANGER_PHONE) }, broken),
+    ).toMatchObject({
+      reason: "failed",
+    });
+    expect(getContactById(pending.id)?.tags ?? []).not.toContain("permission-owner");
+    expect(getContactById(pending.id)?.status).toBe("pending");
     expect(currentOwnerContactIds()).toEqual([]);
   });
 
@@ -178,9 +254,20 @@ describe("owner claim (core, no channel)", () => {
     });
   });
 
-  it("refuses a sender it cannot resolve to a contact, and tags nobody", () => {
+  it("makes a first-time sender the owner: their contact is created from the verified sender, then approved", () => {
     const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
-    expect(redeemOwnerClaimCode({ code: issued.code, sender: whatsapp("5511900000000") }, deps)).toEqual({
+    const result = redeemOwnerClaimCode(
+      { code: issued.code, sender: { channel: "whatsapp", senderId: "5511900000000", instanceId: "line" } },
+      deps,
+    );
+    expect(result).toMatchObject({ kind: "claimed", codeId: issued.id });
+    const [ownerId] = currentOwnerContactIds();
+    expect(getContactById(ownerId as string)?.status).toBe("allowed");
+  });
+
+  it("refuses a sender that cannot be a contact, and tags nobody", () => {
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
+    expect(redeemOwnerClaimCode({ code: issued.code, sender: whatsapp("not-a-person") }, deps)).toEqual({
       kind: "refused",
       reason: "unknown_sender",
       codeId: issued.id,
@@ -252,6 +339,14 @@ describe("owner claim intake (before any agent)", () => {
     expect(getOwnerClaimCode(issued.id)?.status).toBe("active");
   });
 
+  it("lets an ordinary twelve-letter word through to the agent and spends no attempt", () => {
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
+    expect(interceptOwnerClaimPrompt(directPrompt("desenvolvido", APPROVAL_TEST_STRANGER_PHONE), deps).handled).toBe(
+      false,
+    );
+    expect(getOwnerClaimCode(issued.id)?.failedAttempts).toBe(0);
+  });
+
   it("lets a code-shaped message through to the agent while no code is live", () => {
     expect(interceptOwnerClaimPrompt(directPrompt("ABCD-EFGH-JKMN", APPROVAL_TEST_STRANGER_PHONE), deps).handled).toBe(
       false,
@@ -263,5 +358,19 @@ describe("owner claim intake (before any agent)", () => {
     expect(extractOwnerClaimCode("código: 7kq2 9xhm 4rtv")).toBe("7KQ29XHM4RTV");
     expect(extractOwnerClaimCode("o código é 7KQ2-9XHM-4RTV")).toBeNull();
     expect(extractOwnerClaimCode("7KQ2-9XHM-4RTU")).toBeNull();
+    // A loose word of twelve letters or a bare number is never a code.
+    expect(extractOwnerClaimCode("desenvolvido")).toBeNull();
+    expect(extractOwnerClaimCode("551199887766")).toBeNull();
+    expect(extractOwnerClaimCode("7KQ29XHM4RTV")).toBeNull();
+    expect(extractOwnerClaimCode("código 7KQ29XHM4RTV")).toBe("7KQ29XHM4RTV");
+    // The headers channels really put before the person's text.
+    expect(
+      extractOwnerClaimCode("[whatsapp +5500000000303 New owner mid:X 02/12/2026, 12:38 wed] 7KQ2-9XHM-4RTV"),
+    ).toBe("7KQ29XHM4RTV");
+    expect(extractOwnerClaimCode("[Slack D0 mid:1.2 2026-12-02T14:00:00Z] pessoa (<@U1>): 7KQ2-9XHM-4RTV")).toBe(
+      "7KQ29XHM4RTV",
+    );
+    expect(extractOwnerClaimCode("[whatsapp +55 X mid:Y] código: 7kq2 9xhm 4rtv")).toBe("7KQ29XHM4RTV");
+    expect(extractOwnerClaimCode("[whatsapp +55 X mid:Y] desenvolvido")).toBeNull();
   });
 });

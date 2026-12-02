@@ -60,6 +60,17 @@ every access request reaches that person in the chat.
 - **MUST** approve the contact and tag it `permission-owner` together, inside
   `runApprovedBreakGlassGrant`, with the claimant as the event actor; the claim
   is announced on `ravi.audit.owner_claim`.
+- **MUST** read the code only in its explicit shape: `XXXX-XXXX-XXXX` (hyphens required) or after a fixed
+  word (`código`, `code`, `claim`). A loose word of twelve letters or a bare number is never a code, goes on to
+  the agent and spends no attempt.
+- **MUST** count wrong guesses per verified sender: five lock that sender out of that code only; the code itself
+  locks only at fifty wrong guesses in total, announced on `ravi.audit.owner_claim_locked`.
+- **MUST** approve and tag together, or neither: a write that fails half-way is undone (status back, tag removed
+  if it got in) and the code is live again.
+- **MAY** create the contact of a first-time sender from the platform sender the channel verified, pending,
+  before approving it; a sender that cannot be a contact is refused (`unknown_sender`).
+- Known limit: on a line with DMs `closed` or `pairing`, a sender with no route is held for review before the
+  session dispatcher, so the claim is not read there. A new installation's lines default to `open`.
 - **MUST NOT** depend on any channel: Slack, WhatsApp and the rest only deliver
   the message and its verified sender.
 

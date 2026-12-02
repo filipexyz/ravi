@@ -78,6 +78,7 @@ export function interceptOwnerClaimPrompt(
           ...(aliases.length ? { senderAliases: [...new Set(aliases)] } : {}),
           ...(context.accountId ? { accountId: context.accountId } : {}),
           ...(context.instanceId ? { instanceId: context.instanceId } : {}),
+          ...(context.senderName ? { senderName: context.senderName } : {}),
         },
       },
       dependencies,
