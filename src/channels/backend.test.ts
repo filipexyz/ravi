@@ -1288,17 +1288,21 @@ describe("native WhatsApp direct message, agent reply back to the chat", () => {
     const line = await startNativeLine();
     await sendDirectMessage(line.fake);
     const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+    // Stopping the runtime alone unregisters its sinks: the host lease is still alive here.
     await line.runtime.stop();
-    line.lease.dispose();
-    await expect(
-      projectChannelRuntimeEvent({
-        metadata,
-        event: { type: "turn.complete" } as never,
-        responseText: "tarde",
-        occurredAt: at + 3,
-      }),
-    ).rejects.toThrow("sink is unavailable");
-    expect(line.jobs).toHaveLength(0);
+    try {
+      await expect(
+        projectChannelRuntimeEvent({
+          metadata,
+          event: { type: "turn.complete" } as never,
+          responseText: "tarde",
+          occurredAt: at + 3,
+        }),
+      ).rejects.toThrow("sink is unavailable");
+      expect(line.jobs).toHaveLength(0);
+    } finally {
+      line.lease.dispose();
+    }
   });
 
   it("refuses, before anything is queued, a destination that does not decode to a WhatsApp chat", async () => {
