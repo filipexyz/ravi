@@ -732,15 +732,28 @@ export class SlackWebApiClient {
     if (!upload.ok) {
       throw new Error(`Slack file content upload failed: ${upload.status} ${upload.statusText}`.trim());
     }
-    const raw = await this.apiRequest<SlackApiResponse>(
-      "files.completeUploadExternal",
-      this.botToken,
-      compactBody({
-        files: JSON.stringify([{ id: fileId, title: input.title ?? input.filename }]),
-        channel_id: input.channel,
-        thread_ts: input.threadTs,
-      }),
-    );
+    let raw: SlackApiResponse;
+    try {
+      raw = await this.apiRequest<SlackApiResponse>(
+        "files.completeUploadExternal",
+        this.botToken,
+        compactBody({
+          files: JSON.stringify([{ id: fileId, title: input.title ?? input.filename }]),
+          channel_id: input.channel,
+          thread_ts: input.threadTs,
+        }),
+      );
+    } catch (error) {
+      // The bytes are already on Slack: what failed is the step that shares them (review N1 of #1242).
+      if (!(error instanceof SlackTransportError)) throw error;
+      throw new SlackTransportError(
+        error.method,
+        error.host,
+        error.connectionCode,
+        error.cause,
+        "the file content was uploaded but not shared",
+      );
+    }
     return { fileId, raw };
   }
 
@@ -982,13 +995,16 @@ export class SlackTransportError extends CliExpectedError {
     readonly host: string,
     readonly connectionCode: string,
     cause: unknown,
+    /** What an earlier step of the same operation already did; "nothing was sent" when there is none. */
+    readonly earlierEffect?: string,
   ) {
+    const effect = earlierEffect ?? "nothing was sent";
     super(
-      `Slack ${method}: no connection to ${host} (${connectionCode}); nothing was sent.`,
+      `Slack ${method}: no connection to ${host} (${connectionCode}); ${effect}.`,
       "SLACK_UNREACHABLE",
       1,
-      `Check that this machine reaches ${host}, then retry; nothing was sent.`,
-      { retryable: true, transient: true, mayHaveRun: false },
+      `Check that this machine reaches ${host}, then retry; ${effect}.`,
+      { retryable: true, transient: true, mayHaveRun: earlierEffect !== undefined },
     );
     this.name = "SlackTransportError";
     this.cause = cause;
