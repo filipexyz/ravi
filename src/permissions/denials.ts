@@ -153,8 +153,12 @@ export function recordAndEmitPermissionDenial(input: RecordAndEmitPermissionDeni
 
 export function emitPermissionDeniedAudit(event: PermissionDeniedAuditEvent): void {
   if (process.env.RAVI_SUPPRESS_AUDIT_EVENTS === "1") return;
+  const { blockType: rawBlockType, ...rest } = event;
+  // The event keeps a category only when it is a code, the same filter as the ledger.
+  const blockType = normalizeBlockType(rawBlockType);
   const enriched = sanitizePublicValue({
-    ...event,
+    ...rest,
+    ...(blockType ? { blockType } : {}),
     dedupeKey: event.dedupeKey ?? buildAuditDeniedDedupeKey(event),
   }) as PermissionDeniedAuditEvent;
 

@@ -7,7 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preparePublication, executePublication } from "./service.js";
 import { publicationFixture } from "./test-fixture.js";
-import { prError, projectPublicationDetails, publicationFailureHeadline } from "./contracts.js";
+import {
+  PUBLICATION_RECOVERY_CODES,
+  prError,
+  projectPublicationDetails,
+  publicationFailureHeadline,
+  publicationRecoveryAction,
+} from "./contracts.js";
 import { githubClient, GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
 import { parseCommit, LocalGit } from "./git.js";
 import { ContractError } from "../cli/agent-contract.js";
@@ -656,5 +662,23 @@ describe("verified Git Data API publication", () => {
     f.git(["replace", f.sha(), f.git(["rev-parse", "dev"]).toString().trim()]);
     const git = new LocalGit(f.cwd);
     expect((await git.object("commit", f.sha())).toString()).toContain("change");
+  });
+});
+
+describe("publication recovery copy", () => {
+  const generic = publicationRecoveryAction("SOMETHING_NEW");
+
+  it("gives each known code its own next step and headline", () => {
+    expect(PUBLICATION_RECOVERY_CODES.length).toBe(18);
+    for (const code of PUBLICATION_RECOVERY_CODES) {
+      expect(publicationRecoveryAction(code), code).not.toBe(generic);
+      expect(publicationFailureHeadline(code), code).toBeString();
+    }
+  });
+
+  it("reads an object key that is not a code as unknown", () => {
+    for (const key of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+      expect(publicationRecoveryAction(key)).toBe(generic);
+    }
   });
 });

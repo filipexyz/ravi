@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
+  emitPermissionDeniedAudit,
   flushPermissionAuditEvents,
   listPermissionDenials,
   recordAndEmitPermissionDenial,
@@ -264,5 +265,26 @@ describe("permission denials", () => {
 
       expect(denial?.detail, blockType).toEqual({ mcpCode: "capability" });
     }
+  });
+
+  it("publishes only a block type that is a code, the same filter as the ledger (review N1 of #1238)", async () => {
+    delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    emitPermissionDeniedAudit({
+      type: "tool",
+      agentId: "worker",
+      denied: "tool:Write",
+      blockType: "tool_missing_grant",
+    });
+    emitPermissionDeniedAudit({
+      type: "tool",
+      agentId: "worker",
+      denied: "tool:Write",
+      blockType: "Permission denied: /Users/someone/.ssh/config",
+    });
+    await flushPermissionAuditEvents();
+
+    expect(auditEvents[0]?.data.blockType).toBe("tool_missing_grant");
+    expect(auditEvents[1]?.data).not.toHaveProperty("blockType");
+    expect(JSON.stringify(auditEvents)).not.toContain(".ssh");
   });
 });
