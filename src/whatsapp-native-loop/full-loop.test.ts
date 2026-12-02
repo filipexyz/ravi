@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendMediaWithOmniCli, sendStickerThroughNativeChannel } from "../cli/media-send.js";
 import { upsertAgentPlatformIdentity, upsertContactFromPlatformIdentity } from "../contacts.js";
-import { dbCreateRoute, dbDeleteInstance, dbUpsertInstance } from "../router/router-db.js";
+import { dbCreateRoute, dbDeleteInstance, dbRecordChannelSentMessage, dbUpsertInstance } from "../router/router-db.js";
 import { listSessions } from "../router/sessions.js";
 import { tinyWebp } from "../test/webp.js";
 import { FullLoop, startTestNats, type LineConfig, type TestNats } from "./harness.js";
@@ -31,7 +31,8 @@ const STRANGER = `${STRANGER_PN}@s.whatsapp.net`;
  * Known defects, by the id the audit report gives them (research note 2026-12-02, "auditoria whatsapp nativo").
  * WA-1: the answer of a native turn goes to the backend egress, which has no sink for WhatsApp (fix in progress).
  * WA-2: an inbound media without a caption becomes an empty text block the backend schema refuses; held forever.
- * WA-3: an agent identity on another LIVE instance makes the owner's own DM "agent-origin": acked and dropped.
+ * WA-3 (fixed): an agent identity on another LIVE instance made the owner's own DM "agent-origin"; now only Ravi's send
+ *   record makes a message from that number the agent's.
  * WA-4: routing and runtime logs carry the sender's number, the LID and the start of the agent's answer.
  * WA-6: a message held by a refusal a retry cannot fix is not counted anywhere the operator looks.
  */
@@ -84,9 +85,14 @@ function nextId(prefix: string): string {
 async function sendDm(
   loop: FullLoop,
   text: string,
-  options: { chat?: string; sender?: { jid: string; lid?: string; pn?: string }; addressingMode?: "pn" | "lid" } = {},
+  options: {
+    chat?: string;
+    sender?: { jid: string; lid?: string; pn?: string };
+    addressingMode?: "pn" | "lid";
+    messageId?: string;
+  } = {},
 ) {
-  const messageId = nextId("dm");
+  const messageId = options.messageId ?? nextId("dm");
   const eventId = loop.server.emitMessage({
     instance: LINE,
     chat: options.chat ?? OWNER,
@@ -564,7 +570,7 @@ describe("identity: a number that is also an agent's on another instance", () =>
     }
   }, 120_000);
 
-  it("today a LIVE instance's agent identity on the owner's number drops the DM as agent-origin, acked (WA-3, pins it)", async () => {
+  it("a message Ravi sent from a LIVE instance's agent number stays agent-origin: acked, no turn (WA-3)", async () => {
     const loop = new FullLoop(nats, OWNER_LINE);
     try {
       await loop.start(() => {
@@ -578,11 +584,13 @@ describe("identity: a number that is also an agent's on another instance", () =>
           linkedBy: "omni_instance_connected",
         });
       });
-      const sent = await sendDm(loop, "texto m-1191-pin");
-      // Acked: WhatsApp forgets it. Not a prompt: the owner's message is gone.
+      // Ravi's send record has it: the live instance's agent sent this, so another account of Ravi must not answer.
+      const messageId = nextId("dm");
+      dbRecordChannelSentMessage({ providerMessageId: messageId, instanceId: "live-omni-uuid", channel: "whatsapp" });
+      const sent = await sendDm(loop, "texto m-1191-sent", { messageId });
       expect(sent.ack.status).toBe("accepted");
       await quietFor(2_000);
-      expect(promptsWith(loop, "m-1191-pin")).toHaveLength(0);
+      expect(promptsWith(loop, "m-1191-sent")).toHaveLength(0);
       expect(
         loop
           .logLinesWith("Agent-origin channel message observed")
@@ -593,7 +601,7 @@ describe("identity: a number that is also an agent's on another instance", () =>
     }
   }, 120_000);
 
-  it.failing("the owner's DM reaches the agent even when another LIVE instance registered the owner's number as an agent's [WA-3]", async () => {
+  it("the owner's DM reaches the agent even when another LIVE instance registered the owner's number as an agent's (WA-3)", async () => {
     const loop = new FullLoop(nats, OWNER_LINE);
     try {
       await loop.start(() => {
