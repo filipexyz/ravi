@@ -1,9 +1,5 @@
 import { dbGetChannelBackendIngressReceiptByTurnId, dbGetChatMessage } from "../../router/router-db.js";
-import type {
-  ChannelAutomaticOutputOrigin,
-  ChannelBackendPromptMetadata,
-  MessageTarget,
-} from "../../runtime/message-types.js";
+import type { ChannelBackendPromptMetadata, MessageTarget } from "../../runtime/message-types.js";
 import { resolveOutboundAccount, type OutboundAccountResolution } from "../account-resolution.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
 import { decodeSlackBackendConversationId } from "./socket-mode.js";
@@ -34,17 +30,8 @@ export interface SlackAutomaticOutputOriginDependencies {
 
 const bindingFields = ["channelInstanceId", "agentId", "chatId", "messageId", "sessionId", "turnId"] as const;
 
-/**
- * Validate the six required binding strings, copy the binding, and freeze both
- * objects so later mutation of the input cannot redirect queued output. This
- * snapshot preserves field values; it does not establish ingress provenance.
- */
-export function createChannelBackendAutomaticOutputOrigin(
-  binding: ChannelBackendPromptMetadata["binding"],
-): ChannelAutomaticOutputOrigin {
-  assertBinding(binding);
-  return Object.freeze({ kind: "channel_backend", binding: Object.freeze({ ...binding }) });
-}
+/** The one constructor lives in the neutral module; re-exported here for the Slack callers. */
+export { createChannelBackendAutomaticOutputOrigin } from "../backend-output-origin.js";
 
 /**
  * Match the complete binding to its durable ingress receipt and canonical input.
