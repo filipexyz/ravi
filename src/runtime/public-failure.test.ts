@@ -249,6 +249,8 @@ describe("public runtime failures", () => {
     ["529 overloaded\nretry later", 529],
     ["403 forbidden\r\nVia: proxy", 403],
     ["401 unauthorized - invalid key", 401],
+    // A line is the unit: the word alone on its line is the reason even when text follows (review N4 of #1236).
+    ["403 forbidden\nthe user cannot open this file", 403],
     // A hyphen joined to the word makes another word (review N2 of #1236).
     ["403 forbidden-by-policy rule broke", undefined],
     ["403 forbidden words in text", undefined],
