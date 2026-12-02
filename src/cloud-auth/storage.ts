@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
+import { rememberCloudIdentity } from "./last-identity.js";
 import { clearCloudLoginLost } from "./login-lost.js";
 import {
   CLOUD_AUTH_BACKEND_ENV,
@@ -92,6 +93,7 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
       maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
       clearCloudLoginLost(env);
+      rememberIdentitySafely(credentials, env);
       return;
     }
     throw error;
@@ -102,6 +104,15 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
   removeLegacyCredentialsFile(env);
   // A working login is stored again: the loss the owner was warned about is over.
   clearCloudLoginLost(env);
+  rememberIdentitySafely(credentials, env);
+}
+
+function rememberIdentitySafely(credentials: CloudCredentials, env: NodeJS.ProcessEnv): void {
+  try {
+    rememberCloudIdentity(credentials, env);
+  } catch {
+    // no-cause: the identity record only helps a later chat re-login; the login itself is already stored.
+  }
 }
 
 export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): void {

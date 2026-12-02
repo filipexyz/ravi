@@ -1,6 +1,11 @@
 import type { OwnerDirectTarget } from "../../knowledge/owner.js";
 import { dbGetSetting, dbSetSetting } from "../../router/router-db.js";
-import { type ChatRelogin, type ChatReloginOutcome, startChatRelogin } from "../../cloud-auth/chat-relogin.js";
+import {
+  type ChatRelogin,
+  type ChatReloginOutcome,
+  resumeChatRelogin,
+  startChatRelogin,
+} from "../../cloud-auth/chat-relogin.js";
 import { type CloudLoginLost, readCloudLoginLost } from "../../cloud-auth/login-lost.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { logger } from "../../utils/logger.js";
@@ -39,6 +44,11 @@ export interface CloudLoginOwnerAlertInput {
   readLost?: () => CloudLoginLost | null;
   /** Starts the device login whose link the owner approves. Default: `startChatRelogin`. */
   startRelogin?: (lost: CloudLoginLost) => Promise<ChatRelogin>;
+  /**
+   * Keeps waiting on a link a previous daemon sent for this loss. Default:
+   * `resumeChatRelogin`. Null when there is nothing to resume.
+   */
+  resumeRelogin?: (lost: CloudLoginLost) => Promise<{ outcome: Promise<ChatReloginOutcome> } | null>;
   /** Sends the text to the owner. True only when a delivery was confirmed. */
   notifyOwner?: (text: string) => Promise<boolean>;
   resolveTargets?: () => OwnerDirectTarget[];
@@ -79,6 +89,28 @@ export function cloudLoginOutcomeText(outcome: ChatReloginOutcome): string {
     case "failed":
       return `O novo login do Console não completou: ${outcome.cause}. Mando um link novo em 1 h.`;
   }
+}
+
+/** Loss ids whose approval this process is waiting on. */
+const waitingRelogins = new Set<string>();
+
+export function resetCloudLoginOwnerAlertForTests(): void {
+  waitingRelogins.clear();
+}
+
+/** Wait on an approval and tell the owner how it ended; a link that did not restore the login is retried in an hour. */
+function followOutcome(
+  lossId: string,
+  outcome: Promise<ChatReloginOutcome>,
+  input: Pick<CloudLoginOwnerAlertInput, "notifyOwner" | "resolveTargets" | "deliver">,
+): void {
+  waitingRelogins.add(lossId);
+  void outcome.then(async (result) => {
+    waitingRelogins.delete(lossId);
+    if (result.status !== "restored") writeMarker(lossId, Date.now() + CLOUD_LOGIN_RETRY_MS);
+    const told = await sendToOwner(cloudLoginOutcomeText(result), input);
+    if (!told.sent) log.warn("Could not tell the owner how the Console re-login ended", { status: result.status });
+  });
 }
 
 async function defaultResolveTargets(): Promise<OwnerDirectTarget[]> {
@@ -162,6 +194,18 @@ export async function runCloudLoginOwnerAlert(
     return { id: "signals.watch.cloud_login.owner", notified: false, skipped: "logged_in" };
   }
   const now = input.now ?? Date.now();
+  if (input.execute && !waitingRelogins.has(lost.id)) {
+    // A daemon that restarted keeps waiting on the link the owner already has, without sending a new one.
+    try {
+      const resumed = await (input.resumeRelogin ?? ((value: CloudLoginLost) => resumeChatRelogin(value)))(lost);
+      if (resumed) followOutcome(lost.id, resumed.outcome, input);
+    } catch (error) {
+      log.warn("Could not resume waiting on the Console re-login link", {
+        code: lost.code,
+        error: errorDiagnostic(error).cause,
+      });
+    }
+  }
   const marker = readMarker();
   if (marker?.id === lost.id && now < marker.nextAt) {
     return { id: "signals.watch.cloud_login.owner", notified: false, skipped: "already_notified" };
@@ -191,12 +235,6 @@ export async function runCloudLoginOwnerAlert(
   // A pending link blocks a second one only while it can still be approved.
   const linkMs = relogin?.validMinutes ? relogin.validMinutes * 60_000 : CLOUD_LOGIN_DEFAULT_LINK_MS;
   writeMarker(lost.id, now + (relogin ? linkMs + CLOUD_LOGIN_LINK_GRACE_MS : CLOUD_LOGIN_RETRY_MS));
-  if (relogin) {
-    void relogin.outcome.then(async (outcome) => {
-      if (outcome.status !== "restored") writeMarker(lost.id, Date.now() + CLOUD_LOGIN_RETRY_MS);
-      const told = await sendToOwner(cloudLoginOutcomeText(outcome), input);
-      if (!told.sent) log.warn("Could not tell the owner how the Console re-login ended", { status: outcome.status });
-    });
-  }
+  if (relogin) followOutcome(lost.id, relogin.outcome, input);
   return { id: "signals.watch.cloud_login.owner", notified: true, withLink: Boolean(relogin) };
 }
