@@ -10,12 +10,13 @@ import {
   dbMarkChatMessageDeleted,
   dbMarkChatMessageEdited,
   dbRecordChatMessageDeliveredPlatformId,
-  dbRecordChannelSentMessage,
   dbSaveMessageMeta,
   dbUpsertChatMessage,
   type ChatMessageRecord,
   type UpsertChatMessageResult,
 } from "../router/router-db.js";
+// Namespace import: a test that mocks the router database partially must still load this module.
+import * as sentRecord from "../router/router-db.js";
 import { recordDeliveryTrace } from "../session-trace/channel-trace.js";
 import { type GuardedSession, guardedSessionForChat, guardTextForGuardedSession } from "../knowledge/egress/guard.js";
 import { logger } from "../utils/logger.js";
@@ -1210,7 +1211,7 @@ export interface PersistDeliveredMessageDependencies {
   /** Keeps the delivered platform id on a canonical row whose own provider id is semantic. */
   recordDeliveredPlatformId?(canonicalMessageId: string, platformMessageId: string): unknown;
   /** Records that Ravi sent this provider id: the proof a sibling account reads before calling a message agent-origin. */
-  recordSentMessage?(input: Parameters<typeof dbRecordChannelSentMessage>[0]): void;
+  recordSentMessage?(input: Parameters<typeof sentRecord.dbRecordChannelSentMessage>[0]): void;
 }
 
 class CanonicalOutboundMessageContractError extends Error {
@@ -1244,7 +1245,7 @@ const DEFAULT_PERSISTENCE_DEPENDENCIES: PersistDeliveredMessageDependencies = {
   saveMessageMeta: dbSaveMessageMeta,
   upsertChatMessage: dbUpsertChatMessage,
   recordDeliveredPlatformId: dbRecordChatMessageDeliveredPlatformId,
-  recordSentMessage: dbRecordChannelSentMessage,
+  recordSentMessage: (input) => sentRecord.dbRecordChannelSentMessage(input),
 };
 
 /**
@@ -1253,7 +1254,7 @@ const DEFAULT_PERSISTENCE_DEPENDENCIES: PersistDeliveredMessageDependencies = {
  */
 function recordSentProof(
   dependencies: PersistDeliveredMessageDependencies,
-  input: Parameters<typeof dbRecordChannelSentMessage>[0],
+  input: Parameters<typeof sentRecord.dbRecordChannelSentMessage>[0],
 ): void {
   try {
     dependencies.recordSentMessage?.(input);

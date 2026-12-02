@@ -8,7 +8,8 @@
 import { readFileSync } from "node:fs";
 import { createOmniClient, type OmniClient } from "./client.js";
 import { logger } from "../utils/logger.js";
-import { dbRecordChannelSentMessage } from "../router/router-db.js";
+// Namespace import: a test that mocks the router database partially must still load this module.
+import * as sentRecord from "../router/router-db.js";
 import type { OmniUserMention } from "./mentions.js";
 import {
   type GuardedSession,
@@ -299,5 +300,5 @@ export class OmniSender {
  * message in a direct chat reads to tell an agent account of Ravi from a person who shares the number.
  */
 export function createRecordingOmniSender(apiUrl: string, apiKey: string): OmniSender {
-  return new OmniSender(apiUrl, apiKey, { recordSentMessage: (input) => dbRecordChannelSentMessage(input) });
+  return new OmniSender(apiUrl, apiKey, { recordSentMessage: (input) => sentRecord.dbRecordChannelSentMessage(input) });
 }

@@ -24,7 +24,8 @@ import {
   type GrantQuoteReplyAnnouncement,
 } from "./semantics/inbound-guards.js";
 import { findForeignAgentIdentity, resolveRoutePeer, resolveSenderPhone, stripJid } from "./semantics/identity.js";
-import { dbWasMessageSentByRavi } from "../../router/router-db.js";
+// Namespace import: a test that mocks the router database partially must still load this module.
+import * as sentRecord from "../../router/router-db.js";
 import {
   acceptEvent,
   retryEvent,
@@ -221,7 +222,7 @@ const defaultDeps: WhatsAppInboundDeps = {
   recordInboundLedger,
   grantQuoteReplyAnnouncement,
   emitQuoteReply: (announcement) => nats.emit("ravi.inbound.reply", announcement),
-  wasSentByRavi: (providerMessageId) => dbWasMessageSentByRavi(providerMessageId),
+  wasSentByRavi: (providerMessageId) => sentRecord.dbWasMessageSentByRavi(providerMessageId),
   findForeignAgentIdentity,
   sentRecordWaitMs: 2_000,
   sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)),
