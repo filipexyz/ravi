@@ -1731,6 +1731,42 @@ class AppsRefreshReturn {
 
 AppsRefreshReturn appsRefreshReturnFromJson(Object? json) => AppsRefreshReturn.fromJsonValue(json);
 
+class AppsRevokeOptions {
+  const AppsRevokeOptions({this.agent});
+
+  final String? agent;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+  }
+}
+
+class AppsRevokeReturn {
+  const AppsRevokeReturn({required this.agent, required this.changed, required this.exposedTo, required this.id});
+
+  final String agent;
+  final bool changed;
+  final List<String> exposedTo;
+  final String id;
+
+  factory AppsRevokeReturn.fromJson(Map<String, Object?> json) {
+    return AppsRevokeReturn(
+      agent: raviJsonAsString(json["agent"]),
+      changed: raviJsonAsBool(json["changed"]),
+      exposedTo: raviJsonAsList(json["exposedTo"], raviJsonAsString),
+      id: raviJsonAsString(json["id"]),
+    );
+  }
+
+  static AppsRevokeReturn fromJsonValue(Object? json) {
+    return AppsRevokeReturn.fromJson(raviJsonObject(json, "AppsRevokeReturn"));
+  }
+}
+
+AppsRevokeReturn appsRevokeReturnFromJson(Object? json) => AppsRevokeReturn.fromJsonValue(json);
+
 class AppsRunOptions {
   const AppsRunOptions({this.execute});
 
@@ -1958,6 +1994,52 @@ class AppsTrustOptions {
 typedef AppsTrustReturn = RaviJson;
 
 AppsTrustReturn appsTrustReturnFromJson(Object? json) => RaviJson.from(json);
+
+class AppsUninstallReturn {
+  const AppsUninstallReturn({required this.id, required this.trash, required this.uninstalled, required this.version});
+
+  final String id;
+  final String trash;
+  final bool uninstalled;
+  final String version;
+
+  factory AppsUninstallReturn.fromJson(Map<String, Object?> json) {
+    return AppsUninstallReturn(
+      id: raviJsonAsString(json["id"]),
+      trash: raviJsonAsString(json["trash"]),
+      uninstalled: raviJsonAsBool(json["uninstalled"]),
+      version: raviJsonAsString(json["version"]),
+    );
+  }
+
+  static AppsUninstallReturn fromJsonValue(Object? json) {
+    return AppsUninstallReturn.fromJson(raviJsonObject(json, "AppsUninstallReturn"));
+  }
+}
+
+AppsUninstallReturn appsUninstallReturnFromJson(Object? json) => AppsUninstallReturn.fromJsonValue(json);
+
+class AppsUntrustReturn {
+  const AppsUntrustReturn({required this.changed, required this.id, required this.trusted});
+
+  final bool changed;
+  final String id;
+  final bool trusted;
+
+  factory AppsUntrustReturn.fromJson(Map<String, Object?> json) {
+    return AppsUntrustReturn(
+      changed: raviJsonAsBool(json["changed"]),
+      id: raviJsonAsString(json["id"]),
+      trusted: raviJsonAsBool(json["trusted"]),
+    );
+  }
+
+  static AppsUntrustReturn fromJsonValue(Object? json) {
+    return AppsUntrustReturn.fromJson(raviJsonObject(json, "AppsUntrustReturn"));
+  }
+}
+
+AppsUntrustReturn appsUntrustReturnFromJson(Object? json) => AppsUntrustReturn.fromJsonValue(json);
 
 class AppsVerifyReturn {
   const AppsVerifyReturn({required this.apps, required this.ok});

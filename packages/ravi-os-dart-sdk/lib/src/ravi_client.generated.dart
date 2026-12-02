@@ -664,6 +664,18 @@ class AppsNamespace {
     );
   }
 
+  Future<AppsRevokeReturn> revoke(String id, [AppsRevokeOptions options = const AppsRevokeOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "revoke",
+      body: requestBody,
+      decode: appsRevokeReturnFromJson,
+    );
+  }
+
   Future<AppsRunReturn> run(String id, [String? operation, List<String>? args, AppsRunOptions options = const AppsRunOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);
@@ -728,6 +740,28 @@ class AppsNamespace {
       command: "trust",
       body: requestBody,
       decode: appsTrustReturnFromJson,
+    );
+  }
+
+  Future<AppsUninstallReturn> uninstall(String id) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "uninstall",
+      body: requestBody,
+      decode: appsUninstallReturnFromJson,
+    );
+  }
+
+  Future<AppsUntrustReturn> untrust(String id) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "untrust",
+      body: requestBody,
+      decode: appsUntrustReturnFromJson,
     );
   }
 

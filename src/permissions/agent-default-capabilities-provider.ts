@@ -3,6 +3,7 @@ import { dbGetAgent } from "../router/router-db.js";
 import * as routerDb from "../router/router-db.js";
 import type { AgentConfig } from "../router/types.js";
 import { canWithCapabilities } from "./capability-snapshot.js";
+import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import type { PermissionProvider, PermissionProviderDecision, PermissionProviderRequest } from "./provider-types.js";
 
 export const AGENT_RUNTIME_PERMISSIONS_DEFAULTS_KEY = "runtimePermissions";
@@ -246,9 +247,10 @@ function normalizeAgentRuntimePermissionsConfig(value: unknown): AgentRuntimePer
   const config: AgentRuntimePermissionsConfig = {};
   if (profile && profile !== "none") config.profile = profile;
   if (capabilities?.length) config.capabilities = capabilities;
-  if (value.contactSandbox === "agent" || value.contactSandbox === "restricted") {
-    config.contactSandbox = value.contactSandbox;
-  }
+  // One rule with the break-glass guard and the sink (contact-sandbox-mode.ts): an unknown stored
+  // value keeps the contact sandbox (fail closed).
+  if (value.contactSandbox === "agent") config.contactSandbox = "agent";
+  else if (contactSandboxModeOfValue(value.contactSandbox) === "restricted") config.contactSandbox = "restricted";
   return Object.keys(config).length > 0 ? config : null;
 }
 

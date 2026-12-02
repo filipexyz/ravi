@@ -97,6 +97,16 @@ describe("trigger topic catalog", () => {
     expect(getTriggerTopicDiagnostic("ravi.audit.permission_grant")).toBeUndefined();
   });
 
+  it("tells a denial trigger that the reason is redacted and the category says why", () => {
+    const entry = findTriggerTopicCatalogEntry("ravi.audit.denied");
+    const fields = new Map((entry?.schema?.fields ?? []).map((field) => [field.path, field]));
+    // A trigger that reads `reason` gets [REDACTED:content length=N]; blockType is Ravi's own code.
+    expect(fields.get("reason")?.description).toContain("[REDACTED:content length=N]");
+    expect(fields.get("reason")?.description).toContain("blockType");
+    expect(fields.get("blockType")?.description).toContain("detail.blockType");
+    expect(fields.get("blockType")?.description).toContain("never text from the refused call");
+  });
+
   it("warns about inferred channel reaction aliases", () => {
     expect(getTriggerTopicDiagnostic("whatsapp.*.reaction")).toMatchObject({
       level: "warning",

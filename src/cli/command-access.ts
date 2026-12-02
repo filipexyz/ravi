@@ -551,7 +551,8 @@ function recordInactiveContextDenial(
     objectId,
     reason,
     command,
-    detail: { reason: denialReason, ...(provenance ? { context: provenance } : {}) },
+    // `reason` would be redacted as content in the ledger; the code is Ravi's own.
+    detail: { reasonCode: denialReason, ...(provenance ? { context: provenance } : {}) },
     audit: {
       type: "scope",
       agentId: context.agentId ?? "unknown",

@@ -68,6 +68,7 @@ function recordScopeDenial(input: {
     objectId: input.objectId,
     reason: input.reason,
     command: input.command,
+    blockType: diagnosis.blockType,
     detail: {
       ...(provenance ? { context: provenance } : {}),
       diagnosis,

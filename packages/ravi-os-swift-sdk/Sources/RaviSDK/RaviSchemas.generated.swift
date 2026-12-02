@@ -11608,6 +11608,56 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let AppsRevokeInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "agent": {
+        "description": "Agent id",
+        "type": "string"
+      },
+      "id": {
+        "description": "Installed app id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsRevokeReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "agent": {
+        "type": "string"
+      },
+      "changed": {
+        "type": "boolean"
+      },
+      "exposedTo": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "agent",
+      "changed",
+      "exposedTo"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let AppsRunInputSchema = #"""
   {
     "additionalProperties": false,
@@ -12743,6 +12793,89 @@ public enum RaviSchemas {
         "type": "object"
       }
     ]
+  }
+  """#
+
+  public static let AppsUninstallInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "description": "Installed app id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsUninstallReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "trash": {
+        "type": "string"
+      },
+      "uninstalled": {
+        "const": true,
+        "type": "boolean"
+      },
+      "version": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "uninstalled",
+      "id",
+      "version",
+      "trash"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsUntrustInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "description": "App id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsUntrustReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "changed": {
+        "type": "boolean"
+      },
+      "id": {
+        "type": "string"
+      },
+      "trusted": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "trusted",
+      "changed"
+    ],
+    "type": "object"
   }
   """#
 

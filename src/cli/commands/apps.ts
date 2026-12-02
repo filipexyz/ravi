@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { z } from "zod";
-import { Arg, CliOnly, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
+import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { fail, getContext, hasRuntimeInvocationContext } from "../context.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import { enforceRaviAppRunResult, throwRaviAppContractError } from "../../apps/error-contract.js";
@@ -29,17 +29,6 @@ import { AppRequestPlanError, buildAppTrustPlan } from "../../apps/owner-request
 import { appsOwnerRequestReturnSchema, failAppRequestPlan, sendAppOwnerRequest } from "../app-owner-request.js";
 import type { AppTrustGrantPlan } from "../../permissions/grant-requests/types.js";
 import { trustApp, untrustApp } from "../../apps/trust.js";
-
-function requireTrustOperator(op: string, asJson?: boolean): void {
-  if (hasRuntimeInvocationContext()) {
-    contractFail(op, "APP_TRUST_OPERATOR_ONLY", "Revoking app trust is done from the operator's local terminal.", {
-      asJson,
-      exitCode: 3,
-      diagnostic: errorDiagnostic("Runtime invocations cannot manage app trust", { operation: op }),
-      details: { suggestedAction: "Tell the owner which app to untrust." },
-    });
-  }
-}
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -420,15 +409,16 @@ export class AppsCommands {
     return result;
   }
 
-  @Command({ name: "untrust", description: "Revoke restricted-turn app trust (operator terminal only)" })
-  @CliOnly()
+  @Command({
+    name: "untrust",
+    description: "Revoke restricted-turn app trust. It only takes power away, so a turn may run it too",
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "untrust", risk: "high" })
   @Returns(z.object({ id: z.string(), trusted: z.boolean(), changed: z.boolean() }))
   untrust(
     @Arg("id", { description: "App id" }) id: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    requireTrustOperator("apps untrust", asJson);
     id = normalizeAppId(id);
     const result = { id, trusted: false, changed: untrustApp(id).changed };
     if (asJson) printJson(result);

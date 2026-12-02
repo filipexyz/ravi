@@ -87,6 +87,22 @@ describe("agent write audit", () => {
     expect(JSON.stringify(dbGetAgent("sink-cs")?.defaults ?? {})).toContain('"contactSandbox":"agent"');
   });
 
+  it("reads an unknown stored contactSandbox like the runtime (restricted): the sink refuses dropping it from an agent turn", () => {
+    dbCreateAgent({ id: "sink-unknown", cwd: "/tmp/sink-unknown" });
+    // A non-string value used to be dropped before the guard looked at it.
+    dbUpdateAgent("sink-unknown", { defaults: { runtimePermissions: { profile: "full-access", contactSandbox: 1 } } });
+    let refusal: unknown;
+    try {
+      runWithContext({ contextId: "ctx_test_unknown", agentId: "sink-unknown", sessionName: "sink-unknown" }, () =>
+        dbUpdateAgent("sink-unknown", { defaults: { runtimePermissions: { profile: "full-access" } } }),
+      );
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toMatchObject({ code: "FULL_ACCESS_APPROVAL_REQUIRED" });
+    expect(JSON.stringify(dbGetAgent("sink-unknown")?.defaults ?? {})).toContain('"contactSandbox":1');
+  });
+
   it("names the Console subject as the actor for a Console invocation", () => {
     dbCreateAgent({ id: "audit-console", cwd: "/tmp/audit-console" });
     const invocation = { grant: { sub: "user_console_1" } } as unknown as ConsoleInvocation;
