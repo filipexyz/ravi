@@ -251,7 +251,12 @@ describe("Slack parent thread runtime configuration", () => {
                 relation: "mutate",
                 objectType: "agents",
                 objectId: "set",
-                audit: { type: "scope", agentId: child.agentId, denied: "mutate:agents:set" },
+                audit: {
+                  type: "scope",
+                  agentId: child.agentId,
+                  denied: "mutate:agents:set",
+                  blockType: "cli_command_access_missing_grant",
+                },
               });
               throw new CliExpectedError("Provider authority required", "PERMISSION_DENIED", 3);
             },
