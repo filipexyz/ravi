@@ -118613,6 +118613,10 @@ public enum RaviSchemas {
       "receipt": {
         "additionalProperties": false,
         "properties": {
+          "confirmedAfterTimeout": {
+            "const": true,
+            "type": "boolean"
+          },
           "dedupeWindowSeconds": {
             "exclusiveMinimum": 0,
             "maximum": 9007199254740991,

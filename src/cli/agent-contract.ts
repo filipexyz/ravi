@@ -806,9 +806,37 @@ export function stateSchemaBusyToContractError(op: string, error: unknown): Cont
   );
 }
 
+/**
+ * The session prompt stream did not confirm a prompt in time (`PROMPT_PUBLISH_TIMEOUT` from
+ * `src/omni/session-stream.ts`, matched by its code so this module does not load NATS). A busy daemon is not an
+ * internal failure: the agent gets the operation, where it stopped, whether the prompt may already be queued and
+ * whether repeating is safe, instead of "failed internally, do not retry".
+ */
+export function promptPublishTimeoutToContractError(op: string, error: unknown): ContractError | null {
+  if (!(error instanceof Error) || (error as { code?: unknown }).code !== "PROMPT_PUBLISH_TIMEOUT") return null;
+  const timeout = error as Error & { phase?: unknown; mayHaveRun?: unknown; idempotent?: unknown };
+  const phase = typeof timeout.phase === "string" ? timeout.phase : "publish";
+  // Unknown counts as "may have run": the safe side for a write.
+  const mayHaveRun = timeout.mayHaveRun !== false;
+  const idempotent = timeout.idempotent === true;
+  const suggestedAction = !mayHaveRun
+    ? `Nothing was queued (stopped at ${phase}). Retry the same command; the daemon was busy.`
+    : idempotent
+      ? "It may already be queued. Repeat the exact same command: it carries the same message id and never queues twice."
+      : "It may already be queued, and this publish has no message id, so a repeat could queue it twice: check the session's history (ravi sessions read) before repeating.";
+  return new ContractError(op, "PROMPT_PUBLISH_TIMEOUT", `${op}: ${error.message}`, CONTRACT_EXIT_ERROR, {
+    ...errorDiagnostic(error, { operation: op, code: "PROMPT_PUBLISH_TIMEOUT" }),
+    retryable: true,
+    transient: true,
+    mayHaveRun,
+    suggestedAction,
+  });
+}
+
 export function mapExecutionErrorToContractError(op: string, error: unknown): ContractError {
   return (
     expectedErrorToContractError(op, error) ??
+    promptPublishTimeoutToContractError(op, error) ??
     runtimeContextErrorToContractError(op, error) ??
     stateNotReadyToContractError(op, error) ??
     stateSchemaBusyToContractError(op, error) ??
