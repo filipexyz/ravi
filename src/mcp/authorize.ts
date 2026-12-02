@@ -323,6 +323,7 @@ export function recordMcpDenial(input: McpDenialRecordInput): void {
       agentId: input.agentId,
       denied: `${objectType}:${objectId}`,
       reason: input.reason,
+      blockType: `mcp_${input.code}`,
       detail: { mcpServer: detail.mcpServer, mcpCode: input.code, mcpSurface: input.surface },
       ...(provenance ? { context: provenance } : {}),
     },
