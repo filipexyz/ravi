@@ -9,6 +9,7 @@ import {
   type SessionAdapterDefinition,
 } from "../../adapters/index.js";
 import { SessionAdapterDefinitionSchema } from "../../adapters/index.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 const TEST_AGENT_ID = "adapter-debug-agent";
 const TEST_SESSION_KEY = "adapter-debug-session-key";
@@ -26,17 +27,7 @@ function cleanupAdapterState(): void {
   db.prepare("DELETE FROM agents WHERE id = ?").run(TEST_AGENT_ID);
 }
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Entrypoint: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 const { AdapterCommands } = await import("./adapters.js");
 

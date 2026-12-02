@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import type { ZodTypeAny } from "zod";
 import { SLACK_THREAD_REPLAY_WINDOW_MS } from "../../channels/slack/thread-request-identity.js";
 import { CliExpectedError } from "../expected-error.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => mock.restore());
 
@@ -190,6 +191,7 @@ function makeSubscription<T extends Record<string, unknown>>(events: T[]) {
 const registeredReturns = new Map<string, unknown>();
 
 mock.module("../decorators.js", () => ({
+  ...noopDecorators,
   Group: () => () => {},
   Command: () => () => {},
   CommandAccess: () => () => {},

@@ -6,6 +6,7 @@
 import { isAbsolute } from "node:path";
 import { getAppManifest } from "./service.js";
 import { prepareLocalInstall } from "./store/install.js";
+import { sha256Hex } from "./store/package.js";
 import { readReceipt } from "./store/receipts.js";
 import { manifestFileSha256, trustedManifestSha256 } from "./trust.js";
 import { describeGrantsDiff } from "../permissions/grant-requests/apply-app.js";
@@ -60,6 +61,11 @@ export function buildAppTrustPlan(appId: string, env: NodeJS.ProcessEnv = proces
   };
 }
 
+function manifestShaOf(files: readonly { path: string; content: string }[]): { manifestSha256?: string } {
+  const manifest = files.find((file) => file.path === "ravi.app.json");
+  return manifest ? { manifestSha256: sha256Hex(manifest.content) } : {};
+}
+
 export function buildAppInstallPlan(
   input: { sourceDir: string; allowCode: boolean; trust: boolean; allowAgents: readonly string[] },
   env: NodeJS.ProcessEnv = process.env,
@@ -99,6 +105,7 @@ export function buildAppInstallPlan(
     sourceDir: input.sourceDir,
     version: prepared.plan.version,
     treeHash: prepared.plan.treeHash,
+    ...manifestShaOf(prepared.files),
     appClass: prepared.plan.class,
     allowCode: input.allowCode,
     from: installed ? { version: installed.version, treeHash: installed.treeHash } : null,

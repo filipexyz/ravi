@@ -16,6 +16,7 @@ import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
 import { CredentialBrokerError } from "../../credentials/errors.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => {
   mock.restore();
@@ -66,6 +67,7 @@ function callsTo(method: string): Array<{ method: string; args: unknown }> {
 // ---------------------------------------------------------------------------
 
 mock.module("../decorators.js", () => ({
+  ...noopDecorators,
   Group: () => () => {},
   Command: () => () => {},
   CommandAccess: (options: { redactions?: string[] }) => (_target: object, propertyKey: string) => {
