@@ -31,7 +31,7 @@ import {
   resetGrantApprovalAdaptersForTest,
   type GrantRequestServiceDependencies,
 } from "../../permissions/grant-requests/service.js";
-import { dbCreateAgent, dbUpsertChat, dbUpsertInstance, getDb } from "../../router/router-db.js";
+import { dbCreateAgent, dbUpdateAgent, dbUpsertChat, dbUpsertInstance, getDb } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import {
   GRANT_REQUEST_ID_PREFIX,
@@ -268,6 +268,7 @@ describe("slack grant request adapter", () => {
     });
 
     it("sends the owner a contact-sandbox card for an agent and turns it on on their click", async () => {
+      dbUpdateAgent("xone", { defaults: { runtimePermissions: { contactSandbox: "restricted" } } });
       addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
       const { request } = await requestGrant(
         {

@@ -196,7 +196,7 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
   `approvalMode` (flat, typed keys the remote relay keeps): `owner-request`
   when the owner can approve it in their own channel (raising an agent:
   `ravi permissions request full-access --to agent:<id>`; turning on an
-  agent's `contactSandbox agent`: `ravi permissions request contact-sandbox
+  agent's explicit `contactSandbox restricted`: `ravi permissions request contact-sandbox
   --to agent:<id>`), `operator-terminal` when only the host terminal applies it
   today (a break-glass contact merge). The message and `suggestedAction` say who applies
   it and how, not "re-run with --execute". Today: `agents permissions`
@@ -230,9 +230,16 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
 
 ## The owner approves an agent's contact sandbox (02/12/2026)
 
-`contactSandbox: "agent"` gives the people who talk to an agent that agent's
-disk. It is turned on by the operator terminal, or by the owner's approval of
-that exact change in their own channel:
+The contact sandbox is off by default since 02/12/2026 (Luís: "temos que
+desativar o sandbox. ele não funciona."): the people who talk to an agent run in
+the agent's own sandbox, with its disk, and `contactSandbox: "agent"` is no
+longer break-glass of its own (`agentConfigBreakGlassReasons` does not count
+it). Only an explicit `contactSandbox: "restricted"` turns the contact sandbox
+on, and anyone may set it, since it only narrows. Lifting it gives the contacts
+the agent's disk again, so it is turned off by the operator terminal, or by the
+owner's approval of that exact change in their own channel. Asking for an agent
+whose contacts already run in its own sandbox is refused with
+`CONTACT_SANDBOX_ALREADY_HELD` and asks nobody.
 
 - `ravi permissions request contact-sandbox --to agent:<id> --execute` records a plan
   (without `--execute` it only shows the plan and notifies no one)
