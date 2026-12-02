@@ -585,6 +585,8 @@ describe("ContactsCommands info", () => {
         name: "Luis",
         status: "allowed",
         source: "manual",
+        // No runtime turn behind the call: the operator at the terminal.
+        actor: { actorType: "user", actorId: null, evidence: { via: "terminal" } },
       },
     ]);
     expect(upsertContactCalls).toHaveLength(0);
