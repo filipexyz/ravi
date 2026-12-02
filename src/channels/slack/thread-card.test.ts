@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { buildReviewerBrief, REVIEWER_ROLE_ANCHOR } from "../../handoffs/review-dispatch.js";
 import { validateSlackBlockKitMessage } from "./block-kit.js";
 import {
   buildSlackThreadCard,
@@ -347,5 +348,22 @@ describe("which pending decisions the card offers", () => {
       elements: Array<{ text: { text: string } }>;
     };
     expect(block.elements.map((e) => e.text.text)).toEqual(["Responder: modelo"]);
+  });
+});
+
+describe("splitSlackThreadBrief with a reviewer brief", () => {
+  it("keeps repo, PR and SHA as the title and the role anchor first in the body", () => {
+    const sha = "3e259317f500f5d04a3e649ea97e9ee38f90c987";
+    const brief = buildReviewerBrief({
+      target: { repo: "filipexyz/ravi", pr: 1209, sha },
+      gate: { name: "Quality Gate", checkRunId: 1, conclusion: "success", completedAt: "2026-12-02T16:03:38Z" },
+      authorSessionName: "main-t-1",
+      authorModel: "opus",
+      note: null,
+    });
+    const { title, body } = splitSlackThreadBrief(brief);
+    // The title is how cards, thread lists and stall notices tell one review from another.
+    expect(title).toBe("Revisão independente: filipexyz/ravi #1209 @ 3e25931");
+    expect(body?.startsWith(REVIEWER_ROLE_ANCHOR)).toBe(true);
   });
 });

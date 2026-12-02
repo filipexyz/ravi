@@ -245,7 +245,7 @@ export function reviewThreadKey(target: ReviewTarget): string {
 }
 
 /**
- * The first line of every reviewer brief. The reviewer runs in a thread of the parent's agent and inherits
+ * The second line of every reviewer brief, right after its title. The reviewer runs in a thread of the parent's agent and inherits
  * its workspace instructions, which may tell a session to orchestrate (open threads, not do the work).
  * This line pins the role: this session reviews, now, and the orchestrator is the parent.
  */
@@ -262,11 +262,12 @@ export function buildReviewerBrief(input: {
   const { target, gate } = input;
   const sha7 = target.sha.slice(0, 7);
   return [
-    // The role comes first: a reviewer that read the brief as a notice about someone else's review
-    // answered "this session orchestrates and does not review" and never reviewed (#1205, 02/12).
-    REVIEWER_ROLE_ANCHOR,
-    "",
+    // Line 1 stays the title: thread cards and lists name the review by repo, PR and SHA.
     `Revisão independente: ${target.repo} #${target.pr} @ ${sha7}`,
+    // The role comes right after, before anything else: a reviewer that read the brief as a notice about
+    // someone else's review answered "this session orchestrates and does not review" and never reviewed
+    // (#1205, 02/12).
+    REVIEWER_ROLE_ANCHOR,
     "",
     `- PR: https://github.com/${target.repo}/pull/${target.pr}`,
     `- SHA a revisar: ${target.sha}`,

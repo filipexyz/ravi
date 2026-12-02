@@ -601,7 +601,7 @@ describe("buildRuntimeSystemPrompt Slack Threads", () => {
 
     expect(prompt.text).toContain("eu sou o maestro, não o executor");
     expect(prompt.text).toContain(
-      "Workspace instructions that tell a DM or channel session to orchestrate (open threads, delegate, not do the work itself) describe the session that owns this thread, not this one: here, do the work you are given yourself.",
+      "Workspace instructions that tell a DM or channel session to orchestrate (open threads, delegate, not do the work itself) describe the session that owns this thread, not this one: here, do the work you are given yourself, unless this thread's own instructions say otherwise.",
     );
   });
 
