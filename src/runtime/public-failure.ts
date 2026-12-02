@@ -105,14 +105,25 @@ const RUNTIME_MISSING_TEXT = /\bruntime (?:is not installed|cannot be executed) 
 // Ravi's own errors use too ("provider", "account", "organization", `usage_error`, `safe_error`) are
 // not a signature on their own.
 const PROVIDER_TEXT_SIGNAL =
-  /\b(?:anthropic|openai|claude|codex|gemini|deepseek|openrouter|xai|grok)\b|\bprovider error\b|\bAPI Error\b|\b(?:api|overloaded|rate_limit|authentication|invalid_request|permission|not_found|billing)_error\b|\/v1\//i;
+  /\b(?:anthropic|openai|claude|codex|gemini|deepseek|openrouter|xai|grok)\b|\bprovider error\b|\bAPI Error\b|\b(?:api|overloaded|rate_limit|authentication|invalid_request|permission|not_found|billing|server|timeout|api_connection)_error\b|\brequest_too_large\b|\/v1\//i;
+
+/** Whether a failure text carries a model provider's signature (see PROVIDER_TEXT_SIGNAL). */
+export function hasProviderTextSignature(text: string): boolean {
+  return PROVIDER_TEXT_SIGNAL.test(text);
+}
 
 // Whole reason phrases proxies and gateways write in lowercase after the status ("503 upstream connect
 // error", "502 bad gateway"); a capitalized phrase or a JSON body is read as a status on its own. A
 // single common word ("not found", "upstream") is not enough: "404 not found in registry" is text.
 const LOWERCASE_STATUS_PHRASE =
-  /(?:bad gateway|bad request|service unavailable|gateway time-?out|upstream connect error|upstream request timeout|too many requests|overloaded|internal server error|unauthorized|forbidden|payment required|request time-?out|unprocessable entity)\b/;
-const LEADING_STATUS_REASON = new RegExp(`^(?:[A-Z{]|status code\\b|${LOWERCASE_STATUS_PHRASE.source})`);
+  /(?:bad gateway|bad request|service unavailable|gateway time-?out|upstream connect error|upstream request timeout|too many requests|internal server error|request time-?out|unprocessable entity)\b/;
+// Ordinary words that are also reason phrases count only as the whole reason: at the end of the text or
+// before a separator ("401 unauthorized", "403 forbidden: scope"), never inside a sentence ("403 forbidden
+// words in text").
+const LOWERCASE_STATUS_WORD = /(?:unauthorized|forbidden|overloaded|payment required)(?=\s*(?:$|[:.,;!()[\]-]))/;
+const LEADING_STATUS_REASON = new RegExp(
+  `^(?:[A-Z{]|status code\\b|${LOWERCASE_STATUS_PHRASE.source}|${LOWERCASE_STATUS_WORD.source})`,
+);
 
 /**
  * Provider SDKs put the HTTP status in the message: OpenAI-compatible clients (pi) as
@@ -263,7 +274,7 @@ export function publicRuntimeFailureDetail(error: unknown, now = Date.now()): st
   // Anything else is the provider's or the runtime's own text: internal detail a person cannot
   // act on. The agent and the operator read it in full (operatorRuntimeFailureDetail). Text that
   // names a provider is the AI service's problem; the rest is Ravi's own error.
-  return providerFailureStatus(detail) !== undefined || PROVIDER_TEXT_SIGNAL.test(detail)
+  return providerFailureStatus(detail) !== undefined || hasProviderTextSignature(detail)
     ? PERSON_FAILURE_SENTENCES.unknown
     : INTERNAL_RUNTIME_FAILURE_MESSAGE;
 }
