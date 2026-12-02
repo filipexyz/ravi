@@ -1907,14 +1907,14 @@ export class ContactsCommands {
             ownerType === "agent"
               ? { suggestedAction: `Remove an agent-owned identity with: ravi contacts unlink-agent ${identityId}` }
               : {},
-          diagnostic: errorDiagnostic(reason, { operation: "contacts unlink" }),
+          diagnostic: errorDiagnostic(err, { operation: "contacts unlink" }),
         });
       }
       if (/is ambiguous \(\d+ matches\)/.test(message)) {
         contractFail("contacts unlink", "IDENTITY_AMBIGUOUS", message, {
           asJson,
           exitCode: 1,
-          diagnostic: errorDiagnostic(reason, { operation: "contacts unlink" }),
+          diagnostic: errorDiagnostic(err, { operation: "contacts unlink" }),
         });
       }
       throw err;
