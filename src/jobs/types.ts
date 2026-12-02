@@ -57,6 +57,15 @@ export interface JobRecord {
   deliveryState: JobDeliveryState;
   /** Quando a entrega em voo foi reservada; null fora de `inflight`. */
   deliveryClaimedAt: number | null;
+  /** Contexto do turno que registrou o job (detach); null para jobs sem turno. */
+  contextId: string | null;
+  /**
+   * Chamadas `ravi` de dentro do job que o Ravi recusou porque o turno que o
+   * registrou acabou. Com alguma, o job fecha `failed` mesmo com exit 0.
+   */
+  authDenials: number;
+  /** Última recusa: comando e motivo (sem segredo). */
+  lastAuthDenial: string | null;
   startedAt: number | null;
   finishedAt: number | null;
   createdAt: number;

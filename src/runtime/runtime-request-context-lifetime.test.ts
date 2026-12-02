@@ -18,6 +18,8 @@ import { isRuntimeContextLive } from "./context-liveness.js";
 import { createRuntimeHostServices } from "./host-services.js";
 import { shutdownRuntimeStreamingSession, type RuntimeHostStreamingSession } from "./host-session.js";
 import { buildSessionRelayTurnOrigin } from "./turn-origin.js";
+import { dbRegisterJob } from "../jobs/store.js";
+import { readJobContinuation } from "./job-continuation-meta.js";
 import {
   buildRuntimeRequestContext,
   refreshRuntimeRequestContextForTurn,
@@ -493,6 +495,64 @@ describe("active runtime context lifetime", () => {
     abort.abort();
     expect(resolveRuntimeContext(next.contextKey, { touch: false })).toBeNull();
     expect(timers.size).toBe(0);
+  });
+
+  it("holds a completed turn's context for a detached job it registered, dead to everything but the CLI gate", () => {
+    const { runtimeContext: context } = start();
+    dbRegisterJob({
+      id: `job_lease_${now}`,
+      contextId: context.contextId,
+      sessionName: "lease-test",
+      agentId: "lease-test",
+      command: "sleep 600",
+      logPath: `/tmp/ravi-lease-job-${now}.log`,
+      pid: process.pid,
+    });
+    stop?.();
+    // The provider's cached host services stop authorizing at the boundary.
+    expect(context.revokedAt).toBeGreaterThan(0);
+    expect(timers.size).toBe(0);
+    // Held, not revoked: only the gateway's command gate opts in.
+    expect(resolveRuntimeContext(context.contextKey, { touch: false })).toBeNull();
+    const held = resolveRuntimeContext(context.contextKey, { touch: false, allowJobContinuation: true });
+    expect(held?.contextId).toBe(context.contextId);
+    expect(readJobContinuation(held?.metadata)?.turnEndedReason).toBe("turn_context_completed");
+  });
+
+  it("an aborted turn with a running job keeps the job's hold but revokes what borrowed the turn", () => {
+    const { runtimeContext: context } = start();
+    const child = issueRuntimeContext({ parent: context, cliName: "worker", inheritCapabilities: true });
+    dbRegisterJob({
+      id: `job_lease_abort_${now}`,
+      contextId: context.contextId,
+      sessionName: "lease-test",
+      agentId: "lease-test",
+      command: "sleep 600",
+      logPath: `/tmp/ravi-lease-job-abort-${now}.log`,
+      pid: process.pid,
+    });
+    abort.abort();
+    expect(resolveRuntimeContext(child.contextKey, { touch: false })).toBeNull();
+    expect(dbGetContext(child.contextId)?.revokedAt).toBeGreaterThan(0);
+    expect(resolveRuntimeContext(context.contextKey, { touch: false, allowJobContinuation: true })?.contextId).toBe(
+      context.contextId,
+    );
+  });
+
+  it("a turn whose job already died is revoked as before", () => {
+    const { runtimeContext: context } = start();
+    dbRegisterJob({
+      id: `job_lease_dead_${now}`,
+      contextId: context.contextId,
+      sessionName: "lease-test",
+      agentId: "lease-test",
+      command: "true",
+      logPath: `/tmp/ravi-lease-job-dead-${now}.log`,
+      pid: 999_999_9,
+    });
+    stop?.();
+    expect(resolveRuntimeContext(context.contextKey, { touch: false, allowJobContinuation: true })).toBeNull();
+    expect(dbGetContext(context.contextId)?.revokedAt).toBeGreaterThan(0);
   });
 
   it("cascades revocation through real shutdown before the terminal callback releases the lease", () => {

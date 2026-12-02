@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getDb, getDbChanges } from "../router/router-db.js";
+import { releaseJobContinuationForJob } from "./continuation.js";
 import {
   isJobTerminal,
   type JobCreateInput,
@@ -26,6 +27,9 @@ interface JobRow {
   delivery_attempts?: number | null;
   delivery_state?: string | null;
   delivery_claimed_at?: number | null;
+  context_id?: string | null;
+  auth_denials?: number | null;
+  last_auth_denial?: string | null;
   started_at: number | null;
   finished_at: number | null;
   created_at: number;
@@ -50,6 +54,9 @@ function rowToJob(row: JobRow): JobRecord {
     deliveryAttempts: row.delivery_attempts ?? 0,
     deliveryState: deliveryStateFromRow(row),
     deliveryClaimedAt: row.delivery_claimed_at ?? null,
+    contextId: row.context_id ?? null,
+    authDenials: row.auth_denials ?? 0,
+    lastAuthDenial: row.last_auth_denial ?? null,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
     createdAt: row.created_at,
@@ -144,10 +151,22 @@ export function dbFinishJob(
 ): boolean {
   ensureJobsSchema();
   const now = Date.now();
+  // A command that exited 0 after the Ravi refused one of its calls (its turn
+  // ended, `jobs/continuation.ts`) did not do what it was asked: it closes as
+  // `failed`, never as a silent success. The exit code stays the real one.
   getDb()
-    .prepare("UPDATE jobs SET status = ?, exit_code = ?, signal = ?, finished_at = ?, updated_at = ? WHERE id = ?")
-    .run(input.status, input.exitCode, input.signal, now, now, id);
-  return getDbChanges() > 0;
+    .prepare(
+      `UPDATE jobs
+          SET status = CASE WHEN ? = 'succeeded' AND COALESCE(auth_denials, 0) > 0 THEN 'failed' ELSE ? END,
+              exit_code = ?, signal = ?, finished_at = ?, updated_at = ?
+        WHERE id = ?`,
+    )
+    .run(input.status, input.status, input.exitCode, input.signal, now, now, id);
+  const changed = getDbChanges() > 0;
+  // A job that ends lets go of the turn context it was holding (see
+  // `jobs/continuation.ts`). A failure here never undoes the finish.
+  if (changed) releaseJobContinuationForJob(id);
+  return changed;
 }
 
 /**
@@ -264,6 +283,11 @@ export interface JobRegisterInput {
   cwd?: string | null;
   logPath: string;
   pid: number | null;
+  /**
+   * Contexto do turno que registrou o job. Enquanto o job roda, esse contexto
+   * não morre com o turno: vira continuação de job (`jobs/continuation.ts`).
+   */
+  contextId?: string | null;
   /** Presente quando o comando terminou antes de o wrapper desistir de esperar. */
   exit?: {
     status: "succeeded" | "failed" | "killed";
@@ -281,6 +305,7 @@ export interface JobRegisterInput {
 export function dbRegisterJob(input: JobRegisterInput): JobRecord {
   ensureJobsSchema();
   const existing = dbGetJob(input.id);
+
   if (!existing) {
     dbCreateJob({
       id: input.id,
@@ -299,6 +324,12 @@ export function dbRegisterJob(input: JobRegisterInput): JobRecord {
         "UPDATE jobs SET pid = ?, status = 'running', started_at = COALESCE(started_at, ?), updated_at = ? WHERE id = ?",
       )
       .run(input.pid, now, now, input.id);
+  }
+
+  if (input.contextId) {
+    // The context is recorded once, by the first registration: a later
+    // re-registration (after an early `finish`) never repoints it.
+    getDb().prepare("UPDATE jobs SET context_id = COALESCE(context_id, ?) WHERE id = ?").run(input.contextId, input.id);
   }
 
   if (input.exit) {
@@ -354,4 +385,16 @@ function ensureJobsDeliveryColumns(): void {
   }
   if (!columns.has("delivery_state")) db.exec("ALTER TABLE jobs ADD COLUMN delivery_state TEXT");
   if (!columns.has("delivery_claimed_at")) db.exec("ALTER TABLE jobs ADD COLUMN delivery_claimed_at INTEGER");
+  if (!columns.has("context_id")) db.exec("ALTER TABLE jobs ADD COLUMN context_id TEXT");
+  if (!columns.has("auth_denials")) db.exec("ALTER TABLE jobs ADD COLUMN auth_denials INTEGER NOT NULL DEFAULT 0");
+  if (!columns.has("last_auth_denial")) db.exec("ALTER TABLE jobs ADD COLUMN last_auth_denial TEXT");
+}
+
+/** Jobs não terminais registrados por um contexto de turno. */
+export function dbListLiveJobsForContext(contextId: string): JobRecord[] {
+  ensureJobsSchema();
+  const rows = getDb()
+    .prepare("SELECT * FROM jobs WHERE context_id = ? AND status IN ('pending','running') ORDER BY created_at")
+    .all(contextId) as JobRow[];
+  return rows.map(rowToJob);
 }

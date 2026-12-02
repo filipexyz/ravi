@@ -18,6 +18,14 @@ import {
 import { RAVI_CONTEXT_KEY_ENV } from "../runtime/context-registry.js";
 import { RAVI_AUTOMATION_PRINCIPAL_ENV, readSpawnedAutomationPrincipal } from "../runtime/turn-origin.js";
 import { isRuntimeContextLive } from "../runtime/context-liveness.js";
+import {
+  isJobContinuationContext,
+  JOB_CONTINUATION_DENIED,
+  jobContinuationAllowsCommand,
+  jobContinuationDenialMessage,
+  readJobContinuation,
+} from "../runtime/job-continuation-meta.js";
+import { recordJobAuthDenial } from "../jobs/continuation.js";
 import type {
   CapabilityContextLike,
   PermissionProviderCliCommandOperation,
@@ -57,7 +65,7 @@ export interface CliCommandAccessDenialDetails {
   stage: "command_access";
   capability?: string;
   /** Present when the authority was refused for a reason other than a missing grant. */
-  reason?: typeof RUNTIME_CONTEXT_INACTIVE;
+  reason?: typeof RUNTIME_CONTEXT_INACTIVE | typeof JOB_CONTINUATION_DENIED;
   contextId?: string;
   [key: string]: unknown;
 }
@@ -120,9 +128,19 @@ export function enforceCliCommandAccess(input: CliCommandAccessInput): CliComman
   }
   const inputWithAccess: CliCommandAccessInput & { access: CommandAccessOptions } = { ...input, access: input.access };
 
-  const authority = resolveCommandAccessAuthority(input.source, inputWithAccess.access, input.subject);
+  const authority = resolveCommandAccessAuthority(input.source, inputWithAccess.access, input.subject, input);
   if (!authority.allowed) {
-    if (authority.inactiveContext) recordInactiveContextDenial(inputWithAccess, authority.inactiveContext);
+    const command = `${input.group} ${input.command}`;
+    if (authority.inactiveContext) {
+      recordInactiveContextDenial(inputWithAccess, authority.inactiveContext);
+      // A job still running under a context that died (its cap, an
+      // eligibility revoke) closes `failed` with this reason, never silently.
+      recordJobAuthDenial(authority.inactiveContext.contextId, command, RUNTIME_CONTEXT_INACTIVE);
+    }
+    if (authority.jobContinuationContext) {
+      recordInactiveContextDenial(inputWithAccess, authority.jobContinuationContext, JOB_CONTINUATION_DENIED);
+      recordJobAuthDenial(authority.jobContinuationContext.contextId, command, JOB_CONTINUATION_DENIED);
+    }
     return {
       allowed: false,
       errorMessage: authority.errorMessage,
@@ -131,6 +149,9 @@ export function enforceCliCommandAccess(input: CliCommandAccessInput): CliComman
         ...commandAccessDenialDetails(input),
         ...(authority.inactiveContext
           ? { reason: RUNTIME_CONTEXT_INACTIVE, contextId: authority.inactiveContext.contextId }
+          : {}),
+        ...(authority.jobContinuationContext
+          ? { reason: JOB_CONTINUATION_DENIED, contextId: authority.jobContinuationContext.contextId }
           : {}),
       },
     };
@@ -269,14 +290,20 @@ export function buildCliCommandOperation(input: CliCommandAccessInput): Permissi
 function resolveCommandAccessAuthority(
   source: CliCommandAccessSource,
   access: CommandAccessOptions,
-  subject?: CliCommandAccessInput["subject"],
+  subject: CliCommandAccessInput["subject"] | undefined,
+  input: { group: string; command: string; input?: Record<string, unknown> },
 ):
   | {
       allowed: true;
       label: string;
       request: Pick<PermissionProviderRequest, "context" | "subject" | "localOperator" | "capabilities">;
     }
-  | { allowed: false; errorMessage: string; inactiveContext?: NonNullable<ReturnType<typeof getContext>>["context"] } {
+  | {
+      allowed: false;
+      errorMessage: string;
+      inactiveContext?: NonNullable<ReturnType<typeof getContext>>["context"];
+      jobContinuationContext?: NonNullable<ReturnType<typeof getContext>>["context"];
+    } {
   if (source === "channel-command") {
     // The person and nothing else: no ambient context, no agent ceiling, no
     // local operator. Without a resolved contact there is no authority.
@@ -302,7 +329,33 @@ function resolveCommandAccessAuthority(
   const ctx = getContext();
   const hasContextKey = Boolean(process.env[RAVI_CONTEXT_KEY_ENV]?.trim());
   const useRuntimeContext = source !== "cli" || hasContextKey;
-  if (useRuntimeContext && ctx?.context && !isRuntimeContextLive(ctx.context)) {
+  // A turn that ended while a detached job it registered still runs leaves
+  // its context held for that job (`jobs/continuation.ts`): a short allowlist
+  // of reads, by name (never the `read` label), and the job itself, by id.
+  // The capabilities stay the turn's; this only filters.
+  if (
+    useRuntimeContext &&
+    ctx?.context &&
+    isJobContinuationContext(ctx.context) &&
+    isRuntimeContextLive(ctx.context, Date.now(), { allowJobContinuation: true }) &&
+    !jobContinuationAllowsCommand({
+      group: input.group,
+      command: input.command,
+      input: input.input,
+      continuation: readJobContinuation(ctx.context.metadata),
+    })
+  ) {
+    return {
+      allowed: false,
+      errorMessage: jobContinuationDenialMessage(ctx.context.contextId, `${input.group} ${input.command}`),
+      jobContinuationContext: ctx.context,
+    };
+  }
+  if (
+    useRuntimeContext &&
+    ctx?.context &&
+    !isRuntimeContextLive(ctx.context, Date.now(), { allowJobContinuation: true })
+  ) {
     return {
       allowed: false,
       errorMessage: `Permission denied: runtime context ${ctx.context.contextId} is revoked or expired`,
@@ -466,13 +519,17 @@ function dedupeCandidates(
 function recordInactiveContextDenial(
   input: CliCommandAccessInput & { access: CommandAccessOptions },
   context: NonNullable<ReturnType<typeof getContext>>["context"],
+  denialReason: typeof RUNTIME_CONTEXT_INACTIVE | typeof JOB_CONTINUATION_DENIED = RUNTIME_CONTEXT_INACTIVE,
 ): void {
   if (!context) return;
   // Take the parts, never split the joined string: a concrete resource id may itself contain ":".
   const { permission, objectType, objectId } = commandAccessCapability(input);
   const capability = `${permission}:${objectType}:${objectId}`;
   const command = `${input.group} ${input.command}`;
-  const reason = `runtime context ${context.contextId} is revoked or expired`;
+  const reason =
+    denialReason === JOB_CONTINUATION_DENIED
+      ? `runtime context ${context.contextId} is held for a detached job: an allowlist of reads and the job itself only`
+      : `runtime context ${context.contextId} is revoked or expired`;
   const provenance = buildAuditContextProvenance({
     contextId: context.contextId,
     kind: context.kind,
@@ -494,14 +551,17 @@ function recordInactiveContextDenial(
     objectId,
     reason,
     command,
-    detail: { reason: RUNTIME_CONTEXT_INACTIVE, ...(provenance ? { context: provenance } : {}) },
+    detail: { reason: denialReason, ...(provenance ? { context: provenance } : {}) },
     audit: {
       type: "scope",
       agentId: context.agentId ?? "unknown",
       denied: capability,
       reason,
       command,
-      blockType: "cli_command_access_context_inactive",
+      blockType:
+        denialReason === JOB_CONTINUATION_DENIED
+          ? "cli_command_access_job_continuation"
+          : "cli_command_access_context_inactive",
       ...(provenance ? { context: provenance } : {}),
     },
   });

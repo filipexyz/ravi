@@ -531,8 +531,12 @@ a linha nasce terminal e nenhum desfecho é entregue (a saída já voltou no tur
       });
     }
 
+    // The turn context that registers a running job is held for it when the
+    // turn ends (`jobs/continuation.ts`); a finished registration holds nothing.
+    const registeringContextId = parsedExit === null ? (getContext()?.context?.contextId ?? null) : null;
     const job = dbRegisterJob({
       id: id!,
+      contextId: registeringContextId,
       sessionName: jobSessionName,
       agentId: jobAgentId,
       command: command ?? "",

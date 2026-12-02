@@ -17,6 +17,7 @@ import {
 import { canWithCapabilityContext, materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
 import { TURN_SCOPED_AUTHORITY_KIND } from "../permissions/delegation.js";
 import { isRuntimeContextLive } from "./context-liveness.js";
+import { isJobContinuationContext } from "./job-continuation-meta.js";
 import {
   capabilityNotGrantedByParentError,
   delegatedAgentIdRequiredError,
@@ -282,13 +283,23 @@ export function snapshotAgentCapabilities(agentId: string): ContextCapability[] 
 
 export function resolveRuntimeContext(
   contextKey: string,
-  options?: { touch?: boolean; readOnly?: boolean },
+  options?: {
+    touch?: boolean;
+    readOnly?: boolean;
+    /**
+     * A turn context held for a running detached job (`jobs/continuation.ts`)
+     * resolves only for callers that run it through the CLI command gate (the
+     * gateway and the local CLI). Everyone else gets `null`, as if revoked.
+     */
+    allowJobContinuation?: boolean;
+  },
 ): ContextRecord | null {
   const record = options?.readOnly ? dbGetContextByKeyReadOnly(contextKey) : dbGetContextByKey(contextKey);
   if (!record) return null;
   if (!bridgeContextLive(record.metadata)) return null;
   if (record.revokedAt && record.revokedAt <= Date.now()) return null;
   if (record.expiresAt && record.expiresAt <= Date.now()) return null;
+  if (!options?.allowJobContinuation && isJobContinuationContext(record)) return null;
 
   if (!options?.readOnly && options?.touch !== false) {
     const lastUsedAt = Date.now();
@@ -310,6 +321,7 @@ export function resolveRuntimeContextById(contextId: string): ContextRecord | nu
   if (!bridgeContextLive(record.metadata)) return null;
   if (record.revokedAt && record.revokedAt <= Date.now()) return null;
   if (record.expiresAt && record.expiresAt <= Date.now()) return null;
+  if (isJobContinuationContext(record)) return null;
   return record;
 }
 
@@ -328,6 +340,7 @@ export function resolveRuntimeContextOrThrow(
   if (record.expiresAt && record.expiresAt <= Date.now()) {
     throw new Error("Context expired");
   }
+  if (isJobContinuationContext(record)) throw new Error("Context revoked");
 
   if (!options?.readOnly && options?.touch !== false) {
     const lastUsedAt = Date.now();
@@ -414,6 +427,36 @@ export function revokeRuntimeContext(
   // it can never outlive that turn, even when lineage descendants are kept.
   revokeDependentActorProjections(result, options);
   return result;
+}
+
+/**
+ * Revoke what hangs off a context without revoking the context itself: its
+ * actor projections always, its lineage descendants when `cascade`. Used when a
+ * turn ends while a detached job it registered still runs: the turn context is
+ * held for the job (`jobs/continuation.ts`), but nothing that borrowed the
+ * turn's authority outlives the turn.
+ */
+export function revokeRuntimeContextDependents(
+  contextId: string,
+  options: RevokeRuntimeContextOptions = {},
+): ContextRecord[] {
+  const root = dbGetContext(contextId);
+  if (!root) return [];
+  const revoked: ContextRecord[] = [];
+  if (options.cascade) {
+    const children = dbListContexts({ includeInactive: false }).filter(
+      (ctx) => ctx.metadata?.parentContextId === contextId && ctx.contextId !== contextId,
+    );
+    for (const child of children) {
+      if (dbGetContext(child.contextId)?.revokedAt) continue;
+      const nested = revokeRuntimeContext(child.contextId, { ...options, cascade: true });
+      revoked.push(nested.context, ...nested.cascaded);
+    }
+  }
+  const result: RevokeContextResult = { context: root, cascaded: [], revokedAt: options.revokedAt ?? Date.now() };
+  revokeDependentActorProjections(result, options);
+  revoked.push(...result.cascaded);
+  return revoked;
 }
 
 /**
