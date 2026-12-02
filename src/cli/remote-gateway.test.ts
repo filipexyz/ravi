@@ -1,4 +1,5 @@
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
+import { PUBLICATION_RECOVERY_CODES, publicationFailureHeadline } from "../pr/contracts.js";
 import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { enforceRaviAppRunResult } from "../apps/error-contract.js";
@@ -1854,26 +1855,57 @@ describe("remote gateway exit taxonomy", () => {
     expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
   });
 
+  // Each code reads its own headline; swapping two of them fails here (review N2 of #1239).
   it.each([
-    "PUBLICATION_REQUEST_TIMEOUT",
-    "PR_PUBLICATION_INCOMPLETE",
-    "RUNTIME_CONTEXT_INACTIVE",
-    "GITHUB_SECRET_DETECTED",
-    "NON_FAST_FORWARD",
-    "REMOTE_REF_CHANGED",
-    "LOCAL_HEAD_CHANGED",
-    "WORKTREE_DIRTY",
-    "PUBLICATION_LIMIT",
-    "GIT_FORMAT_UNSUPPORTED",
-    "PR_CONFLICT",
-    "PUBLICATION_BUSY",
-    "FOLLOW_RUNTIME_UNAVAILABLE",
-    "GIT_OBJECT_MISMATCH",
-  ])("reads %s as what happened, never as an input error", (code) => {
+    [
+      "PUBLICATION_REQUEST_TIMEOUT",
+      "One git or GitHub request of pr publish passed its own time limit while the publication still had budget left.",
+    ],
+    ["PR_PUBLICATION_INCOMPLETE", "pr publish stopped before it finished; part of it may already be on GitHub."],
+    [
+      "RUNTIME_CONTEXT_INACTIVE",
+      "The turn that started pr publish is no longer live, so the publication stopped; part of it may already be on GitHub.",
+    ],
+    ["GITHUB_SECRET_DETECTED", "GitHub push protection refused the upload: a secret was detected."],
+    [
+      "NON_FAST_FORWARD",
+      "The remote branch has commits the local head does not contain; pr publish never forces a ref.",
+    ],
+    ["REMOTE_REF_CHANGED", "The remote branch changed during publication; no ref update was attempted."],
+    ["LOCAL_HEAD_CHANGED", "The local branch or HEAD is not the expected commit (--expect-sha)."],
+    ["WORKTREE_DIRTY", "The worktree has uncommitted changes, so pr publish did not start."],
+    ["PUBLICATION_LIMIT", "The branch exceeds a publication limit (commits, objects or bytes)."],
+    ["GIT_FORMAT_UNSUPPORTED", "The branch uses a git format pr publish does not support."],
+    [
+      "PR_CONFLICT",
+      "An existing PR for this branch does not fit this publication; there is no automatic retarget or reopen.",
+    ],
+    ["PUBLICATION_BUSY", "Another publication is active for this repository and branch."],
+    ["FOLLOW_RUNTIME_UNAVAILABLE", "The PR's CI follow could not be set up because the Ravi runtime is not available."],
+    [
+      "GIT_OBJECT_MISMATCH",
+      "A local git object does not match its identity, so pr publish stopped before moving the ref.",
+    ],
+    [
+      "PUBLICATION_AUDIT_FAILED",
+      "pr publish could not write its publication record in the Ravi database; check the remote state before retrying.",
+    ],
+    [
+      "PUBLICATION_RESPONSE_TOO_LARGE",
+      "A git or GitHub response of pr publish exceeded the output limit; a rerun hits the same limit.",
+    ],
+  ])("reads %s as what happened, never as an input error", (code, headline) => {
     const envelope = failedPublication({ code });
-    expect(envelope?.message).not.toContain("Check the input");
-    expect(envelope?.message).not.toContain(`(${code})`);
+    expect(envelope?.message).toBe(headline);
     expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  // A code that gains a next step without a headline would fall back to "Check the input" (review N1 of #1239).
+  it("gives every code with its own next step its own headline", () => {
+    const generic = publicationFailureHeadline("SOMETHING_NEW");
+    expect(generic).toBeUndefined();
+    const missing = PUBLICATION_RECOVERY_CODES.filter((code) => publicationFailureHeadline(code) === undefined);
+    expect(missing).toEqual([]);
   });
 
   it("keeps the generic headline for a publication code it does not know", () => {

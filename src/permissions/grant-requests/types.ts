@@ -22,7 +22,8 @@ export type GrantRequestProfile =
   | "agent-full-access"
   | "agent-contact-sandbox"
   | "app-trust"
-  | "app-install";
+  | "app-install"
+  | "app-allow";
 
 export interface GrantRequestRequester {
   readonly agentId?: string;
@@ -39,7 +40,8 @@ export type GrantRequestPlan =
   | AgentFullAccessGrantPlan
   | AgentContactSandboxGrantPlan
   | AppTrustGrantPlan
-  | AppInstallGrantPlan;
+  | AppInstallGrantPlan
+  | AppAllowGrantPlan;
 
 /** Full access for one contact in one chat. */
 export interface ContactChatGrantPlan {
@@ -142,6 +144,29 @@ export interface AppInstallGrantPlan {
   readonly manifestSha256?: string;
 }
 
+/**
+ * Let one agent see and run one installed store app. The plan pins the version
+ * and tree hash installed when asked: if the app changed before the approval,
+ * nothing is applied.
+ */
+export interface AppAllowGrantPlan {
+  readonly profile: "app-allow";
+  readonly appId: string;
+  readonly appLabel: string;
+  readonly agentId: string;
+  readonly version: string;
+  readonly treeHash: string;
+  /** `code`: the app runs commands other than ravi, with the operator's authority. */
+  readonly appClass: string;
+  /** What the agent may then run through the app, as the receipt records it. */
+  readonly contextAllow: readonly string[];
+  readonly operations: readonly { readonly id: string; readonly mutating: boolean }[];
+}
+
+export function isAppAllowGrantPlan(plan: GrantRequestPlan): plan is AppAllowGrantPlan {
+  return plan.profile === "app-allow";
+}
+
 export function isAppTrustGrantPlan(plan: GrantRequestPlan): plan is AppTrustGrantPlan {
   return plan.profile === "app-trust";
 }
@@ -150,8 +175,10 @@ export function isAppInstallGrantPlan(plan: GrantRequestPlan): plan is AppInstal
   return plan.profile === "app-install";
 }
 
-export function isAppGrantPlan(plan: GrantRequestPlan): plan is AppTrustGrantPlan | AppInstallGrantPlan {
-  return plan.profile === "app-trust" || plan.profile === "app-install";
+export function isAppGrantPlan(
+  plan: GrantRequestPlan,
+): plan is AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan {
+  return plan.profile === "app-trust" || plan.profile === "app-install" || plan.profile === "app-allow";
 }
 
 /** Plans about one agent (its profile or its contact sandbox). */
@@ -177,6 +204,9 @@ export function planTargetKey(plan: GrantRequestPlan): string {
     case "app-install":
       // One target per app: after a no, asking again by the other route (install with --trust) is still insisting.
       return `app\u0000${plan.appId}`;
+    case "app-allow":
+      // A no for one agent does not close the app for another agent.
+      return `app-allow\u0000${plan.appId}\u0000${plan.agentId}`;
   }
 }
 
@@ -216,6 +246,8 @@ export function planExactKey(plan: GrantRequestPlan): string {
         plan.trust,
         plan.manifestSha256 ?? null,
       ]);
+    case "app-allow":
+      return JSON.stringify([plan.profile, plan.appId, plan.agentId, plan.treeHash]);
   }
 }
 

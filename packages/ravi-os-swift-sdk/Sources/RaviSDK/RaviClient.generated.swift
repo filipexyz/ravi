@@ -654,6 +654,13 @@ public struct AppsNamespace: Sendable {
     self.transport = transport
   }
 
+  public func allow(_ id: String, _ options: AppsAllowOptions) async throws -> AppsAllowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "allow", body: requestBody, as: AppsAllowReturn.self)
+  }
+
   public func check(_ id: String? = nil) async throws -> AppsCheckReturn {
     var requestBody: [String: RaviJSON] = [:]
     if let id {

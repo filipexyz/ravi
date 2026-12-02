@@ -11,7 +11,7 @@ import { readReceipt } from "./store/receipts.js";
 import { manifestFileSha256, trustedManifestSha256 } from "./trust.js";
 import { describeGrantsDiff } from "../permissions/grant-requests/apply-app.js";
 import { safeLabel } from "../permissions/grant-requests/labels.js";
-import type { AppInstallGrantPlan, AppTrustGrantPlan } from "../permissions/grant-requests/types.js";
+import type { AppAllowGrantPlan, AppInstallGrantPlan, AppTrustGrantPlan } from "../permissions/grant-requests/types.js";
 
 export class AppRequestPlanError extends Error {
   constructor(
@@ -19,13 +19,51 @@ export class AppRequestPlanError extends Error {
       | "APP_TRUST_NOT_REQUESTED"
       | "APP_SOURCE_NOT_ABSOLUTE"
       | "APP_SOURCE_INVALID"
-      | "APP_ALLOW_AGENT_INVALID",
+      | "APP_ALLOW_AGENT_INVALID"
+      | "APP_NOT_INSTALLED",
     message: string,
     readonly suggestedAction: string,
   ) {
     super(message);
     this.name = "AppRequestPlanError";
   }
+}
+
+/** The plan for letting one agent see and run one installed store app, from its receipt now. */
+export function buildAppAllowPlan(
+  appId: string,
+  agentId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): AppAllowGrantPlan {
+  const agent = agentId.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) {
+    throw new AppRequestPlanError(
+      "APP_ALLOW_AGENT_INVALID",
+      `"${agentId}" is not an agent id.`,
+      "Pass the agent id as `ravi agents list` shows it.",
+    );
+  }
+  const receipt = readReceipt(appId, env);
+  if (!receipt) {
+    throw new AppRequestPlanError(
+      "APP_NOT_INSTALLED",
+      `${appId} is not installed from the store, so there is nothing to show to ${agent}.`,
+      "Install it first: ravi apps install --from <absolute folder> --execute (the owner approves it).",
+    );
+  }
+  return {
+    profile: "app-allow",
+    appId: receipt.id,
+    appLabel: safeLabel(receipt.id, receipt.id),
+    agentId: agent,
+    version: receipt.version,
+    treeHash: receipt.treeHash,
+    appClass: receipt.class,
+    contextAllow: [...receipt.grants.contextAllow].sort(),
+    operations: Object.entries(receipt.grants.operations)
+      .map(([id, operation]) => ({ id, mutating: operation.mutating === true }))
+      .sort((left, right) => left.id.localeCompare(right.id)),
+  };
 }
 
 export function buildAppTrustPlan(appId: string, env: NodeJS.ProcessEnv = process.env): AppTrustGrantPlan {
@@ -61,6 +99,13 @@ export function buildAppTrustPlan(appId: string, env: NodeJS.ProcessEnv = proces
   };
 }
 
+/**
+ * The sha256 of the folder's manifest as the store will write it. Package files
+ * are read and written as UTF-8 text (`readPackageDir`, `storePackage`), so this
+ * equals `manifestFileSha256` of the installed file; a manifest that is not
+ * valid UTF-8 would hash differently and its trust fails closed ("not the
+ * approved one").
+ */
 function manifestShaOf(files: readonly { path: string; content: string }[]): { manifestSha256?: string } {
   const manifest = files.find((file) => file.path === "ravi.app.json");
   return manifest ? { manifestSha256: sha256Hex(manifest.content) } : {};

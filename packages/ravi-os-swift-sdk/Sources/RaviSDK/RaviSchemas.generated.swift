@@ -9292,6 +9292,152 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let AppsAllowInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "description": "Agent id",
+            "type": "string"
+          },
+          "execute": {
+            "description": "Allow; default is a dry-run that shows the plan (exit 3)",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Installed app id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "id"
+        ],
+        "type": "object"
+      }
+    ],
+    "properties": {
+      "agent": {
+        "description": "Agent id",
+        "type": "string"
+      },
+      "execute": {
+        "description": "Allow; default is a dry-run that shows the plan (exit 3)",
+        "type": "boolean"
+      },
+      "id": {
+        "description": "Installed app id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsAllowReturnSchema = #"""
+  {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "exposedTo": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "agent",
+          "changed"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "deliveries": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "contactId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "contactId",
+                "channel"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "expiresAt": {
+            "type": "number"
+          },
+          "hints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "profile": {
+            "enum": [
+              "app-trust",
+              "app-install",
+              "app-allow"
+            ],
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "reused": {
+            "type": "boolean"
+          },
+          "status": {
+            "const": "pending",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "requestId",
+          "reused",
+          "expiresAt",
+          "profile",
+          "app",
+          "deliveries",
+          "hints"
+        ],
+        "type": "object"
+      }
+    ]
+  }
+  """#
+
   public static let AppsCheckInputSchema = #"""
   {
     "additionalProperties": false,
@@ -10425,7 +10571,8 @@ public enum RaviSchemas {
           "profile": {
             "enum": [
               "app-trust",
-              "app-install"
+              "app-install",
+              "app-allow"
             ],
             "type": "string"
           },
@@ -12784,7 +12931,8 @@ public enum RaviSchemas {
           "profile": {
             "enum": [
               "app-trust",
-              "app-install"
+              "app-install",
+              "app-allow"
             ],
             "type": "string"
           },
@@ -102684,7 +102832,8 @@ public enum RaviSchemas {
           "agent-full-access",
           "agent-contact-sandbox",
           "app-trust",
-          "app-install"
+          "app-install",
+          "app-allow"
         ],
         "type": "string"
       },

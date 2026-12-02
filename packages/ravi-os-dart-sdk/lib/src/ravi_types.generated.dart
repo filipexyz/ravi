@@ -1397,6 +1397,26 @@ class AgentsUpdateReturn {
 
 AgentsUpdateReturn agentsUpdateReturnFromJson(Object? json) => AgentsUpdateReturn.fromJsonValue(json);
 
+class AppsAllowOptions {
+  const AppsAllowOptions({this.agent, this.execute});
+
+  final String? agent;
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef AppsAllowReturn = RaviJson;
+
+AppsAllowReturn appsAllowReturnFromJson(Object? json) => RaviJson.from(json);
+
 class AppsCheckReturn {
   const AppsCheckReturn({required this.checked, required this.ok, required this.results});
 

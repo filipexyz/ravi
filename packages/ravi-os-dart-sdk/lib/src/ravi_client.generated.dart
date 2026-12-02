@@ -566,6 +566,18 @@ class AppsNamespace {
 
   final RaviTransport _transport;
 
+  Future<AppsAllowReturn> allow(String id, AppsAllowOptions options) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "allow",
+      body: requestBody,
+      decode: appsAllowReturnFromJson,
+    );
+  }
+
   Future<AppsCheckReturn> check([String? id]) async {
     final requestBody = <String, RaviJson>{};
     if (id != null) {

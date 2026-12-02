@@ -7,7 +7,7 @@
 import { z } from "zod";
 import { AppRequestPlanError } from "../apps/owner-request.js";
 import { GrantRequestError, previewGrantRequest, requestGrant } from "../permissions/grant-requests/service.js";
-import type { AppInstallGrantPlan, AppTrustGrantPlan } from "../permissions/grant-requests/types.js";
+import type { AppAllowGrantPlan, AppInstallGrantPlan, AppTrustGrantPlan } from "../permissions/grant-requests/types.js";
 import {
   CONTRACT_EXIT_POLICY,
   CONTRACT_EXIT_USAGE,
@@ -26,7 +26,7 @@ export const appsOwnerRequestReturnSchema = z.object({
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
-  profile: z.enum(["app-trust", "app-install"]),
+  profile: z.enum(["app-trust", "app-install", "app-allow"]),
   app: z.string(),
   deliveries: z.array(z.object({ contactId: z.string(), channel: z.string() })),
   hints: z.array(z.string()),
@@ -54,16 +54,16 @@ const APP_REQUEST_NEXT_STEP: Record<GrantRequestError["code"], string> = {
   recently_rejected:
     "Nothing was requested. The owner said no; do not ask again until the window ends or something changed, and tell the person who asked.",
   no_adapter:
-    "Nothing was requested. No channel that reaches the owner is connected to this runtime; the operator can still run `ravi apps trust|install` from a terminal.",
+    "Nothing was requested. No channel that reaches the owner is connected to this runtime; the operator can still run `ravi apps trust|install|allow` from a terminal.",
   no_eligible_grantor:
-    "Nothing was requested. The installation needs an owner (a contact tagged permission-owner that holds admin) reachable on a connected channel; the operator can still run `ravi apps trust|install` from a terminal.",
+    "Nothing was requested. The installation needs an owner (a contact tagged permission-owner that holds admin) reachable on a connected channel; the operator can still run `ravi apps trust|install|allow` from a terminal.",
   undeliverable: "Nothing was requested. The owner exists but the message did not go out; retry in a minute.",
 };
 
 /** Offer an app plan to the owner (or show the plan without --execute). */
 export async function sendAppOwnerRequest(
   op: string,
-  plan: AppTrustGrantPlan | AppInstallGrantPlan,
+  plan: AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan,
   options: { asJson?: boolean; execute: boolean },
 ) {
   const mapError = (error: unknown): never => {
