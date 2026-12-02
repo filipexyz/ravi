@@ -287,6 +287,6 @@ Você NÃO tem a saída dele neste retorno.
   ver:   ravi jobs tail $job_id
   parar: ravi jobs kill $job_id
 Não rode o mesmo comando de novo: o desfecho volta para esta sessão quando terminar, e o próximo passo que precisa da saída pertence ao turno seguinte.
-Depois que este turno terminar, chamadas \`ravi\` de dentro do job só podem LER (e fechar o próprio job), por até 2 h; escrita é recusada e o job fecha como failed com o motivo.
+Depois que este turno terminar, chamadas \`ravi\` de dentro do job só valem para uma lista curta de leituras e para o próprio job, por até 2 h; o resto é recusado e o job fecha como failed com o motivo.
 EOF
 exit 0

@@ -120,19 +120,28 @@ describe("job continuation: a turn that ends with a running detached job", () =>
     expect(readJobContinuation(dbGetContext(ctx.contextId)!.metadata)).toBeNull();
   });
 
-  it("allows only reads and the job's own commands", () => {
-    expect(jobContinuationAllowsCommand({ group: "contacts", command: "find", kind: "read" })).toBe(true);
-    expect(jobContinuationAllowsCommand({ group: "jobs", command: "finish", kind: "mutate" })).toBe(true);
-    expect(jobContinuationAllowsCommand({ group: "jobs", command: "tail", kind: "read" })).toBe(true);
-    expect(jobContinuationAllowsCommand({ group: "contacts", command: "tag", kind: "mutate" })).toBe(false);
-    expect(jobContinuationAllowsCommand({ group: "jobs", command: "kill", kind: "mutate" })).toBe(false);
-    expect(jobContinuationAllowsCommand({ group: "jobs", command: "run", kind: "mutate" })).toBe(false);
-    expect(jobContinuationAllowsCommand({ group: "permissions", command: "allow", kind: "admin" })).toBe(false);
+  it("allows the named reads and the job's own commands by id, never by the read label", () => {
+    const continuation = { jobIds: ["job_mine"], heldAt: 1, turnEndedReason: "turn_context_completed" };
+    const allows = (group: string, command: string, input?: Record<string, unknown>) =>
+      jobContinuationAllowsCommand({ group, command, input, continuation });
+    expect(allows("contacts", "find")).toBe(true);
+    expect(allows("daemon", "status")).toBe(true);
+    // Declared `read`, but reads other conversations: not on the list.
+    expect(allows("sessions", "read")).toBe(false);
+    expect(allows("sessions", "trace")).toBe(false);
+    expect(allows("jobs", "finish", { id: "job_mine" })).toBe(true);
+    expect(allows("jobs", "tail", { id: "job_mine" })).toBe(true);
+    expect(allows("jobs", "finish", { id: "job_someone_else" })).toBe(false);
+    expect(allows("jobs", "show", {})).toBe(false);
+    expect(allows("jobs", "list")).toBe(false);
+    expect(allows("jobs", "kill", { id: "job_mine" })).toBe(false);
+    expect(allows("contacts", "tag")).toBe(false);
+    expect(jobContinuationAllowsCommand({ group: "contacts", command: "find", continuation: null })).toBe(false);
   });
 
   it("the CLI gate lets a read through and refuses a write with a typed reason", () => {
     const ctx = turnContext();
-    registerJob(ctx.contextId);
+    const job = registerJob(ctx.contextId);
     holdTurnContextForLiveJobs(ctx.contextId, "turn_context_completed", { isAlive: alive });
     const record = resolveRuntimeContext(ctx.contextKey, { touch: false, allowJobContinuation: true })!;
 
@@ -158,15 +167,18 @@ describe("job continuation: a turn that ends with a running detached job", () =>
     expect(write.denialDetails).toMatchObject({ reason: JOB_CONTINUATION_DENIED, contextId: ctx.contextId });
     expect(write.errorMessage).toContain("contacts tag");
 
-    const finish = runWithContext({ agentId: "main", context: record }, () =>
-      enforceCliCommandAccess({
-        group: "jobs",
-        command: "finish",
-        access: { kind: "mutate", resource: "jobs", action: "finish", risk: "low" },
-        source: "gateway",
-      }),
-    );
-    expect(finish.allowed).toBe(true);
+    const finish = (id: string) =>
+      runWithContext({ agentId: "main", context: record }, () =>
+        enforceCliCommandAccess({
+          group: "jobs",
+          command: "finish",
+          access: { kind: "mutate", resource: "jobs", action: "finish", risk: "low" },
+          input: { id },
+          source: "gateway",
+        }),
+      );
+    expect(finish(job.id).allowed).toBe(true);
+    expect(finish("job_someone_else").allowed).toBe(false);
   });
 
   it("releases the context when the last job holding it finishes", () => {

@@ -12,8 +12,10 @@
  * - Fim normal, substituição ou abort do turno com job vivo registrado por ele:
  *   o contexto NÃO é revogado. Vira continuação: `metadata.jobContinuation`,
  *   prazo = o menor entre o de hoje e `JOB_CONTINUATION_MAX_MS`.
- * - Uma continuação só serve para comando de LEITURA do CLI e para o próprio
- *   job (`jobs finish`, `jobs tail|show|list|wait`), e só pelo CLI/gateway.
+ * - Uma continuação só serve, e só pelo CLI/gateway, para uma allowlist curta
+ *   de leituras por nome (`JOB_CONTINUATION_ALLOWED_READS`; nunca pelo rótulo
+ *   `kind: "read"`) e para o próprio job, pelo id (`jobs finish|tail|show|wait`
+ *   de um id em `jobContinuation.jobIds`).
  *   Para todo o resto (host tools do provider, broker de credenciais, apps,
  *   MCP, emissão de contexto-filho, aprovação) ela é um contexto morto:
  *   `resolveRuntimeContext` e `isRuntimeContextLive` a recusam por padrão.
@@ -144,7 +146,7 @@ export function sweepJobContinuations(deps: HoldDeps = {}): number {
 
 /**
  * Uma chamada `ravi` de dentro de um job foi recusada porque o turno que o
- * registrou acabou (continuação só de leitura, ou contexto já revogado). Fica
+ * registrou acabou (fora da allowlist da continuação, ou contexto já revogado). Fica
  * gravado no job: ele fecha `failed` e o aviso diz o motivo, em vez de o
  * script tratar a recusa como "zero resultados".
  */

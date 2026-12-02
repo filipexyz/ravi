@@ -91,7 +91,8 @@ original**, nunca o wrapper. A reescrita é aplicada depois da autorização.
 - Falha do detach nunca derruba a tool call: sem wrapper, o comando roda igual.
 - Comando preso ao turno nunca vira job nem background do provider.
 - Depois que o turno termina, o job segue com o contexto do turno em
-  "continuação" (`jobs/continuation.ts`): só leitura e o próprio job, até 2 h,
+  "continuação" (`jobs/continuation.ts`): uma allowlist curta de leituras e o
+  próprio job (pelo id), até 2 h,
   revogado quando o último job que o segura termina. Escrita é recusada com
   `job_continuation_read_only`; a recusa marca o job `failed` com o motivo.
 

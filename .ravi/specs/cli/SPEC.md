@@ -451,8 +451,11 @@ runtime history; an emergency interrupt remains immediate.
   revoke the job's authority outright, and MUST NOT hand the job more than the
   turn had. The turn context becomes a job continuation
   (`jobs/continuation.ts`): held, capped at 2 h, valid only through the CLI
-  command gate and only for `read` commands and the job's own `jobs
-  finish|tail|show|list|wait`; dead (as if revoked) to every other consumer
+  command gate, and only for a short allowlist of reads named one by one
+  (`JOB_CONTINUATION_ALLOWED_READS`, never the declared `kind: "read"` label,
+  and never commands that read other conversations such as `sessions read` or
+  `sessions trace`) and for the job's own `jobs finish|tail|show|wait` (the
+  `id` must be one of the jobs holding it); dead (as if revoked) to every other consumer
   (host tools, credential broker, apps, MCP, child issue, approvals). Its
   dependents are revoked at the turn boundary as before; it is revoked when the
   last job holding it ends (`dbFinishJob`) or by the runner sweep. An

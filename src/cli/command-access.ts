@@ -23,6 +23,7 @@ import {
   JOB_CONTINUATION_DENIED,
   jobContinuationAllowsCommand,
   jobContinuationDenialMessage,
+  readJobContinuation,
 } from "../runtime/job-continuation-meta.js";
 import { recordJobAuthDenial } from "../jobs/continuation.js";
 import type {
@@ -290,7 +291,7 @@ function resolveCommandAccessAuthority(
   source: CliCommandAccessSource,
   access: CommandAccessOptions,
   subject: CliCommandAccessInput["subject"] | undefined,
-  input: { group: string; command: string },
+  input: { group: string; command: string; input?: Record<string, unknown> },
 ):
   | {
       allowed: true;
@@ -329,14 +330,20 @@ function resolveCommandAccessAuthority(
   const hasContextKey = Boolean(process.env[RAVI_CONTEXT_KEY_ENV]?.trim());
   const useRuntimeContext = source !== "cli" || hasContextKey;
   // A turn that ended while a detached job it registered still runs leaves
-  // its context held for that job (`jobs/continuation.ts`): reads and the job
-  // itself, nothing else. The capabilities stay the turn's; this only filters.
+  // its context held for that job (`jobs/continuation.ts`): a short allowlist
+  // of reads, by name (never the `read` label), and the job itself, by id.
+  // The capabilities stay the turn's; this only filters.
   if (
     useRuntimeContext &&
     ctx?.context &&
     isJobContinuationContext(ctx.context) &&
     isRuntimeContextLive(ctx.context, Date.now(), { allowJobContinuation: true }) &&
-    !jobContinuationAllowsCommand({ group: input.group, command: input.command, kind: access.kind })
+    !jobContinuationAllowsCommand({
+      group: input.group,
+      command: input.command,
+      input: input.input,
+      continuation: readJobContinuation(ctx.context.metadata),
+    })
   ) {
     return {
       allowed: false,
@@ -521,7 +528,7 @@ function recordInactiveContextDenial(
   const command = `${input.group} ${input.command}`;
   const reason =
     denialReason === JOB_CONTINUATION_DENIED
-      ? `runtime context ${context.contextId} is held for a detached job: reads and the job itself only`
+      ? `runtime context ${context.contextId} is held for a detached job: an allowlist of reads and the job itself only`
       : `runtime context ${context.contextId} is revoked or expired`;
   const provenance = buildAuditContextProvenance({
     contextId: context.contextId,

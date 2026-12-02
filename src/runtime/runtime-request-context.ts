@@ -129,7 +129,7 @@ export function startActiveRuntimeRequestContextLease(
       const stored = dbGetContext(issued.contextId);
       if (!stored) return;
       // A detached job this turn registered is still running: the context is
-      // held for it, reads and the job itself only (`jobs/continuation.ts`),
+      // held for it, an allowlist of reads and the job itself only (`jobs/continuation.ts`),
       // instead of revoked. What borrowed the turn's authority still ends here.
       if (holdTurnContextForLiveJobs(issued.contextId, reason)) {
         revokeRuntimeContextDependents(issued.contextId, { cascade, reason });
