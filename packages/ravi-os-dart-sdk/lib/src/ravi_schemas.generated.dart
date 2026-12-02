@@ -36467,8 +36467,16 @@ class RaviSchemas {
         "health": {
           "additionalProperties": false,
           "properties": {
+            "attempts": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
             "checkedAt": {
               "type": "number"
+            },
+            "detail": {
+              "type": "string"
             },
             "reachable": {
               "type": "boolean"
@@ -36485,6 +36493,11 @@ class RaviSchemas {
                 "stopped"
               ],
               "type": "string"
+            },
+            "waitedMs": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -36599,6 +36612,48 @@ class RaviSchemas {
                       },
                       "detail": {
                         "type": "string"
+                      },
+                      "held": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "lastHeldAt": {
+                            "type": "number"
+                          },
+                          "oldestHeldAt": {
+                            "type": "number"
+                          },
+                          "reasons": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "count": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "reason",
+                                "count"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "reasons"
+                        ],
+                        "type": "object"
                       },
                       "id": {
                         "type": "string"
@@ -37793,8 +37848,16 @@ class RaviSchemas {
         "health": {
           "additionalProperties": false,
           "properties": {
+            "attempts": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
             "checkedAt": {
               "type": "number"
+            },
+            "detail": {
+              "type": "string"
             },
             "reachable": {
               "type": "boolean"
@@ -37811,6 +37874,11 @@ class RaviSchemas {
                 "stopped"
               ],
               "type": "string"
+            },
+            "waitedMs": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -37925,6 +37993,48 @@ class RaviSchemas {
                       },
                       "detail": {
                         "type": "string"
+                      },
+                      "held": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "lastHeldAt": {
+                            "type": "number"
+                          },
+                          "oldestHeldAt": {
+                            "type": "number"
+                          },
+                          "reasons": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "count": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "reason",
+                                "count"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "reasons"
+                        ],
+                        "type": "object"
                       },
                       "id": {
                         "type": "string"
@@ -38637,8 +38747,16 @@ class RaviSchemas {
     "health": {
       "additionalProperties": false,
       "properties": {
+        "attempts": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "checkedAt": {
           "type": "number"
+        },
+        "detail": {
+          "type": "string"
         },
         "reachable": {
           "type": "boolean"
@@ -38655,6 +38773,11 @@ class RaviSchemas {
             "stopped"
           ],
           "type": "string"
+        },
+        "waitedMs": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -38769,6 +38892,48 @@ class RaviSchemas {
                   },
                   "detail": {
                     "type": "string"
+                  },
+                  "held": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "count": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "lastHeldAt": {
+                        "type": "number"
+                      },
+                      "oldestHeldAt": {
+                        "type": "number"
+                      },
+                      "reasons": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "reason": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "reason",
+                            "count"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "count",
+                      "reasons"
+                    ],
+                    "type": "object"
                   },
                   "id": {
                     "type": "string"
@@ -39498,8 +39663,16 @@ class RaviSchemas {
         "health": {
           "additionalProperties": false,
           "properties": {
+            "attempts": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
             "checkedAt": {
               "type": "number"
+            },
+            "detail": {
+              "type": "string"
             },
             "reachable": {
               "type": "boolean"
@@ -39516,6 +39689,11 @@ class RaviSchemas {
                 "stopped"
               ],
               "type": "string"
+            },
+            "waitedMs": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -39630,6 +39808,48 @@ class RaviSchemas {
                       },
                       "detail": {
                         "type": "string"
+                      },
+                      "held": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "lastHeldAt": {
+                            "type": "number"
+                          },
+                          "oldestHeldAt": {
+                            "type": "number"
+                          },
+                          "reasons": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "count": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "reason",
+                                "count"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "reasons"
+                        ],
+                        "type": "object"
                       },
                       "id": {
                         "type": "string"

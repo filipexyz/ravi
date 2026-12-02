@@ -37,7 +37,8 @@ const STRANGER = `${STRANGER_PN}@s.whatsapp.net`;
  * WA-3 (fixed): an agent identity on another LIVE instance made the owner's own DM "agent-origin"; now only Ravi's send
  *   record makes a message from that number the agent's.
  * WA-4: routing and runtime logs carry the sender's number, the LID and the start of the agent's answer.
- * WA-6: a message held by a refusal a retry cannot fix is not counted anywhere the operator looks.
+ * WA-6 (fixed by its own PR): a message held by a refusal a retry cannot fix was not counted anywhere the operator looks;
+ * the line now reports how many messages it holds, with their reasons.
  */
 
 /** The live line's shape: DMs closed on the account, one open route for the owner (number and LID). */
@@ -576,22 +577,35 @@ describe("media on an active native line", () => {
     return { messageId, eventId, ack: loop().server.acksFor(eventId)[0]! };
   }
 
-  it("today a message held for good leaves the line reported connected, with nothing counted (WA-6, pins it)", async () => {
+  function whatsappAdapter() {
+    return loop()
+      .runnerStatus()
+      ?.adapters.find((entry) => entry.channelId === "whatsapp");
+  }
+
+  it("a message held for good is visible to the operator: the line stays connected and reports it held [WA-6]", async () => {
+    const before = whatsappAdapter()?.held?.count ?? 0;
     const sent = await sendHeldForGood();
     expect(sent.ack.status).toBe("retry");
-    const adapter = loop()
-      .runnerStatus()
-      ?.adapters.find((entry) => entry.channelId === "whatsapp");
+    const adapter = whatsappAdapter();
+    // Still connected (the link is fine), and the operator sees the message it holds and why.
     expect(adapter?.status).toBe("connected");
-    expect(JSON.stringify(adapter)).not.toMatch(/held|refus/i);
-  }, 60_000);
+    expect(adapter?.held?.count).toBe(before + 1);
+    expect(adapter?.held?.reasons.map((entry) => entry.reason)).toContain("native_media_unsupported");
+    expect(adapter?.held?.lastHeldAt).toBeNumber();
+    // The summary names a reason, never the chat, the sender or the message.
+    const shown = JSON.stringify(adapter?.held);
+    for (const secret of [OWNER_PN, OWNER_LID_NUM, sent.messageId]) expect(shown).not.toContain(secret);
 
-  it.failing("a message held for good is visible to the operator: the line reports it [WA-6]", async () => {
-    await sendHeldForGood();
-    const adapter = loop()
-      .runnerStatus()
-      ?.adapters.find((entry) => entry.channelId === "whatsapp");
-    expect(adapter?.status).not.toBe("connected");
+    // WhatsApp redelivers what is held: the same stanza again is the same held message, not one more.
+    const again = loop().server.redeliverUnacked(LINE);
+    expect(again.length).toBeGreaterThan(0);
+    await loop().server.waitFor(
+      "the acks of the redelivery",
+      () => again.every((eventId) => loop().server.acksFor(eventId).length > 0),
+      30_000,
+    );
+    expect(whatsappAdapter()?.held?.count).toBe(before + 1);
   }, 60_000);
 
   const expectedKind: Record<string, string> = {

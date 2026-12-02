@@ -12,6 +12,7 @@ import {
   buildChannelRunnerReleaseCheck,
   buildNativeChannelRuntimeCheck,
   buildAgentIdentityHygieneReport,
+  buildHeldMessagesReport,
   buildRuntimeCredentialPoolsCheck,
   inspectDoctor,
   probeDoctorRunnerAdapters,
@@ -267,6 +268,7 @@ function makeHealthyDeps() {
     inspectRuntimeCredentialPools: () => [],
     listRetiredAgentPlatformIdentities: () => [],
     listAgentContactIdentityConflicts: () => [],
+    listHeldMessageSummaries: () => [],
     inspectManagedRuntime: () => null,
     probeChannelRunnerAdapters: async () => null,
   };
@@ -1896,6 +1898,38 @@ describe("mcp.native_unregistered", () => {
       );
       expect(other.checks.find((entry) => entry.id === "mcp.native_unregistered")).toMatchObject({ status: "pass" });
     }
+  });
+});
+
+describe("buildHeldMessagesReport", () => {
+  const NOW = 1_800_000_000_000;
+
+  it("is ok when no line holds a message", () => {
+    expect(buildHeldMessagesReport([], NOW)).toMatchObject({ id: "channels.held_messages", status: "ok" });
+    expect(buildHeldMessagesReport([{ channelInstance: "hana", count: 0, reasons: [] }], NOW).status).toBe("ok");
+  });
+
+  it("warns with the count, the reasons and the age of the oldest held message, never message data", () => {
+    const check = buildHeldMessagesReport(
+      [
+        {
+          channelInstance: "hana",
+          count: 4,
+          oldestHeldAt: NOW - 90 * 60_000,
+          lastHeldAt: NOW - 60_000,
+          reasons: [
+            { reason: "ingress_failed", count: 3 },
+            { reason: "native_media_unsupported", count: 1 },
+          ],
+        },
+      ],
+      NOW,
+    );
+    expect(check.status).toBe("warn");
+    expect(check.summary).toBe("4 message(s) held across 1 channel line(s)");
+    expect(check.details).toEqual([
+      "hana: 4 held (ingress_failed 3, native_media_unsupported 1), oldest held 90 min ago",
+    ]);
   });
 });
 

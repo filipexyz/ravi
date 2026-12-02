@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "f9773c30610909d8"
+    "version": "81d9cb929a7d83ee"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -38345,8 +38345,16 @@
                         "health": {
                           "additionalProperties": false,
                           "properties": {
+                            "attempts": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
                             "checkedAt": {
                               "type": "number"
+                            },
+                            "detail": {
+                              "type": "string"
                             },
                             "reachable": {
                               "type": "boolean"
@@ -38363,6 +38371,11 @@
                                 "stopped"
                               ],
                               "type": "string"
+                            },
+                            "waitedMs": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
                             }
                           },
                           "required": [
@@ -38477,6 +38490,48 @@
                                       },
                                       "detail": {
                                         "type": "string"
+                                      },
+                                      "held": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "count": {
+                                            "maximum": 9007199254740991,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          "lastHeldAt": {
+                                            "type": "number"
+                                          },
+                                          "oldestHeldAt": {
+                                            "type": "number"
+                                          },
+                                          "reasons": {
+                                            "items": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "count": {
+                                                  "maximum": 9007199254740991,
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                "reason": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "reason",
+                                                "count"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "type": "array"
+                                          }
+                                        },
+                                        "required": [
+                                          "count",
+                                          "reasons"
+                                        ],
+                                        "type": "object"
                                       },
                                       "id": {
                                         "type": "string"
@@ -39741,8 +39796,16 @@
                         "health": {
                           "additionalProperties": false,
                           "properties": {
+                            "attempts": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
                             "checkedAt": {
                               "type": "number"
+                            },
+                            "detail": {
+                              "type": "string"
                             },
                             "reachable": {
                               "type": "boolean"
@@ -39759,6 +39822,11 @@
                                 "stopped"
                               ],
                               "type": "string"
+                            },
+                            "waitedMs": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
                             }
                           },
                           "required": [
@@ -39873,6 +39941,48 @@
                                       },
                                       "detail": {
                                         "type": "string"
+                                      },
+                                      "held": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "count": {
+                                            "maximum": 9007199254740991,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          "lastHeldAt": {
+                                            "type": "number"
+                                          },
+                                          "oldestHeldAt": {
+                                            "type": "number"
+                                          },
+                                          "reasons": {
+                                            "items": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "count": {
+                                                  "maximum": 9007199254740991,
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                "reason": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "reason",
+                                                "count"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "type": "array"
+                                          }
+                                        },
+                                        "required": [
+                                          "count",
+                                          "reasons"
+                                        ],
+                                        "type": "object"
                                       },
                                       "id": {
                                         "type": "string"
@@ -40609,8 +40719,16 @@
                     "health": {
                       "additionalProperties": false,
                       "properties": {
+                        "attempts": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
                         "checkedAt": {
                           "type": "number"
+                        },
+                        "detail": {
+                          "type": "string"
                         },
                         "reachable": {
                           "type": "boolean"
@@ -40627,6 +40745,11 @@
                             "stopped"
                           ],
                           "type": "string"
+                        },
+                        "waitedMs": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -40741,6 +40864,48 @@
                                   },
                                   "detail": {
                                     "type": "string"
+                                  },
+                                  "held": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "lastHeldAt": {
+                                        "type": "number"
+                                      },
+                                      "oldestHeldAt": {
+                                        "type": "number"
+                                      },
+                                      "reasons": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "count": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            "reason": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "reason",
+                                            "count"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      }
+                                    },
+                                    "required": [
+                                      "count",
+                                      "reasons"
+                                    ],
+                                    "type": "object"
                                   },
                                   "id": {
                                     "type": "string"
@@ -41494,8 +41659,16 @@
                         "health": {
                           "additionalProperties": false,
                           "properties": {
+                            "attempts": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
                             "checkedAt": {
                               "type": "number"
+                            },
+                            "detail": {
+                              "type": "string"
                             },
                             "reachable": {
                               "type": "boolean"
@@ -41512,6 +41685,11 @@
                                 "stopped"
                               ],
                               "type": "string"
+                            },
+                            "waitedMs": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
                             }
                           },
                           "required": [
@@ -41626,6 +41804,48 @@
                                       },
                                       "detail": {
                                         "type": "string"
+                                      },
+                                      "held": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "count": {
+                                            "maximum": 9007199254740991,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          "lastHeldAt": {
+                                            "type": "number"
+                                          },
+                                          "oldestHeldAt": {
+                                            "type": "number"
+                                          },
+                                          "reasons": {
+                                            "items": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "count": {
+                                                  "maximum": 9007199254740991,
+                                                  "minimum": 0,
+                                                  "type": "integer"
+                                                },
+                                                "reason": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "reason",
+                                                "count"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "type": "array"
+                                          }
+                                        },
+                                        "required": [
+                                          "count",
+                                          "reasons"
+                                        ],
+                                        "type": "object"
                                       },
                                       "id": {
                                         "type": "string"

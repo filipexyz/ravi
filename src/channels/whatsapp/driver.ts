@@ -49,6 +49,8 @@ import {
 import { packageRootFrom } from "./protocol/package-root.js";
 import { resolveSidecarBinary } from "./protocol/sidecar-binary.js";
 import { ensureWhatsappMediaDir, createInboundMediaLoader, whatsappMediaDir } from "./inbound-media-loader.js";
+import { recordHeldOutcomes } from "./held-recorder.js";
+import { ChannelHeldMessageRegistry, type ChannelHeldMessagesSummary } from "../held-messages.js";
 import { RecentOutcomes } from "./recent-outcomes.js";
 import {
   checkMediaFile,
@@ -118,6 +120,8 @@ export interface WhatsAppNativeChannelDriverOptions {
     readonly shadowSink?: WhatsAppShadowSink;
     readonly deps?: Partial<WhatsAppInboundDeps>;
     readonly guardEffects?: WhatsAppInboundGuardEffects;
+    /** The line's held-message registry (tests); by default the durable one of the router database. */
+    readonly heldMessages?: ChannelHeldMessageRegistry;
   };
   /**
    * The stored row of the channel, read at EVERY inbound message so a change of `mode` applies without restarting the
@@ -197,29 +201,34 @@ export function createWhatsAppNativeChannelDriver(
         ),
         options.inbound?.neutralDispatch,
       );
+      // What the line holds (answered `retry`, not accepted since), durable, read by `channels status` and `doctor`.
+      const heldMessages = options.inbound?.heldMessages ?? new ChannelHeldMessageRegistry(instance);
       const unregisterInbound = transport.onEvent(
-        createWhatsAppInboundHandler({
-          instance,
-          mode: (messageAtMs) =>
-            inboundModeForMessage({
-              instance,
-              startRow: context.channel,
-              messageAtMs,
-              readChannel: options.readChannel ?? dbGetChannel,
-              now: options.now ?? Date.now,
-            }),
-          dispatcher:
-            options.inbound?.dispatcher ?? selectDispatcher(context.channel, { bridge: legacyBridge, neutral }),
-          // The durable sink of the shadow comparison (`ravi channels shadow-report`), unless a test injects its own.
-          shadowSink: options.inbound?.shadowSink ?? new StoreShadowSink(),
-          ...(options.inbound?.deps ? { deps: options.inbound.deps } : {}),
-          ...(options.inbound?.guardEffects ? { guardEffects: options.inbound.guardEffects } : {}),
-          markRead: ({ chat, messageId }) => transport.markRead({ chat, messageIds: [messageId] }),
-          sendReply: (chat, text, idempotencyKey) => {
-            const clientId = clientIdForIdempotencyKey(idempotencyKey);
-            return laneSendText(lanes, transport, options.sendGate, { chat, text, clientId });
-          },
-        }),
+        recordHeldOutcomes(
+          createWhatsAppInboundHandler({
+            instance,
+            mode: (messageAtMs) =>
+              inboundModeForMessage({
+                instance,
+                startRow: context.channel,
+                messageAtMs,
+                readChannel: options.readChannel ?? dbGetChannel,
+                now: options.now ?? Date.now,
+              }),
+            dispatcher:
+              options.inbound?.dispatcher ?? selectDispatcher(context.channel, { bridge: legacyBridge, neutral }),
+            // The durable sink of the shadow comparison (`ravi channels shadow-report`), unless a test injects its own.
+            shadowSink: options.inbound?.shadowSink ?? new StoreShadowSink(),
+            ...(options.inbound?.deps ? { deps: options.inbound.deps } : {}),
+            ...(options.inbound?.guardEffects ? { guardEffects: options.inbound.guardEffects } : {}),
+            markRead: ({ chat, messageId }) => transport.markRead({ chat, messageIds: [messageId] }),
+            sendReply: (chat, text, idempotencyKey) => {
+              const clientId = clientIdForIdempotencyKey(idempotencyKey);
+              return laneSendText(lanes, transport, options.sendGate, { chat, text, clientId });
+            },
+          }),
+          heldMessages,
+        ),
       );
       // A pairing left by a dead runner is a credential that opens nothing: every instance's `pairing/` goes at boot.
       const stateDir = options.stateDir ?? getRaviStateDir(env);
@@ -274,7 +283,8 @@ export function createWhatsAppNativeChannelDriver(
           lanes.close();
           await transport.stop();
         },
-        health: () => whatsappNativeRuntimeHealth(transport.snapshot(), neutral.heldIngressRefusal()),
+        health: () =>
+          whatsappNativeRuntimeHealth(transport.snapshot(), neutral.heldIngressRefusal(), heldMessages.summary()),
       };
     },
   };
@@ -587,10 +597,22 @@ function stableReason(reason: string | undefined, fallback: string): string {
 export function whatsappNativeRuntimeHealth(
   snapshot: WhatsAppTransportSnapshot,
   heldRefusal?: { readonly code: string; readonly at: number },
+  held?: ChannelHeldMessagesSummary,
 ): NativeChannelRuntimeHealth {
   const counters = {
     ...(snapshot.lastEventAt !== undefined ? { lastPongAt: snapshot.lastEventAt } : {}),
     reconnectCount: snapshot.restartCount,
+    // Held messages are reported in every state: a line that is reconnecting may still hold messages from before.
+    ...(held && held.count > 0
+      ? {
+          held: {
+            count: held.count,
+            ...(held.oldestHeldAt !== undefined ? { oldestHeldAt: held.oldestHeldAt } : {}),
+            ...(held.lastHeldAt !== undefined ? { lastHeldAt: held.lastHeldAt } : {}),
+            reasons: held.reasons.map((entry) => ({ reason: entry.reason, count: entry.count })),
+          },
+        }
+      : {}),
   };
   switch (snapshot.phase) {
     case "stopped":
