@@ -20,7 +20,12 @@ import { createSlackOmieConversationAuthority } from "../channels/slack/omie-con
 import { registerOmieConversationAuthority } from "./omie-orders/conversation-authority.js";
 import { enforceRaviAppRunResult, raviAppErrorToContractError } from "./error-contract.js";
 import { maskedSecretForms, projectAppCliFailure } from "./failure.js";
-import { maybeRunAppAliasRoute, resolveAppAliasInvocation, runAppOperation } from "./router.js";
+import {
+  APPS_RUN_REMOTE_TIMEOUT_MS,
+  maybeRunAppAliasRoute,
+  resolveAppAliasInvocation,
+  runAppOperation,
+} from "./router.js";
 import { discoverAppManifests } from "./service.js";
 import { commitChange, prepareLocalInstall, setExposure } from "./store/install.js";
 import { RaviAppError, type RaviAppRunResult } from "./types.js";
@@ -3203,5 +3208,14 @@ describe("app run spawns only what the turn may execute", () => {
     expect(() => runWithContext(limited, () => resolveRaviAppCommand("sh ./op.sh", ["--json"]))).toThrow(
       expect.objectContaining({ code: "PERMISSION_DENIED" }),
     );
+  });
+});
+
+describe("apps run gateway wait", () => {
+  // 02/12: blog publish ran 80-110 s; the CLI gave up at the gateway client's 30 s default and the failure was lost.
+  // App CLI operations have no time bound of their own, so the wait covers the slowest known operation with margin.
+  it("waits long enough for slow app operations", () => {
+    expect(APPS_RUN_REMOTE_TIMEOUT_MS).toBe(600_000);
+    expect(APPS_RUN_REMOTE_TIMEOUT_MS).toBeGreaterThan(110_000);
   });
 });
