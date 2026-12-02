@@ -12,9 +12,35 @@ import { isAbsolute } from "node:path";
 import { getAppManifest } from "../../apps/service.js";
 import { commitChange, prepareLocalInstall, setExposure, type GrantsDiff } from "../../apps/store/install.js";
 import { readReceipt } from "../../apps/store/receipts.js";
-import { manifestFileSha256, trustApp, trustedManifestSha256 } from "../../apps/trust.js";
+import {
+  AppTrustManifestMismatchError,
+  manifestFileSha256,
+  trustApp,
+  trustedManifestSha256,
+} from "../../apps/trust.js";
 import type { RaviAppManifestRecord } from "../../apps/types.js";
 import type { AppInstallGrantPlan, AppTrustGrantPlan } from "./types.js";
+
+/**
+ * Trust the manifest only if it is the sha the owner approved. Only that
+ * mismatch becomes "changed after the request"; any other failure (disk,
+ * permissions, an invalid manifest) keeps its own cause. A plan from before the
+ * install plan pinned its manifest has no sha and is trusted as installed.
+ */
+function trustWithApprovedSha(
+  record: RaviAppManifestRecord,
+  env: NodeJS.ProcessEnv,
+  approvedSha256: string | undefined,
+): { readonly changed: boolean } {
+  try {
+    return trustApp(record, env, undefined, approvedSha256);
+  } catch (error) {
+    if (error instanceof AppTrustManifestMismatchError) {
+      throw new AppPlanStaleError(`${error.message} The manifest changed after the request; ask again.`);
+    }
+    throw error;
+  }
+}
 
 /** The approved plan no longer matches what is on disk: nothing was applied. */
 export class AppPlanStaleError extends Error {
@@ -89,13 +115,7 @@ export function applyAppTrustPlan(
       `The manifest of ${plan.appId} does not request sandbox.callableFromRestrictedTurns, or is invalid; nothing was applied.`,
     );
   }
-  try {
-    return { changed: trustApp(record, env, undefined, plan.manifestSha256).changed };
-  } catch (error) {
-    throw new AppPlanStaleError(
-      `${error instanceof Error ? error.message : String(error)} The manifest changed after the request; ask again.`,
-    );
-  }
+  return { changed: trustWithApprovedSha(record, env, plan.manifestSha256).changed };
 }
 
 /**
@@ -146,7 +166,7 @@ export function applyAppInstallPlan(
         `${plan.appId} was installed, but its manifest does not request sandbox.callableFromRestrictedTurns: it was not trusted.`,
       );
     }
-    trustApp(record, env);
+    trustWithApprovedSha(record, env, plan.manifestSha256);
     trusted = true;
   }
   return { changed: !unchanged, version: plan.version, trusted, exposedTo: [...exposedTo].sort() };

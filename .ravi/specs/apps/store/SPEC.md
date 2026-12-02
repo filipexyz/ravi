@@ -77,7 +77,11 @@ can do without the operator's explicit, per-agent decision.
 - `install`, `update`, `rollback`, `allow` are dry-run by default (exit 3) and
   act only with `--execute`. `uninstall` and `revoke` reduce authority and act
   immediately; they are gateway and SDK commands, and a turn runs them
-  directly (nothing to approve when power only goes down). `update`,
+  directly (nothing to approve when power only goes down). `uninstall` removes
+  the app for every agent (its files go to the store trash, which only the
+  operator restores); from a turn it publishes `ravi.audit.app_uninstall` with
+  the agent and session that did it. From a turn, `revoke` answers only what
+  it changed, not which agents still see the app. `update`,
   `rollback`, `allow` and `apps index *` are still `@CliOnly` and refuse a
   runtime context with `APP_STORE_OPERATOR_ONLY`, exit 3, until they get an
   owner plan (see `install`).

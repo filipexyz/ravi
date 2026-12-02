@@ -135,6 +135,11 @@ export interface AppInstallGrantPlan {
   readonly allowAgents: readonly string[];
   /** Set: the same approval also trusts the installed manifest for restricted turns. */
   readonly trust: boolean;
+  /**
+   * The sha256 of the folder's `ravi.app.json` when asked. With `trust`, only
+   * this manifest is trusted (also when the folder was already installed).
+   */
+  readonly manifestSha256?: string;
 }
 
 export function isAppTrustGrantPlan(plan: GrantRequestPlan): plan is AppTrustGrantPlan {
@@ -209,6 +214,7 @@ export function planExactKey(plan: GrantRequestPlan): string {
         plan.from?.treeHash ?? null,
         plan.allowAgents,
         plan.trust,
+        plan.manifestSha256 ?? null,
       ]);
   }
 }

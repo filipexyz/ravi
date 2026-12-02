@@ -10,6 +10,20 @@ import { getRaviStateDir } from "../utils/paths.js";
 import { normalizeAppId } from "./service.js";
 import type { RaviAppManifestRecord } from "./types.js";
 
+/** The manifest on disk is not the one the owner approved: nothing was trusted. */
+export class AppTrustManifestMismatchError extends Error {
+  constructor(
+    readonly appId: string,
+    readonly actualSha256: string,
+    readonly expectedSha256: string,
+  ) {
+    super(
+      `The manifest of ${appId} is not the approved one (sha256 ${actualSha256.slice(0, 12)}, approved ${expectedSha256.slice(0, 12)}); nothing was trusted.`,
+    );
+    this.name = "AppTrustManifestMismatchError";
+  }
+}
+
 export interface AppTrustEntry {
   manifestSha256: string;
   manifestPath: string;
@@ -74,9 +88,7 @@ export function trustApp(
   const id = record.manifest.id;
   const manifestSha256 = manifestFileSha256(record.path);
   if (expectedManifestSha256 !== undefined && manifestSha256 !== expectedManifestSha256) {
-    throw new Error(
-      `The manifest of ${id} is not the approved one (sha256 ${manifestSha256.slice(0, 12)}, approved ${expectedManifestSha256.slice(0, 12)}); nothing was trusted.`,
-    );
+    throw new AppTrustManifestMismatchError(id, manifestSha256, expectedManifestSha256);
   }
   const previous = readAppTrust(id, env);
   const entry: AppTrustEntry = {

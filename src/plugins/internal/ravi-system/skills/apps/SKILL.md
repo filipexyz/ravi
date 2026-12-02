@@ -70,7 +70,8 @@ precisa de terminal: de um turno, `ravi apps install --from <pasta absoluta>
 pedem ao dono no canal dele (cartao no Slack, "aprovo" no WhatsApp) e devolvem
 `pending` com o id do pedido; acompanhe com `ravi permissions request-status
 <id>`. `uninstall`, `revoke` e `untrust` so tiram poder e rodam direto do
-turno. `update`, `rollback` e `allow` ainda saem `APP_STORE_OPERATOR_ONLY`
+turno; atencao: `uninstall` tira o app de todos os agentes (vai para a lixeira
+da loja, so o operador restaura) e fica registrado para o dono. `update`, `rollback` e `allow` ainda saem `APP_STORE_OPERATOR_ONLY`
 (exit 3) ate ganharem o mesmo pedido ao dono. O agente pode procurar e conferir:
 
 ```bash
