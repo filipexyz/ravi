@@ -31012,13 +31012,14 @@ class SlackTopologyOptions {
 }
 
 class SlackTopologyReturn {
-  const SlackTopologyReturn({required this.accountId, required this.capabilities, required this.channels, required this.connection, required this.ok, required this.provider, required this.source, required this.ungroupedChannelIds});
+  const SlackTopologyReturn({required this.accountId, required this.capabilities, required this.channels, required this.connection, required this.ok, required this.pagination, required this.provider, required this.source, required this.ungroupedChannelIds});
 
   final String accountId;
   final Map<String, RaviJson> capabilities;
   final List<RaviJson> channels;
   final String connection;
   final bool ok;
+  final RaviJson pagination;
   final String provider;
   final String source;
   final List<String> ungroupedChannelIds;
@@ -31030,6 +31031,7 @@ class SlackTopologyReturn {
       channels: raviJsonAsList(json["channels"], RaviJson.from),
       connection: raviJsonAsString(json["connection"]),
       ok: raviJsonAsBool(json["ok"]),
+      pagination: RaviJson.from(json["pagination"]),
       provider: raviJsonAsString(json["provider"]),
       source: raviJsonAsString(json["source"]),
       ungroupedChannelIds: raviJsonAsList(json["ungroupedChannelIds"], raviJsonAsString),

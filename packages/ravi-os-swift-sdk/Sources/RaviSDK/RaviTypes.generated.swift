@@ -36407,16 +36407,18 @@ public struct SlackTopologyReturn: Codable, Sendable {
   public var channels: [RaviJSON]
   public var connection: String
   public var ok: Bool
+  public var pagination: RaviJSON
   public var provider: String
   public var source: String
   public var ungroupedChannelIds: [String]
 
-  public init(accountId: String, capabilities: [String: RaviJSON], channels: [RaviJSON], connection: String, ok: Bool, provider: String, source: String, ungroupedChannelIds: [String]) {
+  public init(accountId: String, capabilities: [String: RaviJSON], channels: [RaviJSON], connection: String, ok: Bool, pagination: RaviJSON, provider: String, source: String, ungroupedChannelIds: [String]) {
     self.accountId = accountId
     self.capabilities = capabilities
     self.channels = channels
     self.connection = connection
     self.ok = ok
+    self.pagination = pagination
     self.provider = provider
     self.source = source
     self.ungroupedChannelIds = ungroupedChannelIds
@@ -36428,6 +36430,7 @@ public struct SlackTopologyReturn: Codable, Sendable {
     case channels = "channels"
     case connection = "connection"
     case ok = "ok"
+    case pagination = "pagination"
     case provider = "provider"
     case source = "source"
     case ungroupedChannelIds = "ungroupedChannelIds"

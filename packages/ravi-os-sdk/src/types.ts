@@ -24321,6 +24321,7 @@ export type SkillsInspectReturn = {
     baseline: string[];
     fromCapabilities: string[];
     fromGrants: string[];
+    fromPins: string[];
   };
 };
 
@@ -25639,6 +25640,12 @@ export type SlackTopologyReturn = {
   channels: unknown[];
   connection: string;
   ok: true;
+  pagination: {
+    cursor: string | null;
+    hasMore: boolean;
+    limit: number;
+    nextCursor: string | null;
+  };
   provider: "slack";
   source: string;
   ungroupedChannelIds: string[];

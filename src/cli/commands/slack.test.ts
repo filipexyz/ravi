@@ -403,6 +403,7 @@ mock.module("../../artifacts/store.js", () => ({
 const slackModule = await import("./slack.js");
 const {
   SlackCommands,
+  slackTopologyReturnSchema,
   buildSlackCanvasArtifactPublishMetadata,
   buildSlackCanvasShowcaseMarkdown,
   buildSlackCanvasEditChange,
@@ -931,6 +932,17 @@ describe("slack agent-first contract", () => {
       expect(Object.values(auditInput)).toEqual(Object.keys(input).map(() => "[REDACTED]"));
       expect(JSON.stringify(auditInput)).not.toContain(sentinel);
     }
+  });
+
+  // The gateway checks the result against the registered schema: `pagination` was not declared, so a
+  // valid topology read failed with RETURN_SHAPE_ERROR (error inventory E3, 02/12/2026).
+  it("topology returns a result its registered return schema accepts", async () => {
+    conversationsListResult = { ok: true, channels: [], response_metadata: { next_cursor: "next-page" } };
+    const payload = await silenced(() =>
+      new SlackCommands().topology("ravi-slack", undefined, "50", undefined, undefined, true),
+    );
+    expect(payload.pagination).toMatchObject({ limit: 50, nextCursor: "next-page" });
+    expect(slackTopologyReturnSchema.safeParse(payload).error?.issues ?? []).toEqual([]);
   });
 
   it("messages-send without --execute summarizes content without exposing request text", async () => {
