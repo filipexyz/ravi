@@ -61,7 +61,7 @@ import { turnLinkContract } from "../identity-link/turn-link-copy.js";
 import { isSafeLocalPayloadMessage, looksLikeProviderDump } from "./payload-error-message.js";
 import { projectPublicIssues, sanitizePublicValue } from "./redaction.js";
 import { AUTOMATION_HOLD_SUGGESTED_ACTION, isAutomationHoldCause } from "../permissions/automation-hold.js";
-import { projectPublicationDetails, publicationRecoveryAction } from "../pr/contracts.js";
+import { projectPublicationDetails, publicationFailureHeadline, publicationRecoveryAction } from "../pr/contracts.js";
 
 export { CALLER_CWD_HEADER } from "./caller-cwd.js";
 
@@ -609,6 +609,7 @@ export function remoteGatewayErrorToContractError(op: string, result: RemoteDisp
           projectPublicIssues(body.error.issues),
           body.error.message,
           body.error.code,
+          body.error,
         );
         // An issue-first projection already names the field; refusal copy only replaces the generic line.
         const generic = projected === remoteFailureMessage(op, body.error.code) || projected === REMOTE_GENERIC_BLOCKED;
@@ -1318,6 +1319,7 @@ function remoteContractFailureMessage(
   issues?: ReturnType<typeof projectPublicIssues>,
   sourceMessage?: string,
   code?: string,
+  remote?: Record<string, unknown>,
 ): string {
   if (outcome === "denied") return sanitizePublicContractMessage(sourceMessage) ?? "Remote gateway denied the command.";
   if (outcome === "usage_error") return remoteValidationFailureMessage(issues, sourceMessage, true);
@@ -1346,7 +1348,13 @@ function remoteContractFailureMessage(
     const catalog = cloudContractCatalogCopy(code);
     if (catalog) return catalog.message;
   }
-  if (op === "pr publish") return remoteFailureMessage(op, code);
+  // The daemon's text never crosses for a publication; a known code still reads what happened, from typed fields.
+  if (op === "pr publish") {
+    return (
+      (code && publicationFailureHeadline(code, projectPublicationDetails(remote ?? {}))) ||
+      remoteFailureMessage(op, code)
+    );
+  }
   const safe = boundedRemoteLine(sourceMessage, LIBRARY_REMOTE_MESSAGE_MAX);
   return safe &&
     !/^(?:Remote command failed\.?|Command could not be completed\.?|Command failed unexpectedly\.?)$/.test(safe)
