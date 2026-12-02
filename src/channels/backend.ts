@@ -17,6 +17,7 @@ import { attachChatToSession, getOrCreateSession, getSession, updateSessionName 
 import type { ChannelBackendPromptMetadata, MessageContext, MessageTarget } from "../runtime/message-types.js";
 import { isSqliteLockError } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
+import { logRef } from "./log-ref.js";
 import {
   CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
   CHANNEL_OUTPUT_HANDOFF_SCHEMA_VERSION,
@@ -436,7 +437,7 @@ async function acceptParsedChannelIngress(
         requestId: request.requestId,
         channelInstanceId: request.channelInstanceId,
         agentId: request.agentId,
-        sessionKey: resolved.session.key,
+        sessionRef: logRef(resolved.session.key),
         sessionName: resolved.session.name,
         sessionAgentId: session?.agentId ?? null,
         currentSessionName: session?.name ?? null,
@@ -531,7 +532,7 @@ async function acceptParsedChannelIngress(
       requestId: request.requestId,
       receiptId: acceptance.receipt.id,
       agentId: acceptance.receipt.agentId,
-      sessionKey: acceptance.receipt.sessionKey,
+      sessionRef: logRef(acceptance.receipt.sessionKey),
       sessionName: acceptance.receipt.sessionName,
       errorKind: errorKind(error),
       error: error instanceof Error ? error.message : String(error),
