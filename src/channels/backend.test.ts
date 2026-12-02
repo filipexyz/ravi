@@ -54,6 +54,10 @@ import { createNativeChannelDriverHostLease } from "./native/host.js";
 import type { NativeChannelDriverRuntime } from "./native/driver.js";
 import { processChannelOutboundJob } from "./outbound-consumer.js";
 import type { ChannelOutboundJob } from "./outbound-stream.js";
+import {
+  ChannelOutboundPublishHandoffError,
+  channelOutboundPublishRequestFingerprint,
+} from "./outbound-publish-outbox.js";
 import { logger } from "../utils/logger.js";
 
 let stateDir: string | null = null;
@@ -1122,7 +1126,12 @@ describe("native WhatsApp direct message, agent reply back to the chat", () => {
   const LID = "100000000000003@lid";
   const at = Date.parse("2026-12-02T13:51:00.000Z");
 
-  async function startNativeLine(options: { readonly connectionId?: string } = {}) {
+  async function startNativeLine(
+    options: {
+      readonly connectionId?: string;
+      readonly publishOutbound?: (job: ChannelOutboundJob) => Promise<undefined>;
+    } = {},
+  ) {
     dbCreateAgent({ id: "native-agent", name: "Native Agent", cwd: "/tmp/ravi-native-agent" });
     const chat = dbUpsertChat({
       channel: "whatsapp",
@@ -1186,7 +1195,7 @@ describe("native WhatsApp direct message, agent reply back to the chat", () => {
       output: {
         publishOutbound: async (job) => {
           jobs.push(job);
-          return undefined;
+          return options.publishOutbound ? options.publishOutbound(job) : undefined;
         },
       },
     });
@@ -1286,11 +1295,11 @@ describe("native WhatsApp direct message, agent reply back to the chat", () => {
 
   it("finds no sink once the line stops: its answer is not handed to a dead transport", async () => {
     const line = await startNativeLine();
-    await sendDirectMessage(line.fake);
-    const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
-    // Stopping the runtime alone unregisters its sinks: the host lease is still alive here.
-    await line.runtime.stop();
     try {
+      await sendDirectMessage(line.fake);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      // Stopping the runtime alone unregisters its sinks: the host lease is still alive here.
+      await line.runtime.stop();
       await expect(
         projectChannelRuntimeEvent({
           metadata,
@@ -1301,6 +1310,47 @@ describe("native WhatsApp direct message, agent reply back to the chat", () => {
       ).rejects.toThrow("sink is unavailable");
       expect(line.jobs).toHaveLength(0);
     } finally {
+      try {
+        await line.runtime.stop();
+      } finally {
+        line.lease.dispose();
+      }
+    }
+  });
+
+  it("retries the answer, same request, when the outbox proves its first save did not happen", async () => {
+    let attempts = 0;
+    const line = await startNativeLine({
+      publishOutbound: async (job) => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new ChannelOutboundPublishHandoffError({
+            idempotencyKey: job.request.idempotencyKey,
+            requestFingerprint: channelOutboundPublishRequestFingerprint(job),
+            operationFinished: true,
+            disposition: "finished_pre_save_missing",
+            code: "SQLITE_BUSY",
+          });
+        }
+        return undefined;
+      },
+    });
+    try {
+      await sendDirectMessage(line.fake);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      await projectChannelRuntimeEvent({
+        metadata,
+        event: { type: "turn.complete" } as never,
+        responseText: "Olá de novo",
+        occurredAt: at + 2,
+        terminalRecovery: { mayRecover: () => true },
+      });
+      expect(line.jobs).toHaveLength(2);
+      expect(channelOutboundPublishRequestFingerprint(line.jobs[1]!)).toBe(
+        channelOutboundPublishRequestFingerprint(line.jobs[0]!),
+      );
+    } finally {
+      await line.runtime.stop();
       line.lease.dispose();
     }
   });

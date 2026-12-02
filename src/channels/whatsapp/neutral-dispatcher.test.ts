@@ -490,6 +490,8 @@ describe("native dispatcher: opaque backend ids and the row flag", () => {
     // Two provider ids share this one: the chat is not guessed.
     expect(opaqueBackendId("x@lid")).toBe(opaqueBackendId("@lid"));
     expect(decodeOpaqueBackendId("x~40lid")).toBeUndefined();
+    // Only printable ASCII comes back: an escape that decodes to a control character is refused.
+    expect(decodeOpaqueBackendId("a~0a1")).toBeUndefined();
   });
 
   it("is on by default and off only for a literal false in channels.defaults", () => {

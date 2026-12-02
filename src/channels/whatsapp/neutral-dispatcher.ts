@@ -144,10 +144,12 @@ export function opaqueBackendId(value: string): string {
 }
 
 /**
- * The provider id an `opaqueBackendId` came from, or `undefined` when there is none to recover: a string
- * `opaqueBackendId` never produces, or an id two provider ids share (`x~40lid` is both `@lid` and `x@lid`). Every answer
- * is checked by encoding it again, so a decoded id always maps back to the exact opaque id the backend holds. A digested
- * (shortened) id decodes to itself, which is not a chat id: the caller checks that the answer is one.
+ * The provider id an `opaqueBackendId` came from, for the ids a WhatsApp chat has: printable ASCII (phone JIDs, numeric
+ * LIDs, device-suffixed JIDs, group ids). It is not a general inverse: a non-ASCII character escapes to more than two
+ * hex digits, so its opaque id can collide with an ASCII one, and such ids are outside this contract. `undefined` when
+ * there is no such id to recover: a string `opaqueBackendId` never produces, a decoded value outside printable ASCII,
+ * or an id two ASCII ids share (`x~40lid` is both `@lid` and `x@lid`). Every answer is checked by encoding it again. A
+ * digested (shortened) id decodes to itself, which is not a chat id: the caller checks that the answer is one.
  */
 export function decodeOpaqueBackendId(opaque: string): string | undefined {
   const candidates = opaque.startsWith("x") ? [opaque, opaque.slice(1)] : [opaque];
@@ -157,6 +159,7 @@ export function decodeOpaqueBackendId(opaque: string): string | undefined {
     const decoded = candidate.replace(/~([0-9a-f]{2})/g, (_match, hex: string) =>
       String.fromCharCode(Number.parseInt(hex, 16)),
     );
+    if (!/^[\x21-\x7e]+$/.test(decoded)) continue;
     if (opaqueBackendId(decoded) === opaque) found.add(decoded);
   }
   return found.size === 1 ? [...found][0] : undefined;
