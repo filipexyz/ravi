@@ -1,3 +1,11 @@
+import { type DiskThresholds, classifyDiskFree, resolveDiskThresholds } from "../../runtime/disk-space.js";
+import {
+  type MeasuredStorageArea,
+  type RetentionCandidate,
+  countRetentionCandidates,
+  measureStorageAreas,
+  storageAreas,
+} from "../../runtime/storage-usage.js";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -306,6 +314,10 @@ type DoctorDeps = {
   tempDir: () => string;
   statDisk: (path: string) => DiskUsageStat | null;
   probeDir: (path: string) => DiskProbeResult;
+  /** The configured disk bands (`disk.warn_free_gib`, `disk.critical_free_gib`). */
+  diskThresholds: () => DiskThresholds;
+  /** What uses the disk, measured only when the state disk is out of the ok band. */
+  measureStorage: (stateDir: string) => Promise<DoctorStorageReport>;
   probeNatsExposure: () => Promise<NatsExposureReport>;
   /** Whether Omni's own database logs Omni's user in without a password. */
   probeOmniDatabaseAuth: () => Promise<OmniDbAuthReport>;
@@ -337,6 +349,13 @@ export interface InspectDoctorOptions {
   runnerAdapters?: readonly ChannelAdapterHealth[] | null;
   /** The PM2 read runDoctor already made to find the runner's PID, so the check and the probe agree and PM2 is read once. */
   managedRuntime?: ReturnType<DoctorDeps["inspectManagedRuntime"]>;
+  /** What uses the disk, measured by runDoctor only when the state disk is short. */
+  storage?: DoctorStorageReport | null;
+}
+
+export interface DoctorStorageReport {
+  areas: MeasuredStorageArea[];
+  retentionCandidates: RetentionCandidate[];
 }
 
 export interface RunDoctorOptions extends InspectDoctorOptions {
@@ -411,6 +430,11 @@ const DEFAULT_DEPS: DoctorDeps = {
   tempDir: () => tmpdir(),
   statDisk: defaultStatDisk,
   probeDir: defaultProbeDir,
+  diskThresholds: () => resolveDiskThresholds(),
+  measureStorage: async (stateDir: string) => ({
+    areas: await measureStorageAreas(storageAreas(stateDir), { timeoutMs: 20_000 }),
+    retentionCandidates: countRetentionCandidates(stateDir),
+  }),
   probeNatsExposure: () => probeNatsExposure(resolveNatsUrl()),
   probeOmniDatabaseAuth: () => probeOmniDatabaseAuth(omniDatabaseUrlFromConfig(readOmniConfig())),
   inspectStateDirPermissions,
@@ -586,7 +610,7 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
   addCheck(checks, () => buildStateDirPermissionsCheck(stateDir, deps));
   addCheck(checks, () => buildNatsExposureCheck(options.natsExposure ?? null));
   addCheck(checks, () => buildOmniDbAuthCheck(options.omniDbAuth ?? null));
-  addCheck(checks, () => buildDiskSpaceCheck(stateDir, deps));
+  addCheck(checks, () => buildDiskSpaceCheck(stateDir, deps, options.storage));
   addCheck(checks, () => buildRaviDbCheck(raviDbPath, deps));
   addCheck(checks, () => buildInsightsDbCheck(insightsDbPath, deps));
   addCheck(checks, () => buildProviderCompatibilityCheck(deps));
@@ -755,11 +779,13 @@ export async function runDoctor(
     managedRuntime?.channels ?? null,
     options.domain,
   );
+  const storage = await measureDoctorStorage(deps, options.domain);
   const report = inspectDoctor(overrides, {
     domain: options.domain,
     natsExposure,
     omniDbAuth,
     runnerAdapters,
+    storage,
     ...(managedRuntime !== undefined ? { managedRuntime } : {}),
   });
   if (options.json) {
@@ -772,6 +798,27 @@ export async function runDoctor(
     process.exitCode = doctorExitCode(report, options.strict === true);
   }
   return report;
+}
+
+/**
+ * Measuring what uses the disk walks large trees, so it runs only when the
+ * state disk is already out of the ok band, under a time budget, at low priority.
+ */
+async function measureDoctorStorage(
+  deps: DoctorDeps,
+  domain: string | null | undefined,
+): Promise<DoctorStorageReport | null> {
+  const normalized = domain?.trim();
+  if (normalized && normalized !== "runtime") return null;
+  try {
+    const stateDir = deps.getRaviStateDir();
+    const stat = deps.statDisk(stateDir);
+    if (!stat || classifyDiskFree(stat.freeBytes, deps.diskThresholds()) === "ok") return null;
+    return await deps.measureStorage(stateDir);
+  } catch {
+    // no-cause: the breakdown is extra evidence; the disk check still reports the free space without it.
+    return null;
+  }
 }
 
 async function probeDoctorNatsExposure(
@@ -1454,11 +1501,6 @@ function buildOmniDbAuthCheck(report: OmniDbAuthReport | null): LegacyDoctorChec
   return { ...base, status: "skip", summary: report.message, details, data };
 }
 
-const DISK_CRITICAL_FREE_BYTES = 1 * 1024 ** 3; // 1 GiB
-const DISK_WARN_FREE_BYTES = 5 * 1024 ** 3; // 5 GiB
-const DISK_CRITICAL_PERCENT_USED = 97;
-const DISK_WARN_PERCENT_USED = 90;
-
 interface DiskTargetReport {
   label: string;
   path: string;
@@ -1492,7 +1534,12 @@ function formatBytes(bytes: number | null): string {
   return `${value.toFixed(1)} ${units[unit]}`;
 }
 
-function evaluateDiskTarget(label: string, rawPath: string, deps: DoctorDeps): DiskTargetReport {
+function evaluateDiskTarget(
+  label: string,
+  rawPath: string,
+  deps: DoctorDeps,
+  thresholds: DiskThresholds,
+): DiskTargetReport {
   const home = deps.homeDir();
   const path = redactHomePath(rawPath, home);
 
@@ -1527,18 +1574,17 @@ function evaluateDiskTarget(label: string, rawPath: string, deps: DoctorDeps): D
   } else if (!stat) {
     severity = "warn";
     reason = "free space could not be measured on this platform";
-  } else if (freeBytes !== null && freeBytes < DISK_CRITICAL_FREE_BYTES) {
-    severity = "fail";
-    reason = `free space ${formatBytes(freeBytes)} is below the critical threshold ${formatBytes(DISK_CRITICAL_FREE_BYTES)}`;
-  } else if (percentUsed !== null && percentUsed >= DISK_CRITICAL_PERCENT_USED) {
-    severity = "fail";
-    reason = `usage ${percentUsed}% is at or above the critical threshold ${DISK_CRITICAL_PERCENT_USED}%`;
-  } else if (freeBytes !== null && freeBytes < DISK_WARN_FREE_BYTES) {
-    severity = "warn";
-    reason = `free space ${formatBytes(freeBytes)} is below the operational margin ${formatBytes(DISK_WARN_FREE_BYTES)}`;
-  } else if (percentUsed !== null && percentUsed >= DISK_WARN_PERCENT_USED) {
-    severity = "warn";
-    reason = `usage ${percentUsed}% is at or above the operational margin ${DISK_WARN_PERCENT_USED}%`;
+  } else if (freeBytes !== null) {
+    // Absolute free space, not a percentage: 10% of a 460 GiB disk is 46 GiB
+    // and says nothing about running out (02/12: 226 MiB free warned nobody).
+    const band = classifyDiskFree(freeBytes, thresholds);
+    if (band === "critical") {
+      severity = "fail";
+      reason = `free space ${formatBytes(freeBytes)} is below the critical threshold ${formatBytes(thresholds.criticalFreeBytes)}`;
+    } else if (band === "warn") {
+      severity = "warn";
+      reason = `free space ${formatBytes(freeBytes)} is below the warning threshold ${formatBytes(thresholds.warnFreeBytes)}`;
+    }
   }
 
   return {
@@ -1555,14 +1601,19 @@ function evaluateDiskTarget(label: string, rawPath: string, deps: DoctorDeps): D
   };
 }
 
-function buildDiskSpaceCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorCheck {
+function buildDiskSpaceCheck(
+  stateDir: string,
+  deps: DoctorDeps,
+  storage: DoctorStorageReport | null | undefined,
+): LegacyDoctorCheck {
   const targets: Array<{ label: string; path: string }> = [
     { label: "cwd", path: deps.cwd() },
     { label: "temp", path: deps.tempDir() },
     { label: "state", path: stateDir },
   ];
 
-  const reports = targets.map((target) => evaluateDiskTarget(target.label, target.path, deps));
+  const diskThresholds = deps.diskThresholds();
+  const reports = targets.map((target) => evaluateDiskTarget(target.label, target.path, deps, diskThresholds));
 
   let worst: LegacyDoctorCheckStatus = "ok";
   for (const report of reports) {
@@ -1582,14 +1633,48 @@ function buildDiskSpaceCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorCh
   });
 
   const thresholds = {
-    criticalFreeBytes: DISK_CRITICAL_FREE_BYTES,
-    warnFreeBytes: DISK_WARN_FREE_BYTES,
-    criticalPercentUsed: DISK_CRITICAL_PERCENT_USED,
-    warnPercentUsed: DISK_WARN_PERCENT_USED,
+    criticalFreeBytes: diskThresholds.criticalFreeBytes,
+    warnFreeBytes: diskThresholds.warnFreeBytes,
   };
+  const home = deps.homeDir();
+  const storageData = storage
+    ? {
+        storage: {
+          areas: storage.areas.map((area) => ({
+            id: area.id,
+            path: redactHomePath(area.path, home),
+            kind: area.kind,
+            bytes: area.bytes,
+            ...(area.note ? { note: area.note } : {}),
+          })),
+          retentionCandidates: storage.retentionCandidates.map((candidate) => ({
+            ...candidate,
+            path: redactHomePath(candidate.path, home),
+          })),
+          deletes: "nothing; doctor only reports",
+        },
+      }
+    : {};
+  const storageDetails = storage
+    ? [
+        ...storage.areas
+          .slice(0, 8)
+          .map(
+            (area) =>
+              `uses ${formatBytes(area.bytes)} · ${area.id} (${area.kind}) · ${redactHomePath(area.path, home)}`,
+          ),
+        ...storage.retentionCandidates.map(
+          (candidate) =>
+            `retention candidate · ${candidate.area}: ${candidate.count} entries older than ${candidate.olderThanDays} days` +
+            (candidate.oldest ? ` (oldest ${candidate.oldest})` : "") +
+            " · dry-run, nothing deleted",
+        ),
+      ]
+    : [];
 
   const data = {
     thresholds,
+    ...storageData,
     targets: reports.map((report) => ({
       label: report.label,
       path: report.path,
@@ -1611,7 +1696,7 @@ function buildDiskSpaceCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorCh
       title: "Disk and temp space",
       status: "ok",
       summary: "working, temp, and state directories have healthy free space and are writable",
-      details,
+      details: [...details, ...storageDetails],
       data,
     };
   }
@@ -1626,10 +1711,10 @@ function buildDiskSpaceCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorCh
     summary:
       worst === "fail"
         ? `disk/temp pressure detected on: ${pressured.join(", ")}`
-        : `disk/temp free space is below the operational margin on: ${pressured.join(", ")}`,
-    details,
+        : `disk/temp free space is below the warning threshold on: ${pressured.join(", ")}`,
+    details: [...details, ...storageDetails],
     fixHint:
-      "free space with an operator-approved cleanup (see .ravi/specs/doctor/RUNBOOK.md); ravi doctor never deletes files",
+      'free space from caches first (kind "cache"); never delete ~/.ravi/jetstream, databases or backups by hand (see .ravi/specs/doctor/RUNBOOK.md); ravi doctor never deletes files',
     data,
   };
 }

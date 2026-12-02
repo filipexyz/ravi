@@ -1,0 +1,96 @@
+import { describe, expect, it } from "bun:test";
+import { evaluateHeavyDiskCommand, findHeavyDiskCommand } from "./disk-guard.js";
+import {
+  DEFAULT_DISK_CRITICAL_FREE_BYTES,
+  DEFAULT_DISK_WARN_FREE_BYTES,
+  type DiskHeadroom,
+  GIB,
+  classifyDiskFree,
+  parseFreeGib,
+  readDiskHeadroom,
+  resolveDiskThresholds,
+} from "./disk-space.js";
+
+const thresholds = { warnFreeBytes: DEFAULT_DISK_WARN_FREE_BYTES, criticalFreeBytes: DEFAULT_DISK_CRITICAL_FREE_BYTES };
+
+function headroom(freeBytes: number): DiskHeadroom {
+  return {
+    path: "/state",
+    freeBytes,
+    totalBytes: 460 * GIB,
+    band: classifyDiskFree(freeBytes, thresholds),
+    thresholds,
+  };
+}
+
+describe("disk bands", () => {
+  it("classifies by absolute free space with the 15/5 GiB defaults", () => {
+    expect(classifyDiskFree(200 * GIB, thresholds)).toBe("ok");
+    expect(classifyDiskFree(15 * GIB, thresholds)).toBe("ok");
+    expect(classifyDiskFree(14 * GIB, thresholds)).toBe("warn");
+    expect(classifyDiskFree(5 * GIB, thresholds)).toBe("warn");
+    expect(classifyDiskFree(226 * 1024 ** 2, thresholds)).toBe("critical");
+  });
+
+  it("reads the bands from settings and falls back when they are invalid or inverted", () => {
+    const settings: Record<string, string> = { "disk.warn_free_gib": "20", "disk.critical_free_gib": "2.5" };
+    expect(resolveDiskThresholds((key) => settings[key] ?? null)).toEqual({
+      warnFreeBytes: 20 * GIB,
+      criticalFreeBytes: 2.5 * GIB,
+    });
+    expect(resolveDiskThresholds(() => null)).toEqual(thresholds);
+    expect(resolveDiskThresholds((key) => (key === "disk.warn_free_gib" ? "abc" : null))).toEqual(thresholds);
+    // A critical band at or above the warn band would never warn first.
+    const inverted: Record<string, string> = { "disk.warn_free_gib": "3", "disk.critical_free_gib": "4" };
+    expect(resolveDiskThresholds((key) => inverted[key] ?? null)).toEqual(thresholds);
+    expect(parseFreeGib("0")).toBeNull();
+    expect(parseFreeGib("-1")).toBeNull();
+  });
+
+  it("returns null when the disk cannot be read, so the guard never invents a band", () => {
+    const value = readDiskHeadroom("/nope", {
+      noCache: true,
+      thresholds,
+      read: () => {
+        throw new Error("EACCES");
+      },
+    });
+    expect(value).toBeNull();
+  });
+});
+
+describe("heavy commands under a critical disk", () => {
+  it("finds the commands that write a lot, behind wrappers and in compound lines", () => {
+    expect(findHeavyDiskCommand("bun install")).toBe("bun install");
+    expect(findHeavyDiskCommand("cd /x && bun test src/watch/")).toBe("bun test");
+    expect(findHeavyDiskCommand("nice -n 10 bun run test")).toBe("bun run test");
+    expect(findHeavyDiskCommand("FOO=1 timeout 300 npm ci")).toBe("npm ci");
+    expect(findHeavyDiskCommand("git -C /repo worktree add /tmp/wt origin/dev")).toBe("git worktree add");
+    expect(findHeavyDiskCommand("git clone https://example.invalid/x.git")).toBe("git clone");
+    expect(findHeavyDiskCommand("terraform init")).toBe("terraform init");
+    expect(findHeavyDiskCommand("go mod download")).toBe("go mod download");
+    expect(findHeavyDiskCommand("echo hi; /opt/homebrew/bin/brew install jq")).toBe("brew install");
+  });
+
+  it("leaves reads and light commands alone", () => {
+    expect(findHeavyDiskCommand("git status && git worktree list")).toBeNull();
+    expect(findHeavyDiskCommand("git worktree remove /tmp/wt")).toBeNull();
+    expect(findHeavyDiskCommand("bun src/ci/run-quality-gate.ts")).toBeNull();
+    expect(findHeavyDiskCommand("bun run lint")).toBeNull();
+    expect(findHeavyDiskCommand("go mod tidy")).toBeNull();
+    expect(findHeavyDiskCommand("ls -la && df -h")).toBeNull();
+    expect(findHeavyDiskCommand("echo 'bun install'")).toBeNull();
+  });
+
+  it("refuses a heavy command only when the disk is critical", () => {
+    const refusal = evaluateHeavyDiskCommand("bun install", { headroom: () => headroom(226 * 1024 ** 2) });
+    expect(refusal?.heavy).toBe("bun install");
+    expect(refusal?.reason).toContain("Disk space is critical");
+    expect(refusal?.reason).toContain("`bun install`");
+    expect(evaluateHeavyDiskCommand("bun install", { headroom: () => headroom(10 * GIB) })).toBeNull();
+    expect(evaluateHeavyDiskCommand("bun install", { headroom: () => headroom(200 * GIB) })).toBeNull();
+    expect(evaluateHeavyDiskCommand("ls", { headroom: () => headroom(1) })).toBeNull();
+    // An unreadable disk lets the command run.
+    expect(evaluateHeavyDiskCommand("bun install", { headroom: () => null })).toBeNull();
+  });
+});

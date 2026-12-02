@@ -2,6 +2,8 @@
  * Durable world conditions. Spec: `runtime/signals`.
  */
 
+import type { MeasuredStorageArea } from "../runtime/storage-usage.js";
+
 export const SIGNAL_KINDS = ["fact", "judgment"] as const;
 export type SignalKind = (typeof SIGNAL_KINDS)[number];
 
@@ -325,6 +327,8 @@ export interface SignalTickDependencies {
   runWatchers?: boolean;
   /** Owner notice when the disk is almost full and the signals system is off. Tests inject it. */
   notifyOwner?: (text: string) => Promise<boolean>;
+  /** What uses the disk, for the owner notice. Default: measures the state dir and the caches with `du`. */
+  measureDiskUsage?: () => Promise<MeasuredStorageArea[]>;
   probe?: typeof import("./probes.js").probeSignal;
 }
 

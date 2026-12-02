@@ -1,4 +1,6 @@
+import { formatGib, readDiskHeadroom } from "../runtime/disk-space.js";
 import { logger } from "../utils/logger.js";
+import { getRaviStateDir } from "../utils/paths.js";
 import { tickSignals } from "./tick.js";
 import { SIGNALS_TICK_INTERVAL_MS } from "./signal-db.js";
 
@@ -14,6 +16,7 @@ export class SignalsRunner {
     if (this.running) return;
     this.running = true;
     log.info("Starting signals runner", { sweepIntervalMs: SIGNALS_SWEEP_INTERVAL_MS });
+    logDiskHeadroomAtBoot();
     await this.sweep();
     this.timer = setInterval(() => {
       void this.sweep();
@@ -49,6 +52,29 @@ export class SignalsRunner {
     } finally {
       this.sweeping = false;
     }
+  }
+}
+
+/**
+ * At boot the state disk's band goes to the log in plain words, so a daemon
+ * that starts on a nearly full disk says so before writes start failing. The
+ * first sweep, right after, is what warns the owner.
+ */
+export function logDiskHeadroomAtBoot(read: typeof readDiskHeadroom = readDiskHeadroom): void {
+  try {
+    const headroom = read(getRaviStateDir(), { noCache: true });
+    if (!headroom || headroom.band === "ok") return;
+    const fields = {
+      path: headroom.path,
+      freeBytes: headroom.freeBytes,
+      warnFreeBytes: headroom.thresholds.warnFreeBytes,
+      criticalFreeBytes: headroom.thresholds.criticalFreeBytes,
+    };
+    const message = `State disk is ${headroom.band} at boot: ${formatGib(headroom.freeBytes)} free`;
+    if (headroom.band === "critical") log.error(message, fields);
+    else log.warn(message, fields);
+  } catch (error) {
+    log.warn("Could not read the state disk at boot", { error });
   }
 }
 
