@@ -3281,6 +3281,41 @@ describe("thread command remote relay", () => {
   });
 });
 
+describe("a handler envelope whose op differs from the dispatched operation", () => {
+  const refusal = {
+    success: false,
+    op: "ravi update",
+    error: {
+      code: "UPDATE_NOT_OPERATOR",
+      message:
+        "Only the operator can update Ravi from a turn, in their own direct chat or terminal. Nothing was installed.",
+      retryable: false,
+      suggestedAction: "Ask the operator to run ravi update in a terminal.",
+      requestId: "00000000-0000-4000-8000-000000000001",
+    },
+    exitCode: 1,
+    outcome: "failed",
+  };
+  const relayBody = (op: string, body: unknown) =>
+    remoteGatewayErrorToContractError(
+      op,
+      result({ status: 422, body: JSON.stringify(body), contentType: "application/json" }),
+    );
+
+  it("keeps the real UPDATE_NOT_OPERATOR refusal for daemon update instead of SERVER_UNAVAILABLE", () => {
+    const remote = relayBody("daemon update", refusal);
+    expect(remote?.code).toBe("UPDATE_NOT_OPERATOR");
+    expect(remote?.exitCode).toBe(1);
+    expect(remote?.message).toContain("Only the operator can update Ravi");
+    expect(remote?.details.suggestedAction).toContain("ravi update in a terminal");
+    expect(remote?.op).toBe("daemon update");
+  });
+
+  it("does not widen the alias: another operation with the same body still fails closed", () => {
+    expect(relayBody("sessions list", refusal)?.code).toBe("SERVER_UNAVAILABLE");
+  });
+});
+
 describe("Ravi app CLI failures over the gateway", () => {
   /** What `ravi apps run` raises locally for a CLI that exited non-zero, before the gateway and the relay. */
   function appRunFailure(run: { exitCode: number | null; stdout: string; stderr: string }): ContractError {
