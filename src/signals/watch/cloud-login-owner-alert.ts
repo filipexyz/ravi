@@ -1,38 +1,78 @@
 import type { OwnerDirectTarget } from "../../knowledge/owner.js";
 import { dbGetSetting, dbSetSetting } from "../../router/router-db.js";
+import { type ChatRelogin, type ChatReloginOutcome, startChatRelogin } from "../../cloud-auth/chat-relogin.js";
 import { type CloudLoginLost, readCloudLoginLost } from "../../cloud-auth/login-lost.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { logger } from "../../utils/logger.js";
 
 const log = logger.child("signals:cloud-login-owner-alert");
 
-/** The id of the login loss the owner was already told about. One notice per loss, durable across restarts. */
+/**
+ * Which loss the owner was told about and when a new approval link may be
+ * sent: `{"id": "<loss id>", "nextAt": <ms>}`. Durable across restarts.
+ */
 export const CLOUD_LOGIN_OWNER_ALERT_SETTING = "signals.cloud_login.owner_alert_id";
+/** A link that was sent waits this long before another one goes out (it is still valid or still pending). */
+export const CLOUD_LOGIN_RENOTIFY_MS = 6 * 60 * 60 * 1000;
+/** After a link expired or was approved by the wrong account, the next one goes out after this. */
+export const CLOUD_LOGIN_RETRY_MS = 60 * 60 * 1000;
 
 export interface CloudLoginOwnerAlertResult {
   id: "signals.watch.cloud_login.owner";
   notified: boolean;
+  /** True when the notice carried an approval link (the owner needs no terminal). */
+  withLink?: boolean;
   skipped?: "logged_in" | "already_notified" | "no_owner_target" | "dry_run";
   error?: string;
 }
 
 export interface CloudLoginOwnerAlertInput {
   execute?: boolean;
+  now?: number;
   /** Reads the record of a lost login. Default: `readCloudLoginLost`. */
   readLost?: () => CloudLoginLost | null;
+  /** Starts the device login whose link the owner approves. Default: `startChatRelogin`. */
+  startRelogin?: (lost: CloudLoginLost) => Promise<ChatRelogin>;
   /** Sends the text to the owner. True only when a delivery was confirmed. */
   notifyOwner?: (text: string) => Promise<boolean>;
   resolveTargets?: () => OwnerDirectTarget[];
   deliver?: (target: OwnerDirectTarget, text: string) => Promise<void>;
 }
 
-export function cloudLoginOwnerAlertText(lost: CloudLoginLost): string {
+export function cloudLoginOwnerAlertText(
+  lost: CloudLoginLost,
+  relogin: Pick<ChatRelogin, "authUrl" | "userCode" | "validMinutes"> | null,
+  linkError?: string,
+): string {
   const who = [lost.userEmail, lost.organizationName].filter(Boolean).join(", ");
-  return [
+  const lines = [
     `O login do Console nesta máquina caiu${who ? ` (${who})` : ""} em ${lost.at || "horário desconhecido"} (${lost.code}).`,
-    "Até você entrar de novo, falham blog, Pages, Bases, conhecimento e tudo que usa o Console.",
-    "Para voltar: rode `ravi login` no seu terminal. Nenhum agente consegue fazer isso por você.",
-  ].join("\n");
+    "Enquanto isso, blog, Pages, Bases e conhecimento ficam parados; o Ravi volta a usá-los sozinho assim que o login voltar.",
+  ];
+  if (relogin) {
+    const valid = relogin.validMinutes ? ` (vale ${relogin.validMinutes} min)` : "";
+    lines.push(`Para voltar, aprove o novo login neste link${valid}: ${relogin.authUrl}`);
+    if (relogin.userCode) lines.push(`Código: ${relogin.userCode}`);
+    lines.push("Só vale se for aprovado pela mesma conta que caiu; nada mais é preciso.");
+  } else {
+    lines.push(
+      `Não consegui gerar o link de aprovação${linkError ? ` (${linkError})` : ""}. Tento de novo em 1 h; se precisar antes, o caminho é \`ravi login\` nesta máquina.`,
+    );
+  }
+  return lines.join("\n");
+}
+
+export function cloudLoginOutcomeText(outcome: ChatReloginOutcome): string {
+  switch (outcome.status) {
+    case "restored":
+      return `Login do Console de volta${outcome.userEmail ? ` (${outcome.userEmail})` : ""}. Blog, Pages, Bases e conhecimento voltaram a funcionar.`;
+    case "wrong_account":
+      return `O login foi aprovado por outra conta${outcome.userEmail ? ` (${outcome.userEmail})` : ""}, e não a que caiu; não gravei nada. Mando um link novo em 1 h.`;
+    case "expired":
+      return "O link de aprovação do login do Console venceu sem aprovação. Mando um novo em 1 h.";
+    case "failed":
+      return `O novo login do Console não completou: ${outcome.cause}. Mando um link novo em 1 h.`;
+  }
 }
 
 async function defaultResolveTargets(): Promise<OwnerDirectTarget[]> {
@@ -45,12 +85,65 @@ async function defaultDeliver(target: OwnerDirectTarget, text: string): Promise<
   await deliverToChat(target, { text });
 }
 
+function readMarker(): { id: string; nextAt: number } | null {
+  const raw = dbGetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING) || "";
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { id?: unknown; nextAt?: unknown };
+    if (typeof parsed.id === "string") {
+      return { id: parsed.id, nextAt: typeof parsed.nextAt === "number" ? parsed.nextAt : 0 };
+    }
+  } catch {
+    // no-cause: a marker from before the JSON shape is a bare loss id; it is read as told, with no wait left.
+  }
+  return { id: raw, nextAt: 0 };
+}
+
+function writeMarker(id: string, nextAt: number): void {
+  dbSetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING, JSON.stringify({ id, nextAt }));
+}
+
+/** Delivers to the owner's chats in order until one confirms. */
+async function sendToOwner(
+  text: string,
+  input: Pick<CloudLoginOwnerAlertInput, "notifyOwner" | "resolveTargets" | "deliver">,
+): Promise<{ sent: boolean; failures: string[] }> {
+  const failures: string[] = [];
+  if (input.notifyOwner) {
+    try {
+      return { sent: await input.notifyOwner(text), failures };
+    } catch (error) {
+      failures.push(errorDiagnostic(error).cause);
+      return { sent: false, failures };
+    }
+  }
+  const targets = input.resolveTargets ? input.resolveTargets() : await defaultResolveTargets();
+  const deliver = input.deliver ?? defaultDeliver;
+  for (const target of targets) {
+    try {
+      await deliver(target, text);
+      return { sent: true, failures };
+    } catch (error) {
+      const diagnostic = errorDiagnostic(error);
+      log.warn("Console login notice did not reach this owner chat; trying the next", {
+        channel: target.channel,
+        accountId: target.accountId,
+        error: diagnostic,
+      });
+      failures.push(`${target.channel}:${target.accountId}: ${diagnostic.cause}`);
+    }
+  }
+  return { sent: false, failures };
+}
+
 /**
  * A lost Console login fails every Console command quietly: agents only find
  * out when they try to publish (02/12). The daemon sweep calls this and tells
- * the owner in their own direct chat, once per loss, no model in the path.
- * Which chat is the core's choice of the owner's direct targets; the channel
- * adapters deliver. A new login removes the record, which ends the episode.
+ * the owner in their own direct chat, once per loss, with a link that
+ * restores the login when the same Console account approves it: the owner
+ * needs no terminal. A link that expires or is approved by another account
+ * is followed by a new one an hour later. The core picks the owner's targets;
+ * channel adapters deliver. A new login removes the record, ending the episode.
  */
 export async function runCloudLoginOwnerAlert(
   input: CloudLoginOwnerAlertInput = {},
@@ -62,40 +155,23 @@ export async function runCloudLoginOwnerAlert(
       dbSetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING, "");
     return { id: "signals.watch.cloud_login.owner", notified: false, skipped: "logged_in" };
   }
-  const notifiedId = dbGetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING) || "";
-  if (notifiedId === lost.id) {
+  const now = input.now ?? Date.now();
+  const marker = readMarker();
+  if (marker?.id === lost.id && now < marker.nextAt) {
     return { id: "signals.watch.cloud_login.owner", notified: false, skipped: "already_notified" };
   }
   if (!input.execute) return { id: "signals.watch.cloud_login.owner", notified: false, skipped: "dry_run" };
 
-  const text = cloudLoginOwnerAlertText(lost);
-  let sent = false;
-  const failures: string[] = [];
-  if (input.notifyOwner) {
-    try {
-      sent = await input.notifyOwner(text);
-    } catch (error) {
-      failures.push(errorDiagnostic(error).cause);
-    }
-  } else {
-    const targets = input.resolveTargets ? input.resolveTargets() : await defaultResolveTargets();
-    const deliver = input.deliver ?? defaultDeliver;
-    for (const target of targets) {
-      try {
-        await deliver(target, text);
-        sent = true;
-        break;
-      } catch (error) {
-        const diagnostic = errorDiagnostic(error);
-        log.warn("Console login notice did not reach this owner chat; trying the next", {
-          channel: target.channel,
-          accountId: target.accountId,
-          error: diagnostic,
-        });
-        failures.push(`${target.channel}:${target.accountId}: ${diagnostic.cause}`);
-      }
-    }
+  let relogin: ChatRelogin | null = null;
+  let linkError: string | undefined;
+  try {
+    relogin = await (input.startRelogin ?? ((value: CloudLoginLost) => startChatRelogin(value)))(lost);
+  } catch (error) {
+    linkError = errorDiagnostic(error).cause;
+    log.warn("Could not start the chat re-login for the lost Console login", { code: lost.code, error: linkError });
   }
+
+  const { sent, failures } = await sendToOwner(cloudLoginOwnerAlertText(lost, relogin, linkError), input);
   if (!sent) {
     // Not marked: the next sweep tries again. A loss counts as told only once a notice reached the owner.
     if (failures.length === 0) {
@@ -105,6 +181,15 @@ export async function runCloudLoginOwnerAlert(
     log.error("Could not warn the owner that the Console login was lost", { code: lost.code, failures });
     return { id: "signals.watch.cloud_login.owner", notified: false, error: failures.join("; ") };
   }
-  dbSetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING, lost.id);
-  return { id: "signals.watch.cloud_login.owner", notified: true };
+
+  // A link stays valid for minutes; the long wait keeps a pending link from being followed by a second one.
+  writeMarker(lost.id, now + (relogin ? CLOUD_LOGIN_RENOTIFY_MS : CLOUD_LOGIN_RETRY_MS));
+  if (relogin) {
+    void relogin.outcome.then(async (outcome) => {
+      if (outcome.status !== "restored") writeMarker(lost.id, Date.now() + CLOUD_LOGIN_RETRY_MS);
+      const told = await sendToOwner(cloudLoginOutcomeText(outcome), input);
+      if (!told.sent) log.warn("Could not tell the owner how the Console re-login ended", { status: outcome.status });
+    });
+  }
+  return { id: "signals.watch.cloud_login.owner", notified: true, withLink: Boolean(relogin) };
 }

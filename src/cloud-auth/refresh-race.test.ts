@@ -207,13 +207,43 @@ describe("one Console login refresh per machine", () => {
     const cloudError = error as CloudAuthError;
     expect(cloudError.code).toBe("AUTH_EXPIRED");
     expect(cloudError.retryable).toBe(false);
-    expect(cloudError.message).toContain("ravi login");
+    expect(cloudError.message).toContain("approves a new login");
+    expect(cloudError.message).not.toContain("terminal");
     expect(cloudError.message).toContain("Cause:");
     expect(readCloudCredentials()).toBeNull();
     const lost = readCloudLoginLost();
     expect(lost?.code).toBe("AUTH_EXPIRED");
     expect(lost?.userEmail).toBe("owner@example.test");
     expect(JSON.stringify(lost)).not.toContain("refresh-0");
+  });
+
+  test("several holders refused in turn are one loss, so the owner is told once", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION });
+    const old = login(consoleServer.url, "refresh-0");
+    writeCloudCredentials(old);
+    await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: old,
+      write: () => {},
+      delete: deleteCloudCredentials,
+    });
+    consoleServer.expireRaceGrace();
+    const refuse = () =>
+      refreshCredentialsForStore({
+        client: client(consoleServer!.url),
+        credentials: old,
+        write: writeCloudCredentials,
+        delete: deleteCloudCredentials,
+      }).catch(() => null);
+    await refuse();
+    const first = readCloudLoginLost();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // A second process that still held the login in memory is refused later.
+    await refuse();
+    const second = readCloudLoginLost();
+    expect(first).not.toBeNull();
+    expect(second?.id).toBe(first?.id);
+    expect(second?.userId).toBe("user-1");
   });
 
   test("a new login removes the loss record", () => {

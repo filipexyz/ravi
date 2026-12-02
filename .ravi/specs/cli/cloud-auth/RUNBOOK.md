@@ -58,7 +58,10 @@ Symptom: Console commands answer `AUTH_REQUIRED`/`AUTH_EXPIRED` and
   process" is the Console's race answer: two processes refreshed at once;
 - `~/.ravi/cloud-auth/refresh.lock` exists only while a refresh runs; a lock
   older than two minutes or whose pid is gone is broken by the next refresh;
-- only the operator's `ravi login` brings the login back; agents report it.
+- the owner gets an approval link in their own chat; approving it with the same
+  Console account brings the login back. `ravi login` on the machine is the
+  fallback only when the notice says no link could be made. Agents never
+  approve it.
 
 ## Publish Debug
 
