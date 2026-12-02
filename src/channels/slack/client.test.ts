@@ -1,8 +1,79 @@
 import { describe, expect, it, mock } from "bun:test";
 import { mapExecutionErrorToContractError } from "../../cli/agent-contract.js";
-import { SlackApiError, SlackWebApiClient, slackApiErrorCode } from "./client.js";
+import { SlackApiError, SlackTransportError, SlackWebApiClient, slackApiErrorCode } from "./client.js";
 
 describe("Slack Web API client", () => {
+  // E6 (02/12): 635 Socket Mode reconnects and native outbound failures logged only Bun's sentence.
+  describe("a call that never reached its host", () => {
+    const refused = () =>
+      Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), {
+        code: "ConnectionRefused",
+      });
+    const failingFetch = (error: unknown) =>
+      mock(async () => {
+        throw error;
+      }) as unknown as typeof fetch;
+
+    it("names the method and the host, says nothing was sent and keeps the original error as the cause", async () => {
+      const original = refused();
+      const client = new SlackWebApiClient({
+        appToken: "app-credential",
+        botToken: "bot-credential",
+        fetchImpl: failingFetch(original),
+      });
+
+      const error = await client.openSocketConnection().catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(SlackTransportError);
+      expect((error as Error).message).toBe(
+        "Slack apps.connections.open: no connection to slack.com (ConnectionRefused); nothing was sent.",
+      );
+      expect((error as SlackTransportError).retryable).toBe(true);
+      expect((error as Error).cause).toBe(original);
+    });
+
+    it("names the host it tried, never the path, for a gateway base URL", async () => {
+      const client = new SlackWebApiClient({
+        appToken: "app-credential",
+        botToken: "bot-credential",
+        apiBaseUrl: "https://hub.test/api/runtime/v1/slack/web-api/",
+        fetchImpl: failingFetch(refused()),
+      });
+
+      const error = await client.postMessage({ channel: "C1", text: "hello" }).catch((caught: unknown) => caught);
+
+      expect((error as Error).message).toBe(
+        "Slack chat.postMessage: no connection to hub.test (ConnectionRefused); nothing was sent.",
+      );
+    });
+
+    it("leaves any other failure as it was", async () => {
+      const original = new TypeError("boom");
+      const client = new SlackWebApiClient({
+        appToken: "app-credential",
+        botToken: "bot-credential",
+        fetchImpl: failingFetch(original),
+      });
+
+      expect(await client.authTest().catch((caught: unknown) => caught)).toBe(original);
+    });
+
+    it("reads Bun's own refusal on a real connection to a closed port", async () => {
+      const client = new SlackWebApiClient({
+        appToken: "app-credential",
+        botToken: "bot-credential",
+        apiBaseUrl: "http://127.0.0.1:1/api",
+      });
+
+      const error = await client.authTest().catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(SlackTransportError);
+      expect((error as Error).message).toMatch(
+        /^Slack auth\.test: no connection to 127\.0\.0\.1:1 \((?:ConnectionRefused|FailedToOpenSocket|ECONNREFUSED)\); nothing was sent\.$/,
+      );
+    });
+  });
+
   it("routes requests and private file downloads through the authenticated Hub gateway", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fetchImpl = mock(async (url: string | URL | Request, init?: RequestInit) => {
