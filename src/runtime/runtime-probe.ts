@@ -25,6 +25,7 @@ import {
   buildRuntimeCredentialProfileEnv,
   formatRuntimeCredentialResolutionFailure,
 } from "./credential-profile-env.js";
+import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.js";
 import type {
   RuntimeEffort,
   RuntimePromptMessage,
@@ -100,10 +101,28 @@ export interface RuntimeProbeRequest {
   removeScratchDir?: (dir: string) => void;
 }
 
+/**
+ * Where a failed probe stopped: building the provider, choosing a managed
+ * credential, starting the provider session, or running the turn.
+ */
+export type RuntimeProbePhase = "provider" | "credential" | "session-start" | "turn";
+
+export interface RuntimeProbeRejectedCredential {
+  label: string;
+  reason: string;
+  detail?: string;
+}
+
 export interface RuntimeProbeResult {
   ok: boolean;
   provider: RuntimeProviderId;
   model: string;
+  /** Upstream the credential request carried (same derivation as a real turn). */
+  upstreamProvider?: string;
+  /** Set when ok is false. */
+  phase?: RuntimeProbePhase;
+  /** Set when the probe stopped at "credential": every pool entry refused and why. */
+  rejectedCredentials?: RuntimeProbeRejectedCredential[];
   effort?: RuntimeEffort;
   thinking?: RuntimeThinking;
   durationMs: number;
@@ -128,17 +147,25 @@ function createProbePrompt(text: string): AsyncGenerator<RuntimePromptMessage> {
 export async function probeRuntimeTurn(request: RuntimeProbeRequest): Promise<RuntimeProbeResult> {
   const startedAt = Date.now();
   const timeoutMs = request.timeoutMs ?? DEFAULT_RUNTIME_PROBE_TIMEOUT_MS;
+  const upstreamProvider = resolveRuntimeCredentialUpstreamProvider(
+    request.provider,
+    request.model,
+    request.env ?? process.env,
+  );
   const base: Omit<RuntimeProbeResult, "ok" | "durationMs"> = {
     provider: request.provider,
     model: request.model,
+    ...(upstreamProvider ? { upstreamProvider } : {}),
     ...(request.effort ? { effort: request.effort } : {}),
     ...(request.thinking ? { thinking: request.thinking } : {}),
   };
+  let phase: RuntimeProbePhase = "provider";
   const fail = (error: string, extra: Partial<RuntimeProbeResult> = {}): RuntimeProbeResult => ({
     ...base,
     ok: false,
     durationMs: Date.now() - startedAt,
     error,
+    phase,
     ...extra,
   });
 
@@ -149,6 +176,7 @@ export async function probeRuntimeTurn(request: RuntimeProbeRequest): Promise<Ru
     return fail(error instanceof Error ? error.message : String(error));
   }
 
+  phase = "credential";
   const baseEnv = request.env ?? process.env;
   const resolveCredential = request.resolveCredential ?? resolveRuntimeCredentialAttemptBinding;
   // One deadline for the whole probe, armed BEFORE credential resolution: a
@@ -163,6 +191,9 @@ export async function probeRuntimeTurn(request: RuntimeProbeRequest): Promise<Ru
   const pendingCredential = Promise.resolve().then(() =>
     resolveCredential({
       runtimeProvider: request.provider,
+      // The same upstream a real turn sends (runtime-request-builder): without it
+      // a credential pinned to its upstream is refused as upstream_mismatch.
+      ...(upstreamProvider ? { upstreamProvider } : {}),
       model: request.model,
       agentId: request.agentId,
       sessionKey: request.sessionKey,
@@ -206,8 +237,17 @@ export async function probeRuntimeTurn(request: RuntimeProbeRequest): Promise<Ru
   }
   const binding = credentialResolution.attemptBinding;
   if (!binding && credentialResolution.managedPoolConfigured) {
+    const rejectedCredentials = credentialResolution.rejected.map((item) => ({
+      label: item.label,
+      reason: item.reason,
+      ...(item.detail ? { detail: item.detail } : {}),
+    }));
     return fail(
-      formatRuntimeCredentialResolutionFailure(request.provider, request.model, credentialResolution.rejected),
+      formatRuntimeCredentialResolutionFailure(request.provider, request.model, credentialResolution.rejected, {
+        ...(upstreamProvider ? { upstreamProvider } : {}),
+        ...(request.agentId ? { agentId: request.agentId } : {}),
+      }),
+      { rejectedCredentials },
     );
   }
   if (binding) {
@@ -220,6 +260,7 @@ export async function probeRuntimeTurn(request: RuntimeProbeRequest): Promise<Ru
   let timedOut = false;
   let settled: RuntimeProbeResult | null = null;
 
+  phase = "session-start";
   try {
     // Inside the try: a scratch-dir failure (full or read-only tmp) is a probe
     // failure the caller can roll back on, not a rejection that skips the
@@ -266,6 +307,7 @@ export async function probeRuntimeTurn(request: RuntimeProbeRequest): Promise<Ru
       ...(request.agentId ? { agentId: request.agentId } : {}),
     });
 
+    phase = "turn";
     const timer = setTimeout(() => {
       timedOut = true;
       void handle.interrupt().catch(() => {

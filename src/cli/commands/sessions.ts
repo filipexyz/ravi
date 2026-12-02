@@ -122,7 +122,7 @@ import {
   parseSessionRuntimeUpdateAxes,
   SessionRuntimeUpdateError,
 } from "../../runtime/session-runtime-update.js";
-import { DEFAULT_RUNTIME_PROBE_TIMEOUT_MS } from "../../runtime/runtime-probe.js";
+import { DEFAULT_RUNTIME_PROBE_TIMEOUT_MS, type RuntimeProbeResult } from "../../runtime/runtime-probe.js";
 import { getRuntimeModelPreset } from "../../runtime/model-preset-store.js";
 import { enforceCliCommandAccess, listCliCommandAccessCandidates } from "../command-access.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
@@ -2724,6 +2724,35 @@ const SESSION_UPDATE_USAGE_HINT = "Fix the value named in the message; see: ravi
  * (a legacy value outside the format the envelope accepts): such an id could be
  * refused by the validator or expand as a shell glob, so no command is built.
  */
+/** Plain-language step for a failed runtime probe, by where it stopped. */
+function describeRuntimeProbePhase(phase: RuntimeProbeResult["phase"]): string {
+  switch (phase) {
+    case "provider":
+      return "loading the runtime provider";
+    case "credential":
+      return "choosing a managed credential";
+    case "session-start":
+      return "starting the provider session";
+    case "turn":
+      return "running the test turn";
+    default:
+      return "running the probe";
+  }
+}
+
+/** What the operator does next after a rolled-back probe, by the step that failed. */
+function runtimeProbeFailureNextStep(probe: RuntimeProbeResult, agentId: string | undefined): string {
+  if (probe.phase === "credential") {
+    const agent = agentId ? ` --agent ${agentId}` : "";
+    const upstream = probe.upstreamProvider ? ` --upstream ${probe.upstreamProvider}` : "";
+    return `No credential in the pool can serve ${probe.provider}/${probe.model}; each refusal and its reason is in the error. Fix that credential (model or agent allowlist, upstream, health) or add one, confirm with ravi runtime credentials select --provider ${probe.provider} --model ${probe.model}${upstream}${agent} --json, then retry ravi sessions update`;
+  }
+  if (probe.timedOut) {
+    return "The provider did not answer within the probe timeout; retry with a larger --probe-timeout or check the provider's health, then retry ravi sessions update";
+  }
+  return "Pick a model/provider this installation can run (see the probe error), then retry ravi sessions update";
+}
+
 function sessionRuntimeRestoreCommand(
   label: string,
   changed: { provider: boolean; model: boolean; effort: boolean; thinking: boolean },
@@ -5030,8 +5059,7 @@ export class SessionCommands {
       let suggestedAction: string;
       if (result.rolledBack) {
         outcome = `restored the previous runtime config for ${label}`;
-        suggestedAction =
-          "Pick a model/provider this installation can run (see the probe error), then retry ravi sessions update";
+        suggestedAction = runtimeProbeFailureNextStep(result.probe, s.agentId);
       } else if (!result.rollbackError) {
         // The conditional restore ran and found a newer update: that is known
         // even when its values could not be read back.
@@ -5061,7 +5089,7 @@ export class SessionCommands {
       contractFail(
         "sessions update",
         "RUNTIME_PROBE_FAILED",
-        `Liveness probe failed for ${result.effective.provider}/${result.effective.model ?? "(default model)"}; ${outcome}. Probe error: ${probeError}`,
+        `Liveness probe failed for ${result.effective.provider}/${result.effective.model ?? "(default model)"} while ${describeRuntimeProbePhase(result.probe.phase)}; ${outcome}. Probe error: ${probeError}`,
         {
           ...{
             asJson,
@@ -5069,6 +5097,15 @@ export class SessionCommands {
               session: { sessionKey: result.sessionKey, sessionName: result.sessionName },
               effective: result.effective,
               probe: result.probe,
+              // Typed projection (agent-contract `runtimeProbe`): where the probe
+              // stopped and, at the credential step, each refused entry and why.
+              runtimeProbe: {
+                phase: result.probe.phase ?? null,
+                provider: result.probe.provider,
+                model: result.probe.model,
+                upstreamProvider: result.probe.upstreamProvider ?? null,
+                rejectedCredentials: result.probe.rejectedCredentials ?? [],
+              },
               // Reaches the envelope through a typed projection (agent-contract
               // `runtimeUpdate`): flags and the four override ids, nothing else.
               runtimeUpdate: {
