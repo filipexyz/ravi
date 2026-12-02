@@ -1182,12 +1182,18 @@ describe("dispatch — error path", () => {
     });
     const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
     try {
-      await dispatch(findCmd("demo.boom"), {}, {}, { contextRecord: demoContext, emitAudit: () => {} });
+      const result = await dispatch(findCmd("demo.boom"), {}, {}, { contextRecord: demoContext, emitAudit: () => {} });
       const diagnostic = stderr.mock.calls.map((call) => String(call[0])).join("");
       expect(diagnostic).toContain("kaboom");
       expect(diagnostic).not.toContain("rctx_diagnostic_secret");
       expect(diagnostic).not.toContain("diagnostic-secret");
       expect(diagnostic).not.toContain("private request body");
+      // The headline now states the cause: it carries the same redaction, never the secret.
+      const body = (await result.response.json()) as { error: { message: string } };
+      expect(body.error.message).toStartWith("demo boom failed: kaboom");
+      expect(JSON.stringify(body)).not.toContain("rctx_diagnostic_secret");
+      expect(JSON.stringify(body)).not.toContain("diagnostic-secret");
+      expect(JSON.stringify(body)).not.toContain("private request body");
     } finally {
       stderr.mockRestore();
       handler.mockRestore();
@@ -1350,7 +1356,7 @@ describe("dispatch — error path", () => {
       exitCode: 1,
       error: {
         code: "UNHANDLED_ERROR",
-        message: "demo boom failed internally. Report the requestId to the operator before retrying.",
+        message: "demo boom failed: kaboom",
       },
     });
     expect(body).toMatchObject({ error: { cause: "kaboom", context: { operation: "demo boom" } } });

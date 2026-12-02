@@ -92,7 +92,7 @@ describe("CLI audit outcomes", () => {
       op: "demo boom",
       error: {
         code: "UNHANDLED_ERROR",
-        message: "demo boom failed internally. Report the operation to the operator before retrying.",
+        message: "demo boom failed: provider returned 401; token=[redacted:token]",
         retryable: false,
         cause: "provider returned 401; token=[redacted:token]",
         context: { operation: "demo boom" },

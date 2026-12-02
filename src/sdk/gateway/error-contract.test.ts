@@ -34,6 +34,15 @@ class FailureCommands {
     throw new Error("Database lookup failed", { cause: new Error("no such table: fixture_table") });
   }
 
+  @Command({ name: "bus-timeout", description: "Error boundary fixture" })
+  @CommandAccess({ kind: "read", resource: "failure", action: "bus-timeout", risk: "low" })
+  busTimeout() {
+    // The shape nats.js v2 throws on a request timeout, wrapped by the command that waited.
+    throw new Error("report delivery failed", {
+      cause: Object.assign(new Error("TIMEOUT"), { name: "NatsError", code: "TIMEOUT" }),
+    });
+  }
+
   @Command({ name: "circular", description: "Error boundary fixture" })
   @CommandAccess({ kind: "read", resource: "failure", action: "circular", risk: "low" })
   circular() {
@@ -193,12 +202,45 @@ describe("gateway error contract end to end", () => {
       expect(log).toContain("fixture_table");
       expect(log).not.toContain("error-contract.test.ts");
       expect(remote.code).toBe("UNHANDLED_ERROR");
+      // The headline states the cause instead of "failed internally" (02/12/2026 inventory, E1).
+      expect(remote.message).toBe(
+        "failure internal failed: Database lookup failed; caused by: no such table: fixture_table",
+      );
       expect(remote.details.retryable).toBe(false);
       expect(remote.details.cause).toBe("Database lookup failed\nCaused by: no such table: fixture_table");
       expect(remote.details.context).toEqual({ operation: "failure internal" });
       expect(log).toContain(String(remote.details.cause));
       expect(JSON.stringify(remote.envelope())).not.toContain("error-contract.test.ts");
       expect(log).not.toContain("caller-secret");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("answers a bus timeout as a transient failure that may have run, not as an internal error", async () => {
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    try {
+      const response = (await handleGatewayRequest(request("failure/bus-timeout"), ctx))!;
+      const body = (await response.clone().json()) as { error: Record<string, unknown> };
+      expect(body.error).toMatchObject({
+        code: "BUS_TIMEOUT",
+        retryable: true,
+        transient: true,
+        mayHaveRun: true,
+        context: { operation: "failure bus-timeout", code: "TIMEOUT" },
+      });
+      expect(String(body.error.message)).toContain("did not get an answer from Ravi's internal message bus");
+      expect(String(body.error.message)).not.toContain("failed internally");
+      const remote = await relay(response, "failure bus-timeout");
+      expect(remote.code).toBe("BUS_TIMEOUT");
+      expect(remote.details.retryable).toBe(true);
+      // An expected infrastructure failure is not logged as an unexpected gateway exception.
+      expect(
+        stderr.mock.calls
+          .map((call) => String(call[0]))
+          .join("")
+          .match(/Gateway command exception/g),
+      ).toBeNull();
     } finally {
       stderr.mockRestore();
     }
