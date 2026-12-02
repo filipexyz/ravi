@@ -13,6 +13,9 @@ import { FullLoop, startTestNats, type LineConfig, type TestNats } from "./harne
  * The full loop of a native WhatsApp line, end to end, with every Ravi component real and only the WhatsApp server
  * fake (see `harness.ts`). Each `describe` boots one loop on a fresh isolated state and a fresh NATS store.
  *
+ * The WA-4 pin (numbers in the message-path logs) is weaker on purpose: it requires only the routing and runtime lines,
+ * because the session launcher logs the number only when a session starts, which depends on the tests before it.
+ *
  * Tests marked `it.failing` reproduce a defect that is known and not fixed yet: they pass while the defect is there,
  * and start failing the day the fix lands, which is the signal to turn them into plain tests.
  *
@@ -61,6 +64,14 @@ function ownerRoutesAndContact(): void {
   });
 }
 
+/**
+ * A loop takes the isolated-state lock, which another suite on the same machine can hold for minutes; the lock gives up
+ * after 120 s. A hook or test that boots a loop waits longer than that, so contention fails as a lock timeout, never as
+ * a hook timeout that would leave a half-booted loop running while `afterAll` tears it down.
+ */
+const LOOP_START_TIMEOUT_MS = 180_000;
+const LOOP_TEST_TIMEOUT_MS = 240_000;
+
 const sleep = (ms: number) => new Promise<void>((resolveSleep) => setTimeout(resolveSleep, ms));
 
 let nats: TestNats;
@@ -103,6 +114,31 @@ async function sendDm(
   return { eventId, messageId, ack: loop.server.acksFor(eventId)[0]! };
 }
 
+/** The test agent's sessions that belong to the owner (by number or LID); other tests' senders never count. */
+function ownerSessions() {
+  return listSessions().filter(
+    (session) =>
+      session.agentId === "wa-agent" &&
+      (session.sessionKey.includes(OWNER_PN) || session.sessionKey.includes(OWNER_LID_NUM)),
+  );
+}
+
+/**
+ * The log lines since `mark` that carry message text (`text`: a prefix every test message starts with, since the
+ * runtime logs only the first characters of an answer), a number or the LID. Operator config lines are excluded.
+ */
+function leakingLines(loop: FullLoop, mark: number, text: string): string[] {
+  return loop.logs
+    .slice(mark)
+    .join("")
+    .split("\n")
+    .filter((line) => !line.includes("[ravi:router:db]"))
+    .filter(
+      (line) =>
+        line.includes(text) || line.includes(OWNER_PN) || line.includes(OWNER_LID_NUM) || line.includes(STRANGER_PN),
+    );
+}
+
 function promptsWith(loop: FullLoop, marker: string) {
   return loop.agent.seen.filter((prompt) => prompt.content.includes(marker));
 }
@@ -136,7 +172,7 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
   beforeAll(async () => {
     current = new FullLoop(nats, OWNER_LINE);
     await current.start(() => ownerRoutesAndContact());
-  }, 90_000);
+  }, LOOP_START_TIMEOUT_MS);
 
   afterAll(async () => {
     await current?.stop();
@@ -154,8 +190,7 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
         .server.requestsOf("markRead")
         .some((r) => JSON.stringify(r.args).includes(sent.messageId)),
     ).toBe(true);
-    const sessions = listSessions().filter((session) => session.agentId === "wa-agent");
-    expect(sessions).toHaveLength(1);
+    expect(ownerSessions()).toHaveLength(1);
   });
 
   it("the agent's answer reaches sendText once, in the chat it came from", async () => {
@@ -183,10 +218,11 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
   });
 
   it("the turn of a native DM knows its actor: the owner's turn is not run with no capabilities", async () => {
+    const mark = loop().logMark();
     await sendDm(loop(), "texto m-actor-1");
     await waitForPrompt(loop(), "m-actor-1");
     await quietFor(500);
-    expect(loop().logLinesWith("Turn runs with no capabilities")).toEqual([]);
+    expect(loop().logLinesWith("Turn runs with no capabilities", mark)).toEqual([]);
   });
 
   it("a DM whose chat arrives as a LID reaches the agent, with the owner's identity", async () => {
@@ -198,7 +234,9 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     expect(sent.ack.status).toBe("accepted");
     await waitForPrompt(loop(), "m-lid-1");
     // Same person, same session: a LID chat must not open a second session for the owner.
-    expect(listSessions().filter((session) => session.agentId === "wa-agent")).toHaveLength(1);
+    const sessions = ownerSessions();
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.sessionKey).toContain(OWNER_PN);
   });
 
   it("an unknown sender is held for review: acked, no prompt, no session, no answer", async () => {
@@ -329,30 +367,40 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     expect(adapter?.status).toBe("connected");
   });
 
+  /** One owner DM, one stranger DM and one own message: the three message-path lines that name a number. */
+  async function messagesThatLog(marker: string): Promise<number> {
+    const mark = loop().logMark();
+    await sendDm(loop(), `texto ${marker}`);
+    await waitForPrompt(loop(), marker);
+    await sendDm(loop(), `texto ${marker}-stranger`, { chat: STRANGER, sender: { jid: STRANGER, pn: STRANGER } });
+    const ownEvent = loop().server.emitMessage({
+      instance: LINE,
+      chat: OWNER,
+      sender: { jid: OWNER, pn: OWNER },
+      isFromMe: true,
+      messageId: nextId("me"),
+      body: { type: "text", text: `texto ${marker}-own` },
+    });
+    await loop().server.waitFor("the ack of the own message", () => loop().server.acksFor(ownEvent).length > 0);
+    await quietFor(1_000);
+    return mark;
+  }
+
   it("today the routing and runtime logs carry the number and the start of the answer (WA-4, pins the lines)", async () => {
-    const leaking = loop()
-      .logs.join("")
-      .split("\n")
-      .filter((line) => !line.includes("[ravi:router:db]"))
-      .filter((line) => line.includes(OWNER_PN) || line.includes(STRANGER_PN) || line.includes("texto m-"));
-    const sources = new Set(leaking.map((line) => /\[(ravi:[^\]]+)\]/.exec(line)?.[1] ?? "?"));
-    // The pending-review line names the stranger's number and the agent-origin line the owner's; the session launcher
-    // logs the session key, which is built from the number; the runtime logs the first characters of every answer, and
-    // the answer quotes the message.
-    expect([...sources].sort()).toEqual(["ravi:bot", "ravi:runtime:session-launcher", "ravi:whatsapp:inbound-route"]);
+    const mark = await messagesThatLog("m-log-1");
+    const sources = new Set(
+      leakingLines(loop(), mark, "texto m-").map((line) => /\[(ravi:[^\]]+)\]/.exec(line)?.[1] ?? "?"),
+    );
+    // The pending-review line names the stranger's number and the agent-origin line the owner's; the runtime logs the
+    // first characters of every answer, and the answer quotes the message. (The session launcher also logs the session
+    // key, built from the number, but only when the session starts.)
+    expect([...sources]).toContain("ravi:whatsapp:inbound-route");
+    expect([...sources]).toContain("ravi:bot");
   });
 
   it.failing("no log line of the message path carries the message text, the number or the LID [WA-4]", async () => {
-    // The operator's own configuration lines (a route created by pattern) are not the message path.
-    const all = loop()
-      .logs.join("")
-      .split("\n")
-      .filter((line) => !line.includes("[ravi:router:db]"))
-      .join("\n");
-    expect(all.includes("texto m-text-1")).toBe(false);
-    expect(all.includes(OWNER_PN)).toBe(false);
-    expect(all.includes(OWNER_LID_NUM)).toBe(false);
-    expect(all.includes(STRANGER_PN)).toBe(false);
+    const mark = await messagesThatLog("m-log-2");
+    expect(leakingLines(loop(), mark, "texto m-")).toEqual([]);
   });
 });
 
@@ -413,7 +461,7 @@ describe("media on an active native line", () => {
         },
       });
     }
-  }, 90_000);
+  }, LOOP_START_TIMEOUT_MS);
 
   afterAll(async () => {
     await current?.stop();
@@ -584,161 +632,185 @@ describe("media on an active native line", () => {
 });
 
 describe("identity: a number that is also an agent's on another instance", () => {
-  it("a deleted Omni instance's agent identity does not swallow the owner's DM (regression #1191)", async () => {
-    const loop = new FullLoop(nats, OWNER_LINE);
-    try {
-      await loop.start(() => {
-        ownerRoutesAndContact();
-        dbUpsertInstance({ name: "old-omni", instanceId: "old-omni-uuid", channel: "whatsapp" });
-        upsertAgentPlatformIdentity({
-          agentId: "wa-agent",
-          channel: "whatsapp",
-          instanceId: "old-omni-uuid",
-          platformUserId: OWNER_PN,
-          linkedBy: "omni_instance_connected",
+  it(
+    "a deleted Omni instance's agent identity does not swallow the owner's DM (regression #1191)",
+    async () => {
+      const loop = new FullLoop(nats, OWNER_LINE);
+      try {
+        await loop.start(() => {
+          ownerRoutesAndContact();
+          dbUpsertInstance({ name: "old-omni", instanceId: "old-omni-uuid", channel: "whatsapp" });
+          upsertAgentPlatformIdentity({
+            agentId: "wa-agent",
+            channel: "whatsapp",
+            instanceId: "old-omni-uuid",
+            platformUserId: OWNER_PN,
+            linkedBy: "omni_instance_connected",
+          });
+          dbDeleteInstance("old-omni");
         });
-        dbDeleteInstance("old-omni");
-      });
-      const sent = await sendDm(loop, "texto m-1191-deleted");
-      expect(sent.ack.status).toBe("accepted");
-      await waitForPrompt(loop, "m-1191-deleted");
-    } finally {
-      await loop.stop();
-    }
-  }, 120_000);
+        const sent = await sendDm(loop, "texto m-1191-deleted");
+        expect(sent.ack.status).toBe("accepted");
+        await waitForPrompt(loop, "m-1191-deleted");
+      } finally {
+        await loop.stop();
+      }
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
 
-  it("a message Ravi sent from a LIVE instance's agent number stays agent-origin: acked, no turn (WA-3)", async () => {
-    const loop = new FullLoop(nats, OWNER_LINE);
-    try {
-      await loop.start(() => {
-        ownerRoutesAndContact();
-        dbUpsertInstance({ name: "live-omni", instanceId: "live-omni-uuid", channel: "whatsapp" });
-        upsertAgentPlatformIdentity({
-          agentId: "wa-agent",
-          channel: "whatsapp",
-          instanceId: "live-omni-uuid",
-          platformUserId: OWNER_PN,
-          linkedBy: "omni_instance_connected",
+  it(
+    "a message Ravi sent from a LIVE instance's agent number stays agent-origin: acked, no turn (WA-3)",
+    async () => {
+      const loop = new FullLoop(nats, OWNER_LINE);
+      try {
+        await loop.start(() => {
+          ownerRoutesAndContact();
+          dbUpsertInstance({ name: "live-omni", instanceId: "live-omni-uuid", channel: "whatsapp" });
+          upsertAgentPlatformIdentity({
+            agentId: "wa-agent",
+            channel: "whatsapp",
+            instanceId: "live-omni-uuid",
+            platformUserId: OWNER_PN,
+            linkedBy: "omni_instance_connected",
+          });
         });
-      });
-      // Ravi's send record has it: the live instance's agent sent this, so another account of Ravi must not answer.
-      const messageId = nextId("dm");
-      dbRecordChannelSentMessage({ providerMessageId: messageId, instanceId: "live-omni-uuid", channel: "whatsapp" });
-      const sent = await sendDm(loop, "texto m-1191-sent", { messageId });
-      expect(sent.ack.status).toBe("accepted");
-      await quietFor(2_000);
-      expect(promptsWith(loop, "m-1191-sent")).toHaveLength(0);
-      expect(
-        loop
-          .logLinesWith("Agent-origin channel message observed")
-          .some((line) => line.includes("providerSelfEcho=false")),
-      ).toBe(true);
-    } finally {
-      await loop.stop();
-    }
-  }, 120_000);
+        // Ravi's send record has it: the live instance's agent sent this, so another account of Ravi must not answer.
+        const messageId = nextId("dm");
+        dbRecordChannelSentMessage({ providerMessageId: messageId, instanceId: "live-omni-uuid", channel: "whatsapp" });
+        const sent = await sendDm(loop, "texto m-1191-sent", { messageId });
+        expect(sent.ack.status).toBe("accepted");
+        await quietFor(2_000);
+        expect(promptsWith(loop, "m-1191-sent")).toHaveLength(0);
+        expect(
+          loop
+            .logLinesWith("Agent-origin channel message observed")
+            .some((line) => line.includes("providerSelfEcho=false")),
+        ).toBe(true);
+      } finally {
+        await loop.stop();
+      }
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
 
-  it("the owner's DM reaches the agent even when another LIVE instance registered the owner's number as an agent's (WA-3)", async () => {
-    const loop = new FullLoop(nats, OWNER_LINE);
-    try {
-      await loop.start(() => {
-        ownerRoutesAndContact();
-        dbUpsertInstance({ name: "live-omni", instanceId: "live-omni-uuid", channel: "whatsapp" });
-        upsertAgentPlatformIdentity({
-          agentId: "wa-agent",
-          channel: "whatsapp",
-          instanceId: "live-omni-uuid",
-          platformUserId: OWNER_PN,
-          linkedBy: "omni_instance_connected",
+  it(
+    "the owner's DM reaches the agent even when another LIVE instance registered the owner's number as an agent's (WA-3)",
+    async () => {
+      const loop = new FullLoop(nats, OWNER_LINE);
+      try {
+        await loop.start(() => {
+          ownerRoutesAndContact();
+          dbUpsertInstance({ name: "live-omni", instanceId: "live-omni-uuid", channel: "whatsapp" });
+          upsertAgentPlatformIdentity({
+            agentId: "wa-agent",
+            channel: "whatsapp",
+            instanceId: "live-omni-uuid",
+            platformUserId: OWNER_PN,
+            linkedBy: "omni_instance_connected",
+          });
         });
-      });
-      const sent = await sendDm(loop, "texto m-1191-live");
-      expect(sent.ack.status).toBe("accepted");
-      await waitForPrompt(loop, "m-1191-live", 8_000);
-      // One turn, as the person: the agent sees the message exactly once.
-      await quietFor(1_000);
-      expect(promptsWith(loop, "m-1191-live")).toHaveLength(1);
-    } finally {
-      await loop.stop();
-    }
-  }, 120_000);
+        const sent = await sendDm(loop, "texto m-1191-live");
+        expect(sent.ack.status).toBe("accepted");
+        await waitForPrompt(loop, "m-1191-live", 8_000);
+        // One turn, as the person: the agent sees the message exactly once.
+        await quietFor(1_000);
+        expect(promptsWith(loop, "m-1191-live")).toHaveLength(1);
+      } finally {
+        await loop.stop();
+      }
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
 });
 
 describe("restarts: at least once, never twice", () => {
-  it("a message held (retry) when the sidecar crashes is redelivered after the restart and reaches the agent once", async () => {
-    const loop = new FullLoop(nats, OWNER_LINE);
-    try {
-      await loop.start(() => ownerRoutesAndContact());
-      const first = await sendDm(loop, "texto m-crash-0");
-      expect(first.ack.status).toBe("accepted");
-      await waitForPrompt(loop, "m-crash-0");
+  it(
+    "a message held (retry) when the sidecar crashes is redelivered after the restart and reaches the agent once",
+    async () => {
+      const loop = new FullLoop(nats, OWNER_LINE);
+      try {
+        await loop.start(() => ownerRoutesAndContact());
+        const first = await sendDm(loop, "texto m-crash-0");
+        expect(first.ack.status).toBe("accepted");
+        await waitForPrompt(loop, "m-crash-0");
 
-      // The sidecar dies; the runner restarts it with backoff and the new process says hello again.
-      const sessionsBefore = loop.server.sessions.length;
-      loop.server.crash(LINE);
-      await loop.server.waitFor(
-        "the restarted sidecar",
-        () => loop.server.sessions.length > sessionsBefore && loop.server.isConnected(LINE),
-        30_000,
-      );
-      await until(
-        "the line to report connected again",
-        () => loop.runnerStatus()?.adapters.find((entry) => entry.channelId === "whatsapp")?.status === "connected",
-      );
+        // The sidecar dies; the runner restarts it with backoff and the new process says hello again.
+        const sessionsBefore = loop.server.sessions.length;
+        loop.server.crash(LINE);
+        await loop.server.waitFor(
+          "the restarted sidecar",
+          () => loop.server.sessions.length > sessionsBefore && loop.server.isConnected(LINE),
+          30_000,
+        );
+        await until(
+          "the line to report connected again",
+          () => loop.runnerStatus()?.adapters.find((entry) => entry.channelId === "whatsapp")?.status === "connected",
+        );
 
-      // WhatsApp redelivers an accepted message after a reconnect when its stanza ack was lost: same key, new event.
-      const again = loop.server.emitMessage({
-        instance: LINE,
-        chat: OWNER,
-        sender: { jid: OWNER, pn: OWNER },
-        messageId: first.messageId,
-        body: { type: "text", text: "texto m-crash-0" },
-      });
-      await loop.server.waitFor("the ack of the redelivery", () => loop.server.acksFor(again).length > 0);
-      expect(loop.server.acksFor(again)[0]!.status).toBe("accepted");
-      await quietFor(1_500);
-      expect(promptsWith(loop, "m-crash-0")).toHaveLength(1);
-    } finally {
-      await loop.stop();
-    }
-  }, 120_000);
+        // WhatsApp redelivers an accepted message after a reconnect when its stanza ack was lost: same key, new event.
+        const again = loop.server.emitMessage({
+          instance: LINE,
+          chat: OWNER,
+          sender: { jid: OWNER, pn: OWNER },
+          messageId: first.messageId,
+          body: { type: "text", text: "texto m-crash-0" },
+        });
+        await loop.server.waitFor("the ack of the redelivery", () => loop.server.acksFor(again).length > 0);
+        expect(loop.server.acksFor(again)[0]!.status).toBe("accepted");
+        await quietFor(1_500);
+        expect(promptsWith(loop, "m-crash-0")).toHaveLength(1);
+      } finally {
+        await loop.stop();
+      }
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
 
-  it("after a full restart (daemon and runner), a redelivered message already answered is not answered again", async () => {
-    const loop = new FullLoop(nats, OWNER_LINE);
-    try {
-      await loop.start(() => ownerRoutesAndContact());
-      const first = await sendDm(loop, "texto m-restart-0");
-      await waitForPrompt(loop, "m-restart-0");
-      await loop.restart();
-      const again = loop.server.emitMessage({
-        instance: LINE,
-        chat: OWNER,
-        sender: { jid: OWNER, pn: OWNER },
-        messageId: first.messageId,
-        body: { type: "text", text: "texto m-restart-0" },
-      });
-      await loop.server.waitFor("the ack of the redelivery", () => loop.server.acksFor(again).length > 0, 30_000);
-      expect(loop.server.acksFor(again)[0]!.status).toBe("accepted");
-      await quietFor(2_000);
-      expect(promptsWith(loop, "m-restart-0")).toHaveLength(1);
-    } finally {
-      await loop.stop();
-    }
-  }, 180_000);
+  it(
+    "after a full restart (daemon and runner), a redelivered message already answered is not answered again",
+    async () => {
+      const loop = new FullLoop(nats, OWNER_LINE);
+      try {
+        await loop.start(() => ownerRoutesAndContact());
+        const first = await sendDm(loop, "texto m-restart-0");
+        await waitForPrompt(loop, "m-restart-0");
+        await loop.restart();
+        const again = loop.server.emitMessage({
+          instance: LINE,
+          chat: OWNER,
+          sender: { jid: OWNER, pn: OWNER },
+          messageId: first.messageId,
+          body: { type: "text", text: "texto m-restart-0" },
+        });
+        await loop.server.waitFor("the ack of the redelivery", () => loop.server.acksFor(again).length > 0, 30_000);
+        expect(loop.server.acksFor(again)[0]!.status).toBe("accepted");
+        await quietFor(2_000);
+        expect(promptsWith(loop, "m-restart-0")).toHaveLength(1);
+      } finally {
+        await loop.stop();
+      }
+    },
+    LOOP_TEST_TIMEOUT_MS + 60_000,
+  );
 });
 
 describe("line states seen by the operator", () => {
-  it("a line whose sidecar says logged_out is not reported connected", async () => {
-    const loop = new FullLoop(nats, OWNER_LINE);
-    try {
-      loop.server.connectState = "logged_out";
-      await loop.start(() => ownerRoutesAndContact());
-      await quietFor(1_000);
-      const adapter = loop.runnerStatus()?.adapters.find((entry) => entry.channelId === "whatsapp");
-      expect(adapter?.status).not.toBe("connected");
-      expect(JSON.stringify(adapter)).toMatch(/logged_out|pair/i);
-    } finally {
-      await loop.stop();
-    }
-  }, 120_000);
+  it(
+    "a line whose sidecar says logged_out is not reported connected",
+    async () => {
+      const loop = new FullLoop(nats, OWNER_LINE);
+      try {
+        loop.server.connectState = "logged_out";
+        await loop.start(() => ownerRoutesAndContact());
+        await quietFor(1_000);
+        const adapter = loop.runnerStatus()?.adapters.find((entry) => entry.channelId === "whatsapp");
+        expect(adapter?.status).not.toBe("connected");
+        expect(JSON.stringify(adapter)).toMatch(/logged_out|pair/i);
+      } finally {
+        await loop.stop();
+      }
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
 });
