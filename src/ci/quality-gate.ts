@@ -322,6 +322,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    // What a failed turn says: the person's sentence and reason, the operator's note, the provider vs internal split.
+    "src/runtime/public-failure.test.ts",
+    "src/runtime/person-failure-sentence.test.ts",
     "src/runtime/delivery-queue-pending-approval.test.ts",
     "src/runtime/agent-instructions.test.ts",
     "src/runtime/delivery-queue.test.ts",
