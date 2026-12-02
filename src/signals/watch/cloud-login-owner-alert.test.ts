@@ -2,14 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeRouterDb, dbGetSetting } from "../../router/router-db.js";
-import { tickSignals } from "../tick.js";
+import type { ChatRelogin, ChatReloginOutcome } from "../../cloud-auth/chat-relogin.js";
 import type { CloudLoginLost } from "../../cloud-auth/login-lost.js";
-import {
-  CLOUD_LOGIN_OWNER_ALERT_SETTING,
-  cloudLoginOwnerAlertText,
-  runCloudLoginOwnerAlert,
-} from "./cloud-login-owner-alert.js";
+import { closeRouterDb } from "../../router/router-db.js";
+import { tickSignals } from "../tick.js";
+import { CLOUD_LOGIN_RETRY_MS, cloudLoginOwnerAlertText, runCloudLoginOwnerAlert } from "./cloud-login-owner-alert.js";
 
 let stateDir: string;
 let previousStateDir: string | undefined;
@@ -21,9 +18,22 @@ const lost: CloudLoginLost = {
   code: "AUTH_EXPIRED",
   reason: "session ended",
   consoleUrl: "https://console.example.test",
+  userId: "user-1",
   userEmail: "owner@example.test",
   organizationName: "Org",
 };
+
+function relogin(outcome: Promise<ChatReloginOutcome>): ChatRelogin {
+  return { authUrl: "https://console.example.test/device?code=ABCD", userCode: "ABCD", validMinutes: 15, outcome };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
 
 beforeEach(() => {
   previousStateDir = process.env.RAVI_STATE_DIR;
@@ -39,47 +49,90 @@ afterEach(() => {
 });
 
 describe("owner notice of a lost Console login", () => {
-  test("tells the owner once per loss, with the step that fixes it", async () => {
+  test("tells the owner once per loss with a link that restores the login, no terminal", async () => {
     const sent: string[] = [];
-    const notifyOwner = async (text: string) => {
-      sent.push(text);
-      return true;
+    const pending = deferred<ChatReloginOutcome>();
+    let started = 0;
+    const input = {
+      execute: true,
+      readLost: () => lost,
+      startRelogin: async () => {
+        started += 1;
+        return relogin(pending.promise);
+      },
+      notifyOwner: async (text: string) => {
+        sent.push(text);
+        return true;
+      },
     };
-    const first = await runCloudLoginOwnerAlert({ execute: true, readLost: () => lost, notifyOwner });
-    const second = await runCloudLoginOwnerAlert({ execute: true, readLost: () => lost, notifyOwner });
-    expect(first.notified).toBe(true);
+    const first = await runCloudLoginOwnerAlert(input);
+    const second = await runCloudLoginOwnerAlert(input);
+    expect(first).toMatchObject({ notified: true, withLink: true });
     expect(second.skipped).toBe("already_notified");
+    expect(started).toBe(1);
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain("ravi login");
-    expect(sent[0]).toContain("AUTH_EXPIRED");
+    expect(sent[0]).toContain("https://console.example.test/device?code=ABCD");
+    expect(sent[0]).not.toContain("terminal");
+    expect(sent[0]).not.toContain("ravi login");
+
+    pending.resolve({ status: "restored", userEmail: "owner@example.test" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sent[1]).toContain("de volta");
   });
 
-  test("a new loss after a new login is told again", async () => {
+  test("a link approved by another account changes nothing and a new link goes out an hour later", async () => {
     const sent: string[] = [];
-    const notifyOwner = async (text: string) => {
-      sent.push(text);
-      return true;
-    };
-    await runCloudLoginOwnerAlert({ execute: true, readLost: () => lost, notifyOwner });
-    const back = await runCloudLoginOwnerAlert({ execute: true, readLost: () => null, notifyOwner });
-    expect(back.skipped).toBe("logged_in");
-    expect(dbGetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING) || "").toBe("");
-    await runCloudLoginOwnerAlert({
+    const now = Date.now();
+    const outcomes = [Promise.resolve<ChatReloginOutcome>({ status: "wrong_account", userEmail: "x@example.test" })];
+    const input = {
       execute: true,
-      readLost: () => ({ ...lost, id: "2026-12-02T20:00:00.000Z:AUTH_EXPIRED" }),
-      notifyOwner,
+      readLost: () => lost,
+      startRelogin: async () => relogin(outcomes.shift() ?? new Promise<ChatReloginOutcome>(() => {})),
+      notifyOwner: async (text: string) => {
+        sent.push(text);
+        return true;
+      },
+    };
+    await runCloudLoginOwnerAlert({ ...input, now });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sent[1]).toContain("outra conta");
+    const soon = await runCloudLoginOwnerAlert({ ...input, now: Date.now() + 60_000 });
+    expect(soon.skipped).toBe("already_notified");
+    const later = await runCloudLoginOwnerAlert({ ...input, now: Date.now() + CLOUD_LOGIN_RETRY_MS + 60_000 });
+    expect(later.notified).toBe(true);
+  });
+
+  test("without a link it says why and names the one other way, then tries again in an hour", async () => {
+    const sent: string[] = [];
+    const result = await runCloudLoginOwnerAlert({
+      execute: true,
+      readLost: () => lost,
+      startRelogin: async () => {
+        throw new Error("Console unreachable");
+      },
+      notifyOwner: async (text: string) => {
+        sent.push(text);
+        return true;
+      },
     });
-    expect(sent).toHaveLength(2);
+    expect(result).toMatchObject({ notified: true, withLink: false });
+    expect(sent[0]).toContain("Console unreachable");
+    expect(sent[0]).toContain("1 h");
   });
 
   test("an unconfirmed delivery is not marked, so the next sweep tries again", async () => {
     let attempts = 0;
-    const notifyOwner = async () => {
-      attempts += 1;
-      return attempts > 1;
+    const input = {
+      execute: true,
+      readLost: () => lost,
+      startRelogin: async () => relogin(new Promise<ChatReloginOutcome>(() => {})),
+      notifyOwner: async () => {
+        attempts += 1;
+        return attempts > 1;
+      },
     };
-    const first = await runCloudLoginOwnerAlert({ execute: true, readLost: () => lost, notifyOwner });
-    const second = await runCloudLoginOwnerAlert({ execute: true, readLost: () => lost, notifyOwner });
+    const first = await runCloudLoginOwnerAlert(input);
+    const second = await runCloudLoginOwnerAlert(input);
     expect(first.notified).toBe(false);
     expect(second.notified).toBe(true);
   });
@@ -89,6 +142,7 @@ describe("owner notice of a lost Console login", () => {
     const result = await runCloudLoginOwnerAlert({
       execute: true,
       readLost: () => lost,
+      startRelogin: async () => relogin(new Promise<ChatReloginOutcome>(() => {})),
       resolveTargets: () =>
         [
           { channel: "whatsapp", accountId: "offline" },
@@ -103,10 +157,13 @@ describe("owner notice of a lost Console login", () => {
     expect(delivered).toEqual(["ravi-slack"]);
   });
 
-  test("a dry run sends nothing", async () => {
+  test("a dry run sends nothing and starts no login", async () => {
     const result = await runCloudLoginOwnerAlert({
       execute: false,
       readLost: () => lost,
+      startRelogin: async () => {
+        throw new Error("must not start");
+      },
       notifyOwner: async () => {
         throw new Error("must not send");
       },
@@ -115,7 +172,7 @@ describe("owner notice of a lost Console login", () => {
   });
 
   test("the text has no token and names who lost the login", () => {
-    const text = cloudLoginOwnerAlertText(lost);
+    const text = cloudLoginOwnerAlertText(lost, null);
     expect(text).toContain("owner@example.test");
     expect(text).not.toMatch(/refresh-|access-/);
   });
@@ -132,8 +189,14 @@ describe("owner notice of a lost Console login", () => {
     });
     const loggedIn = await tickSignals({ execute: true, notifyOwner, probe, readCloudLoginLost: () => null });
     expect(loggedIn.watchers.map((w) => w.id)).not.toContain("signals.watch.cloud_login.owner");
-    const lostTick = await tickSignals({ execute: true, notifyOwner, probe, readCloudLoginLost: () => lost });
+    // No Console address: no link can be made, so the sweep never reaches the network here.
+    const lostTick = await tickSignals({
+      execute: true,
+      notifyOwner,
+      probe,
+      readCloudLoginLost: () => ({ ...lost, consoleUrl: null }),
+    });
     expect(lostTick.watchers).toContainEqual({ id: "signals.watch.cloud_login.owner", raised: true, resolved: false });
-    expect(sent.filter((text) => text.includes("ravi login"))).toHaveLength(1);
+    expect(sent.filter((text) => text.includes("login do Console"))).toHaveLength(1);
   });
 });
