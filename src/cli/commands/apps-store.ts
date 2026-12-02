@@ -27,7 +27,7 @@ import { loadCachedSource, refreshSource } from "../../apps/store/source.js";
 import { OFFICIAL_APP_SOURCE } from "../../apps/store/trust.js";
 import { AppStoreError } from "../../apps/store/types.js";
 import { publish } from "../../nats.js";
-import { AppRequestPlanError, buildAppInstallPlan } from "../../apps/owner-request.js";
+import { AppRequestPlanError, buildAppAllowPlan, buildAppInstallPlan } from "../../apps/owner-request.js";
 import { trustApp } from "../../apps/trust.js";
 import type { AppInstallGrantPlan } from "../../permissions/grant-requests/types.js";
 import { appsOwnerRequestReturnSchema, failAppRequestPlan, sendAppOwnerRequest } from "../app-owner-request.js";
@@ -71,7 +71,10 @@ const exposureReturnSchema = z.object({
   exposedTo: z.array(z.string()).optional(),
 });
 
-/** Best effort: an audit event the owner's channels can surface; never blocks the uninstall. */
+/**
+ * Best effort: an audit event with who removed the app. It stays in the audit
+ * stream; nothing notifies the owner today. Never blocks the uninstall.
+ */
 function auditTurnUninstall(id: string, version: string): void {
   const ctx = getContext();
   void Promise.resolve()
@@ -479,7 +482,7 @@ export class AppsStoreCommands {
   @Command({
     name: "uninstall",
     description:
-      "Remove a store app for every agent (kept in the store's trash; only the operator restores it). It only takes power away, so a turn may run it too; a turn's uninstall is audited to the owner",
+      "Remove a store app for every agent (kept in the store's trash; only the operator restores it). It only takes power away, so a turn may run it too; a turn's uninstall publishes an audit event (ravi.audit.app_uninstall), and nobody is notified",
   })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "uninstall", risk: "medium" })
   @Returns(z.object({ uninstalled: z.literal(true), id: z.string(), version: z.string(), trash: z.string() }))
@@ -491,7 +494,7 @@ export class AppsStoreCommands {
     try {
       const result = uninstallApp(appId(op, id, asJson));
       const payload = { uninstalled: true, ...result };
-      // The removal reaches every agent: from a turn it is audited, so the owner sees who did it.
+      // The removal reaches every agent: from a turn it leaves an audit event with who did it.
       if (hasRuntimeInvocationContext()) auditTurnUninstall(result.id, result.version);
       if (asJson) printJson(payload);
       else console.log(`Uninstalled ${result.id}@${result.version}; its files are in ${result.trash}.`);
@@ -501,9 +504,14 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "allow", description: "Let one agent see and run a store app" })
+  @Command({
+    name: "allow",
+    description:
+      "Let one agent see and run a store app. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+    requiredAnyOfOptions: ["agent"],
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "allow", risk: "high", requiresConfirmation: true })
-  @CliOnly()
+  @Returns(z.union([exposureReturnSchema, appsOwnerRequestReturnSchema]))
   async allow(
     @Arg("id", { description: "Installed app id" }) id: string,
     @Option({ flags: "--agent <agent>", description: "Agent id" }) agent?: string,
@@ -512,7 +520,6 @@ export class AppsStoreCommands {
     execute?: boolean,
   ) {
     const op = "apps allow";
-    requireOperatorTerminal(op, asJson);
     if (!agent) {
       contractFail(op, "USAGE_ERROR", "--agent is required.", {
         asJson,
@@ -520,8 +527,20 @@ export class AppsStoreCommands {
         diagnostic: errorDiagnostic("--agent is required.", { operation: op }),
       });
     }
+    const normalized = appId(op, id, asJson);
+    if (hasRuntimeInvocationContext()) {
+      // A turn never widens which agents see an app by itself, and is never sent to a terminal:
+      // the owner approves this exact version for this one agent.
+      let plan: ReturnType<typeof buildAppAllowPlan>;
+      try {
+        plan = buildAppAllowPlan(normalized, agent);
+      } catch (error) {
+        if (error instanceof AppRequestPlanError) failAppRequestPlan(op, error, asJson);
+        failStore(op, error, asJson);
+      }
+      return sendAppOwnerRequest(op, plan, { asJson, execute: execute === true });
+    }
     try {
-      const normalized = appId(op, id, asJson);
       if (!execute) {
         contractDryRun(
           op,

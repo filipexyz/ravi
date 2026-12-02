@@ -56,7 +56,7 @@ describe("apps trust and install are no longer CLI-only", () => {
   it("both are gateway routes, so the SDK and every turn reach them", () => {
     const registry = getRegistry();
     const table = buildRouteTable(registry);
-    for (const name of ["apps.trust", "apps.install", "apps.untrust", "apps.uninstall", "apps.revoke"]) {
+    for (const name of ["apps.trust", "apps.install", "apps.allow", "apps.untrust", "apps.uninstall", "apps.revoke"]) {
       const command = registry.commands.find((entry) => entry.fullName === name);
       expect(command?.cliOnly).not.toBe(true);
       expect(command?.returns).toBeDefined();
@@ -66,10 +66,11 @@ describe("apps trust and install are no longer CLI-only", () => {
     expect(table.byPath.has("/api/v1/apps/untrust")).toBe(true);
     expect(table.byPath.has("/api/v1/apps/uninstall")).toBe(true);
     expect(table.byPath.has("/api/v1/apps/revoke")).toBe(true);
-    // The SDK says --agent is required for revoke, as the handler does.
-    expect(registry.commands.find((entry) => entry.fullName === "apps.revoke")?.requiredAnyOfOptions).toEqual([
-      "agent",
-    ]);
+    expect(table.byPath.has("/api/v1/apps/allow")).toBe(true);
+    // The SDK says --agent is required for revoke and allow, as the handlers do.
+    for (const name of ["apps.revoke", "apps.allow"]) {
+      expect(registry.commands.find((entry) => entry.fullName === name)?.requiredAnyOfOptions).toEqual(["agent"]);
+    }
   });
 });
 
@@ -151,6 +152,31 @@ describe("from a turn, apps trust and install ask the owner instead of refusing"
     expect(await inTurn(() => store.revoke("nba", "nba", true))).toEqual({ id: "nba", agent: "nba", changed: true });
     expect(await inTurn(() => store.uninstall("nba", true))).toMatchObject({ uninstalled: true, id: "nba" });
     expect(readReceipt("nba")).toBeNull();
+    expect(delivered).toEqual([]);
+  }, 30_000);
+
+  it("apps allow: the turn gets a pending request; the owner's approval shows the app to that agent", async () => {
+    const folder = join(stateDir, "incoming/nba-allow");
+    writeApp(folder, "nba");
+    await new AppsStoreCommands().install(undefined, undefined, folder, false, undefined, false, true, true);
+    expect(readReceipt("nba")?.exposedTo).toEqual([]);
+    const result = await inTurn(() => new AppsStoreCommands().allow("nba", "nba", true, true));
+    expect(result).toMatchObject({ status: "pending", profile: "app-allow", app: "nba" });
+    if (!result || !("requestId" in result)) throw new Error("expected a pending request");
+    expect(delivered).toEqual([result.requestId]);
+    expect(readReceipt("nba")?.exposedTo).toEqual([]);
+
+    expect(approve(result.requestId).kind).toBe("decided");
+    expect(getGrantRequest(result.requestId)).toMatchObject({ status: "approved", outcome: "applied" });
+    expect(readReceipt("nba")?.exposedTo).toEqual(["nba"]);
+  }, 30_000);
+
+  it("from the operator's terminal, apps allow applies directly", async () => {
+    const folder = join(stateDir, "incoming/nba-allow-terminal");
+    writeApp(folder, "nba");
+    await new AppsStoreCommands().install(undefined, undefined, folder, false, undefined, false, true, true);
+    const result = await new AppsStoreCommands().allow("nba", "nba", true, true);
+    expect(result).toMatchObject({ id: "nba", agent: "nba", changed: true, exposedTo: ["nba"] });
     expect(delivered).toEqual([]);
   }, 30_000);
 

@@ -10,7 +10,7 @@
  * crafted path can never pass for a line the core wrote.
  */
 import { safeId } from "./labels.js";
-import type { AppInstallGrantPlan, AppTrustGrantPlan } from "./types.js";
+import type { AppAllowGrantPlan, AppInstallGrantPlan, AppTrustGrantPlan } from "./types.js";
 
 export type GrantPlanLanguage = "en" | "pt";
 
@@ -53,7 +53,7 @@ function short(hash: string): string {
   return safeId(hash).slice(0, 12);
 }
 
-function operationsLine(plan: AppTrustGrantPlan, pt: boolean): string {
+function operationsLine(plan: AppTrustGrantPlan | AppAllowGrantPlan, pt: boolean): string {
   const operations = plan.operations ?? [];
   if (operations.length === 0) {
     return pt ? "Operações liberadas: nenhuma declarada." : "Operations allowed: none declared.";
@@ -65,7 +65,7 @@ function operationsLine(plan: AppTrustGrantPlan, pt: boolean): string {
 }
 
 export function describeAppPlan(
-  plan: AppTrustGrantPlan | AppInstallGrantPlan,
+  plan: AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan,
   asker: string | undefined,
   language: GrantPlanLanguage,
 ): AppPlanDescription {
@@ -73,6 +73,39 @@ export function describeAppPlan(
   const agent = asker ? safeId(asker) : "";
   const who = agent ? (pt ? `O agente ${agent}` : `Agent ${agent}`) : pt ? "Um agente" : "An agent";
   const appId = safeId(plan.appId);
+  if (plan.profile === "app-allow") {
+    const target = safeId(plan.agentId);
+    const version = shown(plan.version, 40);
+    const code = plan.appClass === "code";
+    const context = list(plan.contextAllow, pt ? "nenhum" : "none");
+    return pt
+      ? {
+          title: "Pedido para liberar um app a um agente",
+          lines: [
+            `${who} pede para o agente ${target} ver e usar o app ${plan.appLabel} (app:${appId}) ${version} (árvore ${short(plan.treeHash)}).`,
+            operationsLine(plan, true),
+            `Comandos do Ravi que o app pode chamar: ${context}.`,
+            ...(code ? ["Atenção: este app roda comandos próprios (não só ravi), com a autoridade do operador."] : []),
+            "Só este agente passa a vê-lo. Se o app instalado mudar antes da aprovação, nada é aplicado.",
+          ],
+          scope: `Escopo: app ${appId}, agente ${target}`,
+          applied: `O agente ${target} agora vê o app ${plan.appLabel} ${version}.`,
+        }
+      : {
+          title: "App access requested for an agent",
+          lines: [
+            `${who} asks for agent ${target} to see and use app ${plan.appLabel} (app:${appId}) ${version} (tree ${short(plan.treeHash)}).`,
+            operationsLine(plan, false),
+            `Ravi commands the app may call: ${context}.`,
+            ...(code
+              ? ["Warning: this app runs its own commands (not only ravi), with the operator's authority."]
+              : []),
+            "Only this agent starts seeing it. If the installed app changes before you approve, nothing is applied.",
+          ],
+          scope: `Scope: app ${appId}, agent ${target}`,
+          applied: `Agent ${target} now sees app ${plan.appLabel} ${version}.`,
+        };
+  }
   if (plan.profile === "app-trust") {
     const manifest = shown(plan.manifestPath);
     return pt

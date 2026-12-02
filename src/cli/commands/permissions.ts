@@ -84,12 +84,13 @@ import {
 import { safeLabel } from "../../permissions/grant-requests/labels.js";
 import type { GrantRequestPlan } from "../../permissions/grant-requests/types.js";
 import {
+  isAppAllowGrantPlan,
   isAppGrantPlan,
   isAppInstallGrantPlan,
   isAppTrustGrantPlan,
   isContactChatGrantPlan,
 } from "../../permissions/grant-requests/types.js";
-import { appInstallHeld, appTrustHeld } from "../../permissions/grant-requests/apply-app.js";
+import { appAllowHeld, appInstallHeld, appTrustHeld } from "../../permissions/grant-requests/apply-app.js";
 import { grantRequester } from "../grant-requester.js";
 import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
@@ -307,7 +308,14 @@ const permissionsRequestReturnSchema = z.object({
 const permissionsRequestStatusReturnSchema = z.object({
   requestId: z.string(),
   status: z.enum(["pending", "approved", "rejected", "expired", "failed"]),
-  profile: z.enum(["full-access", "agent-full-access", "agent-contact-sandbox", "app-trust", "app-install"]),
+  profile: z.enum([
+    "full-access",
+    "agent-full-access",
+    "agent-contact-sandbox",
+    "app-trust",
+    "app-install",
+    "app-allow",
+  ]),
   contactId: z.string().optional(),
   chatId: z.string().optional(),
   /** The agent the plan is about; for an app plan, the agent that asked (or "unknown"). */
@@ -676,24 +684,26 @@ export class PermissionsCommands {
           ? appTrustHeld(plan)
           : isAppInstallGrantPlan(plan)
             ? appInstallHeld(plan)
-            : isContactChatGrantPlan(plan)
-              ? dbGetContactChatGrant({
-                  contactId: plan.contactId,
-                  profileSlug: FULL_ACCESS_PROFILE,
-                  scopeType: "chat",
-                  scopeId: plan.chatId,
-                }) !== null &&
-                // A plan that raised the executor is applied only if its ceiling holds admin too.
-                (plan.raiseExecutorCeiling !== true ||
-                  canWithCapabilities(
-                    materializeSubjectCapabilities("agent", plan.executorAgentId),
-                    "admin",
-                    "system",
-                    "*",
-                  ))
-              : plan.profile === "agent-contact-sandbox"
-                ? agentContactSandboxOf(plan.agentId) === "agent"
-                : agentRuntimeProfileOf(plan.agentId) === "full-access"),
+            : isAppAllowGrantPlan(plan)
+              ? appAllowHeld(plan)
+              : isContactChatGrantPlan(plan)
+                ? dbGetContactChatGrant({
+                    contactId: plan.contactId,
+                    profileSlug: FULL_ACCESS_PROFILE,
+                    scopeType: "chat",
+                    scopeId: plan.chatId,
+                  }) !== null &&
+                  // A plan that raised the executor is applied only if its ceiling holds admin too.
+                  (plan.raiseExecutorCeiling !== true ||
+                    canWithCapabilities(
+                      materializeSubjectCapabilities("agent", plan.executorAgentId),
+                      "admin",
+                      "system",
+                      "*",
+                    ))
+                : plan.profile === "agent-contact-sandbox"
+                  ? agentContactSandboxOf(plan.agentId) === "agent"
+                  : agentRuntimeProfileOf(plan.agentId) === "full-access"),
       deliveries: deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     };
     if (asJson) {
@@ -702,7 +712,7 @@ export class PermissionsCommands {
     }
     console.log(
       isAppGrantPlan(plan)
-        ? `${payload.status}: ${plan.profile} for app:${plan.appId}`
+        ? `${payload.status}: ${plan.profile} for app:${plan.appId}${isAppAllowGrantPlan(plan) ? ` to agent:${plan.agentId}` : ""}`
         : isContactChatGrantPlan(plan)
           ? `${payload.status}: full access for contact:${plan.contactId} in chat:${plan.chatId}`
           : plan.profile === "agent-contact-sandbox"
