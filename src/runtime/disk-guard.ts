@@ -234,6 +234,11 @@ function positionalArgs(executable: string, words: string[]): string[] {
   const out: string[] = [];
   for (let index = 0; index < words.length; index += 1) {
     const word = words[index]!;
+    // Redirections (`>log`, `2>&1`, `> log`) are not arguments of the command.
+    if (/^\d*(>>?|<<?|&>>?|>&|<&)/.test(word)) {
+      if (/^\d*(>>?|<<?|&>>?|>&|<&)$/.test(word)) index += 1;
+      continue;
+    }
     if (word.startsWith("-")) {
       if (withValue?.has(word)) index += 1;
       continue;

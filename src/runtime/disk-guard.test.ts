@@ -88,6 +88,9 @@ describe("heavy commands under a critical disk", () => {
     expect(findHeavyDiskCommand("echo '$(bun install)'")).toBeNull();
     // Redirections are not the background operator.
     expect(findHeavyDiskCommand("bun test src/x 2>&1 | tail")).toBe("bun test");
+    expect(findHeavyDiskCommand("npm 2>&1 ci")).toBe("npm ci");
+    expect(findHeavyDiskCommand("bun > /tmp/log install")).toBe("bun install");
+    expect(findHeavyDiskCommand("bun &>/tmp/log test")).toBe("bun test");
     expect(findHeavyDiskCommand("(cd /x && bun install)")).toBe("bun install");
     expect(findHeavyDiskCommand("if bun install; then echo ok; fi")).toBe("bun install");
     expect(findHeavyDiskCommand("ls # bun install")).toBeNull();
