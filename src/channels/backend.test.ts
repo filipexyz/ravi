@@ -48,6 +48,12 @@ import {
 } from "./whatsapp/neutral-dispatcher.js";
 import type { WhatsAppInboundDispatchInput } from "./whatsapp/inbound.js";
 import { recordInboundLedger } from "./whatsapp/semantics/inbound-ledger.js";
+import { createWhatsAppNativeChannelDriver } from "./whatsapp/driver.js";
+import { FakeWhatsAppTransport } from "./whatsapp/transport/fake.js";
+import { createNativeChannelDriverHostLease } from "./native/host.js";
+import type { NativeChannelDriverRuntime } from "./native/driver.js";
+import { processChannelOutboundJob } from "./outbound-consumer.js";
+import type { ChannelOutboundJob } from "./outbound-stream.js";
 import { logger } from "../utils/logger.js";
 
 let stateDir: string | null = null;
@@ -1107,5 +1113,206 @@ describe("native WhatsApp direct message, ledger to backend", () => {
     expect(log).toContain(`Canonical Channel ingress Message not found: messageId=${providerId} chatId=${chat.id}`);
     expect(log).toContain("channel=whatsapp channelInstanceId=hana");
     expect(log).not.toContain("5511900000011");
+  });
+});
+
+describe("native WhatsApp direct message, agent reply back to the chat", () => {
+  // Fake ids only (public repo). The line is a native channel line with no Omni instance.
+  const LINE = "main";
+  const LID = "100000000000003@lid";
+  const at = Date.parse("2026-12-02T13:51:00.000Z");
+
+  async function startNativeLine(options: { readonly connectionId?: string } = {}) {
+    dbCreateAgent({ id: "native-agent", name: "Native Agent", cwd: "/tmp/ravi-native-agent" });
+    const chat = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: LINE,
+      platformChatId: LID,
+      chatType: "dm",
+      seenAt: at,
+    });
+    const session = getOrCreateSession("agent:native-agent:dm:000003", "native-agent", "/tmp/ravi-native-agent", {
+      name: "native-agent-dm-000003",
+    });
+    const sessionName = session.name ?? "native-agent-dm-000003";
+    const prompts: Array<Record<string, unknown>> = [];
+    setChannelBackendPromptPublisherForTests(async (_sessionName, payload) => {
+      prompts.push(payload as Record<string, unknown>);
+    });
+    const jobs: ChannelOutboundJob[] = [];
+    const fake = new FakeWhatsAppTransport({ now: () => at });
+    const lease = createNativeChannelDriverHostLease({
+      channel: { name: LINE, provider: "whatsapp", createdAt: 0, updatedAt: 0 },
+      provider: "whatsapp",
+    });
+    const host = options.connectionId
+      ? {
+          ...lease.host,
+          registerOutputSink: (_target: never, sink: never) =>
+            lease.host.registerOutputSink({ channelKind: "whatsapp", connectionId: options.connectionId! }, sink),
+          registerRuntimeEventSink: (_target: never, sink: never) =>
+            lease.host.registerRuntimeEventSink({ channelKind: "whatsapp", connectionId: options.connectionId! }, sink),
+        }
+      : lease.host;
+    const driver = createWhatsAppNativeChannelDriver({
+      createTransport: () => fake,
+      stateDir: stateDir!,
+      now: () => at,
+      readChannel: () => ({ name: LINE, provider: "whatsapp", mode: "active", createdAt: 0, updatedAt: 0 }) as never,
+      inbound: {
+        deps: {
+          resolveInboundChat: (() => ({
+            canonicalChat: { id: chat.id },
+            senderPlatformIdentity: null,
+            senderContact: null,
+          })) as never,
+        },
+        guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+        neutralDispatch: {
+          readConfig: () => ({}) as never,
+          // Route resolution is not under test: the line's route sends this chat to the agent's session.
+          dispatch: (async () => ({
+            kind: "publish",
+            delivery: "active",
+            session: { key: session.sessionKey, name: sessionName },
+            canonical: { chatId: chat.id, messageId: "unused" },
+            source: { channel: "whatsapp", accountId: LINE, chatId: LID },
+            replyAnnouncement: null,
+            payload: { prompt: "oi", source: { channel: "whatsapp", accountId: LINE, chatId: LID }, context: {} },
+          })) as never,
+          sessionAgentId: async () => "native-agent",
+        },
+      },
+      output: {
+        publishOutbound: async (job) => {
+          jobs.push(job);
+          return undefined;
+        },
+      },
+    });
+    const runtime = (await driver.createRuntime({
+      channel: { name: LINE, provider: "whatsapp", mode: "active" },
+      host: host as never,
+    })) as NativeChannelDriverRuntime;
+    await runtime.start();
+    return { fake, runtime, lease, prompts, jobs, sessionName };
+  }
+
+  async function sendDirectMessage(fake: FakeWhatsAppTransport) {
+    return fake.emit("message", {
+      chat: LID,
+      messageId: "3EB0NATIVE03",
+      timestamp: at,
+      sender: { jid: LID },
+      isGroup: false,
+      isFromMe: false,
+      addressingMode: "lid",
+      ingestMode: "realtime",
+      body: { type: "text", text: "oi" },
+    });
+  }
+
+  function deliver(job: ChannelOutboundJob, runtime: NativeChannelDriverRuntime) {
+    return processChannelOutboundJob(job, {
+      deliveries: [runtime.delivery!],
+      flushNats: async () => {},
+      emitEvent: (async () => {}) as never,
+      recordDeliveryTrace: () => null,
+      knowledgeGuard: () => null,
+    });
+  }
+
+  it("the agent's answer to a native direct message is delivered by the line's own transport to the chat it came from", async () => {
+    const line = await startNativeLine();
+    try {
+      await sendDirectMessage(line.fake);
+      expect(line.prompts).toHaveLength(1);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      // The turn runs: progress and status events reach the line's runtime-event sink (dropped, not failed), then the
+      // final answer reaches its output sink.
+      await projectChannelRuntimeEvent({ metadata, event: { type: "text.delta", text: "Olá" }, occurredAt: at + 1 });
+      await projectChannelRuntimeEvent({
+        metadata,
+        event: { type: "turn.complete" } as never,
+        responseText: "Olá! Recebi sua mensagem.",
+        occurredAt: at + 2,
+      });
+
+      expect(line.jobs).toHaveLength(1);
+      const job = line.jobs[0]!;
+      expect(job.request).toMatchObject({
+        channelId: "whatsapp",
+        accountId: LINE,
+        targetChatId: LID,
+        origin: { sessionName: line.sessionName, responsePhase: "final_answer" },
+        content: { type: "text", text: "Olá! Recebi sua mensagem." },
+      });
+      expect(job.request.target.canonicalChatId).toBe(metadata.binding.chatId);
+
+      const result = await deliver(job, line.runtime);
+      expect(result).toMatchObject({ status: "delivered" });
+      const sent = line.fake.sent.filter((entry) => entry.op === "sendText");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.args).toMatchObject({ to: LID, text: "Olá! Recebi sua mensagem." });
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
+  });
+
+  it("a failed turn tells the chat with the safe error, through the same sink", async () => {
+    const line = await startNativeLine();
+    try {
+      await sendDirectMessage(line.fake);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      await projectChannelRuntimeEvent({
+        metadata,
+        event: {
+          type: "turn.failed",
+          error: "provider exploded with a secret-looking detail",
+          recoverable: true,
+        } as never,
+        occurredAt: at + 2,
+      });
+      expect(line.jobs).toHaveLength(1);
+      expect(line.jobs[0]!.request).toMatchObject({ targetChatId: LID, origin: { responsePhase: "safe_error" } });
+      const text = (line.jobs[0]!.request.content as { text: string }).text;
+      expect(text).not.toContain("secret-looking");
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
+  });
+
+  it("finds no sink once the line stops: its answer is not handed to a dead transport", async () => {
+    const line = await startNativeLine();
+    await sendDirectMessage(line.fake);
+    const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+    await line.runtime.stop();
+    line.lease.dispose();
+    await expect(
+      projectChannelRuntimeEvent({
+        metadata,
+        event: { type: "turn.complete" } as never,
+        responseText: "tarde",
+        occurredAt: at + 3,
+      }),
+    ).rejects.toThrow("sink is unavailable");
+    expect(line.jobs).toHaveLength(0);
+  });
+
+  it("a sink registered under another connection id is the production failure: SINK_UNAVAILABLE, nothing queued", async () => {
+    const line = await startNativeLine({ connectionId: "another-line" });
+    try {
+      await sendDirectMessage(line.fake);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      await expect(
+        projectChannelRuntimeEvent({ metadata, event: { type: "text.delta", text: "Olá" }, occurredAt: at + 1 }),
+      ).rejects.toThrow("sink is unavailable");
+      expect(line.jobs).toHaveLength(0);
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
   });
 });

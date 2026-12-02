@@ -13,6 +13,7 @@ import { ResolvedChannelIngressRequestSchema, type ChannelIngressResult } from "
 import type { WhatsAppInboundDispatchInput } from "./inbound.js";
 import {
   buildNativeIngressRequest,
+  decodeOpaqueBackendId,
   directMessagePorts,
   isNeutralDispatchEnabled,
   NeutralInboundDispatcher,
@@ -476,6 +477,19 @@ describe("native dispatcher: opaque backend ids and the row flag", () => {
     expect(long).toMatch(/^[A-Za-z0-9][A-Za-z0-9._~-]*$/);
     expect(opaqueBackendId(`${"a".repeat(200)}@x`)).toBe(long);
     expect(opaqueBackendId(`${"a".repeat(200)}@y`)).not.toBe(long);
+  });
+
+  it("decodes an opaque id back to the provider id it came from, and nothing else", () => {
+    for (const id of [CHAT, "100000000000004@lid", "5511900000002:12@s.whatsapp.net", "xavier@lid", "main"]) {
+      expect(decodeOpaqueBackendId(opaqueBackendId(id))).toBe(id);
+    }
+    // A string the encoder never produces is not a chat.
+    expect(decodeOpaqueBackendId("5511900000002@s.whatsapp.net")).toBeUndefined();
+    expect(decodeOpaqueBackendId("5511900000002~41s.whatsapp.net")).toBeUndefined();
+    expect(decodeOpaqueBackendId("~40lid")).toBeUndefined();
+    // Two provider ids share this one: the chat is not guessed.
+    expect(opaqueBackendId("x@lid")).toBe(opaqueBackendId("@lid"));
+    expect(decodeOpaqueBackendId("x~40lid")).toBeUndefined();
   });
 
   it("is on by default and off only for a literal false in channels.defaults", () => {

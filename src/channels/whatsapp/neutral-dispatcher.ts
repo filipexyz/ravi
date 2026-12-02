@@ -143,6 +143,25 @@ export function opaqueBackendId(value: string): string {
   return safe.length <= 128 ? safe : `${safe.slice(0, 95)}_${digest([value]).slice(0, 32)}`;
 }
 
+/**
+ * The provider id an `opaqueBackendId` came from, or `undefined` when there is none to recover: a string
+ * `opaqueBackendId` never produces, or an id two provider ids share (`x~40lid` is both `@lid` and `x@lid`). Every answer
+ * is checked by encoding it again, so a decoded id always maps back to the exact opaque id the backend holds. A digested
+ * (shortened) id decodes to itself, which is not a chat id: the caller checks that the answer is one.
+ */
+export function decodeOpaqueBackendId(opaque: string): string | undefined {
+  const candidates = opaque.startsWith("x") ? [opaque, opaque.slice(1)] : [opaque];
+  const found = new Set<string>();
+  for (const candidate of candidates) {
+    if (!/^[A-Za-z0-9._~-]+$/.test(candidate)) continue;
+    const decoded = candidate.replace(/~([0-9a-f]{2})/g, (_match, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    if (opaqueBackendId(decoded) === opaque) found.add(decoded);
+  }
+  return found.size === 1 ? [...found][0] : undefined;
+}
+
 export function buildNativeIngressRequest(input: {
   readonly message: WhatsAppInboundDispatchInput;
   readonly agentId: string;
