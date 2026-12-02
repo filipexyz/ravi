@@ -205,7 +205,12 @@ export function redeemOwnerClaimCode(
       issuedBy: live.issuedBy,
       claimedAt: now,
     })
-    ?.catch(() => {});
+    ?.catch((error: unknown) => {
+      log.warn("Owner claim could not be announced", {
+        codeId: live.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   return { kind: "claimed", contactId, codeId: live.id };
 }
 
