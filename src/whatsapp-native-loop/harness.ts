@@ -145,6 +145,8 @@ export class FullLoop {
   private runner: ChannelRunner | null = null;
   private daemonConnection: ReturnType<typeof getNats> | null = null;
   readonly fatalErrors: unknown[] = [];
+  /** What failed while a side stopped; a stop keeps going so the next boot is not blocked by a half-stopped side. */
+  readonly shutdownErrors: unknown[] = [];
   /** Every log line the loop wrote while it ran (the logger writes to stderr). */
   readonly logs: string[] = [];
   private restoreStderr: (() => void) | null = null;
@@ -232,19 +234,23 @@ export class FullLoop {
 
   /** Stops the channel side, then the daemon side; the state and the NATS store stay. */
   async shutdown(): Promise<void> {
-    await this.gateway?.stop().catch(() => {});
+    await this.gateway?.stop().catch((error: unknown) => this.recordShutdownError(error));
     this.gateway = null;
-    await this.bot?.stop().catch(() => {});
+    await this.bot?.stop().catch((error: unknown) => this.recordShutdownError(error));
     this.bot = null;
-    await this.runner?.stop().catch(() => {});
+    await this.runner?.stop().catch((error: unknown) => this.recordShutdownError(error));
     this.runner = null;
     setChannelBackendEgressRequesterForRuntime();
     configStore.stop();
-    await this.daemonConnection?.close().catch(() => {});
+    await this.daemonConnection?.close().catch((error: unknown) => this.recordShutdownError(error));
     this.daemonConnection = null;
-    await closeNats({ drainTimeoutMs: 1_000 }).catch(() => {});
+    await closeNats({ drainTimeoutMs: 1_000 }).catch((error: unknown) => this.recordShutdownError(error));
     // Two processes share this one: what one side reopened while the other closed must not survive the "restart".
     closeAllRaviDbs();
+  }
+
+  private recordShutdownError(error: unknown): void {
+    this.shutdownErrors.push(error);
   }
 
   async restart(): Promise<void> {
