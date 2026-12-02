@@ -1269,6 +1269,50 @@ describe("remote gateway exit taxonomy", () => {
     expect(JSON.stringify(other?.envelope())).not.toContain("permissions request full-access");
   });
 
+  it("keeps the plan of a preview that break-glass refuses and says the operator applies it (bug 91c4bcf9)", () => {
+    const brake = (plan: Record<string, unknown>) =>
+      remoteGatewayErrorToContractError(
+        "agents permissions",
+        result({
+          status: 409,
+          body: JSON.stringify({
+            success: false,
+            op: "agents permissions",
+            exitCode: 3,
+            outcome: "blocked",
+            error: {
+              code: "WRITE_REQUIRES_EXECUTE",
+              message: "Dry-run: nothing was written. Applying it needs the operator: private server text",
+              retryable: false,
+              dryRun: true,
+              plan,
+            },
+          }),
+        }),
+      );
+    const refused = brake({
+      agentId: "victim",
+      afterProfile: "full-access",
+      approvalRequired: true,
+      approvalMode: "operator-terminal",
+    });
+    expect(refused).toMatchObject({ code: "WRITE_REQUIRES_EXECUTE", exitCode: 3 });
+    expect(refused?.details.plan).toMatchObject({
+      agentId: "victim",
+      afterProfile: "full-access",
+      approvalRequired: true,
+      approvalMode: "operator-terminal",
+    });
+    expect(refused?.message).toContain("needs the operator");
+    expect(refused?.details.suggestedAction).toContain("operator");
+    expect(refused?.details.suggestedAction).not.toContain("adding --execute");
+    expect(JSON.stringify(refused?.envelope())).not.toContain("private server text");
+    // A plain dry-run keeps the "re-run with --execute" advice.
+    const plain = brake({ agentId: "victim", afterProfile: "bootstrap" });
+    expect(plain?.message).toContain("Re-run with --execute");
+    expect(plain?.details.suggestedAction).toContain("adding --execute");
+  });
+
   it.each([
     [1, "failed", "WRITE_REQUIRES_EXECUTE"],
     [1, "failed", "USAGE_ERROR"],

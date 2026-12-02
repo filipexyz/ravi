@@ -521,29 +521,23 @@ export function remoteGatewayErrorToContractError(op: string, result: RemoteDisp
         const generic = projected === remoteFailureMessage(op, body.error.code) || projected === REMOTE_GENERIC_BLOCKED;
         const dnsHint =
           op === PAGES_DOMAINS_OP && isRemoteWriteBrake(body) ? plannedDomainDnsHint(body.error.plan) : null;
+        const approvalBrake = isRemoteApprovalBrake(body);
         const requestId = safeRequestId(body.error.requestId) ?? safeRequestId(result.requestId);
-        return new ContractError(
-          op,
-          body.error.code,
-          connectorTurn?.message ??
+        const message = approvalBrake
+          ? REMOTE_APPROVAL_DRY_RUN_MESSAGE
+          : (connectorTurn?.message ??
             (generic ? refusal?.message : undefined) ??
-            (dnsHint ? `${projected}\n${dnsHint}` : projected),
-          body.exitCode,
-          {
-            ...errorDiagnostic(
-              connectorTurn?.message ??
-                (generic ? refusal?.message : undefined) ??
-                (dnsHint ? `${projected}\n${dnsHint}` : projected),
-              { operation: op },
-            ),
-            ...{
-              ...projectRemoteContractDetails(op, body, result.status),
-              ...(requestId ? { requestId } : {}),
-              ...(connectorTurn?.details ?? {}),
-              ...(refusal?.details ?? {}),
-            },
+            (dnsHint ? `${projected}\n${dnsHint}` : projected));
+        return new ContractError(op, body.error.code, message, body.exitCode, {
+          ...errorDiagnostic(message, { operation: op }),
+          ...{
+            ...projectRemoteContractDetails(op, body, result.status),
+            ...(requestId ? { requestId } : {}),
+            ...(connectorTurn?.details ?? {}),
+            ...(refusal?.details ?? {}),
+            ...(approvalBrake ? { suggestedAction: REMOTE_APPROVAL_DRY_RUN_ACTION } : {}),
           },
-        );
+        });
       }
       if (body.error === "PermissionDenied") {
         const denied = permissionDeniedToContractError(
@@ -1181,6 +1175,23 @@ function connectorConsoleLink(value: unknown, suffix: string): string | undefine
 }
 
 const REMOTE_DRY_RUN_MESSAGE = "Dry-run: nothing was written. Re-run with --execute to perform the write.";
+// A preview of a write that break-glass refuses from an agent turn: --execute from this turn would be refused too.
+const REMOTE_APPROVAL_DRY_RUN_MESSAGE =
+  "Dry-run: nothing was written. Applying this change needs the operator: an agent turn cannot apply it, so --execute from here is refused.";
+const REMOTE_APPROVAL_DRY_RUN_ACTION =
+  "Show the plan to the operator and ask them to run this same command with --execute from the host terminal";
+
+/** The write brake of a preview that break-glass would refuse (plan.approvalRequired, set by break-glass.ts). */
+function isRemoteApprovalBrake(body: CompleteContractErrorBody): boolean {
+  const plan = body.error.plan;
+  return (
+    isRemoteWriteBrake(body) &&
+    Boolean(plan) &&
+    typeof plan === "object" &&
+    !Array.isArray(plan) &&
+    (plan as Record<string, unknown>).approvalRequired === true
+  );
+}
 
 function isRemoteWriteBrake(body: CompleteContractErrorBody): boolean {
   return body.outcome === "blocked" && body.error.code === "WRITE_REQUIRES_EXECUTE";

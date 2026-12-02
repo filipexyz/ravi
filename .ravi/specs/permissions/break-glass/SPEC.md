@@ -184,6 +184,29 @@ was: three agents and a person tried for about four hours.
   the contact's grants bound to a chat or chat tag, with their capabilities and
   the break-glass each carries. `capabilities` stays the global scope.
 
+## A preview is never refused by break-glass (Console bug 91c4bcf9, 02/12/2026)
+
+An operator's turn asked `ravi agents permissions <agent> full-access` without
+`--execute` to review the change. The preview writes nothing, yet it failed with
+`FULL_ACCESS_APPROVAL_REQUIRED` and no plan, as if the write had been tried.
+
+- A command with a write brake (dry-run by default) runs the same break-glass
+  check its write runs; on the preview the refusal becomes part of the plan,
+  never the result. The plan carries `approvalRequired: true` and
+  `approvalMode: "operator-terminal"` (flat, typed keys the remote relay keeps);
+  the message and `suggestedAction` say who applies it (the refusal's own
+  operator command), not "re-run with --execute". Today: `agents permissions`
+  and `contacts merge` (`previewBreakGlassRefusal`, `breakGlassPreviewPlanFields`).
+- The write path is unchanged: `--execute` from an agent turn is still refused
+  with `FULL_ACCESS_APPROVAL_REQUIRED`, and only break-glass refusals turn into a
+  plan. Any other refusal (admin authority, usage) still stops the preview.
+- The remote relay, for a `WRITE_REQUIRES_EXECUTE` whose plan has
+  `approvalRequired: true`, keeps the plan and replaces the "re-run with
+  --execute" copy with "applying this change needs the operator".
+- Commands without a write brake (`contacts approve|allow|tag`, `agents set
+  <id> defaults`) have no preview to fix; a verified channel approval for them
+  is the follow-up design (one approval path for break-glass operations).
+
 ## Out of scope
 
 - A second approved path exists besides `permissions request`: the approval card

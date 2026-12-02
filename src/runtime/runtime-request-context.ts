@@ -66,6 +66,8 @@ import {
   revokeRuntimeContext,
   snapshotAgentCapabilities,
 } from "./runtime-context-store.js";
+import { revokeRuntimeContextDependents } from "./context-registry.js";
+import { holdTurnContextForLiveJobs } from "../jobs/continuation.js";
 import type { RuntimeCapabilities, RuntimeProviderId } from "./types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import { resolveRuntimeTurnOrigin } from "./turn-origin.js";
@@ -126,6 +128,13 @@ export function startActiveRuntimeRequestContextLease(
     try {
       const stored = dbGetContext(issued.contextId);
       if (!stored) return;
+      // A detached job this turn registered is still running: the context is
+      // held for it, an allowlist of reads and the job itself only (`jobs/continuation.ts`),
+      // instead of revoked. What borrowed the turn's authority still ends here.
+      if (holdTurnContextForLiveJobs(issued.contextId, reason)) {
+        revokeRuntimeContextDependents(issued.contextId, { cascade, reason });
+        return;
+      }
       const revoked = revokeRuntimeContext(issued.contextId, { cascade, reason }).context;
       if (options.runtimeContext.contextId === issued.contextId)
         replaceRuntimeContextSnapshot(options.runtimeContext, revoked);

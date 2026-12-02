@@ -145,6 +145,8 @@ describe("detach wrapper: detach path", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("[detached] job ");
     expect(result.stdout).toContain("Você NÃO tem a saída dele neste retorno");
+    // O handle diz a verdade sobre o que o job pode fazer depois do turno.
+    expect(result.stdout).toContain("chamadas `ravi` de dentro do job só valem para uma lista curta de leituras");
     expect(result.durationMs).toBeLessThan(3_000);
 
     const id = detachedJobId(result.stdout);

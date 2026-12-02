@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { dbCreateAgent, dbDeleteAgent, dbGetContext, getDb } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
+import { JOB_CONTINUATION_ALLOWED_READS, jobContinuationAllowsCommand } from "./job-continuation-meta.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   DELEGATED_SESSION_ACTOR_REQUIRES_SESSION,
@@ -799,5 +800,34 @@ describe("runtime context registry", () => {
     expect(testAgentAdminContextIds).toEqual([bootstrap.contextId]);
     expect(testAgentAdminContextIds).not.toContain(nonAdminBootstrap.contextId);
     expect(testAgentAdminContextIds).not.toContain(expiredBootstrap.contextId);
+  });
+});
+
+describe("job continuation allowlist (held turn context of a detached job)", () => {
+  const continuation = { jobIds: ["job_mine"], heldAt: 1, turnEndedReason: "turn_context_completed" };
+  const allows = (group: string, command: string) => jobContinuationAllowsCommand({ group, command, continuation });
+
+  it("runs only what scripts call from a long command", () => {
+    expect(JOB_CONTINUATION_ALLOWED_READS.map((entry) => `${entry.group} ${entry.command}`).sort()).toEqual([
+      "contacts find",
+      "daemon status",
+      "self whoami",
+    ]);
+  });
+
+  it("refuses reads that return other conversations or an automation's prompt", () => {
+    for (const [group, command] of [
+      ["sessions", "list"],
+      ["sessions", "threads"],
+      ["sessions", "handoffs"],
+      ["sessions", "read"],
+      ["cron", "show"],
+      ["cron", "list"],
+      ["contacts", "list"],
+      ["triggers", "list"],
+    ]) {
+      expect(allows(group!, command!), `${group} ${command}`).toBe(false);
+    }
+    expect(allows("contacts", "find")).toBe(true);
   });
 });

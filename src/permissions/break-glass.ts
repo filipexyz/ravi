@@ -284,6 +284,34 @@ export function assertAgentBreakGlassRaiseAllowed(
 }
 
 /**
+ * A preview (dry-run) of a write that break-glass would refuse is still a
+ * preview: it is read-only, so it must show the plan and say that applying it
+ * needs the operator, instead of failing as if the write had been attempted
+ * (Console bug 91c4bcf9). Runs the same check the write runs and returns its
+ * refusal; any other error still throws. Never use it on the write path.
+ */
+export function previewBreakGlassRefusal(check: () => void): CliExpectedError | null {
+  try {
+    check();
+    return null;
+  } catch (error) {
+    if (error instanceof CliExpectedError && error.code === "FULL_ACCESS_APPROVAL_REQUIRED") return error;
+    throw error;
+  }
+}
+
+/**
+ * Plan fields a refused preview carries. Flat, typed keys so the remote relay
+ * keeps them (remote-gateway.ts projects plan keys by suffix and value shape).
+ */
+export function breakGlassPreviewPlanFields(): {
+  approvalRequired: true;
+  approvalMode: "operator-terminal";
+} {
+  return { approvalRequired: true, approvalMode: "operator-terminal" };
+}
+
+/**
  * Run writes that an operator approval authorized (an approved
  * `permissions request`, a denial approval card). Inside it, the storage sinks
  * accept a break-glass tag or grant; nothing else opens them for an agent.

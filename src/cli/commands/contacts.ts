@@ -7,7 +7,11 @@ import "reflect-metadata";
 import { Group, Command, CommandAccess, Scope, Arg, Option } from "../decorators.js";
 import { fail } from "../context.js";
 import { resolveContactPolicyActor } from "../contact-policy-actor.js";
-import { callerIsAgentOrRemote } from "../../permissions/break-glass.js";
+import {
+  breakGlassPreviewPlanFields,
+  callerIsAgentOrRemote,
+  previewBreakGlassRefusal,
+} from "../../permissions/break-glass.js";
 import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { buildCliOffsetPagination, paginateCliItems, parseCliListLimit, parseCliListOffset } from "../pagination.js";
 import {
@@ -2093,7 +2097,11 @@ export class ContactsCommands {
     const source = getContact(sourceRef);
     if (!target) failContactNotFound("contacts merge", targetRef, asJson);
     if (!source) failContactNotFound("contacts merge", sourceRef, asJson);
-    assertPrivilegedContactWriteAuthority("contacts merge", [source.id, target.id]);
+    // The write path throws; a preview shows the plan even when break-glass would refuse the merge
+    // (a dry-run writes nothing). The admin-authority refusal still blocks the preview.
+    const mergeCheck = () => assertPrivilegedContactWriteAuthority("contacts merge", [source.id, target.id]);
+    if (execute === true) mergeCheck();
+    const breakGlassRefusal = execute === true ? null : previewBreakGlassRefusal(mergeCheck);
 
     if (execute !== true) {
       // Write brake (Manual v2 7.8): the merge deletes the source contact and
@@ -2106,8 +2114,20 @@ export class ContactsCommands {
           target: target.id,
           targetNamePresent: Boolean(target.name?.trim()),
           identitiesToMove: source.identities.length,
+          ...(breakGlassRefusal ? breakGlassPreviewPlanFields() : {}),
         },
-        { asJson },
+        {
+          asJson,
+          ...(breakGlassRefusal
+            ? {
+                rerun: {
+                  message: `Applying it needs the operator: ${breakGlassRefusal.message}`,
+                  suggestedAction:
+                    breakGlassRefusal.suggestedAction ?? "Ask the operator to run this command from a terminal",
+                },
+              }
+            : {}),
+        },
       );
     }
 
