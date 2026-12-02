@@ -1,0 +1,164 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import {
+  addContactTag,
+  allowContact,
+  blockContact,
+  closeContacts,
+  getContact,
+  listContactEvents,
+  removeContactTag,
+  setContactReplyMode,
+  setOptOut,
+  updateContact,
+  upsertContact,
+} from "../contacts.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { resolveContactPolicyActor } from "./contact-policy-actor.js";
+import { runWithContext, type ToolContext } from "./context.js";
+
+let stateDir: string | null = null;
+
+function turn(metadata: Record<string, unknown>, extra: Partial<ToolContext> = {}): ToolContext {
+  return {
+    contextId: "ctx_turn",
+    agentId: "nba-admin",
+    sessionKey: "agent:nba-admin:whatsapp:group:grp1",
+    sessionName: "nba-admin-grupo",
+    source: { channel: "whatsapp", accountId: "nba", chatId: "grp1", canonicalChatId: "chat_grp1" },
+    context: {
+      contextId: "ctx_turn",
+      contextKey: "rctx_turn",
+      kind: "turn-runtime",
+      agentId: "nba-admin",
+      capabilities: [],
+      metadata,
+      createdAt: 0,
+    },
+    ...extra,
+  };
+}
+
+function policyEvents(contactId: string, type: string) {
+  return listContactEvents(contactId, { limit: 50 }).items.filter((event) => event.eventType === type);
+}
+
+describe("contact policy events name who changed the policy", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-contact-policy-actor-");
+  });
+  afterEach(async () => {
+    closeContacts();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("an agent turn written by a verified person records that person as the actor, with the agent as provenance", () => {
+    upsertContact("5511999990001", "Alvo", "allowed", "manual");
+    const target = getContact("5511999990001")!;
+
+    runWithContext(turn({ actorPrincipal: "contact:person_raphael" }), () => {
+      blockContact(target.id, resolveContactPolicyActor());
+      updateContact(target.id, { allowedAgents: [] }, resolveContactPolicyActor());
+    });
+
+    const [status] = policyEvents(target.id, "policy.status_changed").filter(
+      (event) => (event.payload as { status?: string }).status === "blocked",
+    );
+    expect(status).toMatchObject({
+      actorType: "contact",
+      actorId: "person_raphael",
+      sessionKey: "agent:nba-admin:whatsapp:group:grp1",
+    });
+    expect(status!.evidence).toMatchObject({ via: "runtime-turn", executorAgentId: "nba-admin" });
+
+    const [agents] = policyEvents(target.id, "policy.allowed_agents_changed");
+    expect(agents).toMatchObject({ actorType: "contact", actorId: "person_raphael" });
+  });
+
+  it("covers the whole class: status, reply mode, opt-out, allowed agents and tag add/remove", () => {
+    upsertContact("5511999990002", "Alvo2", "pending", "manual");
+    const target = getContact("5511999990002")!;
+
+    runWithContext(turn({ actorPrincipal: "contact:person_raphael" }), () => {
+      const actor = resolveContactPolicyActor();
+      allowContact(target.id, actor);
+      setContactReplyMode(target.id, "mention", actor);
+      setOptOut(target.id, true, actor);
+      addContactTag(target.id, "vip", actor);
+      removeContactTag(target.id, "vip", actor);
+    });
+
+    for (const type of [
+      "policy.status_changed",
+      "policy.reply_mode_changed",
+      "policy.opt_out_changed",
+      "profile.tag_added",
+      "profile.tag_removed",
+    ]) {
+      const events = policyEvents(target.id, type).filter((event) => event.actorId === "person_raphael");
+      expect(events.length, type).toBeGreaterThan(0);
+      expect(events[0]!.actorType, type).toBe("contact");
+    }
+  });
+
+  it("a relay a person's turn produced still names that person", () => {
+    upsertContact("5511999990003", "Alvo3", "allowed", "manual");
+    const target = getContact("5511999990003")!;
+
+    runWithContext(turn({ relayCallerContactId: "person_relay" }), () => {
+      blockContact(target.id, resolveContactPolicyActor());
+    });
+
+    const events = policyEvents(target.id, "policy.status_changed").filter(
+      (event) => (event.payload as { status?: string }).status === "blocked",
+    );
+    expect(events[0]).toMatchObject({ actorType: "contact", actorId: "person_relay" });
+    expect(events[0]!.evidence).toMatchObject({ relayCallerContactId: "person_relay" });
+  });
+
+  it("an agent turn no person wrote records the agent", () => {
+    upsertContact("5511999990004", "Alvo4", "allowed", "manual");
+    const target = getContact("5511999990004")!;
+
+    runWithContext(turn({}), () => {
+      blockContact(target.id, resolveContactPolicyActor());
+    });
+
+    const events = policyEvents(target.id, "policy.status_changed").filter(
+      (event) => (event.payload as { status?: string }).status === "blocked",
+    );
+    expect(events[0]).toMatchObject({ actorType: "agent", actorId: "nba-admin" });
+  });
+
+  it("the terminal is the operator; a daemon-internal caller that passes nothing stays system", () => {
+    upsertContact("5511999990005", "Alvo5", "allowed", "manual");
+    const target = getContact("5511999990005")!;
+
+    expect(resolveContactPolicyActor()).toMatchObject({ actorType: "user", actorId: null });
+    blockContact(target.id, resolveContactPolicyActor());
+    allowContact(target.id);
+
+    const events = policyEvents(target.id, "policy.status_changed");
+    const blocked = events.find((event) => (event.payload as { status?: string }).status === "blocked");
+    const allowed = events.find(
+      (event) =>
+        (event.payload as { status?: string; previousStatus?: string }).status === "allowed" &&
+        (event.payload as { previousStatus?: string }).previousStatus === "blocked",
+    );
+    expect(blocked).toMatchObject({ actorType: "user", actorId: null });
+    expect(allowed).toMatchObject({ actorType: "system", actorId: null });
+  });
+
+  it("never reads the actor from text or from environment values the shell could change", () => {
+    const previous = process.env.RAVI_CONTACT_ID;
+    process.env.RAVI_CONTACT_ID = "person_forged";
+    try {
+      runWithContext(turn({ actorPrincipal: "contact:person_real" }), () => {
+        expect(resolveContactPolicyActor()).toMatchObject({ actorType: "contact", actorId: "person_real" });
+      });
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_CONTACT_ID;
+      else process.env.RAVI_CONTACT_ID = previous;
+    }
+  });
+});

@@ -34,6 +34,7 @@ import qrcode from "qrcode-terminal";
 import { Group, Command, CommandAccess, CliOnly, Arg, Option } from "../decorators.js";
 import { contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail } from "../context.js";
+import { resolveContactPolicyActor } from "../contact-policy-actor.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import {
   commandEnvelopeReturnSchema,
@@ -2467,7 +2468,7 @@ export class InstancesPendingCommands {
       }
       if (resolved.contact) {
         assertNoBreakGlassContactChange("instances pending approve", [resolved.contact.id]);
-        allowContact(resolved.contact.id);
+        allowContact(resolved.contact.id, resolveContactPolicyActor());
       } else {
         upsertContactFromPlatformIdentity({
           channel: "slack",
@@ -2475,12 +2476,13 @@ export class InstancesPendingCommands {
           platformUserId: senderId,
           name: pending?.name,
           status: "allowed",
+          actor: resolveContactPolicyActor(),
         });
       }
     } else {
       const existing = getContact(contact);
       if (existing) assertNoBreakGlassContactChange("instances pending approve", [existing.id]);
-      allowContact(contact);
+      allowContact(contact, resolveContactPolicyActor());
     }
     const removedPending = pending ? removeAccountPending(name, pending.phone) : removeAccountPending(name, contact);
     const payload = {

@@ -6,6 +6,7 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { Group, Command, CommandAccess, Scope, Arg, Option } from "../decorators.js";
 import { fail } from "../context.js";
+import { resolveContactPolicyActor } from "../contact-policy-actor.js";
 import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { buildCliOffsetPagination, paginateCliItems, parseCliListLimit, parseCliListOffset } from "../pagination.js";
 import {
@@ -791,6 +792,7 @@ export class ContactsCommands {
           ...(name ? { name } : {}),
           status: "allowed",
           source: "manual",
+          actor: resolveContactPolicyActor(),
         });
         normalized =
           contact.identities.find((entry) => entry.platform === requestedChannel)?.value ??
@@ -809,12 +811,12 @@ export class ContactsCommands {
       if (normalized.startsWith("group:")) {
         fail("Groups/chats are not contacts. Use chat or route review surfaces for group identities.");
       }
-      upsertContact(normalized, name ?? null, "allowed", "manual");
+      upsertContact(normalized, name ?? null, "allowed", "manual", resolveContactPolicyActor());
       contact = getContact(normalized);
     }
     if (contact && agentIds) {
       const agents = parseAgentIds(agentIds) ?? [];
-      updateContact(contact.id, { allowedAgents: agents });
+      updateContact(contact.id, { allowedAgents: agents }, resolveContactPolicyActor());
     }
     if (contact && kind) {
       setContactKind(contact.id, kind as "person" | "org");
@@ -866,13 +868,13 @@ export class ContactsCommands {
     assertNoBreakGlassContactChange("contacts approve", [contact.id]);
 
     // Write to the contact that was checked, not whatever the phone resolves to.
-    allowContact(contact.id);
+    allowContact(contact.id, resolveContactPolicyActor());
     if (replyMode) {
-      setContactReplyMode(contact.id, replyMode as ReplyMode);
+      setContactReplyMode(contact.id, replyMode as ReplyMode, resolveContactPolicyActor());
     }
     if (agentIds) {
       const agents = parseAgentIds(agentIds) ?? [];
-      updateContact(contact.id, { allowedAgents: agents });
+      updateContact(contact.id, { allowedAgents: agents }, resolveContactPolicyActor());
     }
     emitConfigChanged();
 
@@ -963,7 +965,7 @@ export class ContactsCommands {
     }
     failIfChatContact(contactRef, contact);
     assertNoBreakGlassContactChange("contacts allow", [contact.id]);
-    allowContact(contact.id);
+    allowContact(contact.id, resolveContactPolicyActor());
     const updated = getUpdatedContact(contact);
     const payload = {
       status: "allowed" as const,
@@ -993,7 +995,7 @@ export class ContactsCommands {
       failContactNotFound("contacts block", contactRef, asJson);
     }
     failIfChatContact(contactRef, contact);
-    blockContact(contact.phone);
+    blockContact(contact.phone, resolveContactPolicyActor());
     const updated = getUpdatedContact(contact);
     const payload = {
       status: "blocked" as const,
@@ -1032,7 +1034,7 @@ export class ContactsCommands {
       if (value !== "auto" && value !== "mention") {
         fail("Mode must be 'auto' or 'mention'");
       }
-      setContactReplyMode(contact.phone, value as ReplyMode);
+      setContactReplyMode(contact.phone, value as ReplyMode, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Mode set: ${contact.id} → ${value}`);
     } else if (key === "email") {
       jsonValue = value === "-" ? null : value;
@@ -1041,11 +1043,11 @@ export class ContactsCommands {
         fail(`Invalid email: ${value}`);
       }
       assertPrivilegedContactWriteAuthority("contacts set email", [contact.id]);
-      updateContact(contact.id, { email: jsonValue as string | null });
+      updateContact(contact.id, { email: jsonValue as string | null }, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Email set: ${contact.id} → ${value}`);
     } else if (key === "name") {
       jsonValue = value === "-" ? null : value;
-      updateContact(contact.id, { name: jsonValue as string | null });
+      updateContact(contact.id, { name: jsonValue as string | null }, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Name set: ${contact.id} → ${value}`);
     } else if (key === "tags") {
       let tags: unknown;
@@ -1061,14 +1063,14 @@ export class ContactsCommands {
         tags.filter((tag) => !contact.tags.includes(tag)),
       );
       jsonValue = tags;
-      updateContact(contact.id, { tags });
+      updateContact(contact.id, { tags }, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Tags set: ${contact.id} → ${value}`);
     } else if (key === "notes") {
       try {
         const notes = JSON.parse(value);
         if (typeof notes !== "object" || Array.isArray(notes)) fail("Notes must be a JSON object");
         jsonValue = notes;
-        updateContact(contact.id, { notes });
+        updateContact(contact.id, { notes }, resolveContactPolicyActor());
         if (!asJson) console.log(`✓ Notes set: ${contact.id}`);
       } catch {
         fail('Notes must be a valid JSON object, e.g. \'{"empresa":"Acme"}\'');
@@ -1078,7 +1080,7 @@ export class ContactsCommands {
       // Clearing opt-out reactivates a dormant admin: same rule as allowing it.
       if (!boolValue) assertNoBreakGlassContactChange("contacts set opt-out", [contact.id]);
       jsonValue = boolValue;
-      setOptOut(contact.phone, boolValue);
+      setOptOut(contact.phone, boolValue, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Opt-out set: ${contact.id} → ${boolValue ? "yes" : "no"}`);
     } else if (key === "source") {
       const validSources = ["inbound", "outbound", "manual", "discovered"];
@@ -1086,12 +1088,12 @@ export class ContactsCommands {
         fail(`Source must be one of: ${validSources.join(", ")} (or '-' to clear)`);
       }
       jsonValue = value === "-" ? null : (value as ContactSource);
-      updateContact(contact.id, { source: jsonValue as ContactSource | null });
+      updateContact(contact.id, { source: jsonValue as ContactSource | null }, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Source set: ${contact.id} → ${value}`);
     } else if (key === "allowed-agents") {
       if (value === "-" || value === "null") {
         jsonValue = null;
-        updateContact(contact.id, { allowedAgents: null });
+        updateContact(contact.id, { allowedAgents: null }, resolveContactPolicyActor());
         if (!asJson) console.log(`✓ Allowed agents cleared: ${contact.id} → (all)`);
       } else {
         try {
@@ -1100,7 +1102,7 @@ export class ContactsCommands {
             fail("allowed-agents must be a JSON array of strings");
           }
           jsonValue = agents;
-          updateContact(contact.id, { allowedAgents: agents });
+          updateContact(contact.id, { allowedAgents: agents }, resolveContactPolicyActor());
           if (!asJson) console.log(`✓ Allowed agents set: ${contact.id} → ${agents.join(", ")}`);
         } catch {
           fail("allowed-agents must be a valid JSON array, e.g. '[\"main\",\"sentinel\"]' (or '-' to clear)");
@@ -1704,7 +1706,7 @@ export class ContactsCommands {
 
     assertPermissionTagWriteAuthority("contacts tag", [tag]);
     assertBreakGlassTagWriteAllowed("contacts tag", [tag]);
-    addContactTag(contact.phone, tag);
+    addContactTag(contact.phone, tag, resolveContactPolicyActor());
     const payload = {
       status: "tag_added" as const,
       target: contactRef,
@@ -1734,7 +1736,7 @@ export class ContactsCommands {
     }
 
     assertPermissionTagWriteAuthority("contacts untag", [tag]);
-    removeContactTag(contact.phone, tag);
+    removeContactTag(contact.phone, tag, resolveContactPolicyActor());
     const payload = {
       status: "tag_removed" as const,
       target: contactRef,

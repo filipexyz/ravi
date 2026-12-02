@@ -204,6 +204,8 @@ Scope fields are required to prevent context leakage:
 
 Contact timeline entries SHOULD reference canonical `contact_id` plus actor metadata and raw provenance when available.
 
+A contact policy change (status, reply mode, opt-out, allowed agents, tags) MUST name who made it. When the change runs inside a runtime turn, the actor is derived from the runtime's own record of the turn (`actorPrincipal`, or the person behind a relay), never from text or environment values the agent's shell could change: a verified person is recorded as `actor_type=contact` with that contact as `actor_id`, with the executing agent, session and context kept as provenance in `evidence`; an agent turn no person wrote is recorded as `agent`; the operator at the terminal as `user`. Only daemon-internal writers (inbound intake, tag rules) stay `system`. An event whose actor the runtime could verify MUST NOT be recorded as `system`.
+
 ## Normalization Rules
 
 - Raw provider identifiers MUST be preserved as provenance even after normalization.
