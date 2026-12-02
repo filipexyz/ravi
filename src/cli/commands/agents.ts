@@ -2026,15 +2026,9 @@ SOURCES
           afterPresent: after !== null,
           afterProfile: after?.profile ?? null,
           afterCapabilitiesCount: after?.capabilities?.length ?? 0,
-          // Raising an agent goes through the owner's approval in their channel; turning on
-          // contactSandbox agent is still the operator terminal's alone.
-          ...(raiseRefusal
-            ? breakGlassPreviewPlanFields(
-                after?.contactSandbox === "agent" && before?.contactSandbox !== "agent"
-                  ? "operator-terminal"
-                  : "owner-request",
-              )
-            : {}),
+          // Raising an agent and turning on contactSandbox agent both go through the owner's
+          // approval in their channel (`ravi permissions request full-access|contact-sandbox`).
+          ...(raiseRefusal ? breakGlassPreviewPlanFields("owner-request") : {}),
         },
         {
           asJson,
