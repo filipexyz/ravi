@@ -386,6 +386,36 @@ describe("session trace query", () => {
     });
   });
 
+  it("records who a relayed turn acts for, which its empty channel source cannot show", () => {
+    const actingFor = {
+      principal: "contact:c1",
+      verifiedBy: "human_request" as const,
+      relay: { action: "ask", fromSession: "origin-session", fromAgent: "origin-agent" },
+      originContextId: "ctx_origin",
+    };
+    const base = {
+      sessionKey: "agent:main:trace-limit",
+      sessionName: "trace-limit",
+      agentId: "main",
+      provider: "codex",
+      model: "gpt-5",
+      prompt: "[System] Ask: continue",
+      systemPrompt: "system",
+      cwd: "/tmp/main",
+      resume: false,
+      fork: false,
+      hasHooks: false,
+      pluginNames: [],
+      mcpServerNames: [],
+      hasRemoteSpawn: false,
+      source: null,
+    };
+    const relayed = recordAdapterRequestTrace({ ...base, turnId: "turn-acting-for", actingFor });
+    expect(getSessionTraceBlob(relayed!.requestBlobSha256)?.contentJson).toMatchObject({ acting_for: actingFor });
+    const unresolved = recordAdapterRequestTrace({ ...base, turnId: "turn-acting-for-none" });
+    expect(getSessionTraceBlob(unresolved!.requestBlobSha256)?.contentJson).toMatchObject({ acting_for: null });
+  });
+
   it("records the MCP servers declared to the runtime in the adapter request payload", () => {
     const mcpServers = [
       { name: "spec", kind: "host" as const, transport: "in-process", era: null, toolCount: null, status: "attached" },

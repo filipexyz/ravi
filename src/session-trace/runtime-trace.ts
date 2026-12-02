@@ -1,6 +1,7 @@
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { RuntimeMessageTarget } from "../runtime/host-session.js";
 import type { TurnProvenance } from "../runtime/turn-provenance.js";
+import type { TurnActingFor } from "../runtime/turn-acting-for.js";
 import type {
   RuntimeCapabilities,
   RuntimeEffort,
@@ -79,6 +80,8 @@ export interface RuntimeTraceAdapterRequestInput extends RuntimeTraceIdentity {
   commands?: unknown[];
   runtimeCredential?: Record<string, unknown> | null;
   turnProvenance?: TurnProvenance | null;
+  /** Who the turn acts for and how Ravi verified it (runtime/turn-acting-for), read from its context. */
+  actingFor?: TurnActingFor | null;
   /** Signals rendered into this turn's prompt (runtime/signals/delivery). */
   signals?: {
     surfaced: string[];
@@ -289,6 +292,7 @@ export function recordAdapterRequestTrace(input: RuntimeTraceAdapterRequestInput
       commands: input.commands ?? [],
       runtime_credential: input.runtimeCredential ?? null,
       turn_provenance: input.turnProvenance ?? null,
+      acting_for: input.actingFor ?? null,
       ...(input.signals
         ? {
             signalsSurfaced: input.signals.surfaced,

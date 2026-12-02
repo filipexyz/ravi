@@ -169,3 +169,10 @@ Implementation is not complete until:
 - message/session traces can explain resolved actor and raw provenance
 - contact timelines can link back to message/session/chat provenance for meaningful events
 - no identity-sensitive code depends on raw provider ids when structured actor metadata is available
+- Trace of a handed-over turn: `src/runtime/turn-acting-for.test.ts` and the
+  `verified human work handoffs` block of
+  `src/runtime/runtime-request-context.test.ts` prove the `acting_for`
+  description (person through `ask`, three hops, an `inform` that acts for
+  the relaying agent, a blocked requester that is never named), and
+  `src/session-trace/session-trace.test.ts` proves it reaches the stored
+  `adapter.request` payload.

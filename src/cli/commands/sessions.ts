@@ -144,6 +144,7 @@ import type {
   SessionRelayAction,
 } from "../../runtime/message-types.js";
 import { buildRuntimeCallerPrincipal, buildSessionRelayTurnOrigin } from "../../runtime/turn-origin.js";
+import { formatTurnActingFor, readTurnActingFor } from "../../runtime/turn-acting-for.js";
 import type { RuntimeTurnOriginPrincipal } from "../../runtime/message-types.js";
 import { buildSessionCloneSeedTurn } from "../../sessions/clone-seed-turn.js";
 import { toPersistedChannelContext } from "../../channels/context.js";
@@ -3276,6 +3277,9 @@ function buildTraceEventDetailLines(
       );
     }
     if (cwd) lines.push(`cwd=${cwd}`);
+    // A relayed turn has no channel source, so the actor columns above stay empty: say who it acts for.
+    const actingFor = readTurnActingFor(isTraceJsonRecord(payload) ? payload.acting_for : undefined);
+    if (actingFor) lines.push(formatTurnActingFor(actingFor));
     lines.push(
       [
         `systemPrompt=${formatTraceSha(systemPromptSha)}`,
