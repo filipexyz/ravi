@@ -453,6 +453,29 @@ export interface RemoteDispatchResult {
   requestId?: string;
 }
 
+/**
+ * The gateway answers every successful command with a JSON body (at least `{}`; see the dispatcher), so a 2xx
+ * with no bytes and no binary content type means the answer was cut on the way back. The command may have run;
+ * printing nothing and exiting 0 would hide that, so it becomes a typed, retryable failure that says so.
+ */
+export function emptyRemoteSuccessError(op: string, result: RemoteDispatchResult): ContractError | null {
+  if (!result.ok || result.body.length > 0) return null;
+  if (result.bodyBytes && result.bodyBytes.length > 0) return null;
+  if (isBinaryRemoteContentType(result.contentType)) return null;
+  const message = "The gateway answered without a result: the command may or may not have run.";
+  return new ContractError(op, "GATEWAY_EMPTY_RESPONSE", message, 1, {
+    ...errorDiagnostic(message, { operation: op }),
+    ...{
+      retryable: true,
+      transient: true,
+      mayHaveRun: true,
+      ...(result.requestId ? { requestId: result.requestId } : {}),
+      suggestedAction:
+        "Retry a read-only command. For one that changes state, check the state first (a command with a receipt or an idempotency key, like sessions thread-send, is safe to repeat as is).",
+    },
+  });
+}
+
 export type RemoteDispatchOutput = { kind: "bytes"; value: Uint8Array } | { kind: "text"; value: string };
 
 export function remoteDispatchOutput(result: RemoteDispatchResult): RemoteDispatchOutput {
@@ -1400,6 +1423,10 @@ function projectRemoteContractDetails(
   const remote = body.error;
   const details: ContractErrorDetails = {
     retryable: remote.retryable,
+    // A transient failure that may have run (a busy daemon, a timeout after the effect) must reach the agent as
+    // such, or it treats the outcome as a plain failure and repeats a write blind. Booleans only.
+    ...(remote.transient === true ? { transient: true } : {}),
+    ...(remote.transient === true && remote.mayHaveRun === true ? { mayHaveRun: true } : {}),
     status,
     ...(typeof remote.cause === "string" ? { cause: redactDiagnosticText(remote.cause) } : {}),
     ...(remote.context ? { context: projectDiagnosticContext(remote.context) } : {}),

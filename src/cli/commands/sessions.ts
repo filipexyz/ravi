@@ -64,6 +64,7 @@ import { ensureSessionCloneProvisioners } from "../../channels/session-clone-pro
 import { nats } from "../../nats.js";
 import { SESSION_MODEL_CHANGED_TOPIC, type SessionModelChangedEvent } from "../../session-control.js";
 import { publishSessionPrompt } from "../../omni/session-stream.js";
+import { isPromptPublishTimeout, threadSendPublishTimeoutError } from "../../sessions/thread-send-timeout.js";
 import {
   DEFAULT_DELIVERY_BARRIER,
   DELIVERY_BARRIER_VALUES,
@@ -9248,6 +9249,7 @@ export class SessionCommands {
         ...(idempotencyKey?.trim() ? { idempotencyKey } : {}),
       });
     } catch (error) {
+      if (isPromptPublishTimeout(error)) throw threadSendPublishTimeoutError(error);
       rethrowSlackThreadError(error);
     }
     if (result.record.childSessionKey) {

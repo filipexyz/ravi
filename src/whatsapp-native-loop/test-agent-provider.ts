@@ -107,5 +107,6 @@ function firstLine(content: string): string {
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  return (lines.at(-1) ?? "").slice(0, 80);
+  // Keep the end: the envelope comes first on that line and the typed text, which carries the test's marker, last.
+  return (lines.at(-1) ?? "").slice(-160);
 }
