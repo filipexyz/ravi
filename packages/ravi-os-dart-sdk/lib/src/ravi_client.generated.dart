@@ -688,6 +688,18 @@ class AppsNamespace {
     );
   }
 
+  Future<AppsRollbackReturn> rollback(String id, [AppsRollbackOptions options = const AppsRollbackOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "rollback",
+      body: requestBody,
+      decode: appsRollbackReturnFromJson,
+    );
+  }
+
   Future<AppsRunReturn> run(String id, [String? operation, List<String>? args, AppsRunOptions options = const AppsRunOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);
@@ -774,6 +786,18 @@ class AppsNamespace {
       command: "untrust",
       body: requestBody,
       decode: appsUntrustReturnFromJson,
+    );
+  }
+
+  Future<AppsUpdateReturn> update(String id, [AppsUpdateOptions options = const AppsUpdateOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "update",
+      body: requestBody,
+      decode: appsUpdateReturnFromJson,
     );
   }
 

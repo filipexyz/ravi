@@ -1787,6 +1787,22 @@ class AppsRevokeReturn {
 
 AppsRevokeReturn appsRevokeReturnFromJson(Object? json) => AppsRevokeReturn.fromJsonValue(json);
 
+class AppsRollbackOptions {
+  const AppsRollbackOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef AppsRollbackReturn = RaviJson;
+
+AppsRollbackReturn appsRollbackReturnFromJson(Object? json) => RaviJson.from(json);
+
 class AppsRunOptions {
   const AppsRunOptions({this.execute});
 
@@ -2060,6 +2076,30 @@ class AppsUntrustReturn {
 }
 
 AppsUntrustReturn appsUntrustReturnFromJson(Object? json) => AppsUntrustReturn.fromJsonValue(json);
+
+class AppsUpdateOptions {
+  const AppsUpdateOptions({this.execute, this.now, this.version});
+
+  final bool? execute;
+  final bool? now;
+  final String? version;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (now != null) {
+      into["now"] = RaviJson.from(now);
+    }
+    if (version != null) {
+      into["version"] = RaviJson.from(version);
+    }
+  }
+}
+
+typedef AppsUpdateReturn = RaviJson;
+
+AppsUpdateReturn appsUpdateReturnFromJson(Object? json) => RaviJson.from(json);
 
 class AppsVerifyReturn {
   const AppsVerifyReturn({required this.apps, required this.ok});

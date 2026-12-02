@@ -11739,6 +11739,179 @@ export const AppsRevokeReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `apps.rollback`. */
+export const AppsRollbackInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Roll back (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `apps.rollback`. */
+export const AppsRollbackReturnSchema = {
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "plan": {
+          "additionalProperties": {},
+          "properties": {
+            "action": {
+              "enum": [
+                "install",
+                "update",
+                "rollback"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "packagePath": {
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "official",
+                "local"
+              ],
+              "type": "string"
+            },
+            "treeHash": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "source",
+            "version",
+            "treeHash",
+            "packagePath"
+          ],
+          "type": "object"
+        },
+        "receipt": {
+          "additionalProperties": {},
+          "properties": {
+            "exposedTo": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "treeHash": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "version",
+            "treeHash",
+            "exposedTo"
+          ],
+          "type": "object"
+        },
+        "rolledBack": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rolledBack",
+        "plan",
+        "receipt"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install",
+            "app-allow"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `apps.run`. */
 export const AppsRunInputSchema = {
   "additionalProperties": false,
@@ -12945,6 +13118,204 @@ export const AppsUntrustReturnSchema = {
     "changed"
   ],
   "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `apps.update`. */
+export const AppsUpdateInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Update (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    },
+    "now": {
+      "description": "Skip the 24-hour wait after a version is published",
+      "type": "boolean"
+    },
+    "version": {
+      "description": "Exact version (default: newest installable)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `apps.update`. */
+export const AppsUpdateReturnSchema = {
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "updated": {
+          "const": false,
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "updated",
+        "id",
+        "version"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "plan": {
+          "additionalProperties": {},
+          "properties": {
+            "action": {
+              "enum": [
+                "install",
+                "update",
+                "rollback"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "official",
+                "local"
+              ],
+              "type": "string"
+            },
+            "treeHash": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "source",
+            "version",
+            "treeHash"
+          ],
+          "type": "object"
+        },
+        "receipt": {
+          "additionalProperties": {},
+          "properties": {
+            "exposedTo": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "treeHash": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "version",
+            "treeHash",
+            "exposedTo"
+          ],
+          "type": "object"
+        },
+        "updated": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "updated",
+        "plan",
+        "receipt"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install",
+            "app-allow"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
 } as const satisfies SdkJsonSchema;
 
 /** JSON Schema for the input body of `apps.verify`. */

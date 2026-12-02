@@ -2099,6 +2099,45 @@ export type AppsRevokeReturn = {
   id: string;
 };
 
+/** Input shape for `apps.rollback`. */
+export type AppsRollbackInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.rollback`. */
+export type AppsRollbackReturn = ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    id: string;
+    packagePath: string;
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+    [k: string]: unknown;
+  };
+  receipt: {
+    exposedTo: string[];
+    id: string;
+    treeHash: string;
+    version: string;
+    [k: string]: unknown;
+  };
+  rolledBack: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -2337,6 +2376,50 @@ export type AppsUntrustReturn = {
   id: string;
   trusted: boolean;
 };
+
+/** Input shape for `apps.update`. */
+export type AppsUpdateInput = {
+  execute?: boolean;
+  id: string;
+  now?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.update`. */
+export type AppsUpdateReturn = ({
+  id: string;
+  updated: false;
+  version: string;
+}) | ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    id: string;
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+    [k: string]: unknown;
+  };
+  receipt: {
+    exposedTo: string[];
+    id: string;
+    treeHash: string;
+    version: string;
+    [k: string]: unknown;
+  };
+  updated: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
 
 /** Input shape for `apps.verify`. */
 export type AppsVerifyInput = {
