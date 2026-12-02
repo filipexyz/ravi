@@ -30,13 +30,12 @@ const STRANGER = `${STRANGER_PN}@s.whatsapp.net`;
 /**
  * Known defects, by the id the audit report gives them (research note 2026-12-02, "auditoria whatsapp nativo").
  * WA-1: the answer of a native turn goes to the backend egress, which has no sink for WhatsApp (fix in progress).
- * WA-2: an inbound media without a caption becomes an empty text block the backend schema refuses; held forever.
+ * WA-2 (fixed by #1205): an inbound media without a caption became an empty text block the backend schema refused.
  * WA-3: an agent identity on another LIVE instance makes the owner's own DM "agent-origin": acked and dropped.
  * WA-4: routing and runtime logs carry the sender's number, the LID and the start of the agent's answer.
  * WA-6: a message held by a refusal a retry cannot fix is not counted anywhere the operator looks.
  */
 const REPLY_SINK_DEFECT = "WA-1 native reply: backend egress SINK_UNAVAILABLE";
-const CAPTIONLESS_MEDIA_DEFECT = "WA-2 caption-less media: empty text block refused by the backend schema";
 
 /** The live line's shape: DMs closed on the account, one open route for the owner (number and LID). */
 const OWNER_LINE: LineConfig = {
@@ -466,26 +465,68 @@ describe("media on an active native line", () => {
     }, 60_000);
   }
 
-  // A voice note, an audio and a sticker never carry a caption, and most photos do not.
-  for (const kind of ["image", "audio", "voice", "sticker"] as const) {
-    it.failing(`an inbound ${kind} without a caption reaches the agent [${CAPTIONLESS_MEDIA_DEFECT}]`, async () => {
-      await expectAgentSawMedia(await sendInboundMedia(kind, false));
+  // A voice note, an audio and a sticker never carry a caption, and most photos do not (WA-2, fixed by #1205). Each kind
+  // is checked on its own: accepted, downloaded, seen once by the agent, named as the prompt names that kind.
+  const captionlessName: Record<string, RegExp> = {
+    image: /\[Image: [^\]]+\]/,
+    video: /\[Video: [^\]]+\]/,
+    audio: /\[Audio\]/,
+    voice: /\[Audio\]/,
+    document: /\[Document: [^\]]+\]/,
+    sticker: /\[Sticker: [^\]]+\]/,
+  };
+  for (const kind of ["image", "video", "audio", "voice", "document", "sticker"] as const) {
+    it(`an inbound ${kind} without a caption reaches the agent once, named as the prompt names it`, async () => {
+      const content = await expectAgentSawMedia(await sendInboundMedia(kind, false));
+      expect(content).toMatch(captionlessName[kind]!);
+      expect(content).not.toContain("legenda");
     }, 60_000);
   }
 
-  it("today a caption-less media is held with retry and never reaches the agent (WA-2, documents the defect)", async () => {
+  it("a caption-less voice note redelivered after it was accepted is not a second turn", async () => {
     const sent = await sendInboundMedia("voice", false);
-    expect(sent.ack.status).toBe("retry");
+    await expectAgentSawMedia(sent);
+    // The WhatsApp delivers the same stanza again (a lost ack): same message, no new prompt.
+    const again = loop().server.emitMessage({
+      instance: LINE,
+      chat: OWNER,
+      sender: { jid: OWNER, pn: OWNER },
+      messageId: sent.messageId,
+      body: {
+        type: "media",
+        kind: "voice",
+        mimeType: files.voice.mimeType,
+        fileLength: files.voice.bytes.length,
+        mediaRef: sent.mediaRef,
+        durationSec: 3,
+      },
+    });
+    await loop().server.waitFor("the ack of the redelivery", () => loop().server.acksFor(again).length > 0, 30_000);
+    expect(loop().server.acksFor(again)[0]!.status).toBe("accepted");
     await quietFor(1_000);
-    expect(loop().agent.seen.some((prompt) => prompt.content.includes(sent.messageId))).toBe(false);
-    // WhatsApp delivers it again and it is refused again: nothing ever lets it through.
-    const [again] = loop().server.redeliverUnacked(LINE);
-    await loop().server.waitFor("the ack of the redelivery", () => loop().server.acksFor(again!).length > 0);
-    expect(loop().server.acksFor(again!)[0]!.status).toBe("retry");
+    expect(loop().agent.seen.filter((prompt) => prompt.content.includes(sent.messageId))).toHaveLength(1);
   }, 60_000);
 
+  /**
+   * A message held for good, for WA-6. Until #1205 the caption-less sticker was the example; it now goes through. A
+   * direct poll is the real message that is still held with retry for good: the native path does not serve that kind
+   * yet, the line stays connected and nothing counts it.
+   */
+  async function sendHeldForGood() {
+    const messageId = nextId("poll");
+    const eventId = loop().server.emitMessage({
+      instance: LINE,
+      chat: OWNER,
+      sender: { jid: OWNER, pn: OWNER },
+      messageId,
+      body: { type: "other", kind: "poll" },
+    });
+    await loop().server.waitFor("the ack of the poll", () => loop().server.acksFor(eventId).length > 0, 30_000);
+    return { messageId, eventId, ack: loop().server.acksFor(eventId)[0]! };
+  }
+
   it("today a message held for good leaves the line reported connected, with nothing counted (WA-6, pins it)", async () => {
-    const sent = await sendInboundMedia("sticker", false);
+    const sent = await sendHeldForGood();
     expect(sent.ack.status).toBe("retry");
     const adapter = loop()
       .runnerStatus()
@@ -495,7 +536,7 @@ describe("media on an active native line", () => {
   }, 60_000);
 
   it.failing("a message held for good is visible to the operator: the line reports it [WA-6]", async () => {
-    await sendInboundMedia("sticker", false);
+    await sendHeldForGood();
     const adapter = loop()
       .runnerStatus()
       ?.adapters.find((entry) => entry.channelId === "whatsapp");
