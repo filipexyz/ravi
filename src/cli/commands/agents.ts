@@ -2082,7 +2082,7 @@ SOURCES
       printAgentRuntimeDefaultsGuidance(id);
       if (agentContactSandboxMode(storedAfter) === "restricted" && agentContactSandboxMode(before) !== "restricted") {
         console.log(
-          "  Contact sandbox on: a person held below this agent (a chat grant included) now runs read-only and without network on codex; their ravi calls fail with GATEWAY_REQUIRED until escalated. Lift it with --contact-sandbox agent.",
+          `  Contact sandbox on: a person held below this agent (a chat grant included) now runs read-only and without network on codex; their ravi calls fail with GATEWAY_REQUIRED until escalated. Lifting it is break-glass: the operator runs \`ravi agents permissions ${id} --contact-sandbox agent --execute\` in a terminal, or the owner approves \`ravi permissions request contact-sandbox --to agent:${id} --execute\`.`,
         );
       }
       if (after?.profile === "full-access") {

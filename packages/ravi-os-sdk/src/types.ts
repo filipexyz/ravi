@@ -1835,6 +1835,39 @@ export type AppsImportCliReturn = {
   warnings: string[];
 };
 
+/** Input shape for `apps.install`. */
+export type AppsInstallInput = {
+  allow?: string;
+  allowCode?: boolean;
+  execute?: boolean;
+  from?: string;
+  id?: string;
+  trust?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.install`. */
+export type AppsInstallReturn = ({
+  exposedTo: string[];
+  id: string;
+  installed: true;
+  treeHash: string;
+  trusted: boolean;
+  version: string;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
 /** Input shape for `apps.list`. */
 export type AppsListInput = {
   limit?: string;
@@ -2025,6 +2058,20 @@ export type AppsRefreshReturn = {
   source: string;
 };
 
+/** Input shape for `apps.revoke`. */
+export type AppsRevokeInput = {
+  agent?: string;
+  id: string;
+};
+
+/** Return shape for `apps.revoke`. */
+export type AppsRevokeReturn = {
+  agent: string;
+  changed: boolean;
+  exposedTo: string[];
+  id: string;
+};
+
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -2212,6 +2259,56 @@ export type AppsShowReturn = {
     version: string | null;
     warnings: string[];
   };
+};
+
+/** Input shape for `apps.trust`. */
+export type AppsTrustInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.trust`. */
+export type AppsTrustReturn = ({
+  changed: boolean;
+  id: string;
+  trusted: boolean;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
+/** Input shape for `apps.uninstall`. */
+export type AppsUninstallInput = {
+  id: string;
+};
+
+/** Return shape for `apps.uninstall`. */
+export type AppsUninstallReturn = {
+  id: string;
+  trash: string;
+  uninstalled: true;
+  version: string;
+};
+
+/** Input shape for `apps.untrust`. */
+export type AppsUntrustInput = {
+  id: string;
+};
+
+/** Return shape for `apps.untrust`. */
+export type AppsUntrustReturn = {
+  changed: boolean;
+  id: string;
+  trusted: boolean;
 };
 
 /** Input shape for `apps.verify`. */
@@ -19099,6 +19196,7 @@ export type PermissionsRequestStatusInput = {
 /** Return shape for `permissions.request-status`. */
 export type PermissionsRequestStatusReturn = {
   agent: string;
+  app?: string;
   applied: boolean;
   chatId?: string;
   contactId?: string;
@@ -19109,8 +19207,9 @@ export type PermissionsRequestStatusReturn = {
     contactId: string;
   }>;
   expiresAt: number;
-  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox";
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox" | "app-trust" | "app-install";
   raiseExecutorCeiling?: boolean;
+  reason?: string | null;
   requestId: string;
   status: "pending" | "approved" | "rejected" | "expired" | "failed";
 };

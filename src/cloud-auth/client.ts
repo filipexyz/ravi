@@ -30,6 +30,7 @@ import type {
 } from "./types.js";
 import { DEFAULT_CONSOLE_URL } from "./types.js";
 import { completeVerificationUri } from "./verification-uri.js";
+import { readCloudLastIdentity } from "./last-identity.js";
 import { recordCloudLoginLost } from "./login-lost.js";
 import { withCloudRefreshLock } from "./refresh-lock.js";
 import { readCloudCredentials } from "./storage.js";
@@ -716,13 +717,16 @@ function loginLostError(error: CloudAuthError): CloudAuthError {
 }
 
 function recordLoginLostDefault(error: CloudAuthError, credentials: CloudCredentials): void {
+  // A login stored before its identity was read names no account; the last known one of this Console does.
+  const known = credentials.user?.id || credentials.user?.email ? null : readCloudLastIdentity();
+  const last = known && known.consoleUrl === credentials.consoleUrl ? known : null;
   recordCloudLoginLost({
     code: error.code,
     reason: error.message,
     consoleUrl: credentials.consoleUrl ?? null,
-    userId: credentials.user?.id ?? null,
-    userEmail: credentials.user?.email ?? null,
-    organizationName: credentials.organization?.name ?? null,
+    userId: credentials.user?.id ?? last?.userId ?? null,
+    userEmail: credentials.user?.email ?? last?.userEmail ?? null,
+    organizationName: credentials.organization?.name ?? last?.organizationName ?? null,
   });
 }
 

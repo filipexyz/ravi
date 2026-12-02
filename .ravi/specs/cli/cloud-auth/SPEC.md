@@ -254,7 +254,14 @@ approval link (`startChatRelogin`, `src/cloud-auth/chat-relogin.ts`, on top of
 `startCloudLogin`). The approved login is stored only when the approving
 Console account is the one that was lost; another account stores nothing, and
 a loss record that names no account (no user id, no email) gets no link at all
-(fail closed). "Another account" is reported only when that account check
+(fail closed). So that case does not happen in practice, every stored login
+that names an account is remembered in `<state>/cloud-auth/last-identity.json`
+(no token), and a loss of a login stored without identity is recorded with that
+last known account of the same Console. The approval a daemon waits on is kept
+in `<state>/cloud-auth/relogin-pending.json` (user-only; it holds the device
+code, never sent to chat or logs) until the link expires, so a daemon that
+restarts keeps waiting on the link the owner already has and an approval after
+the restart still restores the login, with no second link. "Another account" is reported only when that account check
 refused the login; any other refusal reaches the owner with its real cause.
 The owner hears how it ended (restored, wrong account, expired, failed); a link
 that did not restore the login is followed by a new one an hour later. When a

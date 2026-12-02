@@ -890,6 +890,7 @@ describe("createToolPermissionHook", () => {
           detail: expect.objectContaining({
             tool: "mcp__notion__search",
             mcpCode: "not_registered",
+            blockType: "mcp_not_registered",
             mcpServer: { name: "notion", source: "project" },
           }),
         }),
@@ -1496,5 +1497,79 @@ describe("terminal-only commands", () => {
     ]) {
       expect(evaluateBashPermission(command, superadmin).denialType).not.toBe("terminal_only");
     }
+  });
+});
+
+describe("denial category", () => {
+  // The ledger redacts the reason text as content (it can carry paths and command text),
+  // so the category Ravi writes is what tells a later reader why the call was refused.
+  const bashOnly = {
+    agentId: "dev",
+    kind: "test-runtime",
+    capabilities: [{ permission: "use", objectType: "tool", objectId: "Bash" }],
+  };
+
+  it.each([
+    ["python3 --version", "bash_executable_missing_grant"],
+    ["ravi crypto status > /tmp/status.txt", "bash_file_write_missing_grant"],
+    ["ravi crypto status > $HOME/status.txt", "bash_redirect_unchecked"],
+    ["ravi sessions send main 'hello'", "bash_session_scope_missing_grant"],
+    ["RAVI_CONTEXT_KEY=x ravi contacts list", "bash_env_override"],
+    // Built at run time: the guard reads the literal invocation, here-doc data included.
+    [["ravi", "whatsapp", "pa" + "ir", "hana"].join(" "), "bash_terminal_only"],
+  ])("names the refusal of %s", (command, blockType) => {
+    expect(evaluateBashPermission(command, bashOnly).blockType).toBe(blockType);
+  });
+
+  it("names a write to the runtime's own settings apart from a missing Write grant", () => {
+    const canWrite = {
+      ...bashOnly,
+      cwd: "/tmp/ravi-denial-category",
+      capabilities: [...bashOnly.capabilities, { permission: "use", objectType: "tool", objectId: "Write" }],
+    };
+    expect(evaluateBashPermission("ravi crypto status > .claude/settings.json", canWrite).blockType).toBe(
+      "bash_protected_file_write",
+    );
+  });
+
+  it("keeps the category in the ledger while the reason stays redacted", async () => {
+    const result = await callBashHook(
+      "python3 --version",
+      "dev",
+      makeToolContext("dev", [{ permission: "use", objectType: "tool", objectId: "Bash" }]),
+    );
+    expect(isDenied(result)).toBe(true);
+
+    const denial = listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })[0];
+    expect(denial).toMatchObject({ relation: "execute", objectType: "executable", objectId: "python3" });
+    expect(denial?.detail).toMatchObject({ blockType: "bash_executable_missing_grant" });
+    expect(denial?.reason).toMatch(/^\[REDACTED:content length=\d+\]$/);
+  });
+
+  it("keeps the category of a session refusal and of a tool refusal", async () => {
+    expect(
+      isDenied(
+        await callBashHook("ravi sessions send main 'hello'", "dev", { agentId: "dev", sessionName: "dev-own" }),
+      ),
+    ).toBe(true);
+    expect(isDenied(await callToolHook("Bash", "dev", makeToolContext("dev", [])))).toBe(true);
+
+    const denials = listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false });
+    expect(denials).toContainEqual(
+      expect.objectContaining({
+        relation: "access",
+        objectType: "session",
+        objectId: "main",
+        detail: expect.objectContaining({ blockType: "bash_session_scope_missing_grant" }),
+      }),
+    );
+    expect(denials).toContainEqual(
+      expect.objectContaining({
+        relation: "use",
+        objectType: "tool",
+        objectId: "Bash",
+        detail: expect.objectContaining({ blockType: "tool_missing_grant" }),
+      }),
+    );
   });
 });

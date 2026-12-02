@@ -10312,6 +10312,150 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let AppsInstallInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "allow": {
+        "description": "Comma-separated agents that see and run the app after install",
+        "type": "string"
+      },
+      "allowCode": {
+        "description": "With --from: accept an app that runs commands other than ravi",
+        "type": "boolean"
+      },
+      "execute": {
+        "description": "Install (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+        "type": "boolean"
+      },
+      "from": {
+        "description": "Install a local app folder instead of the index (absolute path when called from a turn)",
+        "type": "string"
+      },
+      "id": {
+        "description": "App id in the index (omit with --from)",
+        "type": "string"
+      },
+      "trust": {
+        "description": "Also trust the installed manifest for restricted turns",
+        "type": "boolean"
+      },
+      "version": {
+        "description": "Exact version (default: newest installable)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let AppsInstallReturnSchema = #"""
+  {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "exposedTo": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "const": true,
+            "type": "boolean"
+          },
+          "treeHash": {
+            "type": "string"
+          },
+          "trusted": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "installed",
+          "id",
+          "version",
+          "treeHash",
+          "exposedTo",
+          "trusted"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "deliveries": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "contactId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "contactId",
+                "channel"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "expiresAt": {
+            "type": "number"
+          },
+          "hints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "profile": {
+            "enum": [
+              "app-trust",
+              "app-install"
+            ],
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "reused": {
+            "type": "boolean"
+          },
+          "status": {
+            "const": "pending",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "requestId",
+          "reused",
+          "expiresAt",
+          "profile",
+          "app",
+          "deliveries",
+          "hints"
+        ],
+        "type": "object"
+      }
+    ]
+  }
+  """#
+
   public static let AppsListInputSchema = #"""
   {
     "additionalProperties": false,
@@ -11464,6 +11608,56 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let AppsRevokeInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "agent": {
+        "description": "Agent id",
+        "type": "string"
+      },
+      "id": {
+        "description": "Installed app id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsRevokeReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "agent": {
+        "type": "string"
+      },
+      "changed": {
+        "type": "boolean"
+      },
+      "exposedTo": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "agent",
+      "changed",
+      "exposedTo"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let AppsRunInputSchema = #"""
   {
     "additionalProperties": false,
@@ -12486,6 +12680,200 @@ public enum RaviSchemas {
     },
     "required": [
       "app"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsTrustInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "execute": {
+        "description": "Trust it (terminal), or send the request to the owner (turn). Without it, prints the plan and exits 3",
+        "type": "boolean"
+      },
+      "id": {
+        "description": "App id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsTrustReturnSchema = #"""
+  {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "trusted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "trusted",
+          "changed"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "deliveries": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "contactId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "contactId",
+                "channel"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "expiresAt": {
+            "type": "number"
+          },
+          "hints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "profile": {
+            "enum": [
+              "app-trust",
+              "app-install"
+            ],
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "reused": {
+            "type": "boolean"
+          },
+          "status": {
+            "const": "pending",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "requestId",
+          "reused",
+          "expiresAt",
+          "profile",
+          "app",
+          "deliveries",
+          "hints"
+        ],
+        "type": "object"
+      }
+    ]
+  }
+  """#
+
+  public static let AppsUninstallInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "description": "Installed app id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsUninstallReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "trash": {
+        "type": "string"
+      },
+      "uninstalled": {
+        "const": true,
+        "type": "boolean"
+      },
+      "version": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "uninstalled",
+      "id",
+      "version",
+      "trash"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsUntrustInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "description": "App id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsUntrustReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "changed": {
+        "type": "boolean"
+      },
+      "id": {
+        "type": "string"
+      },
+      "trusted": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "trusted",
+      "changed"
     ],
     "type": "object"
   }
@@ -102217,6 +102605,9 @@ public enum RaviSchemas {
       "agent": {
         "type": "string"
       },
+      "app": {
+        "type": "string"
+      },
       "applied": {
         "type": "boolean"
       },
@@ -102272,12 +102663,24 @@ public enum RaviSchemas {
         "enum": [
           "full-access",
           "agent-full-access",
-          "agent-contact-sandbox"
+          "agent-contact-sandbox",
+          "app-trust",
+          "app-install"
         ],
         "type": "string"
       },
       "raiseExecutorCeiling": {
         "type": "boolean"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "requestId": {
         "type": "string"

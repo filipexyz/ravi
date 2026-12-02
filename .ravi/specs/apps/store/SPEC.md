@@ -74,11 +74,29 @@ can do without the operator's explicit, per-agent decision.
 
 ### Install
 
-- `install`, `update`, `rollback`, `allow` MUST be `@CliOnly`, dry-run by
-  default (exit 3) and act only with `--execute`. `uninstall` and `revoke`
-  reduce authority and act immediately. All of them, and `apps index *`, MUST
-  refuse a runtime context (agent turn, gateway, or `RAVI_*` session env) with
-  `APP_STORE_OPERATOR_ONLY`, exit 3.
+- `install`, `update`, `rollback`, `allow` are dry-run by default (exit 3) and
+  act only with `--execute`. `uninstall` and `revoke` reduce authority and act
+  immediately; they are gateway and SDK commands, and a turn runs them
+  directly (nothing to approve when power only goes down). `update`,
+  `rollback`, `allow` and `apps index *` are still `@CliOnly` and refuse a
+  runtime context with `APP_STORE_OPERATOR_ONLY`, exit 3, until they get an
+  owner plan (see `install`).
+- `install` is not CLI-only: it is a gateway and SDK command. From a turn it
+  never installs by itself and is never refused or sent to a terminal: `ravi
+  apps install --from <absolute folder> [--allow <agents>] [--trust] --execute`
+  records the exact plan (app, version, folder tree hash, the version it
+  replaces, the grants it adds or drops, the agents that will see it, whether
+  it is trusted) and offers it to the installation owner on the channel that
+  reaches them (card on Slack, "aprovo" on WhatsApp; the core does not know the
+  channel), and returns `pending` with the request id. Only a contact tagged
+  `permission-owner` that holds admin decides; an agent never does. The plan is
+  used once, expires in 10 minutes, and a "no" closes the same app (trust or
+  install) for 30 minutes. At approval the folder is read again: a different
+  tree hash, or an installed version that is no longer the one the plan
+  replaces, applies nothing and the request reads `failed` with the reason.
+  From the operator's terminal `install` applies directly, `--allow` and
+  `--trust` included. An official-index install from a turn is not offered yet
+  (`APP_INSTALL_OFFICIAL_FROM_TURN_UNSUPPORTED`, follow-up).
 - Installing MUST check the bundle's size and SHA-256 against the index, the
   tree hash, the manifest id and version, and that the derived class and grants
   equal the ones the index shows.
@@ -92,7 +110,8 @@ can do without the operator's explicit, per-agent decision.
 ### Exposure
 
 - Installing MUST expose the app to no agent. Only `ravi apps allow <id>
-  --agent <agent> --execute` exposes it.
+  --agent <agent> --execute` exposes it, or `install --allow <agents>` (from a
+  turn, an owner-approved plan that names those agents).
 - For an agent caller, a store app that is not exposed to that agent, or is
   quarantined, MUST be denied before any grant is consulted, including
   `full-access` and `use:app:*`.

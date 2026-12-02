@@ -15,6 +15,7 @@ import type { ZodTypeAny } from "zod";
 import {
   getArgsMetadata,
   getCliOnlyMetadata,
+  getEntrypointMetadata,
   getCommandsMetadata,
   getCommandAccessMetadata,
   getGroupMetadata,
@@ -120,6 +121,11 @@ export interface CommandRegistryEntry {
    * handlers that have no remote-call semantics. See `@CliOnly()`.
    */
   cliOnly?: boolean;
+  /**
+   * Set for an `@Entrypoint` command: the control operation(s) a remote caller
+   * uses instead (themselves gateway and SDK commands).
+   */
+  entrypointControl?: string;
   /** Skill gate declaration enforced by runtime tools and interactive CLI hooks. */
   skillGate?: SkillGateMetadata;
   /** Semantic operation contract used by the Permission Provider Runtime. */
@@ -167,6 +173,7 @@ export function buildRegistry(classes: CommandClass[]): RegistrySnapshot {
     const returnsMap = getReturnsMetadata(cls);
     const binaryReturnsSet = getReturnsBinaryMetadata(cls);
     const cliOnlySet = getCliOnlyMetadata(cls);
+    const entrypointMap = getEntrypointMetadata(cls);
     const commandAccessMap = getCommandAccessMetadata(cls);
 
     for (const cmdMeta of commandsMeta) {
@@ -240,6 +247,7 @@ export function buildRegistry(classes: CommandClass[]): RegistrySnapshot {
         ...(returnsMap.get(cmdMeta.method) ? { returns: returnsMap.get(cmdMeta.method)! } : {}),
         ...(binaryReturnsSet.has(cmdMeta.method) ? { binary: true } : {}),
         ...(cliOnlySet.has(cmdMeta.method) ? { cliOnly: true } : {}),
+        ...(entrypointMap.get(cmdMeta.method) ? { entrypointControl: entrypointMap.get(cmdMeta.method)!.control } : {}),
         ...(skillGate ? { skillGate } : {}),
         ...(commandAccessMap.get(cmdMeta.method) ? { access: commandAccessMap.get(cmdMeta.method)! } : {}),
       };

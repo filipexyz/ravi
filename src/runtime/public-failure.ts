@@ -100,16 +100,18 @@ const ACCOUNT_ON_HOLD_TEXT = /\b(?:account[ _]on[ _]hold|on hold)\b/i;
 const RUNTIME_MISSING_TEXT = /\bruntime (?:is not installed|cannot be executed) on this host\b/i;
 
 // Text that carries a model provider's signature: its name, its error envelope ("provider error (...)",
-// "API Error", an `*_error` type) or its API path. An unclassified failure carrying it reads as the AI
-// service's problem; anything else is Ravi's own (`internal`). Words that Ravi's own errors use too
-// ("provider", "account", "organization") are not a signature on their own.
+// "API Error", one of the providers' own error types) or its API path. An unclassified failure carrying
+// it reads as the AI service's problem; anything else is Ravi's own (`internal`). Words and codes that
+// Ravi's own errors use too ("provider", "account", "organization", `usage_error`, `safe_error`) are
+// not a signature on their own.
 const PROVIDER_TEXT_SIGNAL =
-  /\b(?:anthropic|openai|claude|codex|gemini|deepseek|openrouter|xai|grok)\b|\bprovider error\b|\bAPI Error\b|\b[a-z]+_error\b|\/v1\//i;
+  /\b(?:anthropic|openai|claude|codex|gemini|deepseek|openrouter|xai|grok)\b|\bprovider error\b|\bAPI Error\b|\b(?:api|overloaded|rate_limit|authentication|invalid_request|permission|not_found|billing)_error\b|\/v1\//i;
 
-// Reason phrases proxies and gateways write in lowercase after the status ("503 upstream connect
-// error", "502 bad gateway"); a capitalized phrase or a JSON body is read as a status on its own.
+// Whole reason phrases proxies and gateways write in lowercase after the status ("503 upstream connect
+// error", "502 bad gateway"); a capitalized phrase or a JSON body is read as a status on its own. A
+// single common word ("not found", "upstream") is not enough: "404 not found in registry" is text.
 const LOWERCASE_STATUS_PHRASE =
-  /(?:bad gateway|bad request|service unavailable|gateway time-?out|upstream|too many requests|overloaded|internal server error|not found|unauthorized|forbidden|payment required|request time-?out|unprocessable)\b/;
+  /(?:bad gateway|bad request|service unavailable|gateway time-?out|upstream connect error|upstream request timeout|too many requests|overloaded|internal server error|unauthorized|forbidden|payment required|request time-?out|unprocessable entity)\b/;
 const LEADING_STATUS_REASON = new RegExp(`^(?:[A-Z{]|status code\\b|${LOWERCASE_STATUS_PHRASE.source})`);
 
 /**

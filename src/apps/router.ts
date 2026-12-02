@@ -90,6 +90,14 @@ interface CompositionPlan {
   operationScoped: boolean;
 }
 
+/**
+ * How long a CLI in a turn waits for `ravi apps run` through the gateway before reporting GATEWAY_TIMEOUT. App CLI
+ * operations have no time bound of their own (a blog publish renders, ships a Page and waits on GitHub); the gateway
+ * client's 30 s default cut the wait while the app kept running. Lives here, not in the command module: every export
+ * of `cli/commands/index.ts` is read as a command class.
+ */
+export const APPS_RUN_REMOTE_TIMEOUT_MS = 600_000;
+
 export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviAppRunResult> {
   const startedAt = Date.now();
   const operationName = options.operation?.trim() || null;

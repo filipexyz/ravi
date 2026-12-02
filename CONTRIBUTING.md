@@ -219,7 +219,7 @@ export class NotesCommands {
 
 - `@Group({ name })` names the group; a dotted name such as `bases.rows` becomes the subgroup `ravi bases rows`. `scope` defaults to `admin`; `@Scope()` overrides it for one command.
 - Every command needs `@CommandAccess` (kind, resource, action, risk). A command without it is denied at run time.
-- Declare the return shape with `@Returns(<zod schema>)`; it feeds OpenAPI and the SDK types. Mark commands that cannot work over the gateway (long-lived loops, interactive or process-level commands) with `@CliOnly()`.
+- Declare the return shape with `@Returns(<zod schema>)`; it feeds OpenAPI and the SDK types. Every command is a gateway and SDK command: nothing is CLI-only. A command that is a process (daemon, runner, TUI, a QR on the operator's screen) is marked `@Entrypoint({ control: "ravi <group> <command>" })`, naming the control operation a remote caller uses instead; that operation must itself be a gateway route (`src/cli/entrypoint-commands.test.ts`). `@CliOnly()` is being retired: do not add it to new commands; a sensitive command asks the owner for approval in the channel instead.
 - Follow the agent-first contract in `.ravi/specs/cli/SPEC.md`: exit `0` success, `1` error, `2` usage error, `3` blocked by policy; `--json` on every command; failures through `contractFail()`. Only external, irreversible or triggered effects get the `--execute` brake (`contractDryRun()`); local reversible writes run immediately.
 - `ravi skills show cli-creator` has the full walkthrough.
 

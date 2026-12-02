@@ -1831,6 +1831,56 @@ public struct AppsImportCliReturn: Codable, Sendable {
   }
 }
 
+public struct AppsInstallOptions: Codable, Sendable {
+  public var allow: String?
+  public var allowCode: Bool?
+  public var execute: Bool?
+  public var from: String?
+  public var trust: Bool?
+  public var version: String?
+
+  public init(allow: String? = nil, allowCode: Bool? = nil, execute: Bool? = nil, from: String? = nil, trust: Bool? = nil, version: String? = nil) {
+    self.allow = allow
+    self.allowCode = allowCode
+    self.execute = execute
+    self.from = from
+    self.trust = trust
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case allow = "allow"
+    case allowCode = "allowCode"
+    case execute = "execute"
+    case from = "from"
+    case trust = "trust"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.allow {
+      body["allow"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.allowCode {
+      body["allowCode"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.from {
+      body["from"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.trust {
+      body["trust"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsInstallReturn = RaviJSON
+
 public struct AppsListOptions: Codable, Sendable {
   public var limit: String?
   public var offset: String?
@@ -1939,6 +1989,45 @@ public struct AppsRefreshReturn: Codable, Sendable {
     case keysSerial = "keysSerial"
     case refreshedAt = "refreshedAt"
     case source = "source"
+  }
+}
+
+public struct AppsRevokeOptions: Codable, Sendable {
+  public var agent: String?
+
+  public init(agent: String? = nil) {
+    self.agent = agent
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AppsRevokeReturn: Codable, Sendable {
+  public var agent: String
+  public var changed: Bool
+  public var exposedTo: [String]
+  public var id: String
+
+  public init(agent: String, changed: Bool, exposedTo: [String], id: String) {
+    self.agent = agent
+    self.changed = changed
+    self.exposedTo = exposedTo
+    self.id = id
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case changed = "changed"
+    case exposedTo = "exposedTo"
+    case id = "id"
   }
 }
 
@@ -2197,6 +2286,65 @@ public struct AppsShowReturn: Codable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case app = "app"
+  }
+}
+
+public struct AppsTrustOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsTrustReturn = RaviJSON
+
+public struct AppsUninstallReturn: Codable, Sendable {
+  public var id: String
+  public var trash: String
+  public var uninstalled: Bool
+  public var version: String
+
+  public init(id: String, trash: String, uninstalled: Bool, version: String) {
+    self.id = id
+    self.trash = trash
+    self.uninstalled = uninstalled
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id = "id"
+    case trash = "trash"
+    case uninstalled = "uninstalled"
+    case version = "version"
+  }
+}
+
+public struct AppsUntrustReturn: Codable, Sendable {
+  public var changed: Bool
+  public var id: String
+  public var trusted: Bool
+
+  public init(changed: Bool, id: String, trusted: Bool) {
+    self.changed = changed
+    self.id = id
+    self.trusted = trusted
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case id = "id"
+    case trusted = "trusted"
   }
 }
 
@@ -26166,6 +26314,7 @@ public struct PermissionsRequestReturn: Codable, Sendable {
 
 public struct PermissionsRequestStatusReturn: Codable, Sendable {
   public var agent: String
+  public var app: String?
   public var applied: Bool
   public var chatId: String?
   public var contactId: String?
@@ -26175,11 +26324,13 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
   public var expiresAt: Double
   public var profile: String
   public var raiseExecutorCeiling: Bool?
+  public var reason: RaviJSON?
   public var requestId: String
   public var status: String
 
-  public init(agent: String, applied: Bool, chatId: String? = nil, contactId: String? = nil, decidedByContactId: RaviJSON, decidedVia: RaviJSON, deliveries: [RaviJSON], expiresAt: Double, profile: String, raiseExecutorCeiling: Bool? = nil, requestId: String, status: String) {
+  public init(agent: String, app: String? = nil, applied: Bool, chatId: String? = nil, contactId: String? = nil, decidedByContactId: RaviJSON, decidedVia: RaviJSON, deliveries: [RaviJSON], expiresAt: Double, profile: String, raiseExecutorCeiling: Bool? = nil, reason: RaviJSON? = nil, requestId: String, status: String) {
     self.agent = agent
+    self.app = app
     self.applied = applied
     self.chatId = chatId
     self.contactId = contactId
@@ -26189,12 +26340,14 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
     self.expiresAt = expiresAt
     self.profile = profile
     self.raiseExecutorCeiling = raiseExecutorCeiling
+    self.reason = reason
     self.requestId = requestId
     self.status = status
   }
 
   enum CodingKeys: String, CodingKey {
     case agent = "agent"
+    case app = "app"
     case applied = "applied"
     case chatId = "chatId"
     case contactId = "contactId"
@@ -26204,6 +26357,7 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
     case expiresAt = "expiresAt"
     case profile = "profile"
     case raiseExecutorCeiling = "raiseExecutorCeiling"
+    case reason = "reason"
     case requestId = "requestId"
     case status = "status"
   }
