@@ -9,6 +9,8 @@
  * (src/permissions/apply-grant.ts) stays the way to grant them.
  */
 import { CliExpectedError } from "../cli/expected-error.js";
+import { findContactsByTag } from "../contacts.js";
+import { canonicalTagSlugsForAsset } from "../tags/helpers.js";
 import { dbGetTagDefinition } from "../tags/tag-db.js";
 import type { TagDefinition } from "../tags/types.js";
 import { readPermissionTagCapabilities } from "./authorization-guidance.js";
@@ -19,10 +21,13 @@ import {
   isPermissionProfileDefinition,
   tagDefinitionBreakGlassReasons,
 } from "./break-glass.js";
-import { dbListContactChatGrants } from "./contact-chat-grants.js";
+import { dbListContactChatGrants, dbListContactChatGrantsCoveringChat } from "./contact-chat-grants.js";
 import { contactPermissionPolicyTags } from "./contact-policy-permissions-provider.js";
 import { isPermissionPolicyTag, normalizePermissionTag } from "./permission-tags.js";
 import { getScopeContext, isScopeEnforced } from "./scope.js";
+import { logger } from "../utils/logger.js";
+
+const privilegedWritesLog = logger.child("permissions:privileged-contact-writes");
 
 export { isPermissionPolicyTag };
 
@@ -127,20 +132,110 @@ export function assertPermissionDefinitionWithoutBreakGlass(
   );
 }
 
+/** Where one piece of a contact's break-glass power comes from, and how to remove it. */
+export interface ContactBreakGlassOrigin {
+  contactId: string;
+  /** A global permission tag on the contact, or a grant bound to a chat or chat tag. */
+  source: "contact-tag" | "contact-chat-grant";
+  profile: string;
+  /** `global`, `chat:<id>` or `chat-tag:<tag>`. */
+  scope: string;
+  /** The grant row id; absent for a tag. */
+  grantId?: string;
+  /** The break-glass power this origin carries (`admin:system:*`, `<slug> (admin profile)`, ...). */
+  reasons: string[];
+  /** Removes exactly this origin. Revoking is a person's decision, never a retry step. */
+  revokeCommand: string;
+  /**
+   * The grant is the only one in its chat or chat tag: revoking it leaves that
+   * scope with no contact grant, so turns there use the agent identity, which
+   * WIDENS access there (spec permissions/user-overlay).
+   */
+  widensChatAccess?: boolean;
+}
+
+/**
+ * Every place a contact's break-glass power comes from: its permission tags
+ * (global) and its grants in ANY chat or chat tag. A dormant (not allowed)
+ * contact counts too. The same reads as `contactBreakGlassReasons`, kept apart
+ * so the refusal can say where the power is.
+ */
+export function contactBreakGlassOrigins(contactId: string): ContactBreakGlassOrigin[] {
+  const fromTags = contactPermissionPolicyTags(contactId).flatMap((slug): ContactBreakGlassOrigin[] => {
+    const reasons = tagDefinitionBreakGlassReasons(slug, dbGetTagDefinition(slug));
+    if (reasons.length === 0) return [];
+    return [
+      {
+        contactId,
+        source: "contact-tag",
+        profile: slug,
+        scope: "global",
+        reasons,
+        revokeCommand: `ravi permissions deny ${slug} --to contact:${contactId} --force --apply`,
+      },
+    ];
+  });
+  const fromGrants = dbListContactChatGrants({ contactId }).flatMap((grant): ContactBreakGlassOrigin[] => {
+    const reasons = tagDefinitionBreakGlassReasons(grant.profileSlug, dbGetTagDefinition(grant.profileSlug));
+    if (reasons.length === 0) return [];
+    const scopeFlag = grant.scopeType === "chat" ? `--chat ${grant.scopeId}` : `--chat-tag ${grant.scopeId}`;
+    // A chat stays governed while any contact grant covers it (its own or one on a tag it carries).
+    const lastInScope =
+      grant.scopeType === "chat"
+        ? dbListContactChatGrantsCoveringChat({
+            chatId: grant.scopeId,
+            chatTags: canonicalTagSlugsForAsset("chat", grant.scopeId),
+          }).length === 1
+        : dbListContactChatGrants({ scopeType: grant.scopeType, scopeId: grant.scopeId }).length === 1;
+    return [
+      {
+        ...(lastInScope ? { widensChatAccess: true } : {}),
+        contactId,
+        source: "contact-chat-grant",
+        profile: grant.profileSlug,
+        scope: grant.scopeType === "chat" ? `chat:${grant.scopeId}` : `chat-tag:${grant.scopeId}`,
+        grantId: grant.id,
+        reasons,
+        revokeCommand: `ravi permissions deny ${grant.profileSlug} --to contact:${contactId} ${scopeFlag} --apply`,
+      },
+    ];
+  });
+  return [...fromTags, ...fromGrants];
+}
+
 /**
  * What break-glass power a contact holds or would hold once allowed: admin
  * tags by name, permission tags that carry break-glass, and chat grants whose
  * profile carries it. A dormant (not allowed) contact counts too.
  */
 export function contactBreakGlassReasons(contactId: string): string[] {
-  const fromTags = contactPermissionPolicyTags(contactId).flatMap((slug) =>
-    tagDefinitionBreakGlassReasons(slug, dbGetTagDefinition(slug)),
-  );
-  const fromGrants = dbListContactChatGrants({ contactId }).flatMap((grant) =>
-    tagDefinitionBreakGlassReasons(grant.profileSlug, dbGetTagDefinition(grant.profileSlug)),
-  );
-  return [...new Set([...fromTags, ...fromGrants])];
+  return [...new Set(contactBreakGlassOrigins(contactId).flatMap((origin) => origin.reasons))];
 }
+
+function describeOrigin(origin: ContactBreakGlassOrigin): string {
+  const where =
+    origin.source === "contact-tag"
+      ? `tag ${origin.profile} (global)`
+      : `grant ${origin.grantId}: ${origin.profile} in ${origin.scope}`;
+  return `contact:${origin.contactId} ${where} carries ${origin.reasons.join(", ")}`;
+}
+
+/**
+ * The owner contacts (`permission-owner`), as ids only, for the structured
+ * refusal. The free text never carries an owner's name or id: it can reach a
+ * chat whose people may not see that identity (review N2 on #1188).
+ */
+function ownerContactRefs(): string[] {
+  try {
+    return findContactsByTag("permission-owner").map((contact) => `contact:${contact.id}`);
+  } catch (error) {
+    // The refusal must still say what to do; it names the operator without the owner.
+    privilegedWritesLog.warn("Owner lookup failed while explaining a break-glass refusal", { error });
+    return [];
+  }
+}
+
+const OPERATOR_TEXT = "the operator of this installation, at a terminal on the host that runs this Ravi";
 
 /**
  * Refuse, from an agent turn or a Console invocation, any write that makes an
@@ -148,12 +243,51 @@ export function contactBreakGlassReasons(contactId: string): string[] {
  * such a contact: linking an identity, merging, setting its email or phone,
  * allowing or approving it (spec permissions/break-glass). Holding admin does
  * not lift this. The operator terminal is not refused.
+ *
+ * The refusal names every origin of the power (tag, or grant id + scope +
+ * profile) and the two ways out: revoke the origin (a reduction, which any
+ * caller allowed to revoke may run), or have the operator run the same command
+ * from the host terminal to keep the power.
  */
 export function assertNoBreakGlassContactChange(action: string, contactIds: readonly string[]): void {
   if (!callerIsAgentOrRemote()) return;
-  const reasons = [...new Set(contactIds.flatMap(contactBreakGlassReasons))];
+  const origins = contactIds.flatMap(contactBreakGlassOrigins);
+  const reasons = [...new Set(origins.flatMap((origin) => origin.reasons))];
   if (reasons.length === 0) return;
-  throw breakGlassDenied(
-    `${action}: the contact holds break-glass power (${reasons.join(", ")}); an agent never changes its identities or activates it.`,
+  const revokeCommands = [...new Set(origins.map((origin) => origin.revokeCommand))];
+  const widening = origins.filter((origin) => origin.widensChatAccess).map((origin) => origin.scope);
+  const owners = ownerContactRefs();
+  throw new CliExpectedError(
+    `${action}: the contact holds break-glass power (${reasons.join(", ")}); an agent never changes its identities or activates it. ` +
+      `Where it comes from: ${origins.map(describeOrigin).join("; ")}.`,
+    "FULL_ACCESS_APPROVAL_REQUIRED",
+    3,
+    "Do not revoke this on your own to get past the refusal: removing a person's power is a decision for the person responsible for this access (the operator or whoever asked). " +
+      `Ask them first. Only if they explicitly want that power removed, run exactly: ${revokeCommands.join(" ; ")}; then retry. ` +
+      (widening.length > 0
+        ? `Warning: that is the last contact grant in ${widening.join(", ")}; revoking it makes that scope ungoverned, so turns there use the agent identity, which WIDENS access there. `
+        : "") +
+      `If the contact should keep the power, only ${OPERATOR_TEXT} can run this same command; no agent can. ` +
+      `To give full access in one conversation later, use: ${BREAK_GLASS_REQUEST_COMMAND}`,
+    {
+      suggestions: revokeCommands,
+      refusal: {
+        kind: "contact_break_glass",
+        action,
+        contacts: [...new Set(contactIds)].map((id) => `contact:${id}`),
+        origins: origins.map((origin) => ({
+          contact: `contact:${origin.contactId}`,
+          source: origin.source,
+          profile: origin.profile,
+          scope: origin.scope,
+          ...(origin.grantId ? { grantId: origin.grantId } : {}),
+          reasons: origin.reasons,
+          ...(origin.widensChatAccess ? { widensChatAccess: true } : {}),
+        })),
+        revokeNeedsDecision: true,
+        keepPowerBy: "operator-terminal",
+        ...(owners.length > 0 ? { ownerContacts: owners } : {}),
+      },
+    },
   );
 }

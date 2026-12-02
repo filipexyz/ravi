@@ -18878,6 +18878,7 @@ export type PermissionsListReturn = {
     profile?: string;
     scopes: string[];
   };
+  everyScope?: boolean;
   force: boolean;
   grants: Array<{
     capabilities: string[];
@@ -18937,8 +18938,17 @@ export type PermissionsMaterializeReturn = {
     permission: string;
     source?: string;
   }>;
+  chatGrants?: Array<{
+    breakGlass: string[];
+    capabilities: string[];
+    grantId: string;
+    profile: string;
+    scope: string;
+    scopeType: "chat" | "chat_tag";
+  }>;
   guidance: {
     breakGlass: string;
+    chatGrants?: string;
     chatOnly?: string;
     recurringAccess: string;
   };

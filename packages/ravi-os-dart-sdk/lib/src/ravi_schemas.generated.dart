@@ -101165,6 +101165,9 @@ class RaviSchemas {
       ],
       "type": "object"
     },
+    "everyScope": {
+      "type": "boolean"
+    },
     "force": {
       "type": "boolean"
     },
@@ -101435,10 +101438,58 @@ class RaviSchemas {
       },
       "type": "array"
     },
+    "chatGrants": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "breakGlass": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "grantId": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "scopeType": {
+            "enum": [
+              "chat",
+              "chat_tag"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "grantId",
+          "profile",
+          "scope",
+          "scopeType",
+          "capabilities",
+          "breakGlass"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "guidance": {
       "additionalProperties": false,
       "properties": {
         "breakGlass": {
+          "type": "string"
+        },
+        "chatGrants": {
           "type": "string"
         },
         "chatOnly": {

@@ -25911,6 +25911,7 @@ public struct PermissionsListOptions: Codable, Sendable {
 
 public struct PermissionsListReturn: Codable, Sendable {
   public var confirmation: RaviJSON
+  public var everyScope: Bool?
   public var force: Bool
   public var grants: [RaviJSON]
   public var hints: [String]
@@ -25920,8 +25921,9 @@ public struct PermissionsListReturn: Codable, Sendable {
   public var targets: [RaviJSON]
   public var total: Double
 
-  public init(confirmation: RaviJSON, force: Bool, grants: [RaviJSON], hints: [String], overlays: [RaviJSON], pagination: RaviJSON, scopes: [RaviJSON], targets: [RaviJSON], total: Double) {
+  public init(confirmation: RaviJSON, everyScope: Bool? = nil, force: Bool, grants: [RaviJSON], hints: [String], overlays: [RaviJSON], pagination: RaviJSON, scopes: [RaviJSON], targets: [RaviJSON], total: Double) {
     self.confirmation = confirmation
+    self.everyScope = everyScope
     self.force = force
     self.grants = grants
     self.hints = hints
@@ -25934,6 +25936,7 @@ public struct PermissionsListReturn: Codable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case confirmation = "confirmation"
+    case everyScope = "everyScope"
     case force = "force"
     case grants = "grants"
     case hints = "hints"
@@ -25971,12 +25974,14 @@ public struct PermissionsMaterializeOptions: Codable, Sendable {
 
 public struct PermissionsMaterializeReturn: Codable, Sendable {
   public var capabilities: [RaviJSON]
+  public var chatGrants: [RaviJSON]?
   public var guidance: RaviJSON
   public var profile: String?
   public var subject: RaviJSON
 
-  public init(capabilities: [RaviJSON], guidance: RaviJSON, profile: String? = nil, subject: RaviJSON) {
+  public init(capabilities: [RaviJSON], chatGrants: [RaviJSON]? = nil, guidance: RaviJSON, profile: String? = nil, subject: RaviJSON) {
     self.capabilities = capabilities
+    self.chatGrants = chatGrants
     self.guidance = guidance
     self.profile = profile
     self.subject = subject
@@ -25984,6 +25989,7 @@ public struct PermissionsMaterializeReturn: Codable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case capabilities = "capabilities"
+    case chatGrants = "chatGrants"
     case guidance = "guidance"
     case profile = "profile"
     case subject = "subject"

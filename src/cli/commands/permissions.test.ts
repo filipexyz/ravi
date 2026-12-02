@@ -190,7 +190,7 @@ describe("PermissionsCommands provider-runtime surface", () => {
     });
   });
 
-  it("refuses contact grants, revokes and listings without a chat scope", () => {
+  it("refuses contact grants, revokes and unfiltered listings without a chat scope", () => {
     const contact = createContact({ phone: "+15550000010", name: "Scope Required User" });
     const commands = new PermissionsCommands();
 
@@ -209,8 +209,22 @@ describe("PermissionsCommands provider-runtime surface", () => {
     const denyError = captureContractError(() =>
       commands.deny("image workflow", `contact:${contact.id}`, undefined, undefined, undefined, true, true),
     );
+    // Writes stay chat-scoped. A listing of named contacts with no scope is a read
+    // of every scope instead (NBA, 01/12: a grant in another chat was invisible).
+    const everyScope = commands.list(
+      `contact:${contact.id}`,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(everyScope.everyScope).toBe(true);
+    expect(everyScope.grants).toEqual([]);
     const listError = captureContractError(() =>
-      commands.list(`contact:${contact.id}`, undefined, undefined, undefined, undefined, undefined, undefined, true),
+      commands.list(undefined, undefined, undefined, undefined, undefined, undefined, undefined, true),
     );
 
     for (const error of [allowError, denyError, listError]) {
