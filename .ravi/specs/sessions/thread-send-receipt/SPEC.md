@@ -69,15 +69,19 @@ Under load (02/12, daemon at 96% CPU) the stream's ack did not arrive in time, `
 - Every prompt publish that times out is typed (`PROMPT_PUBLISH_TIMEOUT`), for every command, not only
   `thread-send`, and never a bare `TIMEOUT`: the error carries the phase where it stopped (`connect`,
   `infrastructure`, `budget` or `publish`), the attempts, the time waited, whether it may have run (only
-  `publish`) and whether a repeat is safe (only with a message id). The gateway maps it centrally
-  (`promptPublishTimeoutToContractError`): a publish without a message id is never repeated, and its advice is to
-  check the session's history before repeating; a stop before the publish says nothing was queued.
+  `publish`) and whether a repeat is safe. A repeat is safe only when the caller marks the publish `repeatable`:
+  its message id comes from the content or a key, so running the same command again carries the same id
+  (`thread-send`, an automation run's return). A message id alone is not enough: `sessions report` publishes a
+  new random id on every run, which collapses that call's own retries but not a second run. The gateway maps it
+  centrally (`promptPublishTimeoutToContractError`): without a repeatable id the advice is to check the session's
+  history before repeating; a stop before the publish says nothing was queued.
 - `thread-send` gives the publish a deadline (`THREAD_SEND_BUDGET_MS`, 25 s from the start of the command): each
   attempt waits only what is left, no attempt or retry pause starts without 1 s left, and a budget used up before
   the publish fails as `budget` (nothing sent) instead of running into the gateway's own 30 s timeout.
 - A retry that finds the message already in the stream after this send's own timed-out attempt is `queued` with
   `confirmedAfterTimeout`; the text output says the copy is either that attempt's or an identical send's inside the
-  window. Only a first-attempt `duplicate` is reported as `duplicate`.
+  window, and the `--json` receipt carries `confirmedAfterTimeout: true` (absent otherwise). Only a first-attempt
+  `duplicate` is reported as `duplicate`.
 - The CLI keeps `transient` and `mayHaveRun` of a remote failure: an agent in a turn sees the same flags as the
   terminal.
 - A 2xx gateway answer with no body is `GATEWAY_EMPTY_RESPONSE` (retryable, may have run), never an empty

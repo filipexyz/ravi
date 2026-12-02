@@ -52,3 +52,11 @@ normative: false
   publish. `src/cli/commands/sessions.test.ts` covers the 25 s budget handed to the publish, `mayHaveRun: false`
   on a stop before it and the receipt line after a timed-out attempt. `src/channels/slack/thread-lifecycle.test.ts`
   covers the deadline and `confirmedAfterTimeout` passing through.
+- Review of #1212 (B1, N1): a timeout promises a safe repeat only for a `repeatable` publish.
+  `src/omni/session-stream.test.ts` ("retries with a random per-call id") keeps the retry but `idempotent: false`;
+  `src/cli/remote-gateway.test.ts` gives `sessions report` with a random id "check the session's history" and a
+  stable, repeatable id "never queues twice"; `src/automation/child-runs.test.ts` publishes a progress report
+  without `repeatable` and a run's return with it; `src/channels/slack/thread-lifecycle.test.ts` marks a
+  thread-send `repeatable`; `src/cli/commands/sessions.test.ts` puts `confirmedAfterTimeout` in the `--json`
+  receipt and the return schema accepts it. Mutants killed: `idempotent` from the id alone, a report marked
+  repeatable, a thread-send not repeatable, `confirmedAfterTimeout` left out of the JSON.
