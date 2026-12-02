@@ -26076,22 +26076,26 @@ public struct PermissionsRequestOptions: Codable, Sendable {
 
 public struct PermissionsRequestReturn: Codable, Sendable {
   public var agent: String
-  public var chatId: String
-  public var contactId: String
+  public var chatId: String?
+  public var contactId: String?
   public var deliveries: [RaviJSON]
   public var expiresAt: Double
   public var hints: [String]
+  public var profile: String
+  public var raiseExecutorCeiling: Bool?
   public var requestId: String
   public var reused: Bool
   public var status: String
 
-  public init(agent: String, chatId: String, contactId: String, deliveries: [RaviJSON], expiresAt: Double, hints: [String], requestId: String, reused: Bool, status: String) {
+  public init(agent: String, chatId: String? = nil, contactId: String? = nil, deliveries: [RaviJSON], expiresAt: Double, hints: [String], profile: String, raiseExecutorCeiling: Bool? = nil, requestId: String, reused: Bool, status: String) {
     self.agent = agent
     self.chatId = chatId
     self.contactId = contactId
     self.deliveries = deliveries
     self.expiresAt = expiresAt
     self.hints = hints
+    self.profile = profile
+    self.raiseExecutorCeiling = raiseExecutorCeiling
     self.requestId = requestId
     self.reused = reused
     self.status = status
@@ -26104,6 +26108,8 @@ public struct PermissionsRequestReturn: Codable, Sendable {
     case deliveries = "deliveries"
     case expiresAt = "expiresAt"
     case hints = "hints"
+    case profile = "profile"
+    case raiseExecutorCeiling = "raiseExecutorCeiling"
     case requestId = "requestId"
     case reused = "reused"
     case status = "status"
@@ -26113,17 +26119,18 @@ public struct PermissionsRequestReturn: Codable, Sendable {
 public struct PermissionsRequestStatusReturn: Codable, Sendable {
   public var agent: String
   public var applied: Bool
-  public var chatId: String
-  public var contactId: String
+  public var chatId: String?
+  public var contactId: String?
   public var decidedByContactId: RaviJSON
   public var decidedVia: RaviJSON
   public var deliveries: [RaviJSON]
   public var expiresAt: Double
   public var profile: String
+  public var raiseExecutorCeiling: Bool?
   public var requestId: String
   public var status: String
 
-  public init(agent: String, applied: Bool, chatId: String, contactId: String, decidedByContactId: RaviJSON, decidedVia: RaviJSON, deliveries: [RaviJSON], expiresAt: Double, profile: String, requestId: String, status: String) {
+  public init(agent: String, applied: Bool, chatId: String? = nil, contactId: String? = nil, decidedByContactId: RaviJSON, decidedVia: RaviJSON, deliveries: [RaviJSON], expiresAt: Double, profile: String, raiseExecutorCeiling: Bool? = nil, requestId: String, status: String) {
     self.agent = agent
     self.applied = applied
     self.chatId = chatId
@@ -26133,6 +26140,7 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
     self.deliveries = deliveries
     self.expiresAt = expiresAt
     self.profile = profile
+    self.raiseExecutorCeiling = raiseExecutorCeiling
     self.requestId = requestId
     self.status = status
   }
@@ -26147,6 +26155,7 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
     case deliveries = "deliveries"
     case expiresAt = "expiresAt"
     case profile = "profile"
+    case raiseExecutorCeiling = "raiseExecutorCeiling"
     case requestId = "requestId"
     case status = "status"
   }

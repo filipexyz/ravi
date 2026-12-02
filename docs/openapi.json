@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "f8949b4c161e355b"
+    "version": "6d7d6e4ddcd99ddf"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -112987,7 +112987,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "agent": {
-                        "description": "Executor agent that serves that chat. It must already hold admin on its own (full-access agent profile); this command never widens an agent",
+                        "description": "Executor agent that serves that chat. If it does not hold admin, the same request also raises its ceiling, and only the owner may approve it",
                         "type": "string"
                       },
                       "chat": {
@@ -113003,7 +113003,7 @@
                         "type": "string"
                       },
                       "to": {
-                        "description": "Exactly one contact: contact:<id>",
+                        "description": "Exactly one subject: contact:<id> (with --chat and --agent) or agent:<id> (raise that agent)",
                         "type": "string"
                       }
                     },
@@ -113017,7 +113017,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "agent": {
-                        "description": "Executor agent that serves that chat. It must already hold admin on its own (full-access agent profile); this command never widens an agent",
+                        "description": "Executor agent that serves that chat. If it does not hold admin, the same request also raises its ceiling, and only the owner may approve it",
                         "type": "string"
                       },
                       "chat": {
@@ -113033,7 +113033,7 @@
                         "type": "string"
                       },
                       "to": {
-                        "description": "Exactly one contact: contact:<id>",
+                        "description": "Exactly one subject: contact:<id> (with --chat and --agent) or agent:<id> (raise that agent)",
                         "type": "string"
                       }
                     },
@@ -113047,7 +113047,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "agent": {
-                        "description": "Executor agent that serves that chat. It must already hold admin on its own (full-access agent profile); this command never widens an agent",
+                        "description": "Executor agent that serves that chat. If it does not hold admin, the same request also raises its ceiling, and only the owner may approve it",
                         "type": "string"
                       },
                       "chat": {
@@ -113063,7 +113063,7 @@
                         "type": "string"
                       },
                       "to": {
-                        "description": "Exactly one contact: contact:<id>",
+                        "description": "Exactly one subject: contact:<id> (with --chat and --agent) or agent:<id> (raise that agent)",
                         "type": "string"
                       }
                     },
@@ -113076,7 +113076,7 @@
                 ],
                 "properties": {
                   "agent": {
-                    "description": "Executor agent that serves that chat. It must already hold admin on its own (full-access agent profile); this command never widens an agent",
+                    "description": "Executor agent that serves that chat. If it does not hold admin, the same request also raises its ceiling, and only the owner may approve it",
                     "type": "string"
                   },
                   "chat": {
@@ -113092,7 +113092,7 @@
                     "type": "string"
                   },
                   "to": {
-                    "description": "Exactly one contact: contact:<id>",
+                    "description": "Exactly one subject: contact:<id> (with --chat and --agent) or agent:<id> (raise that agent)",
                     "type": "string"
                   }
                 },
@@ -113149,6 +113149,16 @@
                       },
                       "type": "array"
                     },
+                    "profile": {
+                      "enum": [
+                        "full-access",
+                        "agent-full-access"
+                      ],
+                      "type": "string"
+                    },
+                    "raiseExecutorCeiling": {
+                      "type": "boolean"
+                    },
                     "requestId": {
                       "type": "string"
                     },
@@ -113165,8 +113175,7 @@
                     "requestId",
                     "reused",
                     "expiresAt",
-                    "contactId",
-                    "chatId",
+                    "profile",
                     "agent",
                     "deliveries",
                     "hints"
@@ -113185,7 +113194,7 @@
           }
         },
         "security": [],
-        "summary": "Ask the admins, on any channel that can reach them, to approve full access for one contact in one chat; applies only when one approves",
+        "summary": "Ask, on any channel that can reach them, for full access: for one contact in one chat (the admins approve), or for an agent's own profile (only the owner approves); applies only when approved",
         "tags": [
           "permissions"
         ]
@@ -113276,8 +113285,14 @@
                       "type": "number"
                     },
                     "profile": {
-                      "const": "full-access",
+                      "enum": [
+                        "full-access",
+                        "agent-full-access"
+                      ],
                       "type": "string"
+                    },
+                    "raiseExecutorCeiling": {
+                      "type": "boolean"
                     },
                     "requestId": {
                       "type": "string"
@@ -113297,8 +113312,6 @@
                     "requestId",
                     "status",
                     "profile",
-                    "contactId",
-                    "chatId",
                     "agent",
                     "expiresAt",
                     "decidedByContactId",

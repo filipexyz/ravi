@@ -107,6 +107,29 @@ export function getGrantRequest(id: string): GrantRequestRecord | null {
 }
 
 /**
+ * Two plans ask for the same change only when every field the approver sees is
+ * equal: target, executor, whether the executor is raised, and the profiles the
+ * plan pinned. A different plan is a different request, never a reuse.
+ */
+function samePlanTarget(a: GrantRequestPlan, b: GrantRequestPlan): boolean {
+  if (a.profile === "agent-full-access" || b.profile === "agent-full-access") {
+    return (
+      a.profile === "agent-full-access" &&
+      b.profile === "agent-full-access" &&
+      a.agentId === b.agentId &&
+      a.beforeProfile === b.beforeProfile
+    );
+  }
+  return (
+    a.contactId === b.contactId &&
+    a.chatId === b.chatId &&
+    a.executorAgentId === b.executorAgentId &&
+    (a.raiseExecutorCeiling === true) === (b.raiseExecutorCeiling === true) &&
+    (a.executorBeforeProfile ?? null) === (b.executorBeforeProfile ?? null)
+  );
+}
+
+/**
  * An identical ask that is still open: same contact, chat and profile. Asking
  * twice must not send the approver two prompts.
  */
@@ -117,13 +140,7 @@ export function findOpenGrantRequest(plan: GrantRequestPlan, now: number): Grant
     .all(now) as GrantRequestRow[];
   for (const row of rows) {
     const candidate = rowToRecord(row);
-    if (
-      candidate.plan.profile === plan.profile &&
-      candidate.plan.contactId === plan.contactId &&
-      candidate.plan.chatId === plan.chatId
-    ) {
-      return candidate;
-    }
+    if (samePlanTarget(candidate.plan, plan)) return candidate;
   }
   return null;
 }

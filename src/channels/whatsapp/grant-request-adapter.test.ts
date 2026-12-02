@@ -16,6 +16,8 @@ import {
 } from "../../permissions/grant-requests/service.js";
 import { registerGrantorIdentityResolver, unregisterGrantorIdentityResolver } from "../../approval/grantor.js";
 import { getGrantRequest, listGrantRequestDeliveries } from "../../permissions/grant-requests/store.js";
+import { agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
+import { addContactTag } from "../../contacts.js";
 import { dbCreateAgent, dbUpsertChat, dbUpsertChatParticipant, dbUpsertInstance } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import {
@@ -158,6 +160,45 @@ describe("whatsapp grant request adapter", () => {
       expect(text).toContain(`chat:${targetChatId}`);
       expect(text).toContain("aprovo");
       expect(text).toContain("10 min");
+    });
+  });
+
+  describe("widening an agent (owner only)", () => {
+    it("asks the owner to raise an agent, says it reaches every chat, and applies it on 'aprovo'", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const asked = await requestGrant(
+        {
+          plan: { profile: "agent-full-access", agentId: "xone", agentLabel: "xone", beforeProfile: "bootstrap" },
+          requester: { agentId: "main", channel: "slack" },
+        },
+        serviceDeps(),
+      );
+      const text = String(sent.at(-1)?.data.text);
+      expect(text).toContain("agent:xone");
+      expect(text).toContain("full-access");
+      expect(text).toContain("todos");
+      expect(text).not.toContain("contact:");
+
+      const outcome = await handleWhatsAppGrantRequestReply(
+        reply("wamid-1", "aprovo", APPROVAL_TEST_SLACK_OWNER_PHONE),
+        deps,
+      );
+      expect(outcome).toEqual({ handled: true, result: "approved" });
+      expect(getGrantRequest(asked.request.id)).toMatchObject({ status: "approved", outcome: "applied" });
+      expect(agentRuntimeProfileOf("xone")).toBe("full-access");
+      expect(String(sent.at(-1)?.data.text)).toContain("agora é full-access");
+    });
+
+    it("says the executor is raised too when the contact request widens it", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      await requestGrant(
+        { plan: { ...plan(), raiseExecutorCeiling: true as const }, requester: { agentId: "main", channel: "slack" } },
+        serviceDeps(),
+      );
+      const text = String(sent.at(-1)?.data.text);
+      expect(text).toContain("Breno");
+      expect(text).toContain("todos* os chats");
+      expect(text).not.toContain("as permissões dele não mudam");
     });
   });
 

@@ -100,12 +100,30 @@ export function slackApprovalDecisionFromActionId(actionId: string | undefined):
  * Who gets access and where, for a request someone asked for on purpose. Labels
  * are already plain text; ids are always shown next to them.
  */
-export interface SlackExplicitGrantTarget {
+export type SlackExplicitGrantTarget = SlackExplicitContactGrantTarget | SlackExplicitAgentGrantTarget;
+
+/** Full access for one contact in one chat. */
+export interface SlackExplicitContactGrantTarget {
   readonly contactLabel: string;
   readonly chatLabel: string;
   readonly contactId: string;
   readonly chatId: string;
   readonly executorAgentId?: string;
+  /** The same approval also gives the executor admin in every chat it serves. */
+  readonly raiseExecutorCeiling?: boolean;
+  /** The executor's runtime profile when asked, shown when it is raised. */
+  readonly executorBeforeProfile?: string;
+}
+
+/** An agent's own runtime profile raised to full-access (every chat it serves). */
+export interface SlackExplicitAgentGrantTarget {
+  readonly agentId: string;
+  readonly agentLabel: string;
+  readonly beforeProfile: string;
+}
+
+function isAgentGrantTarget(target: SlackExplicitGrantTarget): target is SlackExplicitAgentGrantTarget {
+  return "agentId" in target;
 }
 
 export interface SlackPermissionGrantMessageInput {
@@ -145,12 +163,24 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
   const requester = slackMention(input.requesterUserId);
   const who = requester ?? "someone";
   const mentionPrefix = mentions.length > 0 ? `${mentions.slice(0, 5).join(" ")} — ` : "";
-  if (explicit) {
+  if (explicit && isAgentGrantTarget(explicit)) {
+    const asker = input.agentId ? `agent \`${safeId(input.agentId)}\`` : "an agent";
+    bodyLines.push(
+      `${mentionPrefix}${asker} asks to raise agent *${explicit.agentLabel}* (\`agent:${safeId(explicit.agentId)}\`) to *full-access*; today it is \`${safeId(explicit.beforeProfile)}\`.`,
+    );
+    bodyLines.push(
+      "That reaches *every chat* this agent serves. If its profile changes before you approve, nothing is applied.",
+    );
+  } else if (explicit) {
     const asker = input.agentId ? `agent \`${safeId(input.agentId)}\`` : "an agent";
     bodyLines.push(
       `${mentionPrefix}${asker} asks for *full access* for *${explicit.contactLabel}* (\`contact:${explicit.contactId}\`) in *${explicit.chatLabel}* (\`chat:${explicit.chatId}\`) only.`,
     );
-    if (explicit.executorAgentId) {
+    if (explicit.executorAgentId && explicit.raiseExecutorCeiling) {
+      bodyLines.push(
+        `Executor: \`${explicit.executorAgentId}\`${explicit.executorBeforeProfile ? ` (today \`${safeId(explicit.executorBeforeProfile)}\`)` : ""}. It does not hold admin, so approving also gives it admin in *every chat* it serves.`,
+      );
+    } else if (explicit.executorAgentId) {
       bodyLines.push(`Executor: \`${explicit.executorAgentId}\` (its own permissions are not changed).`);
     }
   } else {
@@ -162,11 +192,15 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
   if (reason && !explicit) bodyLines.push(`_${reason}_`);
   bodyLines.push("");
   bodyLines.push(
-    explicit
-      ? "Approving grants the admin profile to that contact in that chat, nothing else: no agent's permissions change. Nothing changes until an admin approves."
-      : input.allowed.includes("full-access")
-        ? adminActivityHint(mentions.length)
-        : "Full access is not offered here: it needs a Slack-linked admin contact.",
+    explicit && isAgentGrantTarget(explicit)
+      ? "Approving changes that agent's own profile, nothing else. Only the owner can approve it, once. Nothing changes until then."
+      : explicit && explicit.raiseExecutorCeiling
+        ? "Approving grants the admin profile to that contact in that chat and admin to the executor in every chat it serves. Only the owner can approve it. Nothing changes until then."
+        : explicit
+          ? "Approving grants the admin profile to that contact in that chat, nothing else: no agent's permissions change. Nothing changes until an admin approves."
+          : input.allowed.includes("full-access")
+            ? adminActivityHint(mentions.length)
+            : "Full access is not offered here: it needs a Slack-linked admin contact.",
   );
 
   const blocks: SlackBlockKitBlock[] = [
@@ -203,7 +237,9 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
       {
         type: "mrkdwn",
         text: explicit
-          ? `Scope: *${explicit.chatLabel}* only`
+          ? isAgentGrantTarget(explicit)
+            ? `Scope: every chat of \`agent:${safeId(explicit.agentId)}\``
+            : `Scope: *${explicit.chatLabel}* only`
           : input.scopes.length > 0
             ? `Scope: *${describeScopeLabel(selectedScope)}* (default: this chat)`
             : "Scope: agent ceiling only — this turn has no resolved contact.",

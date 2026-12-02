@@ -83,6 +83,8 @@ import {
 } from "../../permissions/grant-requests/service.js";
 import { safeLabel } from "../../permissions/grant-requests/labels.js";
 import type { GrantRequestPlan } from "../../permissions/grant-requests/types.js";
+import { isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
+import { agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
@@ -286,9 +288,11 @@ const permissionsRequestReturnSchema = z.object({
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
-  contactId: z.string(),
-  chatId: z.string(),
+  profile: z.enum(["full-access", "agent-full-access"]),
+  contactId: z.string().optional(),
+  chatId: z.string().optional(),
   agent: z.string(),
+  raiseExecutorCeiling: z.boolean().optional(),
   deliveries: z.array(z.object({ contactId: z.string(), channel: z.string() })),
   hints: z.array(z.string()),
 });
@@ -296,10 +300,11 @@ const permissionsRequestReturnSchema = z.object({
 const permissionsRequestStatusReturnSchema = z.object({
   requestId: z.string(),
   status: z.enum(["pending", "approved", "rejected", "expired", "failed"]),
-  profile: z.literal("full-access"),
-  contactId: z.string(),
-  chatId: z.string(),
+  profile: z.enum(["full-access", "agent-full-access"]),
+  contactId: z.string().optional(),
+  chatId: z.string().optional(),
   agent: z.string(),
+  raiseExecutorCeiling: z.boolean().optional(),
   expiresAt: z.number(),
   decidedByContactId: z.string().nullable(),
   decidedVia: z.string().nullable(),
@@ -556,7 +561,7 @@ export class PermissionsCommands {
   @Command({
     name: "request",
     description:
-      "Ask the admins, on any channel that can reach them, to approve full access for one contact in one chat; applies only when one approves",
+      "Ask, on any channel that can reach them, for full access: for one contact in one chat (the admins approve), or for an agent's own profile (only the owner approves); applies only when approved",
     requiredAnyOfOptions: ["to", "chat", "agent"],
   })
   @CommandAccess({
@@ -570,7 +575,11 @@ export class PermissionsCommands {
   async request(
     @Arg("profile", { description: "Only full-access is supported; other profiles use `permissions allow`" })
     profile: string,
-    @Option({ flags: "--to <contact>", description: "Exactly one contact: contact:<id>" }) to?: string,
+    @Option({
+      flags: "--to <subject>",
+      description: "Exactly one subject: contact:<id> (with --chat and --agent) or agent:<id> (raise that agent)",
+    })
+    to?: string,
     @Option({
       flags: "--chat <chat>",
       description:
@@ -580,7 +589,7 @@ export class PermissionsCommands {
     @Option({
       flags: "--agent <id>",
       description:
-        "Executor agent that serves that chat. It must already hold admin on its own (full-access agent profile); this command never widens an agent",
+        "Executor agent that serves that chat. If it does not hold admin, the same request also raises its ceiling, and only the owner may approve it",
     })
     agentId?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
@@ -596,7 +605,9 @@ export class PermissionsCommands {
       return payload;
     }
     console.log(
-      `${payload.reused ? "already pending" : "requested"}: full access for contact:${payload.contactId} in chat:${payload.chatId} (executor ${payload.agent}), request ${payload.requestId}`,
+      payload.profile === "agent-full-access"
+        ? `${payload.reused ? "already pending" : "requested"}: full-access profile for agent:${payload.agent}, request ${payload.requestId}`
+        : `${payload.reused ? "already pending" : "requested"}: full access for contact:${payload.contactId} in chat:${payload.chatId} (executor ${payload.agent}), request ${payload.requestId}`,
     );
     for (const hint of payload.hints) console.log(hint);
     return payload;
@@ -624,33 +635,40 @@ export class PermissionsCommands {
       });
     }
     const { request, deliveries } = found;
+    const plan = request.plan;
+    const approvedAndApplied = request.status === "approved" && request.outcome === "applied";
     const payload = {
       requestId: request.id,
       status: request.status,
-      profile: request.plan.profile,
-      contactId: request.plan.contactId,
-      chatId: request.plan.chatId,
-      agent: request.plan.executorAgentId,
+      profile: plan.profile,
+      ...(isContactChatGrantPlan(plan) ? { contactId: plan.contactId, chatId: plan.chatId } : {}),
+      agent: isContactChatGrantPlan(plan) ? plan.executorAgentId : plan.agentId,
+      ...(isContactChatGrantPlan(plan) && plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
       expiresAt: request.expiresAt,
       decidedByContactId: request.decidedByContactId,
       decidedVia: request.decidedVia,
       // The grant is read back instead of trusting the status alone.
       applied:
-        request.status === "approved" &&
-        request.outcome === "applied" &&
-        dbGetContactChatGrant({
-          contactId: request.plan.contactId,
-          profileSlug: FULL_ACCESS_PROFILE,
-          scopeType: "chat",
-          scopeId: request.plan.chatId,
-        }) !== null,
+        approvedAndApplied &&
+        (isContactChatGrantPlan(plan)
+          ? dbGetContactChatGrant({
+              contactId: plan.contactId,
+              profileSlug: FULL_ACCESS_PROFILE,
+              scopeType: "chat",
+              scopeId: plan.chatId,
+            }) !== null
+          : agentRuntimeProfileOf(plan.agentId) === "full-access"),
       deliveries: deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     };
     if (asJson) {
       printJson(payload);
       return payload;
     }
-    console.log(`${payload.status}: full access for contact:${payload.contactId} in chat:${payload.chatId}`);
+    console.log(
+      isContactChatGrantPlan(plan)
+        ? `${payload.status}: full access for contact:${plan.contactId} in chat:${plan.chatId}`
+        : `${payload.status}: full-access profile for agent:${plan.agentId}`,
+    );
     if (payload.decidedByContactId)
       console.log(`decided by contact:${payload.decidedByContactId} via ${payload.decidedVia}`);
     if (payload.status === "approved")
@@ -1163,8 +1181,14 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     );
   }
   const targets = parseSubjectRefs(input.to);
+  if (targets.length === 1 && targets[0].type === "agent") {
+    return requestAgentFullAccessApproval(input, targets[0].id, { usage, policy });
+  }
   if (targets.length !== 1 || targets[0].type !== "contact") {
-    usage("--to must name exactly one contact: --to contact:<id>.", "Find the contact id with `ravi contacts find`.");
+    usage(
+      "--to must name exactly one contact (--to contact:<id> --chat <chat>) or one agent (--to agent:<id>).",
+      "Find the contact id with `ravi contacts find`, or the agent id with `ravi agents list --json`.",
+    );
   }
   const [contact] = resolveContactTargets(op, targets, input.asJson);
   const chatRef = input.chat?.trim();
@@ -1205,13 +1229,21 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     usage(`Agent not found: ${executorAgent}`, "List agents with `ravi agents list --json`.");
   }
   // The grant is the contact's overlay in one chat; it only takes effect up to the
-  // executor's own ceiling. This flow never writes that ceiling: an agent-wide admin
-  // would reach every chat the agent serves and outlive the contact grant.
-  if (!canWithCapabilities(materializeSubjectCapabilities("agent", executorAgent), "admin", "system", "*")) {
+  // executor's own ceiling. An executor without admin is raised in the same request:
+  // that reaches every chat the agent serves, so the plan says so and only the owner
+  // may approve it. A chat-only executor drops every capability at runtime, so a
+  // ceiling capability would do nothing: its profile has to be raised instead.
+  const executorHoldsAdmin = canWithCapabilities(
+    materializeSubjectCapabilities("agent", executorAgent),
+    "admin",
+    "system",
+    "*",
+  );
+  if (!executorHoldsAdmin && agentRuntimeProfileOf(executorAgent) === "chat-only") {
     policy(
       "FULL_ACCESS_EXECUTOR_CEILING",
-      `Agent ${executorAgent} does not hold admin on its own (for example it is chat-only), so full access granted to a contact in a chat would not take effect. This command never widens an agent.`,
-      `An operator must raise the agent first: ravi agents permissions ${executorAgent} full-access`,
+      `Agent ${executorAgent} is chat-only: it drops every capability at runtime, so full access granted to a contact in its chats would not take effect.`,
+      `Ask the owner to raise the agent first, in their own channel: ravi permissions request full-access --to agent:${executorAgent} --execute`,
     );
   }
 
@@ -1222,6 +1254,12 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     executorAgentId: executorAgent,
     contactLabel: safeLabel(contact.name, "contact"),
     chatLabel: safeLabel(chatScope.title || chatScope.label, "chat"),
+    ...(executorHoldsAdmin
+      ? {}
+      : {
+          raiseExecutorCeiling: true as const,
+          executorBeforeProfile: agentRuntimeProfileOf(executorAgent) ?? "bootstrap",
+        }),
   };
   const mapGrantRequestError = (error: unknown): never => {
     if (!(error instanceof GrantRequestError)) throw error;
@@ -1261,33 +1299,22 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
         contact: { id: contact.id, label: plan.contactLabel },
         chat: { id: chatScope.chatId, label: plan.chatLabel },
         executor: executorAgent,
+        ...(plan.raiseExecutorCeiling
+          ? { raiseExecutorCeiling: true, executorBeforeProfile: plan.executorBeforeProfile, approverMode: "owner" }
+          : {}),
         approvers: preview.grantors.length,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
-        effect:
-          "Every eligible approver is asked on the channel where they can be reached; the grant is written only if one approves.",
+        effect: plan.raiseExecutorCeiling
+          ? `The executor ${executorAgent} does not hold admin, so the same approval also gives it admin in every chat it serves. Only the owner is asked, on the channel where they can be reached; nothing is written unless they approve.`
+          : "Every eligible approver is asked on the channel where they can be reached; the grant is written only if one approves.",
       },
       { asJson: input.asJson },
     );
   }
 
-  const ctx = getContext();
-  const actorPrincipal = ctx?.context?.metadata?.actorPrincipal;
-  const requesterContactId =
-    typeof actorPrincipal === "string" && actorPrincipal.startsWith("contact:")
-      ? actorPrincipal.slice("contact:".length)
-      : undefined;
   let result: Awaited<ReturnType<typeof requestGrant>>;
   try {
-    result = await requestGrant({
-      plan,
-      requester: {
-        ...(ctx?.agentId ? { agentId: ctx.agentId } : {}),
-        ...(ctx?.sessionName ? { sessionName: ctx.sessionName } : {}),
-        ...(requesterContactId ? { contactId: requesterContactId } : {}),
-        // Provenance only: the turn's channel decides nothing.
-        ...(ctx?.source?.channel ? { channel: ctx.source.channel } : {}),
-      },
-    });
+    result = await requestGrant({ plan, requester: grantRequester() });
   } catch (error) {
     return mapGrantRequestError(error);
   }
@@ -1296,13 +1323,126 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     requestId: result.request.id,
     reused: result.reused,
     expiresAt: result.request.expiresAt,
+    profile: "full-access" as const,
     contactId: contact.id,
     chatId: chatScope.chatId,
     agent: executorAgent,
+    ...(plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
       `Asked ${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} approver(s). Nothing is granted until one approves. Check with: ravi permissions request-status ${result.request.id}`,
       `After approval, revoke with: ravi permissions deny ${FULL_ACCESS_PROFILE} --to contact:${contact.id} --chat ${chatScope.chatId} --apply`,
+    ],
+  };
+}
+
+function grantRequester() {
+  const ctx = getContext();
+  const actorPrincipal = ctx?.context?.metadata?.actorPrincipal;
+  const requesterContactId =
+    typeof actorPrincipal === "string" && actorPrincipal.startsWith("contact:")
+      ? actorPrincipal.slice("contact:".length)
+      : undefined;
+  return {
+    ...(ctx?.agentId ? { agentId: ctx.agentId } : {}),
+    ...(ctx?.sessionName ? { sessionName: ctx.sessionName } : {}),
+    ...(requesterContactId ? { contactId: requesterContactId } : {}),
+    // Provenance only: the turn's channel decides nothing.
+    ...(ctx?.source?.channel ? { channel: ctx.source.channel } : {}),
+  };
+}
+
+/**
+ * `permissions request full-access --to agent:<id>`: ask the installation owner,
+ * in whatever channel reaches them, to raise one agent's own runtime profile to
+ * full-access. The operator never needs a terminal for this; an agent never
+ * raises another agent on its own: nothing changes until the owner approves the
+ * exact plan (agent and current profile), once, within the request window.
+ */
+async function requestAgentFullAccessApproval(
+  input: FullAccessRequestInput,
+  agentId: string,
+  fail: {
+    usage: (message: string, suggestedAction: string) => never;
+    policy: (code: string, message: string, suggestedAction: string, caught?: unknown) => never;
+  },
+) {
+  const op = "permissions request";
+  if (input.chat?.trim()) {
+    fail.usage(
+      "--chat does not apply to an agent: its full-access profile reaches every chat it serves.",
+      "Drop --chat, or ask full access for a contact in one chat with --to contact:<id> --chat <chat>.",
+    );
+  }
+  const agent = dbGetAgent(agentId);
+  if (!agent) fail.usage(`Agent not found: ${agentId}`, "List agents with `ravi agents list --json`.");
+  const beforeProfile = agentRuntimeProfileOf(agentId) ?? "bootstrap";
+  const plan: GrantRequestPlan = {
+    profile: "agent-full-access",
+    agentId,
+    agentLabel: safeLabel(agent?.name ?? agentId, "agent"),
+    beforeProfile,
+  };
+  const mapError = (error: unknown): never => {
+    if (!(error instanceof GrantRequestError)) throw error;
+    if (error.code === "already_held") {
+      return fail.policy("FULL_ACCESS_ALREADY_HELD", error.message, "Nothing was requested.", error);
+    }
+    const code =
+      error.code === "no_adapter"
+        ? "FULL_ACCESS_APPROVAL_UNAVAILABLE"
+        : error.code === "no_eligible_grantor"
+          ? "FULL_ACCESS_APPROVER_UNAVAILABLE"
+          : "FULL_ACCESS_APPROVER_UNREACHABLE";
+    return fail.policy(
+      code,
+      error.message,
+      "Nothing was requested. Raising an agent needs the owner: a contact tagged permission-owner, holding admin, that a connected channel can reach.",
+      error,
+    );
+  };
+
+  if (input.execute !== true) {
+    let preview: ReturnType<typeof previewGrantRequest>;
+    try {
+      preview = previewGrantRequest(plan);
+    } catch (error) {
+      return mapError(error);
+    }
+    contractDryRun(
+      op,
+      {
+        profile: "agent-full-access",
+        agentId,
+        beforeProfile,
+        afterProfile: "full-access",
+        approverMode: "owner",
+        approvers: preview.grantors.length,
+        channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
+        effect:
+          "The owner is asked on the channel where they can be reached; the agent becomes full-access in every chat it serves only if they approve.",
+      },
+      { asJson: input.asJson },
+    );
+  }
+
+  let result: Awaited<ReturnType<typeof requestGrant>>;
+  try {
+    result = await requestGrant({ plan, requester: grantRequester() });
+  } catch (error) {
+    return mapError(error);
+  }
+  return {
+    status: "pending" as const,
+    requestId: result.request.id,
+    reused: result.reused,
+    expiresAt: result.request.expiresAt,
+    profile: "agent-full-access" as const,
+    agent: agentId,
+    deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
+    hints: [
+      `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      `After approval, lower it with: ravi agents permissions ${agentId} ${beforeProfile === "bootstrap" ? "none" : beforeProfile}`,
     ],
   };
 }

@@ -343,11 +343,27 @@ Semantics:
   expired MUST NOT be decided again, and the claim is a single atomic write.
   Agents are never grantors, so an agent cannot approve its own request; the human
   whose message drove the turn may approve as an admin, as in a one-admin install.
-- The executor named by `--agent` MUST already hold admin on its own
-  (`agents permissions <id> full-access`); otherwise the request fails with
-  `FULL_ACCESS_EXECUTOR_CEILING` before anyone is asked. Approving MUST NOT write
-  an agent ceiling: an agent-wide admin would reach every chat the agent serves and
-  outlive the contact grant.
+- The operator never needs a terminal to widen an agent (Luis, 02/12/2026:
+  "eu nem deveria ter que executar algo no terminal em nenhum caso"). An executor
+  named by `--agent` that does not hold admin on its own is raised in the SAME
+  request (`raiseExecutorCeiling`): the plan and every prompt say the executor gets
+  admin in every chat it serves, and only the owner (a contact tagged
+  `permission-owner` that holds admin) is asked. Approving writes the contact grant
+  and `admin:system:*` on the executor's ceiling, in one approved scope. A chat-only
+  executor drops every capability at runtime, so a ceiling capability would do
+  nothing: that request still fails with `FULL_ACCESS_EXECUTOR_CEILING`, and its
+  advice is the agent request below, not a terminal command.
+- `ravi permissions request full-access --to agent:<id> [--execute]` asks the owner
+  to raise that agent's own runtime profile to full-access (`agent-full-access`
+  plan; `--chat` is refused: the profile reaches every chat). Only the owner is
+  asked and may decide; another admin is `not_grantor`. The plan pins the profile
+  the agent had when asked (`beforeProfile`): if it changed before the approval,
+  nothing is applied and the request ends `failed`. Applying runs inside
+  `runApprovedBreakGlassGrant`, revokes the agent's live runtime contexts before
+  and after the write (as `agents permissions` does), single use, 10 min window,
+  audited with the approver. No owner reachable: nobody is asked
+  (`FULL_ACCESS_APPROVER_UNAVAILABLE`). The refusal of `agents permissions <other>
+  full-access` from an agent turn names this request as the next step.
 - Prompts built from stored names MUST reduce contact names and chat titles to
   plain text (no markup characters), cap them, and show the stable ids
   (`contact:<id>`, `chat:<id>`). A remote `allow`/`resolve` blocked with

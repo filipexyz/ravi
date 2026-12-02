@@ -19006,14 +19006,16 @@ export type PermissionsRequestInput = ({
 /** Return shape for `permissions.request`. */
 export type PermissionsRequestReturn = {
   agent: string;
-  chatId: string;
-  contactId: string;
+  chatId?: string;
+  contactId?: string;
   deliveries: Array<{
     channel: string;
     contactId: string;
   }>;
   expiresAt: number;
   hints: string[];
+  profile: "full-access" | "agent-full-access";
+  raiseExecutorCeiling?: boolean;
   requestId: string;
   reused: boolean;
   status: "pending";
@@ -19028,8 +19030,8 @@ export type PermissionsRequestStatusInput = {
 export type PermissionsRequestStatusReturn = {
   agent: string;
   applied: boolean;
-  chatId: string;
-  contactId: string;
+  chatId?: string;
+  contactId?: string;
   decidedByContactId: string | null;
   decidedVia: string | null;
   deliveries: Array<{
@@ -19037,7 +19039,8 @@ export type PermissionsRequestStatusReturn = {
     contactId: string;
   }>;
   expiresAt: number;
-  profile: "full-access";
+  profile: "full-access" | "agent-full-access";
+  raiseExecutorCeiling?: boolean;
   requestId: string;
   status: "pending" | "approved" | "rejected" | "expired" | "failed";
 };

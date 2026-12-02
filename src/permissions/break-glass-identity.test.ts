@@ -221,10 +221,13 @@ describe("a preview of a write that break-glass refuses shows the plan", () => {
       agentId: "victim",
       afterProfile: "full-access",
       approvalRequired: true,
-      approvalMode: "operator-terminal",
+      approvalMode: "owner-request",
     });
-    expect(preview.details.suggestedAction).toContain("ravi agents permissions victim full-access --execute");
-    expect(preview.message).toContain("needs the operator");
+    // The way out is the owner's approval in their channel, not a terminal command.
+    expect(preview.details.suggestedAction).toContain(
+      "ravi permissions request full-access --to agent:victim --execute",
+    );
+    expect(preview.message).toContain("needs approval");
     expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).not.toContain("full-access");
     // The write itself stays refused from the same turn.
     runWithContext(ADMIN_AGENT, () => {

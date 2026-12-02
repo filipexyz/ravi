@@ -101648,7 +101648,7 @@ public enum RaviSchemas {
         "additionalProperties": false,
         "properties": {
           "agent": {
-            "description": "Executor agent that serves that chat. It must already hold admin on its own (full-access agent profile); this command never widens an agent",
+            "description": "Executor agent that serves that chat. If it does not hold admin, the same request also raises its ceiling, and only the owner may approve it",
             "type": "string"
           },
           "chat": {
@@ -101664,7 +101664,7 @@ public enum RaviSchemas {
             "type": "string"
           },
           "to": {
-            "description": "Exactly one contact: contact:<id>",
+            "description": "Exactly one subject: contact:<id> (with --chat and --agent) or agent:<id> (raise that agent)",
             "type": "string"
           }
         },
@@ -101678,7 +101678,7 @@ public enum RaviSchemas {
         "additionalProperties": false,
         "properties": {
           "agent": {
-            "description": "Executor agent that serves that chat. It must already hold admin on its own (full-access agent profile); this command never widens an agent",
+            "description": "Executor agent that serves that chat. If it does not hold admin, the same request also raises its ceiling, and only the owner may approve it",
             "type": "string"
           },
           "chat": {
@@ -101694,7 +101694,7 @@ public enum RaviSchemas {
             "type": "string"
           },
           "to": {
-            "description": "Exactly one contact: contact:<id>",
+            "description": "Exactly one subject: contact:<id> (with --chat and --agent) or agent:<id> (raise that agent)",
             "type": "string"
           }
         },
@@ -101708,7 +101708,7 @@ public enum RaviSchemas {
         "additionalProperties": false,
         "properties": {
           "agent": {
-            "description": "Executor agent that serves that chat. It must already hold admin on its own (full-access agent profile); this command never widens an agent",
+            "description": "Executor agent that serves that chat. If it does not hold admin, the same request also raises its ceiling, and only the owner may approve it",
             "type": "string"
           },
           "chat": {
@@ -101724,7 +101724,7 @@ public enum RaviSchemas {
             "type": "string"
           },
           "to": {
-            "description": "Exactly one contact: contact:<id>",
+            "description": "Exactly one subject: contact:<id> (with --chat and --agent) or agent:<id> (raise that agent)",
             "type": "string"
           }
         },
@@ -101737,7 +101737,7 @@ public enum RaviSchemas {
     ],
     "properties": {
       "agent": {
-        "description": "Executor agent that serves that chat. It must already hold admin on its own (full-access agent profile); this command never widens an agent",
+        "description": "Executor agent that serves that chat. If it does not hold admin, the same request also raises its ceiling, and only the owner may approve it",
         "type": "string"
       },
       "chat": {
@@ -101753,7 +101753,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "to": {
-        "description": "Exactly one contact: contact:<id>",
+        "description": "Exactly one subject: contact:<id> (with --chat and --agent) or agent:<id> (raise that agent)",
         "type": "string"
       }
     },
@@ -101805,6 +101805,16 @@ public enum RaviSchemas {
         },
         "type": "array"
       },
+      "profile": {
+        "enum": [
+          "full-access",
+          "agent-full-access"
+        ],
+        "type": "string"
+      },
+      "raiseExecutorCeiling": {
+        "type": "boolean"
+      },
       "requestId": {
         "type": "string"
       },
@@ -101821,8 +101831,7 @@ public enum RaviSchemas {
       "requestId",
       "reused",
       "expiresAt",
-      "contactId",
-      "chatId",
+      "profile",
       "agent",
       "deliveries",
       "hints"
@@ -101906,8 +101915,14 @@ public enum RaviSchemas {
         "type": "number"
       },
       "profile": {
-        "const": "full-access",
+        "enum": [
+          "full-access",
+          "agent-full-access"
+        ],
         "type": "string"
+      },
+      "raiseExecutorCeiling": {
+        "type": "boolean"
       },
       "requestId": {
         "type": "string"
@@ -101927,8 +101942,6 @@ public enum RaviSchemas {
       "requestId",
       "status",
       "profile",
-      "contactId",
-      "chatId",
       "agent",
       "expiresAt",
       "decidedByContactId",

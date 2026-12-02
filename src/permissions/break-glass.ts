@@ -276,10 +276,10 @@ export function assertAgentBreakGlassRaiseAllowed(
   }
   if (scopeAgentId() === targetAgentId) return;
   throw new CliExpectedError(
-    `${action}: raising agent ${targetAgentId} to break-glass (${raised.join(", ")}) is for the operator terminal; an agent never raises another agent.`,
+    `${action}: raising agent ${targetAgentId} to break-glass (${raised.join(", ")}) needs the owner's approval; an agent never raises another agent on its own.`,
     "FULL_ACCESS_APPROVAL_REQUIRED",
     3,
-    `Ask the operator to run, from a terminal: ravi agents permissions ${targetAgentId} full-access --execute`,
+    `Ask the owner to approve it, in the channel where they are: ravi permissions request full-access --to agent:${targetAgentId} --execute`,
   );
 }
 
@@ -303,12 +303,14 @@ export function previewBreakGlassRefusal(check: () => void): CliExpectedError | 
 /**
  * Plan fields a refused preview carries. Flat, typed keys so the remote relay
  * keeps them (remote-gateway.ts projects plan keys by suffix and value shape).
+ * `owner-request`: the owner approves it in their channel (`permissions request`);
+ * `operator-terminal`: only the host terminal applies it today.
  */
-export function breakGlassPreviewPlanFields(): {
+export function breakGlassPreviewPlanFields(mode: "operator-terminal" | "owner-request" = "operator-terminal"): {
   approvalRequired: true;
-  approvalMode: "operator-terminal";
+  approvalMode: "operator-terminal" | "owner-request";
 } {
-  return { approvalRequired: true, approvalMode: "operator-terminal" };
+  return { approvalRequired: true, approvalMode: mode };
 }
 
 /**

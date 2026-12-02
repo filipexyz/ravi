@@ -33,6 +33,7 @@ import type {
   GrantRequestRecord,
   ReachableContact,
 } from "../../permissions/grant-requests/types.js";
+import { isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
 import { listGrantRequestDeliveries } from "../../permissions/grant-requests/store.js";
 import { dbListInstances } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
@@ -135,6 +136,7 @@ export function createSlackGrantApprovalAdapter(
 }
 
 function buildGrantRequestCard(request: GrantRequestRecord, userId: string) {
+  const plan = request.plan;
   return buildSlackPermissionGrantMessage({
     requestId: request.id,
     capabilityText: "admin:system:*",
@@ -142,13 +144,17 @@ function buildGrantRequestCard(request: GrantRequestRecord, userId: string) {
     adminUserIds: [userId],
     allowed: ["full-access"],
     scopes: ["chat"],
-    explicit: {
-      contactLabel: request.plan.contactLabel,
-      chatLabel: request.plan.chatLabel,
-      contactId: request.plan.contactId,
-      chatId: request.plan.chatId,
-      executorAgentId: request.plan.executorAgentId,
-    },
+    explicit: isContactChatGrantPlan(plan)
+      ? {
+          contactLabel: plan.contactLabel,
+          chatLabel: plan.chatLabel,
+          contactId: plan.contactId,
+          chatId: plan.chatId,
+          executorAgentId: plan.executorAgentId,
+          ...(plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
+          ...(plan.executorBeforeProfile ? { executorBeforeProfile: plan.executorBeforeProfile } : {}),
+        }
+      : { agentId: plan.agentId, agentLabel: plan.agentLabel, beforeProfile: plan.beforeProfile },
   });
 }
 
@@ -228,7 +234,9 @@ export async function handleSlackGrantRequestInteraction(
   const detail =
     request.outcome === "failed"
       ? "grant failed"
-      : `Full access for ${request.plan.contactLabel} in ${request.plan.chatLabel}`;
+      : isContactChatGrantPlan(request.plan)
+        ? `Full access for ${request.plan.contactLabel} in ${request.plan.chatLabel}`
+        : `Agent ${request.plan.agentLabel} is now full-access`;
   const final = buildSlackApprovalFinalMessage({
     type: "permission",
     outcome: approved ? "approved" : "rejected",

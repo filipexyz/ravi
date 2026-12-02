@@ -522,12 +522,15 @@ export function remoteGatewayErrorToContractError(op: string, result: RemoteDisp
         const dnsHint =
           op === PAGES_DOMAINS_OP && isRemoteWriteBrake(body) ? plannedDomainDnsHint(body.error.plan) : null;
         const approvalBrake = isRemoteApprovalBrake(body);
+        const ownerRequest = approvalBrake ? remoteOwnerRequestCommand(body) : null;
         const requestId = safeRequestId(body.error.requestId) ?? safeRequestId(result.requestId);
-        const message = approvalBrake
-          ? REMOTE_APPROVAL_DRY_RUN_MESSAGE
-          : (connectorTurn?.message ??
-            (generic ? refusal?.message : undefined) ??
-            (dnsHint ? `${projected}\n${dnsHint}` : projected));
+        const message = ownerRequest
+          ? REMOTE_OWNER_APPROVAL_DRY_RUN_MESSAGE
+          : approvalBrake
+            ? REMOTE_APPROVAL_DRY_RUN_MESSAGE
+            : (connectorTurn?.message ??
+              (generic ? refusal?.message : undefined) ??
+              (dnsHint ? `${projected}\n${dnsHint}` : projected));
         return new ContractError(op, body.error.code, message, body.exitCode, {
           ...errorDiagnostic(message, { operation: op }),
           ...{
@@ -535,7 +538,13 @@ export function remoteGatewayErrorToContractError(op: string, result: RemoteDisp
             ...(requestId ? { requestId } : {}),
             ...(connectorTurn?.details ?? {}),
             ...(refusal?.details ?? {}),
-            ...(approvalBrake ? { suggestedAction: REMOTE_APPROVAL_DRY_RUN_ACTION } : {}),
+            ...(approvalBrake
+              ? {
+                  suggestedAction: ownerRequest
+                    ? `Ask the owner to approve it, in the channel where they are: ${ownerRequest}`
+                    : REMOTE_APPROVAL_DRY_RUN_ACTION,
+                }
+              : {}),
           },
         });
       }
@@ -1180,6 +1189,19 @@ const REMOTE_APPROVAL_DRY_RUN_MESSAGE =
   "Dry-run: nothing was written. Applying this change needs the operator: an agent turn cannot apply it, so --execute from here is refused.";
 const REMOTE_APPROVAL_DRY_RUN_ACTION =
   "Show the plan to the operator and ask them to run this same command with --execute from the host terminal";
+
+const REMOTE_OWNER_APPROVAL_DRY_RUN_MESSAGE =
+  "Dry-run: nothing was written. This change needs the owner's approval: --execute from an agent turn is refused, and the owner approves it in their own channel.";
+const REMOTE_AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** The owner request a preview names, rebuilt locally from a validated agent id only. */
+function remoteOwnerRequestCommand(body: CompleteContractErrorBody): string | null {
+  const plan = body.error.plan as Record<string, unknown> | undefined;
+  if (!plan || plan.approvalMode !== "owner-request") return null;
+  const agentId = plan.agentId;
+  if (typeof agentId !== "string" || !REMOTE_AGENT_ID_PATTERN.test(agentId)) return null;
+  return `ravi permissions request full-access --to agent:${agentId} --execute`;
+}
 
 /** The write brake of a preview that break-glass would refuse (plan.approvalRequired, set by break-glass.ts). */
 function isRemoteApprovalBrake(body: CompleteContractErrorBody): boolean {
