@@ -158,3 +158,5 @@ bun test src/cli/commands/permissions.test.ts src/cli/command-access.test.ts src
   prevent queued relays from historical callers restoring the old authority.
   Ordinary turn rotation MUST still allow queued relays to preserve their
   original narrowing, and contact attribution MUST survive authority withdrawal.
+- `permissions request full-access --to agent:<id>` MUST ask only the owner (`permission-owner`), MUST refuse another admin's answer as `not_grantor`, MUST raise the agent to full-access only on the owner's approval, single use, and MUST apply nothing (`failed`) when the agent's profile changed after the request (`permissions-request.test.ts`, "the owner approves widening an agent").
+- A contact request whose executor lacks admin MUST ask only the owner and, on approval, MUST write both the contact grant and `admin:system:*` on the executor's ceiling; a chat-only executor MUST still fail with `FULL_ACCESS_EXECUTOR_CEILING`.

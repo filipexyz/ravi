@@ -6,6 +6,8 @@ import { canWithCapabilities } from "../capability-snapshot.js";
 import { resolveContactChatOverlay } from "../contact-policy-permissions-provider.js";
 import { emitPermissionGrantAudit } from "../denials.js";
 import { materializeSubjectCapabilities } from "../provider-runtime.js";
+import { findContactsByTag } from "../../contacts.js";
+import { agentRuntimeProfileOf, applyAgentFullAccessPlan } from "./apply-agent.js";
 import {
   claimGrantRequest,
   createGrantRequest,
@@ -28,6 +30,7 @@ import type {
   ReachableContact,
   VerifiedActor,
 } from "./types.js";
+import { isContactChatGrantPlan, planNeedsOwner } from "./types.js";
 
 const log = logger.child("permissions:grant-requests");
 
@@ -138,6 +141,21 @@ export function contactHoldsFullAccessInChat(contactId: string, chatId: string):
   );
 }
 
+/** Contacts tagged `permission-owner`: the only approvers of a plan that widens an agent. */
+function ownerContactIds(): Set<string> {
+  return new Set(findContactsByTag("permission-owner").map((contact) => contact.id));
+}
+
+/** The plan would change nothing: the contact already holds it there, or the agent is already full-access. */
+function planAlreadyHeld(plan: GrantRequestPlan): boolean {
+  if (isContactChatGrantPlan(plan)) {
+    if (!contactHoldsFullAccessInChat(plan.contactId, plan.chatId)) return false;
+    // A plan that also raises the executor still has that to do.
+    return plan.raiseExecutorCeiling !== true;
+  }
+  return agentRuntimeProfileOf(plan.agentId) === "full-access";
+}
+
 interface GrantorTarget {
   readonly adapter: GrantApprovalChannelAdapter;
   readonly contact: ReachableContact;
@@ -150,9 +168,12 @@ interface GrantorTarget {
 function resolveGrantorTargets(plan: GrantRequestPlan, candidates: readonly GrantApprovalChannelAdapter[]) {
   const targets: GrantorTarget[] = [];
   const adminByContact = new Map<string, boolean>();
+  // Widening an agent reaches every chat it serves: only the installation owner is asked.
+  const owners = planNeedsOwner(plan) ? ownerContactIds() : null;
   for (const adapter of candidates) {
     for (const contact of adapter.listReachableContacts()) {
-      if (contact.contactId === plan.contactId) continue;
+      if (isContactChatGrantPlan(plan) && contact.contactId === plan.contactId) continue;
+      if (owners && !owners.has(contact.contactId)) continue;
       let holdsAdmin = adminByContact.get(contact.contactId);
       if (holdsAdmin === undefined) {
         holdsAdmin = contactHoldsAdmin(contact.contactId);
@@ -176,11 +197,11 @@ export function previewGrantRequest(
   plan: GrantRequestPlan,
   dependencies: GrantRequestServiceDependencies = defaultDependencies,
 ): { readonly grantors: ReadonlyArray<{ readonly contactId: string; readonly channel: string }> } {
-  if (contactHoldsFullAccessInChat(plan.contactId, plan.chatId)) throw alreadyHeldError(plan);
+  if (planAlreadyHeld(plan)) throw alreadyHeldError(plan);
   const channelAdapters = dependencies.adapters();
   if (channelAdapters.length === 0) throw noAdapterError();
   const targets = resolveGrantorTargets(plan, channelAdapters);
-  if (targets.length === 0) throw noEligibleGrantorError();
+  if (targets.length === 0) throw noEligibleGrantorError(plan);
   return {
     grantors: targets.map((target) => ({ contactId: target.contact.contactId, channel: target.adapter.channel })),
   };
@@ -189,6 +210,12 @@ export function previewGrantRequest(
 function alreadyHeldError(plan: GrantRequestPlan, closedOpenRequest = false): GrantRequestError {
   // Only a real request closes anything: the plan writes nothing, so it never says it closed a request.
   const closed = closedOpenRequest ? " An open identical request was closed." : "";
+  if (!isContactChatGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `Agent ${plan.agentId} is already full-access: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
   return new GrantRequestError(
     "already_held",
     `Contact ${plan.contactId} already holds full access in chat ${plan.chatId}: a full-access grant there would add nothing to what their own turns hold, so there is nothing to approve and nobody was asked.${closed}`,
@@ -202,7 +229,13 @@ function noAdapterError(): GrantRequestError {
   );
 }
 
-function noEligibleGrantorError(): GrantRequestError {
+function noEligibleGrantorError(plan?: GrantRequestPlan): GrantRequestError {
+  if (plan && planNeedsOwner(plan)) {
+    return new GrantRequestError(
+      "no_eligible_grantor",
+      "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
+    );
+  }
   return new GrantRequestError(
     "no_eligible_grantor",
     "No contact that holds admin on this installation can be reached on any channel, so nobody could be asked.",
@@ -228,7 +261,7 @@ export async function requestGrant(
 ): Promise<RequestGrantResult> {
   const now = dependencies.now();
   expireGrantRequests(now);
-  if (contactHoldsFullAccessInChat(input.plan.contactId, input.plan.chatId)) {
+  if (planAlreadyHeld(input.plan)) {
     // An open identical request asks for access the contact now holds: close it, so its prompts
     // can no longer write a grant (approving it would turn the chat governed for nothing).
     const open = findOpenGrantRequest(input.plan, now);
@@ -242,7 +275,7 @@ export async function requestGrant(
   const channelAdapters = dependencies.adapters();
   if (channelAdapters.length === 0) throw noAdapterError();
   const targets = resolveGrantorTargets(input.plan, channelAdapters);
-  if (targets.length === 0) throw noEligibleGrantorError();
+  if (targets.length === 0) throw noEligibleGrantorError(input.plan);
 
   const grantorContactIds = [...new Set(targets.map((target) => target.contact.contactId))];
   const request = createGrantRequest({
@@ -335,7 +368,7 @@ export function decideGrantRequest(
     return { kind: "refused", reason: "not_grantor", request: record };
   }
   const approverContactId = gate.subjectId;
-  if (approverContactId === record.plan.contactId) {
+  if (isContactChatGrantPlan(record.plan) && approverContactId === record.plan.contactId) {
     return { kind: "refused", reason: "grantee_cannot_decide", request: record };
   }
   // Only people the request was offered to may answer it, and only through the prompt that was sent to them.
@@ -396,15 +429,18 @@ function applyApproved(
   approverContactId: string,
   now: number,
 ): GrantRequestRecord {
+  const plan = request.plan;
+  if (!isContactChatGrantPlan(plan)) return applyApprovedAgentPlan(request, plan, actor, approverContactId, now);
   let applied: ReturnType<typeof applyPermissionGrant> | null = null;
   let errorText: string | undefined;
   try {
     applied = applyPermissionGrant({
       intent: "full-access",
-      scope: { type: "chat", chatId: request.plan.chatId },
+      scope: { type: "chat", chatId: plan.chatId },
       capability: FULL_ACCESS_CAPABILITY,
-      contactId: request.plan.contactId,
-      // No agentId: approving never writes an agent's own permissions.
+      contactId: plan.contactId,
+      // The executor's own ceiling changes only when the approved plan says so (the owner approved it).
+      ...(plan.raiseExecutorCeiling === true ? { agentId: plan.executorAgentId } : {}),
       actor: { channel: actor.channel, userId: actor.senderId, contactId: approverContactId },
       requestId: request.id,
       idempotencyKey: `grant-request:${request.id}`,
@@ -425,7 +461,12 @@ function applyApproved(
     clicker: { channel: actor.channel, userId: actor.senderId, actorId: approverContactId },
     profile: applied?.profile ?? null,
     capabilities: [],
-    agentCeiling: { agentId: null, changed: false },
+    agentCeiling: {
+      agentId: plan.raiseExecutorCeiling === true ? plan.executorAgentId : null,
+      changed:
+        applied?.operations.some((operation) => operation.kind === "agent-ceiling" && operation.status === "applied") ??
+        false,
+    },
     changed: applied?.changed ?? false,
     replay: applied?.replay ?? false,
     applied: Boolean(applied),
@@ -435,6 +476,44 @@ function applyApproved(
     timestamp: new Date(now).toISOString(),
   });
 
+  return (
+    recordGrantRequestOutcome(request.id, applied ? "applied" : "failed", applied ? undefined : "failed") ?? request
+  );
+}
+
+function applyApprovedAgentPlan(
+  request: GrantRequestRecord,
+  plan: Extract<GrantRequestPlan, { profile: "agent-full-access" }>,
+  actor: VerifiedActor,
+  approverContactId: string,
+  now: number,
+): GrantRequestRecord {
+  let applied: ReturnType<typeof applyAgentFullAccessPlan> | null = null;
+  let errorText: string | undefined;
+  try {
+    applied = applyAgentFullAccessPlan(request.id, plan);
+  } catch (error) {
+    errorText = error instanceof Error ? error.message : String(error);
+    log.warn("Approved agent full-access request could not be applied", { requestId: request.id, error: errorText });
+  }
+  emitPermissionGrantAudit({
+    agentId: request.requester.agentId ?? "unknown",
+    requestId: request.id,
+    capability: "admin:system:*",
+    intent: "full-access",
+    scope: "agent",
+    clicker: { channel: actor.channel, userId: actor.senderId, actorId: approverContactId },
+    profile: "full-access",
+    capabilities: [],
+    agentCeiling: { agentId: plan.agentId, changed: applied?.changed ?? false, beforeProfile: plan.beforeProfile },
+    changed: applied?.changed ?? false,
+    replay: false,
+    applied: Boolean(applied),
+    resolvedDenials: 0,
+    operations: [],
+    ...(errorText ? { error: errorText } : {}),
+    timestamp: new Date(now).toISOString(),
+  });
   return (
     recordGrantRequestOutcome(request.id, applied ? "applied" : "failed", applied ? undefined : "failed") ?? request
   );

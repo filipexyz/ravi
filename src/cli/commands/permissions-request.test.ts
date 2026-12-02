@@ -3,8 +3,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   APPROVAL_TEST_SLACK_OWNER_PHONE,
   APPROVAL_TEST_STRANGER_PHONE,
+  APPROVAL_TEST_WA_OWNER_PHONE,
   seedApprovalContact,
 } from "../../approval/test-support.js";
+import { materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
+import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
+import { agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { dbGetContactChatGrant, dbListContactChatGrants } from "../../permissions/contact-chat-grants.js";
 import { setPermissionAuditPublisherForTest } from "../../permissions/denials.js";
 import {
@@ -169,9 +173,14 @@ describe("permissions request / request-status", () => {
     expect(await request({ chat: undefined })).toMatchObject({ code: "USAGE_ERROR" });
     expect(await request({ agentId: undefined })).toMatchObject({ code: "USAGE_ERROR" });
     expect(await request({ agentId: "no-such-agent" })).toMatchObject({ code: "USAGE_ERROR" });
-    for (const agentId of ["chatonly", "plain"]) {
-      expect(await request({ agentId })).toMatchObject({ code: "FULL_ACCESS_EXECUTOR_CEILING", exitCode: 3 });
-    }
+    // A chat-only executor drops every capability: raising its ceiling would do nothing.
+    expect(await request({ agentId: "chatonly" })).toMatchObject({ code: "FULL_ACCESS_EXECUTOR_CEILING", exitCode: 3 });
+    // An executor without admin is raised in the same request, which only the owner may approve:
+    // an admin who is not the owner is never asked.
+    expect(await request({ agentId: "plain" })).toMatchObject({
+      code: "FULL_ACCESS_APPROVER_UNAVAILABLE",
+      exitCode: 3,
+    });
     expect(delivered).toEqual([]);
   });
 
@@ -225,5 +234,150 @@ describe("permissions request / request-status", () => {
     const execute = options.find((option) => option.flags.includes("--execute"));
     expect(execute?.index).toBe(Math.max(...options.map((option) => option.index)));
     expect(getCommandAccessMetadata(PermissionsCommands).get("requestStatus")).toMatchObject({ kind: "read" });
+  });
+});
+
+// The operator never needs a terminal: widening an agent (its own profile, or an executor's ceiling)
+// is asked to the owner in whatever channel reaches them, and applied only on their approval.
+describe("permissions request: the owner approves widening an agent", () => {
+  let owner: ReturnType<typeof seedApprovalContact>;
+  let admin: ReturnType<typeof seedApprovalContact>;
+  let grantee: ReturnType<typeof seedApprovalContact>;
+  let chatId: string;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-permissions-request-owner-");
+    setPermissionAuditPublisherForTest(async () => {});
+    resetGrantApprovalAdaptersForTest();
+    delivered = [];
+    owner = seedApprovalContact({ phone: APPROVAL_TEST_WA_OWNER_PHONE, name: "Owner", tags: ["permission-owner"] });
+    admin = seedApprovalContact({ phone: APPROVAL_TEST_SLACK_OWNER_PHONE, name: "Admin", tags: ["permission.admin"] });
+    grantee = seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Breno", tags: ["lead"] });
+    chatId = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "main",
+      platformChatId: "120363000000000002@g.us",
+      chatType: "group",
+      title: "Cliente",
+    }).id;
+    dbCreateAgent({ id: "plain", cwd: "/tmp/plain" });
+    registerGrantApprovalAdapter({
+      channel: "test-channel",
+      listReachableContacts: () => [
+        { contactId: owner.id, address: {} },
+        { contactId: admin.id, address: {} },
+      ],
+      deliver: async ({ request, contactId }) => {
+        delivered.push({ contactId, requestId: request.id });
+        return { ref: { messageId: `m-${contactId}` } };
+      },
+    });
+  });
+
+  afterEach(async () => {
+    setPermissionAuditPublisherForTest();
+    resetGrantApprovalAdaptersForTest();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  const ask = (input: Partial<Parameters<typeof requestFullAccessApproval>[0]>) =>
+    runWithContext({ agentId: "main", sessionName: "main", suppressCliOutput: true }, () =>
+      requestFullAccessApproval({ profile: "full-access", execute: true, ...input }),
+    ).catch((error: unknown) => error);
+  const decide = (requestId: string, contact: { id: string }, phone: string) =>
+    decideGrantRequest({
+      requestId,
+      decision: "approve",
+      deliveredTo: contact.id,
+      actor: { channel: "test-channel", senderId: phone },
+    });
+  const agentHoldsAdmin = (agentId: string) =>
+    canWithCapabilities(materializeSubjectCapabilities("agent", agentId), "admin", "system", "*");
+
+  it("raises an agent to full-access on the owner's approval, never on another admin's", async () => {
+    const preview = await ask({ to: "agent:plain", execute: false });
+    expect(preview).toMatchObject({ code: "WRITE_REQUIRES_EXECUTE" });
+    expect((preview as { details: { plan: Record<string, unknown> } }).details.plan).toMatchObject({
+      profile: "agent-full-access",
+      agentId: "plain",
+      beforeProfile: "bootstrap",
+      afterProfile: "full-access",
+      approverMode: "owner",
+      approvers: 1,
+    });
+    expect(delivered).toEqual([]);
+
+    const asked = (await ask({ to: "agent:plain" })) as { requestId: string; profile: string };
+    expect(asked).toMatchObject({ status: "pending", profile: "agent-full-access", agent: "plain" });
+    // Only the owner was asked.
+    expect(delivered.map((entry) => entry.contactId)).toEqual([owner.id]);
+    expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
+
+    // An admin who is not the owner cannot decide it.
+    expect(decide(asked.requestId, admin, APPROVAL_TEST_SLACK_OWNER_PHONE)).toMatchObject({
+      kind: "refused",
+      reason: "not_grantor",
+    });
+    expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
+
+    const decided = decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE);
+    expect(decided).toMatchObject({ kind: "decided", request: { status: "approved", outcome: "applied" } });
+    expect(agentRuntimeProfileOf("plain")).toBe("full-access");
+    // Single use: the same approval cannot be replayed.
+    expect(decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE)).toMatchObject({
+      kind: "refused",
+      reason: "already_decided",
+    });
+    const status = runWithContext({ suppressCliOutput: true }, () =>
+      new PermissionsCommands().requestStatus(asked.requestId, true),
+    );
+    expect(status).toMatchObject({ status: "approved", applied: true, profile: "agent-full-access", agent: "plain" });
+    // Nothing left to ask.
+    expect(await ask({ to: "agent:plain" })).toMatchObject({ code: "FULL_ACCESS_ALREADY_HELD" });
+  });
+
+  it("applies nothing when the agent changed after the request: the owner approved that exact plan", async () => {
+    const asked = (await ask({ to: "agent:plain" })) as { requestId: string };
+    dbUpdateAgent("plain", { defaults: { runtimePermissions: { profile: "chat-only" } } });
+    const decided = decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE);
+    expect(decided).toMatchObject({ kind: "decided", request: { outcome: "failed" } });
+    expect(agentRuntimeProfileOf("plain")).toBe("chat-only");
+  });
+
+  it("refuses --chat for an agent, and asks nobody when no owner is reachable", async () => {
+    expect(await ask({ to: "agent:plain", chat: chatId })).toMatchObject({ code: "USAGE_ERROR" });
+    resetGrantApprovalAdaptersForTest();
+    registerGrantApprovalAdapter({
+      channel: "test-channel",
+      listReachableContacts: () => [{ contactId: admin.id, address: {} }],
+      deliver: async () => ({ ref: {} }),
+    });
+    expect(await ask({ to: "agent:plain" })).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE", exitCode: 3 });
+    expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
+  });
+
+  it("raises an executor without admin together with the contact grant, in one owner approval", async () => {
+    expect(agentHoldsAdmin("plain")).toBe(false);
+    const asked = (await ask({ to: `contact:${grantee.id}`, chat: chatId, agentId: "plain" })) as {
+      requestId: string;
+    };
+    expect(asked).toMatchObject({ status: "pending", raiseExecutorCeiling: true, agent: "plain" });
+    expect(delivered.map((entry) => entry.contactId)).toEqual([owner.id]);
+    expect(decide(asked.requestId, admin, APPROVAL_TEST_SLACK_OWNER_PHONE)).toMatchObject({ reason: "not_grantor" });
+
+    expect(decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE)).toMatchObject({
+      kind: "decided",
+      request: { outcome: "applied" },
+    });
+    expect(agentHoldsAdmin("plain")).toBe(true);
+    expect(
+      dbGetContactChatGrant({
+        contactId: grantee.id,
+        profileSlug: "permission-admin",
+        scopeType: "chat",
+        scopeId: chatId,
+      }),
+    ).not.toBeNull();
   });
 });

@@ -276,10 +276,10 @@ export function assertAgentBreakGlassRaiseAllowed(
   }
   if (scopeAgentId() === targetAgentId) return;
   throw new CliExpectedError(
-    `${action}: raising agent ${targetAgentId} to break-glass (${raised.join(", ")}) is for the operator terminal; an agent never raises another agent.`,
+    `${action}: raising agent ${targetAgentId} to break-glass (${raised.join(", ")}) needs the owner's approval; an agent never raises another agent on its own.`,
     "FULL_ACCESS_APPROVAL_REQUIRED",
     3,
-    `Ask the operator to run, from a terminal: ravi agents permissions ${targetAgentId} full-access --execute`,
+    `Ask the owner to approve it, in the channel where they are: ravi permissions request full-access --to agent:${targetAgentId} --execute`,
   );
 }
 

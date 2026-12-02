@@ -106,6 +106,17 @@ export function getGrantRequest(id: string): GrantRequestRecord | null {
   return row ? rowToRecord(row) : null;
 }
 
+function samePlanTarget(a: GrantRequestPlan, b: GrantRequestPlan): boolean {
+  if (a.profile === "agent-full-access" || b.profile === "agent-full-access") {
+    return a.profile === "agent-full-access" && b.profile === "agent-full-access" && a.agentId === b.agentId;
+  }
+  return (
+    a.contactId === b.contactId &&
+    a.chatId === b.chatId &&
+    (a.raiseExecutorCeiling === true) === (b.raiseExecutorCeiling === true)
+  );
+}
+
 /**
  * An identical ask that is still open: same contact, chat and profile. Asking
  * twice must not send the approver two prompts.
@@ -117,13 +128,7 @@ export function findOpenGrantRequest(plan: GrantRequestPlan, now: number): Grant
     .all(now) as GrantRequestRow[];
   for (const row of rows) {
     const candidate = rowToRecord(row);
-    if (
-      candidate.plan.profile === plan.profile &&
-      candidate.plan.contactId === plan.contactId &&
-      candidate.plan.chatId === plan.chatId
-    ) {
-      return candidate;
-    }
+    if (samePlanTarget(candidate.plan, plan)) return candidate;
   }
   return null;
 }

@@ -26,6 +26,7 @@ import type {
   GrantRequestRecord,
   ReachableContact,
 } from "../../permissions/grant-requests/types.js";
+import { isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
 import { dbListInstances, getDb } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
 import { requestReply as runtimeRequestReply } from "../../utils/request-reply.js";
@@ -111,10 +112,21 @@ export function createWhatsAppGrantApprovalAdapter(
 function buildRequestText(request: GrantRequestRecord): string {
   const minutes = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
   const asker = request.requester.agentId ? `O agente ${request.requester.agentId}` : "Um agente";
+  const plan = request.plan;
+  const body = isContactChatGrantPlan(plan)
+    ? [
+        `${asker} pede acesso total para *${plan.contactLabel}* (contact:${plan.contactId}) no chat *${plan.chatLabel}* (chat:${plan.chatId}), só nesse chat.`,
+        plan.raiseExecutorCeiling
+          ? `Executor: ${plan.executorAgentId}. Ele não tem admin, então aprovar também dá admin a ele em *todos* os chats que ele atende.`
+          : `Executor: ${plan.executorAgentId} (as permissões dele não mudam).`,
+      ]
+    : [
+        `${asker} pede para o agente *${plan.agentLabel}* (agent:${plan.agentId}) virar *full-access*: hoje ${plan.beforeProfile}.`,
+        "Isso vale em *todos* os chats que ele atende. Se o perfil dele mudar antes da aprovação, nada é aplicado.",
+      ];
   return [
-    "*Pedido de acesso total*",
-    `${asker} pede acesso total para *${request.plan.contactLabel}* (contact:${request.plan.contactId}) no chat *${request.plan.chatLabel}* (chat:${request.plan.chatId}), só nesse chat.`,
-    `Executor: ${request.plan.executorAgentId} (as permissões dele não mudam).`,
+    isContactChatGrantPlan(plan) ? "*Pedido de acesso total*" : "*Pedido de acesso total para um agente*",
+    ...body,
     "",
     "Responda a *esta mensagem* com *aprovo* ou *nego*. Nada muda até alguém aprovar.",
     `O pedido expira em ${minutes} min.`,
@@ -227,7 +239,9 @@ export async function handleWhatsAppGrantRequestReply(
   await say(
     request.outcome === "failed"
       ? "Aprovado, mas o acesso não pôde ser aplicado. Nada foi concedido."
-      : `Aprovado. ${request.plan.contactLabel} agora tem acesso total em ${request.plan.chatLabel}.`,
+      : isContactChatGrantPlan(request.plan)
+        ? `Aprovado. ${request.plan.contactLabel} agora tem acesso total em ${request.plan.chatLabel}.`
+        : `Aprovado. O agente ${request.plan.agentLabel} agora é full-access.`,
   );
   return { handled: true, result: "approved" };
 }

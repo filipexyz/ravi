@@ -33,7 +33,7 @@ import {
   sweepExpiredGrantRequests,
   type GrantRequestServiceDependencies,
 } from "./service.js";
-import type { GrantApprovalChannelAdapter, GrantRequestPlan, ReachableContact } from "./types.js";
+import type { ContactChatGrantPlan, GrantApprovalChannelAdapter, ReachableContact } from "./types.js";
 
 let stateDir: string | null = null;
 let nowMs = 1_000_000;
@@ -75,7 +75,7 @@ describe("grant requests (core, no channel)", () => {
   let secondAdmin: ReturnType<typeof seedApprovalContact>;
   let grantee: ReturnType<typeof seedApprovalContact>;
   let bystander: ReturnType<typeof seedApprovalContact>;
-  let plan: GrantRequestPlan;
+  let plan: ContactChatGrantPlan;
 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-grant-requests-");

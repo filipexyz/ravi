@@ -6846,7 +6846,7 @@ export class RaviClient {
         body: { ...(options ?? {}) },
       });
     },
-    /** Ask the admins, on any channel that can reach them, to approve full access for one contact in one chat; applies only when one approves */
+    /** Ask, on any channel that can reach them, for full access: for one contact in one chat (the admins approve), or for an agent's own profile (only the owner approves); applies only when approved */
     request: async (profile: string, options: {
       agent: string;
       chat?: string;

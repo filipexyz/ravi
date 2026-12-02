@@ -12,8 +12,12 @@
 export type GrantRequestStatus = "pending" | "approved" | "rejected" | "expired" | "failed";
 export type GrantRequestOutcome = "applied" | "failed";
 
-/** Only full access is supported today; the shape leaves room for other profiles. */
-export type GrantRequestProfile = "full-access";
+/**
+ * What a request grants. `full-access`: admin for one contact in one chat.
+ * `agent-full-access`: an agent's own runtime profile raised to full-access,
+ * which reaches every chat that agent serves.
+ */
+export type GrantRequestProfile = "full-access" | "agent-full-access";
 
 export interface GrantRequestRequester {
   readonly agentId?: string;
@@ -25,15 +29,47 @@ export interface GrantRequestRequester {
 }
 
 /** The exact plan an approver is asked to approve. */
-export interface GrantRequestPlan {
-  readonly profile: GrantRequestProfile;
+export type GrantRequestPlan = ContactChatGrantPlan | AgentFullAccessGrantPlan;
+
+/** Full access for one contact in one chat. */
+export interface ContactChatGrantPlan {
+  readonly profile: "full-access";
   readonly contactId: string;
   /** Canonical chat id the grant is scoped to. */
   readonly chatId: string;
-  /** Display only: the executor that serves that chat (its own permissions are never changed). */
+  /** The executor that serves that chat. Its own permissions change only when `raiseExecutorCeiling` is set. */
   readonly executorAgentId: string;
   readonly contactLabel: string;
   readonly chatLabel: string;
+  /**
+   * The executor does not hold admin on its own, so the contact grant would do
+   * nothing in its turns. Set, the same approval also adds `admin:system:*` to
+   * the executor's ceiling, which reaches every chat it serves; only the owner
+   * is asked, and the prompt says so.
+   */
+  readonly raiseExecutorCeiling?: true;
+}
+
+/**
+ * An agent's own runtime profile raised to full-access. The plan pins the
+ * profile it had when asked: if it changed before the approval, nothing is
+ * applied and the asker must ask again.
+ */
+export interface AgentFullAccessGrantPlan {
+  readonly profile: "agent-full-access";
+  readonly agentId: string;
+  readonly agentLabel: string;
+  /** Runtime profile when the request was made (`bootstrap` when unset). */
+  readonly beforeProfile: string;
+}
+
+export function isContactChatGrantPlan(plan: GrantRequestPlan): plan is ContactChatGrantPlan {
+  return plan.profile === "full-access";
+}
+
+/** Plans only the installation owner may approve: anything that widens an agent. */
+export function planNeedsOwner(plan: GrantRequestPlan): boolean {
+  return plan.profile === "agent-full-access" || plan.raiseExecutorCeiling === true;
 }
 
 export interface GrantRequestRecord {
