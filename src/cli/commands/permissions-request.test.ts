@@ -9,7 +9,7 @@ import {
 import { materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
-import { runApprovedBreakGlassGrant } from "../../permissions/break-glass.js";
+import { runApprovedAgentContactSandboxChange, runApprovedBreakGlassGrant } from "../../permissions/break-glass.js";
 import { addContactTag, blockContact, removeContactTag } from "../../contacts.js";
 import { dbGetContactChatGrant, dbListContactChatGrants } from "../../permissions/contact-chat-grants.js";
 import { setPermissionAuditPublisherForTest } from "../../permissions/denials.js";
@@ -597,5 +597,18 @@ describe("permissions request: the owner approves widening an agent", () => {
     }
     expect(insideOther).toBeDefined();
     expect(agentContactSandboxOf("plain")).toBe("restricted");
+    // Authority is the scope's typed kind, not its id: a grant scope whose id
+    // looks like a contact-sandbox approval opens nothing (review N1 of #1206).
+    let lookalike: unknown;
+    try {
+      runApprovedBreakGlassGrant("agent-contact-sandbox:pgr_forged", () => attempt());
+    } catch (error) {
+      lookalike = error;
+    }
+    expect(lookalike).toBeDefined();
+    expect(agentContactSandboxOf("plain")).toBe("restricted");
+    // The typed scope is the one that opens it.
+    runApprovedAgentContactSandboxChange("pgr_typed_scope", () => attempt());
+    expect(agentContactSandboxOf("plain")).toBe("agent");
   });
 });
