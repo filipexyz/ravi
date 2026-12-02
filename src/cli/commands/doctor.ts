@@ -62,7 +62,12 @@ import {
 } from "../../router/router-db.js";
 import { probeChannelRunnerHealth, type ChannelAdapterHealth } from "../../channels/health.js";
 import { inspectNativeChannelRuntime, type NativeChannelRuntimeSnapshot } from "../../channels/native-readiness.js";
-import { listRetiredAgentPlatformIdentities, type PlatformIdentity } from "../../contacts.js";
+import {
+  type AgentContactIdentityConflict,
+  listAgentContactIdentityConflicts,
+  listRetiredAgentPlatformIdentities,
+  type PlatformIdentity,
+} from "../../contacts.js";
 import { inspectRuntimeCredentialPools, type RuntimeCredentialPoolInspection } from "../../runtime/credential-pool.js";
 import { classifyRejectedCredentialReason, formatDuration } from "../../runtime/credential-unavailable.js";
 import { describeRunnerRelease, inspectRunnerRelease } from "../../channels/runner-release-status.js";
@@ -315,6 +320,7 @@ type DoctorDeps = {
   /** Each runtime provider's managed credential pool, read-only. */
   inspectRuntimeCredentialPools: () => RuntimeCredentialPoolInspection[];
   listRetiredAgentPlatformIdentities: () => PlatformIdentity[];
+  listAgentContactIdentityConflicts: () => AgentContactIdentityConflict[];
   /** The daemon and the channel runner as PM2 and their boot receipts show them; null when PM2 is unavailable. */
   inspectManagedRuntime: () => Pick<ManagedRuntimeIdentity, "daemon" | "channels"> | null;
   /** The adapter health the runner with this PM2 PID reports over NATS; null when it does not answer. */
@@ -421,6 +427,7 @@ const DEFAULT_DEPS: DoctorDeps = {
     }),
   inspectRuntimeCredentialPools: () => inspectRuntimeCredentialPools(),
   listRetiredAgentPlatformIdentities: () => listRetiredAgentPlatformIdentities(),
+  listAgentContactIdentityConflicts: () => listAgentContactIdentityConflicts(),
   inspectManagedRuntime: () =>
     isPm2Available()
       ? buildManagedRuntimeIdentity(getPm2Processes({ strict: true }), process.env.RAVI_BUNDLE ?? process.argv[1])
@@ -2493,6 +2500,7 @@ export interface AgentOriginDropRow {
 export function buildAgentIdentityHygieneReport(
   retired: readonly PlatformIdentity[],
   drops: readonly AgentOriginDropRow[],
+  conflicts: readonly AgentContactIdentityConflict[] = [],
 ): LegacyDoctorCheck {
   const base = {
     id: "channels.agent_identity_hygiene",
@@ -2516,7 +2524,23 @@ export function buildAgentIdentityHygieneReport(
       } (${identity.linkReason ?? "no reason"}): ravi contacts unlink-agent ${identity.id}`,
     );
   }
-  const data = { retiredAgentIdentities: retired.map((identity) => identity.id), drops };
+  for (const { agentIdentity, contactIdentity } of conflicts) {
+    details.push(
+      `${agentIdentity.channel} ${agentIdentity.platformUserId} is owned by agent ${agentIdentity.ownerId ?? "-"} (${
+        agentIdentity.id
+      }) and by contact ${contactIdentity.ownerId ?? "-"} (${contactIdentity.id}, instance ${
+        contactIdentity.instanceId || "-"
+      }): keep one with ravi contacts unlink ${contactIdentity.id} or ravi contacts unlink-agent ${agentIdentity.id}`,
+    );
+  }
+  const data = {
+    retiredAgentIdentities: retired.map((identity) => identity.id),
+    drops,
+    agentContactConflicts: conflicts.map(({ agentIdentity, contactIdentity }) => ({
+      agentIdentityId: agentIdentity.id,
+      contactIdentityId: contactIdentity.id,
+    })),
+  };
   const staleDrops = drops.filter((row) => row.platformIdentityId && retiredIds.has(row.platformIdentityId));
   if (staleDrops.length > 0) {
     return {
@@ -2529,13 +2553,23 @@ export function buildAgentIdentityHygieneReport(
       data,
     };
   }
-  if (retired.length > 0) {
+  if (retired.length > 0 || conflicts.length > 0) {
+    const parts = [
+      ...(retired.length > 0
+        ? [
+            `${retired.length} agent identit${retired.length === 1 ? "y" : "ies"} left by deleted instances (ignored by routing; clean up)`,
+          ]
+        : []),
+      ...(conflicts.length > 0
+        ? [`${conflicts.length} id(s) owned by both a live agent and a contact (the contact can win on its instance)`]
+        : []),
+    ];
     return {
       ...base,
       status: "warn",
-      summary: `${retired.length} agent identit${retired.length === 1 ? "y" : "ies"} left by deleted instances (ignored by routing; clean up)`,
+      summary: parts.join("; "),
       details,
-      fixHint: "ravi contacts unlink-agent <id> for each identity listed below",
+      fixHint: "run the command listed with each identity below",
       data,
     };
   }
@@ -2577,7 +2611,11 @@ function buildAgentIdentityHygieneCheck(deps: DoctorDeps): LegacyDoctorCheck {
       drops: Number(row.drops ?? 0),
       lastAt: Number(row.last_at ?? 0),
     }));
-  return buildAgentIdentityHygieneReport(deps.listRetiredAgentPlatformIdentities(), drops);
+  return buildAgentIdentityHygieneReport(
+    deps.listRetiredAgentPlatformIdentities(),
+    drops,
+    deps.listAgentContactIdentityConflicts(),
+  );
 }
 
 function buildInboundIdentityResolutionCheck(deps: DoctorDeps): LegacyDoctorCheck {

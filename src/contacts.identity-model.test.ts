@@ -54,6 +54,7 @@ import {
   proposeCrmFact,
   removeContactMetadata,
   getPlatformIdentityById,
+  listAgentContactIdentityConflicts,
   listRetiredAgentPlatformIdentities,
   resolveAgentPlatformIdentity,
   resolvePlatformIdentity,
@@ -2072,6 +2073,36 @@ describe("contacts identity graph schema", () => {
       expect(resolveAgentPlatformIdentity({ channel: "whatsapp", platformUserId: "5511900000002" })).toMatchObject({
         ownerId: "generic",
       });
+    });
+
+    it("reports an id owned by a live agent and by a contact, not one of a deleted instance", () => {
+      const LID = "35082100000009@lid";
+      dbUpsertInstance({ name: "old-account", instanceId: OLD_INSTANCE, channel: "whatsapp" });
+      upsertAgentPlatformIdentity({
+        agentId: "generic",
+        channel: "whatsapp",
+        instanceId: OLD_INSTANCE,
+        platformUserId: LID,
+        linkedBy: "auto",
+      });
+      upsertContact(PHONE, "Person", "allowed", "manual");
+      dbDeleteInstance("old-account");
+      // During the deletion window the LID speaks as the person on another line.
+      ensureContactFromInbound({
+        channel: "whatsapp",
+        instanceId: "native-line",
+        platformSenderId: LID,
+        contactIdentity: PHONE,
+        chatType: "group",
+        intakeMode: "off",
+      });
+      expect(listAgentContactIdentityConflicts()).toHaveLength(0);
+
+      dbRestoreInstance("old-account");
+      const conflicts = listAgentContactIdentityConflicts();
+      expect(conflicts).toHaveLength(1);
+      expect(conflicts[0]!.agentIdentity).toMatchObject({ ownerType: "agent", ownerId: "generic" });
+      expect(conflicts[0]!.contactIdentity).toMatchObject({ ownerType: "contact", instanceId: "native-line" });
     });
 
     it("refuses to unlink a contact-owned identity as an agent one", () => {

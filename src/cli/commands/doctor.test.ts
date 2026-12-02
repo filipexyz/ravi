@@ -266,6 +266,7 @@ function makeHealthyDeps() {
     inspectNativeChannelRuntime: () => ({ channels: [], runnerStatus: null }),
     inspectRuntimeCredentialPools: () => [],
     listRetiredAgentPlatformIdentities: () => [],
+    listAgentContactIdentityConflicts: () => [],
     inspectManagedRuntime: () => null,
     probeChannelRunnerAdapters: async () => null,
   };
@@ -1929,6 +1930,23 @@ describe("buildAgentIdentityHygieneReport", () => {
     const check = buildAgentIdentityHygieneReport([retired], []);
     expect(check.status).toBe("warn");
     expect(check.details?.join("\n")).toContain("ravi contacts unlink-agent pi_retired1");
+  });
+
+  it("warns, with both cleanup commands, when a live agent and a contact own the same id", () => {
+    const agentIdentity = { ...(retired as object), id: "pi_agent_live", instanceId: "omni-live-uuid" } as never;
+    const contactIdentity = {
+      id: "pi_contact",
+      ownerType: "contact",
+      ownerId: "c_person",
+      channel: "whatsapp",
+      instanceId: "native-line",
+      platformUserId: "lid:1",
+    } as never;
+    const check = buildAgentIdentityHygieneReport([], [], [{ agentIdentity, contactIdentity }]);
+    expect(check.status).toBe("warn");
+    const text = check.details?.join("\n") ?? "";
+    expect(text).toContain("ravi contacts unlink pi_contact");
+    expect(text).toContain("ravi contacts unlink-agent pi_agent_live");
   });
 
   it("fails when such an identity swallowed messages", () => {

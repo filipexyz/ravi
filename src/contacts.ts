@@ -7690,6 +7690,48 @@ export function listRetiredAgentPlatformIdentities(
   return rows.filter((row) => isRetiredInstanceId(row.instance_id)).map(rowToPlatformIdentity);
 }
 
+export interface AgentContactIdentityConflict {
+  agentIdentity: PlatformIdentity;
+  contactIdentity: PlatformIdentity;
+}
+
+/**
+ * The same platform user id owned by a counting agent identity and by a
+ * contact identity. Sender resolution checks the receiving instance first, so
+ * the contact row can win and let that agent's messages in as a person's
+ * (e.g. a LID that spoke as a person while the agent's instance was deleted,
+ * and the instance was restored later). Nothing resolves it automatically:
+ * the operator decides with `contacts unlink` or `contacts unlink-agent`.
+ */
+export function listAgentContactIdentityConflicts(
+  isRetiredInstanceId: (instanceId: string) => boolean = dbIsRetiredInstanceId,
+): AgentContactIdentityConflict[] {
+  const database = ensureDb();
+  const rows = database
+    .prepare(
+      `
+      SELECT a.id AS agent_identity_id, c.id AS contact_identity_id
+      FROM platform_identities a
+      JOIN platform_identities c
+        ON c.channel = a.channel
+       AND c.normalized_platform_user_id = a.normalized_platform_user_id
+       AND c.owner_type = 'contact'
+      WHERE a.owner_type = 'agent'
+      ORDER BY a.channel, a.normalized_platform_user_id, c.id
+    `,
+    )
+    .all() as Array<{ agent_identity_id: string; contact_identity_id: string }>;
+  const conflicts: AgentContactIdentityConflict[] = [];
+  for (const row of rows) {
+    const agentIdentity = getPlatformIdentityById(row.agent_identity_id);
+    const contactIdentity = getPlatformIdentityById(row.contact_identity_id);
+    if (!agentIdentity || !contactIdentity) continue;
+    if (agentIdentity.instanceId && isRetiredInstanceId(agentIdentity.instanceId)) continue;
+    conflicts.push({ agentIdentity, contactIdentity });
+  }
+  return conflicts;
+}
+
 export function getPlatformIdentityById(platformIdentityId: string): PlatformIdentity | null {
   const row = ensureDb().prepare("SELECT * FROM platform_identities WHERE id = ?").get(platformIdentityId) as
     | PlatformIdentityRow
