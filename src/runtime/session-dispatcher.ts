@@ -13,6 +13,7 @@ import {
   type BackgroundWakePublisher,
 } from "./background-work.js";
 import { configStore } from "../config-store.js";
+import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isThreadAttentionPrompt, assertThreadAttentionSession } from "./message-types.js";
 import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
@@ -1060,6 +1061,9 @@ export class RuntimeSessionDispatcher {
   }
 
   async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> {
+    // An owner claim code a person sends in a direct message is read here, before any agent
+    // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
+    if (this.takeOwnerClaim(sessionName, prompt)) return;
     const routerConfig = configStore.getConfig();
     const sessionEntry = getSessionByName(sessionName);
     assertThreadAttentionSession(prompt, sessionEntry);
@@ -1127,6 +1131,27 @@ export class RuntimeSessionDispatcher {
     }
 
     await this.handlePromptImmediate(sessionName, prompt);
+  }
+
+  private takeOwnerClaim(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
+    const intake = interceptOwnerClaimPrompt(prompt, {
+      now: Date.now,
+      emit: (topic, data) => this.options.safeEmit(topic, data),
+    });
+    if (!intake.handled) return false;
+    this.options
+      .safeEmit(`ravi.session.${sessionName}.response`, {
+        response: intake.reply,
+        target: intake.target,
+        _emitId: Math.random().toString(36).slice(2, 8),
+        _instanceId: this.options.instanceId,
+        _pid: process.pid,
+        _v: 2,
+      })
+      .catch((error) => {
+        log.warn("Failed to answer an owner claim", { sessionName, error });
+      });
+    return true;
   }
 
   handlePromptWithDebounce(sessionName: string, prompt: RuntimeLaunchPrompt, debounceMs: number): void {
