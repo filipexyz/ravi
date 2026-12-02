@@ -13,6 +13,9 @@ import { FullLoop, startTestNats, type LineConfig, type TestNats } from "./harne
  * The full loop of a native WhatsApp line, end to end, with every Ravi component real and only the WhatsApp server
  * fake (see `harness.ts`). Each `describe` boots one loop on a fresh isolated state and a fresh NATS store.
  *
+ * The WA-4 pin (numbers in the message-path logs) is weaker on purpose: it requires only the routing and runtime lines,
+ * because the session launcher logs the number only when a session starts, which depends on the tests before it.
+ *
  * Tests marked `it.failing` reproduce a defect that is known and not fixed yet: they pass while the defect is there,
  * and start failing the day the fix lands, which is the signal to turn them into plain tests.
  *

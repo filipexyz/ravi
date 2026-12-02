@@ -39,6 +39,16 @@ import { FULL_LOOP_MODEL, FULL_LOOP_PROVIDER_ID, TestAgent } from "./test-agent-
 
 const FAKE_SIDECAR = join(import.meta.dir, "fake-sidecar.ts");
 
+/**
+ * What the process removes when it exits, whatever state the suite ended in: test NATS servers to kill and
+ * directories to delete. One listener for the whole module, so a suite that boots many loops never stacks listeners.
+ */
+const exitCleanup = { processes: new Set<ChildProcess>(), paths: new Set<string>() };
+process.once("exit", () => {
+  for (const child of exitCleanup.processes) child.kill("SIGKILL");
+  for (const path of exitCleanup.paths) rmSync(path, { recursive: true, force: true });
+});
+
 export interface TestNats {
   readonly url: string;
   stop(): Promise<void>;
@@ -65,11 +75,8 @@ export async function startTestNats(): Promise<TestNats> {
     stdio: ["ignore", "pipe", "pipe"],
   });
   // A suite that dies (a timeout, a crash) must not leave its NATS server behind: it holds a port and a store.
-  const killOnExit = () => {
-    child.kill("SIGKILL");
-    rmSync(store, { recursive: true, force: true });
-  };
-  process.once("exit", killOnExit);
+  exitCleanup.processes.add(child);
+  exitCleanup.paths.add(store);
   const url = await new Promise<string>((resolveUrl, rejectUrl) => {
     let output = "";
     const timer = setTimeout(() => rejectUrl(new Error(`nats-server did not start: ${output.slice(-500)}`)), 15_000);
@@ -91,7 +98,7 @@ export async function startTestNats(): Promise<TestNats> {
   return {
     url,
     async stop() {
-      process.removeListener("exit", killOnExit);
+      exitCleanup.processes.delete(child);
       child.kill("SIGTERM");
       await new Promise<void>((resolveExit) => {
         if (child.exitCode !== null) return resolveExit();
@@ -102,6 +109,7 @@ export async function startTestNats(): Promise<TestNats> {
         }, 5_000);
       });
       rmSync(store, { recursive: true, force: true });
+      exitCleanup.paths.delete(store);
     },
   };
 }
@@ -330,7 +338,7 @@ export class FullLoop {
       // part of the directory after the cleanup: remove it again now and once more when the process exits.
       const stateDir = this.stateDir;
       rmSync(stateDir, { recursive: true, force: true });
-      process.once("exit", () => rmSync(stateDir, { recursive: true, force: true }));
+      exitCleanup.paths.add(stateDir);
     }
   }
 }
