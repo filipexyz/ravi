@@ -25,7 +25,7 @@ import {
   serializeRuntimeCredential,
   setRuntimeCredentialEnabled,
 } from "../../runtime/credential-store.js";
-import { selectRuntimeCredential } from "../../runtime/credential-pool.js";
+import { previewRuntimeCredentialResolution } from "../../runtime/credential-resolver.js";
 import { findRuntimeCredentialSecretShapeMismatch } from "../../runtime/credential-secret-shape.js";
 import { refreshRuntimeCredential, refreshRuntimeCredentialPool } from "../../runtime/credential-refresh.js";
 import {
@@ -533,21 +533,36 @@ export class RuntimeCredentialsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
   ) {
     if (!provider?.trim()) fail("--provider is required.");
-    const result = selectRuntimeCredential({
+    const requestedUpstream = upstream?.trim() || undefined;
+    // The same normalized request, pool filter and secret checks a session
+    // start and the `sessions update` probe run: when this says "selected",
+    // the start binds it; when it does not, each refusal says why.
+    const result = previewRuntimeCredentialResolution({
       runtimeProvider: provider.trim(),
-      upstreamProvider: upstream?.trim() || undefined,
+      upstreamProvider: requestedUpstream,
       model: model?.trim() || undefined,
       agentId: agentId?.trim() || undefined,
       taskProfile: taskProfile?.trim() || undefined,
     });
     const payload = {
-      selected: result.credential ? serializeRuntimeCredential(result.credential, { includeBindings: true }) : null,
+      request: {
+        runtimeProvider: result.request.runtimeProvider,
+        upstreamProvider: result.request.upstreamProvider ?? null,
+        upstreamSource: requestedUpstream ? "requested" : result.request.upstreamProvider ? "derived" : "none",
+        model: result.request.model ?? null,
+        agentId: result.request.agentId ?? null,
+        taskProfile: result.request.taskProfile ?? null,
+      },
+      selected: result.selected ? serializeRuntimeCredential(result.selected, { includeBindings: true }) : null,
       candidates: result.candidates.map((item) => serializeRuntimeCredential(item)),
       rejected: result.rejected,
     };
     printPayload(payload, asJson, () => {
-      if (result.credential) console.log(`Selected ${result.credential.id} (${result.credential.label})`);
+      if (result.selected) console.log(`Selected ${result.selected.id} (${result.selected.label})`);
       else console.log("No eligible runtime credential selected.");
+      for (const item of result.rejected) {
+        console.log(`  refused ${item.label}: ${item.reason}${item.detail ? ` (${item.detail})` : ""}`);
+      }
     });
     return payload;
   }

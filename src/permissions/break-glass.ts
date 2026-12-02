@@ -106,22 +106,26 @@ function definitionCapabilities(definition: TagDefinition): CapabilityLike[] {
 
 // The scope holds a token that is switched off when the approved body returns,
 // so a continuation the body scheduled never sees an open approval.
-const approvedBreakGlassGrant = new AsyncLocalStorage<{ approval: string; active: boolean }>();
+// `kind` says what the owner approved: `grant` (a break-glass tag or grant, a
+// denial card) or `agent-contact-sandbox` (turning one agent's contact sandbox
+// to `agent`). It is set by the function that opens the scope, never read from
+// the approval id, so no id an outside caller supplies can widen the scope.
+type ApprovedScopeKind = "grant" | "agent-contact-sandbox";
+const approvedBreakGlassGrant = new AsyncLocalStorage<{ approval: string; kind: ApprovedScopeKind; active: boolean }>();
 
 function approvalOpen(): boolean {
   return approvedBreakGlassGrant.getStore()?.active === true;
 }
 
 /**
- * The approval scope of an owner-approved `agent-contact-sandbox` request. Only
- * a scope opened with this prefix lets the contact-sandbox guard through; any
- * other approval (full access, a denial card) does not.
+ * Only a scope opened by `runApprovedAgentContactSandboxChange` (an
+ * owner-approved `agent-contact-sandbox` request) lets the contact-sandbox
+ * guard through. It reads the scope's typed `kind`, never the approval id: any
+ * other approval (full access, a denial card), whatever its id, does not open it.
  */
-export const CONTACT_SANDBOX_APPROVAL_PREFIX = "agent-contact-sandbox:";
-
 function contactSandboxApprovalOpen(): boolean {
   const store = approvedBreakGlassGrant.getStore();
-  return store?.active === true && store.approval.startsWith(CONTACT_SANDBOX_APPROVAL_PREFIX);
+  return store?.active === true && store.kind === "agent-contact-sandbox";
 }
 
 export const BREAK_GLASS_REQUEST_COMMAND =
@@ -194,6 +198,11 @@ interface AgentPermissionsConfigLike {
   contactSandbox?: string | null;
 }
 
+/** Only an explicit "restricted" turns the contact sandbox on; anything else is the agent's own sandbox. */
+function contactSandboxModeOf(config: AgentPermissionsConfigLike | null | undefined): "agent" | "restricted" {
+  return config?.contactSandbox === "restricted" ? "restricted" : "agent";
+}
+
 /** Break-glass an agent runtime config carries: the full-access profile or break-glass capabilities. */
 export function agentConfigBreakGlassReasons(
   config: AgentPermissionsConfigLike | null | undefined,
@@ -206,9 +215,9 @@ export function agentConfigBreakGlassReasons(
   // chat-only drops every capability at runtime, so it confers nothing EFFECTIVE.
   // What it stores still counts ("stored"): another profile change would wake it.
   if (profile === "chat-only" && mode === "effective") return [];
+  // The contact sandbox is off by default (contact turns run in the agent's own sandbox), so
+  // `contactSandbox: "agent"` is no longer break-glass of its own: every agent has it.
   const reasons = profile === "full-access" ? ["full-access"] : [];
-  // A contact turn in the agent's own sandbox hands that person the agent's disk.
-  if (config.contactSandbox === "agent") reasons.push("contact-sandbox-agent");
   const capabilities = (config.capabilities ?? []).flatMap((value): CapabilityLike[] => {
     if (typeof value === "string") {
       const [permission, objectType, ...rest] = value.split(":");
@@ -235,10 +244,13 @@ export function agentConfigBreakGlassReasons(
  * agent's own ceiling is out of this check (spec permissions/break-glass).
  */
 /**
- * `contactSandbox: "agent"` hands an agent's disk to the people who talk to it. That power is not the
- * agent's own, so the usual exits do not apply: an agent that already holds break-glass, or an agent
- * changing itself, is still refused. Only the operator terminal turns it on, or the owner's approval of
- * that exact change (`ravi permissions request contact-sandbox --to agent:<id>`); no other approval opens it.
+ * Leaving an explicit `contactSandbox: "restricted"` hands an agent's disk to the people who talk to it.
+ * The contact sandbox is off by default, so only an agent the operator restricted on purpose has
+ * something to lose here. That power is not the agent's own, so the usual exits do not apply: an agent
+ * that already holds break-glass, or an agent changing itself, is still refused. Only the operator
+ * terminal lifts it, or the owner's approval of that exact change
+ * (`ravi permissions request contact-sandbox --to agent:<id> --execute`); no other approval opens it.
+ * Turning the sandbox on (restricted) is never refused.
  */
 export function assertContactSandboxChangeAllowed(
   action: string,
@@ -246,13 +258,13 @@ export function assertContactSandboxChangeAllowed(
   before: AgentPermissionsConfigLike | null | undefined,
   after: AgentPermissionsConfigLike | null | undefined,
 ): void {
-  if (after?.contactSandbox !== "agent" || before?.contactSandbox === "agent") return;
+  if (contactSandboxModeOf(after) !== "agent" || contactSandboxModeOf(before) === "agent") return;
   // Only the operator terminal, or the owner's approval of this exact change (an `agent-contact-sandbox`
   // request): no other approval opens it.
   if (contactSandboxApprovalOpen()) return;
   if (!callerIsAgentOrRemote()) return;
   throw new CliExpectedError(
-    `${action}: contactSandbox agent on ${targetAgentId} gives the agent's disk to its contacts and is for the operator terminal; no agent turns it on, for itself or another agent.`,
+    `${action}: lifting contactSandbox restricted on ${targetAgentId} gives the agent's disk to its contacts and is for the operator terminal; no agent lifts it, for itself or another agent.`,
     "FULL_ACCESS_APPROVAL_REQUIRED",
     3,
     `Ask the owner to approve it, in the channel where they are: ravi permissions request contact-sandbox --to agent:${targetAgentId} --execute`,
@@ -337,9 +349,29 @@ export function runApprovedBreakGlassGrant<T>(
   approval: string,
   fn: () => T extends PromiseLike<unknown> ? never : T,
 ): T {
+  return runApprovedScope(approval, "grant", fn);
+}
+
+/**
+ * Run the write of an owner-approved `agent-contact-sandbox` request: the only
+ * scope that opens the contact-sandbox guard. Also opens the storage sinks, as
+ * any approved scope does.
+ */
+export function runApprovedAgentContactSandboxChange<T>(
+  requestId: string,
+  fn: () => T extends PromiseLike<unknown> ? never : T,
+): T {
+  return runApprovedScope(requestId, "agent-contact-sandbox", fn);
+}
+
+function runApprovedScope<T>(
+  approval: string,
+  kind: ApprovedScopeKind,
+  fn: () => T extends PromiseLike<unknown> ? never : T,
+): T {
   // The scope must close when fn returns: an async body would let every
   // continuation after an await inherit an open approval (review N7).
-  const token = { approval, active: true };
+  const token = { approval, kind, active: true };
   try {
     return approvedBreakGlassGrant.run(token, () => {
       const result = fn() as T;

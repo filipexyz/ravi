@@ -27,6 +27,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { nats } from "../nats.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
+import { withOperatorPrivateReader } from "../knowledge/turn/audience.js";
 import { withKnowledgePreamble } from "../knowledge/turn/preamble.js";
 import {
   dbGetDaemonRestartPendingMessages,
@@ -103,6 +104,7 @@ import type { RuntimeSafeEmit } from "./host-event-loop.js";
 import { markRuntimeLiveIdle, updateRuntimeLiveState } from "./live-state.js";
 import { FATAL_TOOL_FAILURE_REASON } from "./fatal-tool-failure.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
+import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
 import { isUserFacingPromptSource, reportRuntimePromptIntakeFailure } from "./intake-failure.js";
 import {
@@ -160,8 +162,7 @@ const RUNTIME_RECOVERY_RESTART_LIMITS: Readonly<Partial<Record<string, number>>>
   [PROVIDER_TRANSPORT_FAILURE_REASON]: MAX_PROVIDER_TRANSPORT_FAILURE_RESTARTS,
   [FATAL_TOOL_FAILURE_REASON]: MAX_FATAL_TOOL_FAILURE_RESTARTS,
 };
-const RUNTIME_RECOVERY_EXHAUSTED_USER_MESSAGE =
-  "The agent could not respond right now. Send another message to try again.";
+const RUNTIME_RECOVERY_EXHAUSTED_USER_MESSAGE: string = PERSON_FAILURE_SENTENCES.recoveryExhausted;
 const RUNTIME_RESTART_EXHAUSTED_ERROR =
   "Runtime provider stream closed repeatedly. Automatic recovery was stopped; send a new message to retry.";
 const NATIVE_STEER_ACTIVE_TURN_MAX_IDLE_MS = 30_000;
@@ -1273,6 +1274,9 @@ export class RuntimeSessionDispatcher {
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
     prompt = withKnowledgePreamble(prompt, { agentId: agent.id, sessionName });
+    // Who reads the answer is decided here, never by a producer: the operator alone, in their own
+    // direct chat or the terminal, sees a failed turn's cause (spec quality/error-contract).
+    prompt = withOperatorPrivateReader(prompt, { agentId: agent.id, sessionName });
     const sessionRuntimeProviderOverride =
       prompt._observation && prompt._runtimeProviderId ? undefined : sessionEntry?.runtimeProviderOverride;
     let modelBrokerPlan: RuntimeModelBrokerPlan | undefined;

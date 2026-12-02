@@ -1,4 +1,5 @@
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { getRecentHistory } from "../db.js";
@@ -1377,7 +1378,7 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
       {
         topic: "ravi.session.recovery-loop.response",
         data: expect.objectContaining({
-          response: "Error: The agent could not respond right now. Send another message to try again.",
+          response: `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`,
           target: expect.objectContaining({ channel: "slack", chatId: "C123" }),
         }),
       },
@@ -5953,6 +5954,8 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       const heartbeat = dispatcher.handlePromptImmediate("knowledge-heartbeat", {
         prompt: "check HEARTBEAT.md",
         _heartbeat: true,
+        // A producer cannot claim the operator reads alone: the dispatcher decides.
+        _operatorPrivateReader: true,
       });
       await new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -5972,6 +5975,9 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       expect(heartbeatPrompt._runtimePrompt).toContain(`${KNOWLEDGE_AUDIENCE_LINES.none}\ncheck HEARTBEAT.md`);
       expect(heartbeatPrompt._runtimePrompt).not.toContain("audience=operator");
       expect(heartbeatPrompt._runtimePrompt?.split("[knowledge]")).toHaveLength(2);
+      // Who reads a failed turn's cause is decided by the dispatcher, never by the producer.
+      expect(cliPrompt._operatorPrivateReader).toBe(true);
+      expect(heartbeatPrompt._operatorPrivateReader).toBeUndefined();
 
       dispatcher.shutdownAll();
       await Promise.all([cli, heartbeat]);

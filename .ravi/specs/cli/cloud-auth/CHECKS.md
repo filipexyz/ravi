@@ -77,3 +77,33 @@ Expected:
 - safe server errors retain stable codes.
 
 - `src/runtime/runtime-request-context.test.ts` verifies human work handoffs use the original contact for Bases/access and do not become personal connector consent; notifications remain agent turns.
+
+## One Refresh Per Machine
+
+- `src/cloud-auth/refresh-race.test.ts` runs six real processes holding the same
+  login against a Console that rotates and revokes like the real one: the
+  Console sees one refresh, the session is not revoked, all six end with the
+  same login, and the lock file is gone.
+- A holder with an old token adopts the newer stored login without calling the
+  Console; a refusal never deletes a newer login stored meanwhile; a lost login
+  is deleted, recorded without token material, not retryable, and names
+  `ravi login`; a new login removes the record; the race answer is retryable.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: one notice per loss, a
+  new loss after a new login is told again, an unconfirmed delivery is retried,
+  the owner's next chat is tried, a dry run sends nothing.
+- `src/cloud-auth/refresh-race.test.ts`: two holders refused in turn keep one
+  loss record (same id), with the user id.
+- `src/cloud-auth/refresh-lock.test.ts`: a live holder refreshing longer than
+  the stale limit keeps the lock (the heartbeat touches it).
+- `src/cloud-auth/chat-relogin.test.ts`: the same account restores the login,
+  another account stores nothing, an unapproved link expires, no Console address
+  gives no link.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: the notice carries the
+  approval link and no terminal; a pending link blocks a second one; the owner
+  hears the outcome; after a wrong account a new link goes out an hour later.
+- `src/cloud-auth/chat-relogin.test.ts`: a loss record with no account gets no
+  link; a Console refusal that is not the account check is `failed`, not
+  `wrong_account`.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: with the approval still
+  pending (a restarted daemon), a new link goes out once the first link's
+  validity plus the margin has passed.

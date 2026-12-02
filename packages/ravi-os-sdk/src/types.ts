@@ -6398,7 +6398,9 @@ export type ChannelsBackendIngressReturn = {
     category: "validation" | "authentication" | "authorization" | "capacity" | "availability" | "internal";
     code: "INVALID_REQUEST" | "IDEMPOTENCY_CONFLICT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "LOCAL_PERMISSION_DENIED" | "NOT_FOUND" | "RATE_LIMITED" | "OVERLOADED" | "UNAVAILABLE" | "INTERNAL";
     correlationId?: string;
+    reason?: "usage_limit" | "rate_limited" | "provider_unavailable" | "no_credit" | "access_blocked" | "access_unavailable" | "account_problem" | "model_unavailable" | "runtime_unavailable" | "invalid_request" | "internal" | "unknown";
     retryAfterMs?: number;
+    retryAt?: number;
     retryable: boolean;
   };
   protocol: "ravi.channel.backend";
@@ -6434,7 +6436,9 @@ export type ChannelsBackendRuntimeInterruptReturn = {
     category: "validation" | "authentication" | "authorization" | "capacity" | "availability" | "internal";
     code: "INVALID_REQUEST" | "IDEMPOTENCY_CONFLICT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "LOCAL_PERMISSION_DENIED" | "NOT_FOUND" | "RATE_LIMITED" | "OVERLOADED" | "UNAVAILABLE" | "INTERNAL";
     correlationId?: string;
+    reason?: "usage_limit" | "rate_limited" | "provider_unavailable" | "no_credit" | "access_blocked" | "access_unavailable" | "account_problem" | "model_unavailable" | "runtime_unavailable" | "invalid_request" | "internal" | "unknown";
     retryAfterMs?: number;
+    retryAt?: number;
     retryable: boolean;
   };
   protocol: "ravi.channel.runtime-events";
@@ -6513,7 +6517,9 @@ export type ChannelsBackendRuntimeReadbackReturn = {
         category: "validation" | "authentication" | "authorization" | "capacity" | "availability" | "internal";
         code: "INVALID_REQUEST" | "IDEMPOTENCY_CONFLICT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "LOCAL_PERMISSION_DENIED" | "NOT_FOUND" | "RATE_LIMITED" | "OVERLOADED" | "UNAVAILABLE" | "INTERNAL";
         correlationId?: string;
+        reason?: "usage_limit" | "rate_limited" | "provider_unavailable" | "no_credit" | "access_blocked" | "access_unavailable" | "account_problem" | "model_unavailable" | "runtime_unavailable" | "invalid_request" | "internal" | "unknown";
         retryAfterMs?: number;
+        retryAt?: number;
         retryable: boolean;
       };
       state: "completed" | "failed" | "interrupted";
@@ -22726,6 +22732,7 @@ export type SessionsThreadSendReturn = {
     handoffId: string;
   }>;
   receipt?: {
+    confirmedAfterTimeout?: true;
     dedupeWindowSeconds: number;
     deduplicatedBy: "key" | "content";
     idempotencyKey: string | null;

@@ -3,7 +3,13 @@ import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { buildSessionRelayTurnOrigin } from "../../runtime/turn-origin.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import type { ContactPacket } from "../packet/packet.js";
-import { type KnowledgeAudienceDeps, knowledgeAudienceForPrompt, resolveKnowledgeAudience } from "./audience.js";
+import {
+  isOperatorPrivateReader,
+  type KnowledgeAudienceDeps,
+  knowledgeAudienceForPrompt,
+  resolveKnowledgeAudience,
+  withOperatorPrivateReader,
+} from "./audience.js";
 
 const OWNER = "c_owner";
 const CLIENT = "c_client";
@@ -226,5 +232,52 @@ describe("knowledgeAudienceForPrompt", () => {
         }),
       ),
     ).toBe("none");
+  });
+});
+
+// A failed turn shows the cause only to the operator reading alone (spec quality/error-contract).
+describe("isOperatorPrivateReader", () => {
+  it("is the owner in their own direct chat, and the operator's CLI or relay with no chat", () => {
+    expect(isOperatorPrivateReader(dm(OWNER, OWNER_CHAT), ctx, deps())).toBe(true);
+    expect(isOperatorPrivateReader({ prompt: "q", _cliDestination: true }, ctx, deps())).toBe(true);
+    expect(
+      isOperatorPrivateReader({ prompt: "q", _turnOrigin: buildSessionRelayTurnOrigin("send") }, ctx, deps()),
+    ).toBe(true);
+  });
+
+  it("is never a group, even the owner's own message there", () => {
+    const prompt = dm(OWNER, "120363000000000001@g.us");
+    prompt.context = { ...prompt.context!, isGroup: true };
+    const groupDeps = deps({ sessionKeyFor: () => "agent:main:whatsapp:wa-main:group:120363000000000001" });
+    expect(knowledgeAudienceForPrompt(prompt, ctx, groupDeps)).toBe("operator");
+    expect(isOperatorPrivateReader(prompt, ctx, groupDeps)).toBe(false);
+  });
+
+  it("is never a client, an unlinked owner, an automation or a relay into someone else's chat", () => {
+    expect(isOperatorPrivateReader(dm(CLIENT, CLIENT_CHAT), ctx, deps())).toBe(false);
+    expect(isOperatorPrivateReader(dm(OWNER, OWNER_CHAT), ctx, deps({ isLinkedOwner: () => false }))).toBe(false);
+    expect(isOperatorPrivateReader(dm(OWNER, OWNER_CHAT, { _heartbeat: true }), ctx, deps())).toBe(false);
+    const relayToClient: RuntimeLaunchPrompt = {
+      prompt: "q",
+      _turnOrigin: buildSessionRelayTurnOrigin("send"),
+      source: { channel: "whatsapp", accountId: "wa-main", chatId: CLIENT_CHAT },
+    };
+    expect(isOperatorPrivateReader(relayToClient, ctx, deps())).toBe(false);
+  });
+
+  it("fails closed when a lookup throws", () => {
+    const throwing = deps({
+      ownerContactIds: () => {
+        throw new Error("db gone");
+      },
+    });
+    expect(isOperatorPrivateReader(dm(OWNER, OWNER_CHAT), ctx, throwing)).toBe(false);
+  });
+
+  it("drops what a producer claims and sets the mark only for the operator", () => {
+    const claimed = withOperatorPrivateReader(dm(CLIENT, CLIENT_CHAT, { _operatorPrivateReader: true }), ctx, deps());
+    expect(claimed._operatorPrivateReader).toBeUndefined();
+    expect("_operatorPrivateReader" in claimed).toBe(false);
+    expect(withOperatorPrivateReader(dm(OWNER, OWNER_CHAT), ctx, deps())._operatorPrivateReader).toBe(true);
   });
 });

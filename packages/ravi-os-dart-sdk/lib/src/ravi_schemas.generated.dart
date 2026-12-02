@@ -5518,7 +5518,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "contactSandbox": {
-      "description": "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: the owner approves it in the channel (`ravi permissions request contact-sandbox --to agent:<id>`), or the operator terminal sets it",
+      "description": "How a contact turn runs on codex: agent (default: the agent's own sandbox; the contact gets the agent's disk write power, and every ravi call is still bounded by the contact's ceiling) or restricted (opt-in: a read-only sandbox without network). Leaving restricted is break-glass: the owner approves it in the channel (`ravi permissions request contact-sandbox --to agent:<id> --execute`), or the operator terminal sets it",
       "type": "string"
     },
     "execute": {
@@ -35115,9 +35115,31 @@ class RaviSchemas {
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
           "type": "string"
         },
+        "reason": {
+          "enum": [
+            "usage_limit",
+            "rate_limited",
+            "provider_unavailable",
+            "no_credit",
+            "access_blocked",
+            "access_unavailable",
+            "account_problem",
+            "model_unavailable",
+            "runtime_unavailable",
+            "invalid_request",
+            "internal",
+            "unknown"
+          ],
+          "type": "string"
+        },
         "retryAfterMs": {
           "exclusiveMinimum": 0,
           "maximum": 86400000,
+          "type": "integer"
+        },
+        "retryAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
           "type": "integer"
         },
         "retryable": {
@@ -35297,9 +35319,31 @@ class RaviSchemas {
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
           "type": "string"
         },
+        "reason": {
+          "enum": [
+            "usage_limit",
+            "rate_limited",
+            "provider_unavailable",
+            "no_credit",
+            "access_blocked",
+            "access_unavailable",
+            "account_problem",
+            "model_unavailable",
+            "runtime_unavailable",
+            "invalid_request",
+            "internal",
+            "unknown"
+          ],
+          "type": "string"
+        },
         "retryAfterMs": {
           "exclusiveMinimum": 0,
           "maximum": 86400000,
+          "type": "integer"
+        },
+        "retryAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
           "type": "integer"
         },
         "retryable": {
@@ -35682,9 +35726,31 @@ class RaviSchemas {
                   "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
                   "type": "string"
                 },
+                "reason": {
+                  "enum": [
+                    "usage_limit",
+                    "rate_limited",
+                    "provider_unavailable",
+                    "no_credit",
+                    "access_blocked",
+                    "access_unavailable",
+                    "account_problem",
+                    "model_unavailable",
+                    "runtime_unavailable",
+                    "invalid_request",
+                    "internal",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
                 "retryAfterMs": {
                   "exclusiveMinimum": 0,
                   "maximum": 86400000,
+                  "type": "integer"
+                },
+                "retryAt": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
                   "type": "integer"
                 },
                 "retryable": {
@@ -118547,6 +118613,10 @@ class RaviSchemas {
     "receipt": {
       "additionalProperties": false,
       "properties": {
+        "confirmedAfterTimeout": {
+          "const": true,
+          "type": "boolean"
+        },
         "dedupeWindowSeconds": {
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,

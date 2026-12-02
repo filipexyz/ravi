@@ -15,7 +15,7 @@ import {
   connectorNotLinkedError,
 } from "../link/connectors.js";
 import { cloudErrorToContractError } from "./cloud-error-contract.js";
-import { ContractError, expectedErrorToContractError } from "./agent-contract.js";
+import { ContractError, expectedErrorToContractError, mapExecutionErrorToContractError } from "./agent-contract.js";
 import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import { threadSendPublishTimeoutError } from "../sessions/thread-send-timeout.js";
 import { presentationProfile, withPresentationContract } from "./library-contract.js";
@@ -2614,6 +2614,56 @@ describe("gateway requirement for runtime context keys", () => {
     expect(text).not.toContain("Nothing was run");
   });
 
+  it("names the provider sandbox when a connect never opened inside it, and asks for no retry", () => {
+    const sandboxes = [{ CODEX_SANDBOX_NETWORK_DISABLED: "1" }, { CODEX_SANDBOX: "seatbelt" }];
+    for (const env of sandboxes) {
+      for (const code of ["FailedToOpenSocket", "ECONNREFUSED", "EPERM", "EACCES", "ConnectionRefused"]) {
+        const error = gatewayTransportFailureError(
+          "nba sql",
+          Object.assign(new Error("Was there a typo in the url or port?"), { code }),
+          env,
+        );
+        expect(error.code).toBe("GATEWAY_REQUIRED");
+        expect(error.message).toContain("provider sandbox blocked");
+        expect(error.message).toContain(`connect failed: ${code}`);
+        expect(error.message).toContain("nothing was run");
+        expect(error.message).toContain("contactSandbox restricted");
+        expect(error.details.retryable).toBe(false);
+        expect(error.details.transient).toBe(false);
+        expect(error.details.mayHaveRun).toBeUndefined();
+      }
+    }
+  });
+
+  it("keeps the may-have-run transport error outside a sandbox, and for a failure after the connect", () => {
+    const refused = Object.assign(new Error("refused"), { code: "FailedToOpenSocket" });
+    // No sandbox: a refused connect is a daemon restarting, retried as before.
+    expect(gatewayTransportFailureError("nba sql", refused, {}).code).toBe("SERVER_UNAVAILABLE");
+    // In a sandbox, a reset or timeout after the request left is not the sandbox.
+    const reset = Object.assign(new Error("socket reset"), { code: "ECONNRESET" });
+    const late = gatewayTransportFailureError("nba sql", reset, { CODEX_SANDBOX_NETWORK_DISABLED: "1" });
+    expect(late.code).toBe("SERVER_UNAVAILABLE");
+    expect(late.details.mayHaveRun).toBe(true);
+    expect(gatewayTransportFailureError("nba sql", new Error("no code"), { CODEX_SANDBOX: "seatbelt" }).code).toBe(
+      "SERVER_UNAVAILABLE",
+    );
+  });
+
+  it("blames the sandbox on a refused probe under CODEX_SANDBOX too, not only CODEX_SANDBOX_NETWORK_DISABLED", async () => {
+    await resolveAutoHostCliGateway(
+      {},
+      {
+        installedOperator: true,
+        stateDir: "/home/user/.ravi",
+        probeSocketDetailed: async () => ({ ok: false, reason: "refused" }),
+      },
+    );
+    expect(isProviderSandboxBlockingGateway({ CODEX_SANDBOX: "seatbelt" })).toBe(true);
+    const error = gatewayRequiredError("pages published", true, { CODEX_SANDBOX: "seatbelt" });
+    expect(error.details.retryable).toBe(false);
+    expect(error.message).toContain("connect failed: refused");
+  });
+
   it("carries mayHaveRun into the JSON envelope", () => {
     const lines: string[] = [];
     const original = console.log;
@@ -3575,7 +3625,13 @@ describe("Ravi app CLI failures over the gateway", () => {
 describe("thread-send under a saturated daemon", () => {
   it("turns a prompt publish that never got its ack into a typed, retryable, may-have-run failure", async () => {
     const op = "sessions thread-send";
-    const timeout = new SessionPromptPublishTimeoutError(3, "slack-thread-send:r:k", new Error("TIMEOUT"));
+    const timeout = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "slack-thread-send:r:k",
+      waitedMs: 21_500,
+      cause: new Error("TIMEOUT"),
+    });
     const contract = expectedErrorToContractError(op, threadSendPublishTimeoutError(timeout));
     expect(contract).not.toBeNull();
     // What the agent in the turn sees after the gateway round-trip.
@@ -3621,5 +3677,70 @@ describe("a 2xx gateway answer with no body", () => {
         bodyBytes: new Uint8Array(),
       }),
     ).toBeNull();
+  });
+});
+
+describe("any command whose session prompt was not confirmed in time", () => {
+  it("names the operation, where it stopped, whether it may have run and whether repeating is safe", async () => {
+    const op = "sessions report";
+    const timeout = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 1,
+      messageId: undefined,
+      waitedMs: 5_000,
+      cause: Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" }),
+    });
+    const contract = mapExecutionErrorToContractError(op, timeout);
+    expect(contract.code).toBe("PROMPT_PUBLISH_TIMEOUT");
+    const response = contractErrorResponse(contract);
+    const wire = JSON.parse(await response.text());
+    expect(wire.error.message).not.toContain("failed internally");
+    expect(wire.error.message).toContain("sessions report");
+    expect(wire.error.retryable).toBe(true);
+    expect(wire.error.transient).toBe(true);
+    expect(wire.error.mayHaveRun).toBe(true);
+    // No message id: a blind repeat could queue it twice, so the advice is to check first.
+    expect(wire.error.suggestedAction).toContain("check the session's history");
+  });
+
+  it("does not call a repeat safe when the command's id is new on every run, and does when it is stable", () => {
+    // `sessions report` publishes `automation-run-report:<run>:<random>`: a repeat is a second report.
+    const random = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "automation-run-report:run:9b1f",
+      waitedMs: 21_000,
+      cause: new Error("TIMEOUT"),
+    });
+    const randomAdvice = mapExecutionErrorToContractError("sessions report", random).envelope().error.suggestedAction;
+    expect(randomAdvice).toContain("check the session's history");
+    expect(randomAdvice).not.toContain("never queues twice");
+    // An id derived from the content or the caller's key: the same command repeated carries it again.
+    const stable = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "automation-run-return:run",
+      repeatable: true,
+      waitedMs: 21_000,
+      cause: new Error("TIMEOUT"),
+    });
+    const stableAdvice = mapExecutionErrorToContractError("sessions close-thread", stable).envelope().error
+      .suggestedAction;
+    expect(stableAdvice).toContain("never queues twice");
+  });
+
+  it("says nothing was queued when it stopped before the publish", () => {
+    const timeout = new SessionPromptPublishTimeoutError({
+      phase: "infrastructure",
+      attempts: 0,
+      messageId: "m",
+      waitedMs: 5_000,
+      cause: new Error("TIMEOUT"),
+    });
+    const contract = mapExecutionErrorToContractError("sessions send", timeout);
+    const envelope = contract.envelope();
+    expect(envelope.error.mayHaveRun).toBe(false);
+    expect(envelope.error.retryable).toBe(true);
+    expect(envelope.error.suggestedAction).toContain("Nothing was queued");
   });
 });

@@ -4,6 +4,7 @@ import { nats } from "../nats.js";
 import { updateSessionContext, updateSessionDisplayName, updateSessionSource } from "../router/index.js";
 import { dbGetSetting } from "../router/router-db.js";
 import { createSessionTraceRunId, recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
+import { logRef } from "../channels/log-ref.js";
 import { logger } from "../utils/logger.js";
 import { DEFAULT_RUNTIME_PROVIDER_ID, assertRuntimeCompatibility } from "./provider-registry.js";
 import { completeRuntimeCredentialAttempt, markRuntimeCredentialAttemptStarted } from "./credential-store.js";
@@ -46,7 +47,7 @@ import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./tas
 import { updateRuntimeLiveState } from "./live-state.js";
 import { applyProviderModelRule } from "./model-catalog.js";
 import { ensureObserverBindingsForSession } from "./observation-plane.js";
-import { formatUserFacingTurnFailure, publicRuntimeFailureDetail } from "./public-failure.js";
+import { formatUserFacingTurnFailure, operatorRuntimeFailureDetail } from "./public-failure.js";
 import {
   formatRuntimeCredentialWaitNotice,
   isRuntimeCredentialUnavailableError,
@@ -313,7 +314,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
 
   log.info("startRuntimeSession", {
     sessionName,
-    dbSessionKey,
+    sessionRef: logRef(dbSessionKey),
     provider: runtimeProviderId,
     providerSessionId: canResumeStoredSession ? storedProviderSessionId : undefined,
     willResume: canResumeStoredSession,
@@ -607,7 +608,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     drainPendingStarts();
     updateRuntimeLiveState(sessionName, {
       activity: "blocked",
-      summary: publicRuntimeFailureDetail(err),
+      // The live state is read by agents and the operator (`ravi sessions`): the cause, not the chat sentence.
+      summary: operatorRuntimeFailureDetail(err),
       agentId: agent.id,
       runId,
       provider: runtimeProviderId,
@@ -652,7 +654,12 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     });
 
     if (resolvedSource && agent.mode !== "sentinel" && credentialHold?.notify !== false) {
-      const failureText = formatUserFacingTurnFailure(err);
+      // The operator alone, in their own direct chat, also reads the cause of the failed start.
+      const failureText = formatUserFacingTurnFailure(
+        err,
+        Date.now(),
+        prompt._operatorPrivateReader ? { cause: operatorRuntimeFailureDetail(err) } : undefined,
+      );
       await nats.emit(`ravi.session.${sessionName}.response`, {
         response: credentialHold?.held
           ? `${failureText} ${formatRuntimeCredentialWaitNotice(RETAINED_REQUEST_TTL_MS)}`

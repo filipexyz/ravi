@@ -1492,7 +1492,7 @@ async function requestAgentFullAccessApproval(
 }
 
 /**
- * `permissions request contact-sandbox --to agent:<id>`: ask the installation
+ * `permissions request contact-sandbox --to agent:<id> --execute`: ask the installation
  * owner, in the channel where they are, to let one agent run its contacts in
  * the agent's own sandbox (`contactSandbox: "agent"`), which gives them the
  * agent's disk. Nothing changes until the owner approves that exact plan (the
@@ -1512,7 +1512,14 @@ async function requestAgentContactSandboxApproval(
   }
   const agent = dbGetAgent(agentId);
   if (!agent) fail.usage(`Agent not found: ${agentId}`, "List agents with `ravi agents list --json`.");
-  const beforeContactSandbox = agentContactSandboxOf(agentId) ?? "restricted";
+  const beforeContactSandbox = agentContactSandboxOf(agentId) ?? "agent";
+  if (beforeContactSandbox === "agent") {
+    fail.policy(
+      "CONTACT_SANDBOX_ALREADY_HELD",
+      `The people who talk to agent ${agentId} already run in its own sandbox: the contact sandbox is off unless the agent sets contactSandbox restricted.`,
+      "Nothing was requested. Nothing to ask the owner for.",
+    );
+  }
   const plan: GrantRequestPlan = {
     profile: "agent-contact-sandbox",
     agentId,

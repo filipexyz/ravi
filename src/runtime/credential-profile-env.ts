@@ -44,15 +44,45 @@ function expandHomePath(value: string): string {
   return value;
 }
 
+export interface RuntimeCredentialResolutionFailureContext {
+  upstreamProvider?: string;
+  agentId?: string;
+}
+
+/**
+ * The pool's verdict in one line an agent can repass. Each refused credential
+ * is named with its reason code and the plain cause (`detail`). The wording
+ * avoids `<word containing credential/secret/token>:` and bracketed spans: the
+ * CLI's diagnostic redactor treats those as secret assignments and replaced the
+ * whole list with "[redacted:credentials]", which is how an RUNTIME_PROBE_FAILED
+ * reached a customer with no cause at all.
+ */
 export function formatRuntimeCredentialResolutionFailure(
   runtimeProviderId: RuntimeProviderId,
   model: string | undefined,
-  rejected: Array<{ label: string; reason: string }>,
+  rejected: Array<{ label: string; reason: string; detail?: string }>,
+  context: RuntimeCredentialResolutionFailureContext = {},
 ): string {
-  const reasonSummary = rejected
-    .slice(0, 5)
-    .map((item) => `${item.label}: ${item.reason}`)
-    .join("; ");
-  const suffix = reasonSummary ? ` Rejected credentials: ${reasonSummary}.` : "";
-  return `No managed runtime credential could be resolved for provider ${runtimeProviderId}${model ? ` model ${model}` : ""}.${suffix}`;
+  const asked = [
+    context.upstreamProvider ? `upstream ${context.upstreamProvider}` : null,
+    context.agentId ? `agent ${context.agentId}` : null,
+  ].filter(Boolean);
+  const head = `No managed runtime credential could be resolved for provider ${runtimeProviderId}${model ? ` model ${model}` : ""}${asked.length ? ` (${asked.join(", ")})` : ""}.`;
+  if (rejected.length === 0) return head;
+  const shown = rejected.slice(0, 5).map((item) => {
+    const code = safeReasonCode(item.reason);
+    return item.detail
+      ? `${item.label} refused (${code}) because the ${item.detail}`
+      : `${item.label} refused (${code})`;
+  });
+  const more = rejected.length > shown.length ? `; ${rejected.length - shown.length} more refused` : "";
+  return `${head} Pool refused ${rejected.length} entr${rejected.length === 1 ? "y" : "ies"} - ${shown.join("; ")}${more}.`;
+}
+
+/** Reason codes keep their words; separators become spaces so no `key:value` reads as a secret assignment. */
+function safeReasonCode(reason: string): string {
+  return reason
+    .replace(/[:=[\]]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
