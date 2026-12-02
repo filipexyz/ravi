@@ -24,24 +24,19 @@ export const JOB_CONTINUATION_DENIED = "job_continuation_read_only";
 
 /**
  * O que uma continuação deixa rodar, por nome — nunca pelo rótulo `kind:
- * "read"`, que é só o que o autor do comando declarou. Lista curta, de
- * leituras de estado do próprio Ravi que scripts e crons de medição usam
- * (`metas/medir.sh`: `contacts find`, `daemon status`). Fica de fora o que lê
- * conteúdo de outras conversas (`sessions read`, `sessions trace`). Um teste
- * confere no registro do CLI que cada entrada existe e é declarada leitura.
+ * "read"`, que é só o que o autor do comando declarou. Só o que scripts e
+ * crons de fato chamam de dentro de um comando longo (levantado em 02/12 nos
+ * scripts do workspace: `metas/medir.sh` usa `contacts find` e `daemon
+ * status`) e `self whoami`. Nada que devolva conteúdo de outras conversas ou o
+ * prompt de uma automação (`sessions list|threads|read|trace`, `cron show`).
+ * Cada entrada tem uma prova de comportamento em
+ * `cli/job-continuation-allowlist.test.ts`: roda num estado isolado e o banco
+ * sai idêntico. Entrada nova sem prova faz o teste falhar.
  */
 export const JOB_CONTINUATION_ALLOWED_READS: ReadonlyArray<{ group: string; command: string }> = [
   { group: "contacts", command: "find" },
-  { group: "contacts", command: "list" },
-  { group: "self", command: "whoami" },
   { group: "daemon", command: "status" },
-  { group: "channels", command: "status" },
-  { group: "sessions", command: "list" },
-  { group: "sessions", command: "threads" },
-  { group: "sessions", command: "handoffs" },
-  { group: "cron", command: "list" },
-  { group: "cron", command: "show" },
-  { group: "triggers", command: "list" },
+  { group: "self", command: "whoami" },
 ];
 
 /**
