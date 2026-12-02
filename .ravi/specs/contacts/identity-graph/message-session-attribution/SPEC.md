@@ -210,6 +210,16 @@ Rules:
   benign completion reason and thereby revive queued work.
 - Historical agent-only records MUST NOT be backfilled from the last human
   or a guessed requester. Missing evidence requires a fresh verified request.
+- The session trace MUST show who a turn acts for and how that was verified
+  (`acting_for` on `adapter.request`: principal, `channel_sender` /
+  `human_request` / `person_credential` / `relay` / `automation`, the relay
+  action and producing session, and `humanRequest.originContextId`), read
+  from the turn's own resolved context. A relayed turn has no channel source,
+  so the event's actor columns stay empty; the trace MUST NOT leave that
+  emptiness as the only answer. It describes only: it MUST NOT name a person
+  the resolver did not verify, and it grants nothing. (NBA, 01/12/2026: an
+  `ask` relay carried the verified requester, but its trace showed no actor
+  and the investigation concluded the identity had been lost.)
 
 ## Delegated Work Keeps Its Requester (Slack Threads And Tasks)
 

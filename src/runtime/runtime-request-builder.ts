@@ -20,6 +20,7 @@ import {
   summarizeRuntimeCapabilities,
   type RuntimeTraceAdapterRequestInput,
 } from "../session-trace/runtime-trace.js";
+import { describeTurnActingFor } from "./turn-acting-for.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import { isSessionRelayTurn } from "./turn-origin.js";
@@ -1161,6 +1162,7 @@ async function buildRuntimeStartRequestInternal(
       commands: input.deliverableMessages.flatMap((message) => message.commands ?? []),
       runtimeCredential: runtimeCredential ? serializeRuntimeCredentialAttemptBinding(runtimeCredential) : null,
       turnProvenance: streamingSession.currentTurnProvenance ?? null,
+      actingFor: describeTurnActingFor(runtimeContext.metadata),
       signals: turnSignals,
     });
     turnSignals = null;
