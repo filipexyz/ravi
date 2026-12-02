@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   closeRouterDb,
@@ -14,6 +14,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import {
   acceptChannelIngress,
   acceptResolvedChannelIngress,
+  ingressFailureFrames,
   CHANNEL_BACKEND_PROTOCOL,
   CHANNEL_BACKEND_SCHEMA_VERSION,
   ChannelOutputSinkRegistry,
@@ -39,6 +40,8 @@ import {
   createChannelOutputHandoffIdentity,
   type ChannelOutputEmissionContext,
 } from "./output-handoff.js";
+import { buildNativeIngressRequest } from "./whatsapp/neutral-dispatcher.js";
+import { logger } from "../utils/logger.js";
 
 let stateDir: string | null = null;
 
@@ -738,5 +741,153 @@ describe("channel backend publication drain", () => {
       clearInterval: () => {},
     });
     await expect(stop()).rejects.toThrow("WORK_DRAIN_UNPROVEN");
+  });
+});
+
+describe("channel backend ingress from a native channel line", () => {
+  // A native WhatsApp line has no Omni instance: the line id is the channel instance. Fake ids only (public repo).
+  const lid = "100000000000001@lid";
+
+  function nativeResolved(options: { messageInstance?: string } = {}): ResolvedChannelIngressRequest {
+    dbCreateAgent({ id: "native-agent", name: "Native Agent", cwd: "/tmp/ravi-native-agent" });
+    const chat = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "hana",
+      platformChatId: lid,
+      chatType: "dm",
+      seenAt: Date.parse("2026-12-02T01:51:42.000Z"),
+    });
+    const stored = dbUpsertChatMessage({
+      chatId: chat.id,
+      channel: "whatsapp",
+      instanceId: options.messageInstance ?? "hana",
+      providerMessageId: "3EB0NATIVE01",
+      rawChatId: lid,
+      rawSenderId: "100000000000001",
+      normalizedSenderId: "100000000000001",
+      actorType: "contact",
+      content: { type: "text", text: "oi" },
+      providerTimestamp: Date.parse("2026-12-02T01:51:42.000Z"),
+      ingestedAt: Date.parse("2026-12-02T01:51:42.000Z"),
+    });
+    const session = getOrCreateSession(
+      "agent:native-agent:dm:5511900000009",
+      "native-agent",
+      "/tmp/ravi-native-agent",
+      {
+        name: "native-agent-dm-000009",
+      },
+    );
+    const request = buildNativeIngressRequest({
+      message: {
+        instance: "hana",
+        accountId: "hana",
+        chatJid: lid,
+        externalId: "3EB0NATIVE01",
+        dedupKey: `hana:${lid}:3EB0NATIVE01`,
+        from: "100000000000001",
+        senderPhone: "5511900000009",
+        text: "oi",
+        actor: { actorType: "contact", contactId: "contact-native" },
+      } as never,
+      agentId: "native-agent",
+      receivedAtMs: Date.parse("2026-12-02T01:51:42.000Z"),
+    });
+    return {
+      request,
+      canonical: { chatId: chat.id, messageId: stored.message.id },
+      session: { key: session.sessionKey, name: session.name ?? "native-agent-dm-000009" },
+      prompt: { prompt: "oi", source: { channel: "whatsapp", accountId: "hana", chatId: lid }, context: {} },
+    } as ResolvedChannelIngressRequest;
+  }
+
+  function captureStderr(): { text: () => string; restore: () => void } {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const spy = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    let captured = "";
+    return {
+      text: () => captured,
+      // Read the calls before restoring: mockRestore clears them.
+      restore: () => {
+        captured = spy.mock.calls.map((call) => String(call[0] ?? "")).join("");
+        spy.mockRestore();
+      },
+    };
+  }
+
+  it("accepts a direct message of a native line end to end and publishes one prompt", async () => {
+    const publishPrompt = mock(async () => {});
+    const resolved = nativeResolved();
+
+    const result = await acceptResolvedChannelIngress(resolved, { publishPrompt });
+
+    expect(result).toMatchObject({
+      disposition: "accepted",
+      binding: { channelInstanceId: "hana", agentId: "native-agent", messageId: resolved.canonical.messageId },
+    });
+    expect(dbGetChannelBackendIngressReceipt("hana", resolved.request.idempotencyKey)).toMatchObject({
+      state: "published",
+      messageId: resolved.canonical.messageId,
+    });
+    expect(publishPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs the real cause and the throw site of a persistence failure, never a placeholder", async () => {
+    // A canonical message of another line is a deterministic persistence failure with a real message.
+    const resolved = nativeResolved({ messageInstance: "another-line" });
+    const stderr = captureStderr();
+    let result: Awaited<ReturnType<typeof acceptResolvedChannelIngress>>;
+    try {
+      result = await acceptResolvedChannelIngress(resolved, { publishPrompt: async () => {} });
+    } finally {
+      stderr.restore();
+    }
+
+    expect(result).toMatchObject({ disposition: "rejected", error: { code: "INTERNAL", retryable: false } });
+    const output = stderr.text();
+    expect(output).toContain("Channel ingress persistence failed");
+    expect(output).toContain("does not match provider scope");
+    expect(output).not.toContain("Error object has no message or cause");
+    expect(output).toContain("throw site");
+    expect(output).toMatch(/frames=.*at /);
+    expect(output).not.toContain('oi"');
+  });
+
+  it("answers a busy database as retryable UNAVAILABLE, not as a final INTERNAL", async () => {
+    const resolved = nativeResolved();
+    const routerDb = await import("../router/router-db.js");
+    const busy = spyOn(routerDb, "dbAcceptChannelBackendIngress").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    const stderr = captureStderr();
+    let result: Awaited<ReturnType<typeof acceptResolvedChannelIngress>>;
+    try {
+      result = await acceptResolvedChannelIngress(resolved, { publishPrompt: async () => {} });
+    } finally {
+      stderr.restore();
+      busy.mockRestore();
+    }
+
+    expect(result).toMatchObject({
+      disposition: "rejected",
+      error: { code: "UNAVAILABLE", category: "availability", retryable: true },
+    });
+    expect(stderr.text()).toContain("database is locked");
+  });
+
+  it("keeps only the top frames of a stack, without the message line, with home paths redacted", () => {
+    const error = new Error("secret-looking provider text");
+    error.stack = [
+      "Error: secret-looking provider text",
+      ...Array.from({ length: 10 }, (_, index) => `    at fn${index} (/Users/someone/src/file.ts:${index}:1)`),
+    ].join("\n");
+
+    const frames = ingressFailureFrames(error);
+
+    expect(frames).toHaveLength(6);
+    expect(frames[0]).toBe("at fn0 (/Users/[redacted:user]/src/file.ts:0:1)");
+    expect(frames.join(" ")).not.toContain("secret-looking");
+    expect(ingressFailureFrames("not an error")).toEqual([]);
   });
 });

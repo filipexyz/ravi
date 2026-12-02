@@ -71,6 +71,32 @@ describe("logger terminal stream", () => {
       expect(output).not.toContain(secret);
   });
 
+  it("never invents a cause for an error line that carries no exception", () => {
+    logger.error("very slow db query (possible lock contention)", {
+      requestId: "request-x",
+      sqliteCode: "SQLITE_BUSY",
+      sql: "SELECT secret FROM private_table",
+    });
+
+    const output = String(stderrSpy.mock.calls[0]?.[0] ?? "");
+    expect(output).toContain("very slow db query");
+    expect(output).toContain("requestId=request-x");
+    expect(output).toContain("sqliteCode=SQLITE_BUSY");
+    expect(output).not.toContain("Error object has no message or cause");
+    expect(output).not.toContain("private_table");
+  });
+
+  it("still projects the real cause when the error line carries the exception", () => {
+    logger.error("Channel ingress persistence failed", {
+      requestId: "request-y",
+      error: new Error("database is locked"),
+    });
+
+    const output = String(stderrSpy.mock.calls[0]?.[0] ?? "");
+    expect(output).toContain("database is locked");
+    expect(output).not.toContain("Error object has no message or cause");
+  });
+
   it("preserves typed SQLite retry instrumentation without exposing the database path or exception payload", () => {
     logger.error("SQLite statement failed", {
       error: new Error("out of memory"),
