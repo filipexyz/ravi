@@ -34,15 +34,35 @@ function isRetryable(err: unknown): boolean {
 export interface OmniSenderOptions {
   /** Knowledge guard row for (Omni instance UUID, normalized JID); defaults to the knowledge.db lookup. */
   knowledgeGuard?: (instanceId: string, to: string) => GuardedSession | null;
+  /**
+   * Records the provider id of a sent message as Ravi's (the daemon passes `dbRecordChannelSentMessage`). Off by
+   * default: a sender built elsewhere (a CLI command, a test) writes nothing.
+   */
+  recordSentMessage?: (input: { providerMessageId: string; instanceId: string }) => void;
 }
 
 export class OmniSender {
   private client: OmniClient;
   private knowledgeGuard: (instanceId: string, to: string) => GuardedSession | null;
+  private recordSentMessage: (input: { providerMessageId: string; instanceId: string }) => void;
 
   constructor(apiUrl: string, apiKey: string, options: OmniSenderOptions = {}) {
     this.client = createOmniClient({ baseUrl: apiUrl, apiKey });
     this.knowledgeGuard = options.knowledgeGuard ?? ((instanceId, to) => guardedSessionForInstanceChat(instanceId, to));
+    this.recordSentMessage = options.recordSentMessage ?? (() => {});
+  }
+
+  /**
+   * Proof for another account of Ravi that receives this message: Ravi wrote it, not the person whose number this
+   * instance uses. Never fails a send that already happened.
+   */
+  private recordSent(instanceId: string, messageId: string | undefined): void {
+    if (!messageId) return;
+    try {
+      this.recordSentMessage({ providerMessageId: messageId, instanceId });
+    } catch (err) {
+      log.warn("Failed to record the provider id of a sent message", { instanceId, error: err });
+    }
   }
 
   /**
@@ -120,6 +140,7 @@ export class OmniSender {
           }),
         `send(${instanceId})`,
       )) as { messageId?: string };
+      this.recordSent(instanceId, result.messageId);
       return { messageId: result.messageId };
     } catch (err) {
       log.error("Failed to send message", { instanceId, to, error: err });
@@ -217,6 +238,7 @@ export class OmniSender {
         caption,
         ...(voiceNote ? { voiceNote: true } : {}),
       });
+      this.recordSent(instanceId, result.messageId);
       return { messageId: result.messageId };
     } catch (err) {
       log.error("Failed to send media", { instanceId, to, localPath, type, error: err });
@@ -239,6 +261,7 @@ export class OmniSender {
         to,
         base64,
       });
+      this.recordSent(instanceId, result.messageId);
       return { messageId: result.messageId };
     } catch (err) {
       log.error("Failed to send sticker", { instanceId, to, localPath, error: err });

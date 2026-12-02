@@ -2314,6 +2314,19 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_permission_denials_session
       ON permission_denials(session_key, session_name, created_at DESC);
 
+    -- Provider ids of the messages Ravi itself sent, written by the send paths only (never by an inbound).
+    -- Proof that a message which reaches another of Ravi's accounts came from Ravi, not from a person
+    -- whose number an agent account also uses. Self-pruned on write (7 days).
+    -- Keyed by the provider id alone: the sending platform generates it, and the Omni sender does not know the channel.
+    CREATE TABLE IF NOT EXISTS channel_sent_messages (
+      provider_message_id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      instance_id TEXT NOT NULL,
+      agent_id TEXT,
+      sent_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_sent_messages_sent_at ON channel_sent_messages(sent_at);
+
     -- Message metadata (transcriptions, media paths — for reply reinjection)
     CREATE TABLE IF NOT EXISTS message_metadata (
       message_id TEXT PRIMARY KEY,
@@ -12270,6 +12283,52 @@ async function deleteExpiredRowsInBatches(
     }
   }
   return total;
+}
+
+const CHANNEL_SENT_MESSAGE_TTL_MS = MESSAGE_META_TTL_MS;
+
+/**
+ * Records the provider id of a message Ravi sent through a channel account. Only send paths call this: an inbound copy
+ * of the same message (an echo, a sibling account receiving it) never writes here, so the row stays proof of who wrote
+ * it. The first send wins; rows older than 7 days are pruned on the same write.
+ */
+export function dbRecordChannelSentMessage(input: {
+  providerMessageId: string;
+  instanceId: string;
+  /** Unknown to the Omni sender; informational only, the proof is the provider id. */
+  channel?: string | null;
+  agentId?: string | null;
+  sentAt?: number;
+}): void {
+  const providerMessageId = input.providerMessageId.trim();
+  if (!providerMessageId) return;
+  const sentAt = input.sentAt ?? Date.now();
+  const database = getDb();
+  database
+    .prepare(
+      `INSERT INTO channel_sent_messages (provider_message_id, channel, instance_id, agent_id, sent_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(provider_message_id) DO NOTHING`,
+    )
+    .run(
+      providerMessageId,
+      normalizeChannelId(input.channel),
+      input.instanceId.trim(),
+      input.agentId?.trim() || null,
+      sentAt,
+    );
+  database.prepare("DELETE FROM channel_sent_messages WHERE sent_at < ?").run(sentAt - CHANNEL_SENT_MESSAGE_TTL_MS);
+}
+
+/** True when Ravi itself sent a message with this provider id, through any of its accounts (see the record above). */
+export function dbWasMessageSentByRavi(providerMessageId: string): boolean {
+  const id = providerMessageId.trim();
+  if (!id) return false;
+  const row = getDb()
+    .prepare("SELECT 1 AS found FROM channel_sent_messages WHERE provider_message_id = ? LIMIT 1")
+    .get(id) as { found: number } | null;
+  // bun:sqlite answers a missing row with null, not undefined.
+  return row !== null && row !== undefined;
 }
 
 /**

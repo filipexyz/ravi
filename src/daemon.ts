@@ -32,6 +32,7 @@ import { configStore } from "./config-store.js";
 import { logger } from "./utils/logger.js";
 import {
   dbGetSetting,
+  dbRecordChannelSentMessage,
   dbGetDaemonRestartSessionSnapshot,
   dbHasDaemonRestartResumeDelivery,
   dbListEligibleDaemonRestartSessionSnapshots,
@@ -573,7 +574,11 @@ export async function startDaemon() {
 
   // Step 6: Set up omni sender + consumer + gateway
   if (omniApiUrl && omniApiKey) {
-    const sender = new OmniSender(omniApiUrl, omniApiKey);
+    // Every id the daemon sends through Omni goes to Ravi's send record: a sibling account that receives the message
+    // in a direct chat reads it to tell an agent account of Ravi from a person who shares the number.
+    const sender = new OmniSender(omniApiUrl, omniApiKey, {
+      recordSentMessage: (input) => dbRecordChannelSentMessage(input),
+    });
     omniConsumer = new OmniConsumer(sender, omniApiUrl, omniApiKey, {
       isRuntimeSessionActive: (sessionName) => bot?.isRuntimeSessionActive(sessionName) ?? false,
       abortRuntimeSession: (sessionName, provenance) => bot?.abortSession(sessionName, provenance) ?? false,

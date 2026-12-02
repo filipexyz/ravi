@@ -1588,6 +1588,43 @@ describe("channel outbound consumer", () => {
     });
   });
 
+  it("records the sent provider id as Ravi's, and a failing record never fails the delivery", () => {
+    const recordSentMessage = mock(() => undefined);
+    const dependencies = {
+      resolveContext: () => ({
+        agentId: "main",
+        canonicalChatId: "chat_123",
+        originSessionKey: "agent:main:slack:slack-main:C123",
+        agentIdentity: null,
+      }),
+      getChatMessage: mock(() => null),
+      saveMessageMeta: mock(() => undefined) as never,
+      upsertChatMessage: mock(() => ({ canonicalMessageId: "cm_1", providerMessageId: "1711111111.000100" })) as never,
+      recordSentMessage: recordSentMessage as never,
+    };
+    const delivered = {
+      provider: "slack",
+      messageId: "slack:C123:1711111111.000100",
+      platformMessageId: "1711111111.000100",
+    };
+
+    persistDeliveredMessage(makeJob(), delivered, "hello", dependencies);
+    expect(recordSentMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ providerMessageId: "1711111111.000100", agentId: "main", channel: "slack" }),
+    );
+
+    const failing = {
+      ...dependencies,
+      recordSentMessage: mock(() => {
+        throw new Error("database is locked");
+      }) as never,
+    };
+    expect(persistDeliveredMessage(makeJob(), delivered, "hello", failing)).toMatchObject({
+      canonicalMessageId: "cm_1",
+      platformMessageId: "1711111111.000100",
+    });
+  });
+
   it("persists the real provider id when the delivery id is composite", () => {
     const saveMessageMeta = mock(() => undefined);
     const upsertChatMessage = mock(() => ({

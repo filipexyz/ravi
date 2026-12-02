@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { OmniSender } from "./sender.js";
 
@@ -63,5 +66,43 @@ describe("OmniSender", () => {
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
+  });
+
+  it("records every sent provider id as Ravi's, and a failing record never fails the send", async () => {
+    globalThis.fetch = mock(async () =>
+      Response.json({ data: { messageId: "3EB0OMNI0001", status: "sent" } }),
+    ) as unknown as typeof fetch;
+    const recorded: unknown[] = [];
+    const sender = new OmniSender("http://omni.local", "test-key", {
+      knowledgeGuard: () => null,
+      recordSentMessage: (input) => {
+        recorded.push(input);
+      },
+    });
+    const dir = mkdtempSync(join(tmpdir(), "ravi-omni-sent-"));
+    try {
+      const file = join(dir, "a.bin");
+      writeFileSync(file, "x");
+      await sender.send("instance-1", "5500000000501@s.whatsapp.net", "oi");
+      await sender.sendMedia("instance-1", "5500000000501@s.whatsapp.net", file, "image", "a.png");
+      await sender.sendSticker("instance-1", "5500000000501@s.whatsapp.net", file);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(recorded).toEqual([
+      { providerMessageId: "3EB0OMNI0001", instanceId: "instance-1" },
+      { providerMessageId: "3EB0OMNI0001", instanceId: "instance-1" },
+      { providerMessageId: "3EB0OMNI0001", instanceId: "instance-1" },
+    ]);
+
+    const failing = new OmniSender("http://omni.local", "test-key", {
+      knowledgeGuard: () => null,
+      recordSentMessage: () => {
+        throw new Error("database is locked");
+      },
+    });
+    expect(await failing.send("instance-1", "5500000000501@s.whatsapp.net", "oi")).toEqual({
+      messageId: "3EB0OMNI0001",
+    });
   });
 });

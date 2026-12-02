@@ -23,7 +23,8 @@ import {
   linkingDirectMessage,
   type GrantQuoteReplyAnnouncement,
 } from "./semantics/inbound-guards.js";
-import { resolveRoutePeer, resolveSenderPhone, stripJid } from "./semantics/identity.js";
+import { findForeignAgentIdentity, resolveRoutePeer, resolveSenderPhone, stripJid } from "./semantics/identity.js";
+import { dbWasMessageSentByRavi } from "../../router/router-db.js";
 import {
   acceptEvent,
   retryEvent,
@@ -201,14 +202,43 @@ export interface WhatsAppInboundDeps {
   recordInboundLedger: typeof recordInboundLedger;
   grantQuoteReplyAnnouncement: typeof grantQuoteReplyAnnouncement;
   emitQuoteReply: (announcement: GrantQuoteReplyAnnouncement) => unknown;
+  /** Ravi's send record: true when one of Ravi's accounts sent a message with this provider id. */
+  wasSentByRavi: (providerMessageId: string) => boolean;
+  findForeignAgentIdentity: typeof findForeignAgentIdentity;
+  /**
+   * How long a direct message from a number another instance registered as an agent's waits for Ravi's send record
+   * before it is taken as a person's (the sending account writes the record right after its send returns, which can
+   * land after the copy reaches this account).
+   */
+  sentRecordWaitMs: number;
+  sleep: (ms: number) => Promise<void>;
 }
+
+const SENT_RECORD_POLL_MS = 100;
 
 const defaultDeps: WhatsAppInboundDeps = {
   resolveInboundChat,
   recordInboundLedger,
   grantQuoteReplyAnnouncement,
   emitQuoteReply: (announcement) => nats.emit("ravi.inbound.reply", announcement),
+  wasSentByRavi: (providerMessageId) => dbWasMessageSentByRavi(providerMessageId),
+  findForeignAgentIdentity,
+  sentRecordWaitMs: 2_000,
+  sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)),
 };
+
+/**
+ * Waits, bounded, for Ravi's send record of a message whose number another instance registered as an agent's. True
+ * as soon as the record shows up; false when the wait ends without it (a person wrote it).
+ */
+async function awaitSentRecord(deps: WhatsAppInboundDeps, providerMessageId: string): Promise<boolean> {
+  if (deps.wasSentByRavi(providerMessageId)) return true;
+  for (let waited = 0; waited < deps.sentRecordWaitMs; waited += SENT_RECORD_POLL_MS) {
+    await deps.sleep(Math.min(SENT_RECORD_POLL_MS, deps.sentRecordWaitMs - waited));
+    if (deps.wasSentByRavi(providerMessageId)) return true;
+  }
+  return false;
+}
 
 /**
  * Effects of the two private guards. The neutral layer only decides; the transport answers. The defaults are the same
@@ -491,6 +521,27 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
       };
       const providerSelfEcho = message.isFromMe;
       const intake = options.intake?.() ?? { mode: "off" as ContactIntakeMode, defaultTags: null };
+      // "Came from an agent" is decided by what Ravi wrote, not by the number: a person's phone can also be an agent
+      // account of another instance. Only that case waits; an echo of this account and history sync never do.
+      let sentByRavi: boolean | undefined;
+      if (!providerSelfEcho && message.ingestMode !== "history_sync") {
+        const foreignAgent = deps.findForeignAgentIdentity({
+          channel: WHATSAPP_INBOUND_CHANNEL,
+          instanceId: instance,
+          normalizedSenderId,
+          rawSenderId: senderPhone,
+          rawProviderSenderId: from,
+        });
+        if (foreignAgent) {
+          sentByRavi = await awaitSentRecord(deps, message.messageId);
+          log.info("Sender's number is also an agent account of another instance; decided by Ravi's send record", {
+            instance,
+            platformIdentityId: foreignAgent.id,
+            agentId: foreignAgent.ownerId,
+            sentByRavi,
+          });
+        }
+      }
       const { canonicalChat, senderPlatformIdentity, senderContact } = deps.resolveInboundChat({
         channel: WHATSAPP_INBOUND_CHANNEL,
         instanceId: instance,
@@ -509,6 +560,7 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
         provenance,
         intakeMode: intake.mode,
         defaultContactTags: intake.defaultTags,
+        foreignAgentProof: () => sentByRavi ?? deps.wasSentByRavi(message.messageId),
       });
       const source = buildSourceActor({
         canonicalChatId: canonicalChat.id,
