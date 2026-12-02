@@ -4033,6 +4033,28 @@ describe("SessionCommands attach hints", () => {
     expect(sentSlackThreadMessages.at(-1)).toMatchObject({ message: "Same objective", continueRequested: true });
   });
 
+  it("answers a thread-send whose prompt never got its ack with a typed, retryable, may-have-run failure", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    // What the session stream throws after its retries: a busy daemon, not an internal failure.
+    sendSlackThreadError = Object.assign(
+      new Error("The session prompt stream did not acknowledge the publish after 3 attempt(s)"),
+      { code: "PROMPT_PUBLISH_TIMEOUT", name: "SessionPromptPublishTimeoutError" },
+    );
+    const caught = await new SessionCommands()
+      .threadSend("dev-slack-t-1713000000000100", "rebase on dev", undefined, true)
+      .catch((error: unknown) => error);
+    expect(caught).toMatchObject({
+      code: "THREAD_SEND_TIMEOUT",
+      exitCode: 1,
+      details: { retryable: true, transient: true, mayHaveRun: true },
+    });
+    expect(mapExecutionErrorToContractError("sessions thread-send", caught)).toMatchObject({
+      code: "THREAD_SEND_TIMEOUT",
+    });
+  });
+
   it("queues thread-send behind the thread's turn by default and steers or interrupts only on request", async () => {
     const rootKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
