@@ -15,6 +15,7 @@ import {
 import { getAgentCwd } from "../router/resolver.js";
 import { attachChatToSession, getOrCreateSession, getSession, updateSessionName } from "../router/sessions.js";
 import type { ChannelBackendPromptMetadata, MessageContext, MessageTarget } from "../runtime/message-types.js";
+import { isSqliteLockError } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
 import {
   CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
@@ -490,11 +491,18 @@ async function acceptParsedChannelIngress(
         correlationId: request.requestId,
       });
     }
-    log.error("Channel ingress persistence failed", {
-      requestId: request.requestId,
-      channelInstanceId: request.channelInstanceId,
-      errorKind: errorKind(error),
-    });
+    // The real error goes in `error` (message, code and cause chain, redacted by the logger) and its top frames go in a
+    // warn line: "Error object has no message or cause" was all an operator saw of the first native ingress failure.
+    logIngressFailure("Channel ingress persistence failed", request, error);
+    if (isSqliteLockError(error)) {
+      // A busy database is not the request's fault: the same request can succeed in a moment.
+      return rejectedIngress(request, {
+        code: "UNAVAILABLE",
+        category: "availability",
+        retryable: true,
+        correlationId: request.requestId,
+      });
+    }
     return rejectedIngress(request, {
       code: "INTERNAL",
       category: "internal",
@@ -932,6 +940,37 @@ function isIdempotencyConflict(error: unknown): boolean {
 
 function errorKind(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
+}
+
+/** At most this many stack frames reach the log: enough to find the throw site, never a dump. */
+const INGRESS_FAILURE_FRAMES = 6;
+
+/** The frames of a stack, without the message line (which may repeat provider text) and with home paths redacted. */
+export function ingressFailureFrames(error: unknown): string[] {
+  if (!(error instanceof Error) || typeof error.stack !== "string") return [];
+  return error.stack
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("at "))
+    .slice(0, INGRESS_FAILURE_FRAMES)
+    .map((line) => line.replace(/\/(Users|home)\/[^/\s)]+/g, "/$1/[redacted:user]"));
+}
+
+function logIngressFailure(message: string, request: ChannelIngressRequest, error: unknown): void {
+  log.error(message, {
+    requestId: request.requestId,
+    channelInstanceId: request.channelInstanceId,
+    errorKind: errorKind(error),
+    error,
+  });
+  const frames = ingressFailureFrames(error);
+  if (frames.length > 0) {
+    log.warn(`${message}: throw site`, {
+      requestId: request.requestId,
+      errorKind: errorKind(error),
+      frames,
+    });
+  }
 }
 
 function sinkKey(channelKind: string, connectionId: string): string {
