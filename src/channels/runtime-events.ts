@@ -988,9 +988,7 @@ async function recordAndEmit(
         return confirmation === undefined ? undefined : confirmation;
       };
       try {
-        // Every native channel's backend sink shares the same handoff contract (`backend-text-sinks.ts`), so the bounded
-        // pre-save retry is not a property of one channel.
-        if (input.terminalRecovery) {
+        if (input.terminalRecovery && output.target.channelKind === "slack") {
           await handoffTerminalOutputWithRecovery(output, emitOutput, {
             mayEmit: () => input.terminalRecovery!.mayRecover() && (!input.mayWrite || input.mayWrite() === true),
             onState: input.terminalRecovery.onOutputState,
