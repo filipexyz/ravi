@@ -287,6 +287,56 @@ describe("runtime credentials agent-first contract", () => {
     return (JSON.parse(added.output) as { credential: { id: string } }).credential.id;
   }
 
+  it("previews selection with the upstream a real turn derives and the same secret checks", async () => {
+    const { createRuntimeCredential } = await import("../../runtime/credential-store.js");
+    // Built at runtime so no literal looks like a provider token.
+    const secretEnv = "RAVI_SELECT_PREVIEW_SECRET";
+    createRuntimeCredential({
+      id: "rcred_select_pinned",
+      label: "claude-opus-shared",
+      runtimeProvider: "claude",
+      upstreamProvider: "anthropic",
+      modelAllowlist: ["opus"],
+      bindings: [
+        {
+          sourceKind: "env",
+          targetKind: "env",
+          targetName: "ANTHROPIC_AUTH_PREVIEW",
+          secretRef: `env:${secretEnv}`,
+          sourceHint: secretEnv,
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    const commands = new RuntimeCredentialsCommands();
+    const select = () =>
+      captureConsole(() => commands.select("claude", undefined, "opus", "nba-pm", undefined, true)).result as {
+        request: Record<string, unknown>;
+        selected: { id: string } | null;
+        rejected: Array<{ label: string; reason: string; detail?: string }>;
+      };
+
+    // No --upstream: before the fix this answered upstream_mismatch for a credential a real turn uses.
+    process.env[secretEnv] = ["select", "preview", "fixture"].join("-");
+    try {
+      const ready = select();
+      expect(ready.request).toMatchObject({ upstreamProvider: "anthropic", upstreamSource: "derived" });
+      expect(ready.selected?.id).toBe("rcred_select_pinned");
+      expect(ready.rejected).toEqual([]);
+    } finally {
+      delete process.env[secretEnv];
+    }
+
+    // The secret the start would need is missing: the preview says so instead of "selected".
+    const missing = select();
+    expect(missing.selected).toBeNull();
+    expect(missing.rejected).toHaveLength(1);
+    expect(missing.rejected[0]).toMatchObject({ label: "claude-opus-shared" });
+    expect(missing.rejected[0]?.reason).toStartWith("missing_secret:");
+    expect(missing.rejected[0]?.detail).toContain("is not set in the process that resolves the credential");
+  });
+
   it("emits CREDENTIAL_NOT_FOUND envelope with suggestions on status --json (exit 1)", () => {
     const commands = new RuntimeCredentialsCommands();
     const credentialId = addCredential(commands);

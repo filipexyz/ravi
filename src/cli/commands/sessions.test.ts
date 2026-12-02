@@ -87,6 +87,7 @@ let closeThreadError: unknown = null;
 let alreadyClosedThread: { closeResult?: string } | null = null;
 let reportSlackThreadError: unknown = null;
 let sendSlackThreadError: unknown = null;
+let sentSlackThreadDeadlines: Array<number | undefined> = [];
 const closedSlackThreads: Array<{ session: Record<string, unknown>; returnResult?: string }> = [];
 const reportedSlackThreads: Array<{ session: Record<string, unknown>; message: string }> = [];
 let childThreadLifecycle: { parentSessionKey: string } | null = null;
@@ -375,7 +376,10 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
     idempotencyKey?: string;
   }) => {
     const repeated = input.idempotencyKey === "repeat-me" && sentSlackThreadMessages.length > 0;
-    sentSlackThreadMessages.push(input);
+    // The budget is a time stamp; kept apart so the recorded sends stay comparable.
+    const { deadlineAt, ...recorded } = input as typeof input & { deadlineAt?: number };
+    sentSlackThreadDeadlines.push(deadlineAt);
+    sentSlackThreadMessages.push(recorded);
     if (sendSlackThreadError !== null) throw sendSlackThreadError;
     if (input.ref === "missing") {
       throw new CliExpectedError("Slack thread not found for this session: missing", "THREAD_NOT_FOUND", 1);
@@ -387,6 +391,7 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
       messageId: "slack-thread-send:slack-thread:req-1:m1",
       reopened: true,
       duplicate: repeated,
+      confirmedAfterTimeout: input.message === "lost ack",
       deduplicatedBy: input.idempotencyKey ? ("key" as const) : ("content" as const),
       record: {
         requestId: "slack-thread:req-1",
@@ -883,6 +888,7 @@ beforeEach(() => {
   alreadyClosedThread = null;
   reportSlackThreadError = null;
   sendSlackThreadError = null;
+  sentSlackThreadDeadlines = [];
   reportedSlackThreads.length = 0;
   childThreadLifecycle = null;
   sentSlackThreadMessages.length = 0;
@@ -4073,6 +4079,32 @@ describe("SessionCommands attach hints", () => {
     expect(sentSlackThreadMessages.at(-1)).toMatchObject({ message: "Same objective", continueRequested: true });
   });
 
+  it("gives the thread-send publish the remaining budget, and says when nothing was queued", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    const before = Date.now();
+    await new SessionCommands().threadSend("dev-slack-t-1713000000000100", "rebase", undefined, true);
+    const deadline = sentSlackThreadDeadlines.at(-1)!;
+    expect(deadline).toBeGreaterThanOrEqual(before + 25_000);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 25_000);
+
+    // Stopped before the publish: nothing was queued, and the answer says so.
+    sendSlackThreadError = Object.assign(new Error("Could not queue the session prompt: nothing was sent."), {
+      code: "PROMPT_PUBLISH_TIMEOUT",
+      phase: "infrastructure",
+      mayHaveRun: false,
+    });
+    const caught = await new SessionCommands()
+      .threadSend("dev-slack-t-1713000000000100", "rebase", undefined, true)
+      .catch((error: unknown) => error);
+    expect(caught).toMatchObject({
+      code: "THREAD_SEND_TIMEOUT",
+      details: { retryable: true, transient: true, mayHaveRun: false },
+    });
+    expect((caught as Error).message).toContain("Nothing was queued");
+  });
+
   it("answers a thread-send whose prompt never got its ack with a typed, retryable, may-have-run failure", async () => {
     const rootKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
@@ -4179,6 +4211,32 @@ describe("SessionCommands attach hints", () => {
       true,
     );
     expect(lines.some((l) => l.startsWith("Receipt: duplicate."))).toBe(true);
+    expect(lines.some((l) => l.startsWith("The first attempt timed out"))).toBe(false);
+
+    // The retry found it already queued: still one copy, and the text says it cannot tell which send it was.
+    const afterTimeout: string[] = [];
+    console.log = (...args: unknown[]) => void afterTimeout.push(args.join(" "));
+    try {
+      await new SessionCommands().threadSend(threadRef, "lost ack", undefined, false);
+    } finally {
+      console.log = original;
+    }
+    expect(afterTimeout.some((l) => l.startsWith("Receipt: queued."))).toBe(true);
+    expect(afterTimeout.some((l) => l.startsWith("The first attempt timed out and the retry found"))).toBe(true);
+
+    // The same caveat reaches a --json caller (an agent through the gateway), and the return schema accepts it.
+    console.log = () => {};
+    let lostAck: Awaited<ReturnType<InstanceType<typeof SessionCommands>["threadSend"]>>;
+    let plain: Awaited<ReturnType<InstanceType<typeof SessionCommands>["threadSend"]>>;
+    try {
+      lostAck = await new SessionCommands().threadSend(threadRef, "lost ack", undefined, true);
+      plain = await new SessionCommands().threadSend(threadRef, "plain", undefined, true);
+    } finally {
+      console.log = original;
+    }
+    expect(lostAck!.receipt).toMatchObject({ state: "queued", confirmedAfterTimeout: true });
+    expect(sessionThreadSendReturnSchema.safeParse(lostAck).success).toBe(true);
+    expect(plain!.receipt).not.toHaveProperty("confirmedAfterTimeout");
   });
 
   it("returns a result the thread-send return schema registered with the gateway accepts", async () => {
