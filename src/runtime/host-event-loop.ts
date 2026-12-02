@@ -5603,7 +5603,15 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                 previousExpiresAt: suppression.previousExpiresAt,
               });
             } else {
-              await emitResponse(formatUserFacingTurnFailure(event.error), undefined, failedTraceTurnId);
+              // The operator alone, in their own direct chat, also reads the cause and the turn.
+              const operatorNote = streaming.currentTurnAuthority?._operatorPrivateReader
+                ? { cause: operatorRuntimeFailureDetail(operatorCause), reference: failedTraceTurnId }
+                : undefined;
+              await emitResponse(
+                formatUserFacingTurnFailure(event.error, Date.now(), operatorNote),
+                undefined,
+                failedTraceTurnId,
+              );
             }
           }
         }

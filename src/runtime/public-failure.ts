@@ -98,13 +98,20 @@ const ACCOUNT_ON_HOLD_TEXT = /\b(?:account[ _]on[ _]hold|on hold)\b/i;
 // RuntimeProviderUnavailableError (provider-unavailable.ts): the provider CLI is missing or not executable.
 const RUNTIME_MISSING_TEXT = /\bruntime (?:is not installed|cannot be executed) on this host\b/i;
 
+// Text that names a model provider or its API: an unclassified failure carrying it reads as the AI
+// service's problem; anything else is Ravi's own (`internal`).
+const PROVIDER_TEXT_SIGNAL =
+  /\bprovider\b|\bAPI Error\b|\b(?:anthropic|openai|claude|codex|gemini|deepseek|openrouter|xai|grok)\b|\/v1\/|\b(?:organization|account)\b/i;
+
 /**
  * Provider SDKs put the HTTP status in the message: OpenAI-compatible clients (pi) as
- * "402 Insufficient Balance", claude-provider as "(http_402)".
+ * "402 Insufficient Balance" or "429 status code (no body)", Anthropic's as "529 {...}",
+ * claude-provider as "(http_402)". A leading number followed by ordinary text ("404 arquivos
+ * processados") is not a status.
  */
 export function providerFailureStatus(text: string): number | undefined {
   const match =
-    /^(?:Error:\s*)?([45]\d\d)\s/.exec(text) ??
+    /^(?:Error:\s*)?([45]\d\d)\s+(?=[A-Z{]|status code\b)/.exec(text) ??
     /\bhttp_([45]\d\d)\b/i.exec(text) ??
     /\b(?:HTTP|status(?: code)?)[\s:=]+([45]\d\d)\b/i.exec(text);
   return match ? Number(match[1]) : undefined;
@@ -164,8 +171,10 @@ export function classifyPersonFailureText(detail: string, now = Date.now()): Per
 
 /**
  * The pool's refusal written as text ("Rejected credentials: <id>: status:exhausted; ..."), for a
- * path that only has the text: every usable credential exhausted reads as a usage limit, a
- * cooldown as a rate limit, a refused sign-in as blocked access; anything else, no access.
+ * path that only has the text. A credential that comes back by itself is what the person waits for,
+ * so it decides even next to credentials that need a person: any cooldown reads as a rate limit
+ * (the soonest to free up), else any exhausted credential as a usage limit. Only refused sign-ins
+ * read as blocked access; anything else, no access.
  */
 export function classifyCredentialResolutionFailureText(detail: string): PersonFailure {
   const reasons = [...detail.matchAll(/:\s*((?:status:)?[a-z_]+(?::[A-Za-z0-9_.*[\]-]+)*)\s*(?=[;,.]|$)/g)].map(
@@ -173,10 +182,9 @@ export function classifyCredentialResolutionFailureText(detail: string): PersonF
   );
   const failed = reasons.filter((reason) => !/_not_allowed$|^model_denied$|^upstream_mismatch$|_lease$/.test(reason));
   const relevant = failed.length > 0 ? failed : reasons;
-  if (relevant.length > 0 && relevant.every((reason) => reason === "status:exhausted"))
-    return { reason: "usage_limit" };
-  if (relevant.length > 0 && relevant.every((reason) => reason === "status:cooldown" || reason === "cooldown"))
+  if (relevant.some((reason) => reason === "status:cooldown" || reason === "cooldown"))
     return { reason: "rate_limited" };
+  if (relevant.some((reason) => reason === "status:exhausted")) return { reason: "usage_limit" };
   if (
     relevant.length > 0 &&
     relevant.every((reason) => /^(?:status:(?:needs_reauth|invalid|disabled)|disabled)$/.test(reason))
@@ -243,8 +251,11 @@ export function publicRuntimeFailureDetail(error: unknown, now = Date.now()): st
   }
 
   // Anything else is the provider's or the runtime's own text: internal detail a person cannot
-  // act on. The agent and the operator read it in full (operatorRuntimeFailureDetail).
-  return PERSON_FAILURE_SENTENCES.unknown;
+  // act on. The agent and the operator read it in full (operatorRuntimeFailureDetail). Text that
+  // names a provider is the AI service's problem; the rest is Ravi's own error.
+  return providerFailureStatus(detail) !== undefined || PROVIDER_TEXT_SIGNAL.test(detail)
+    ? PERSON_FAILURE_SENTENCES.unknown
+    : INTERNAL_RUNTIME_FAILURE_MESSAGE;
 }
 
 const MAX_OPERATOR_FAILURE_DETAIL = 600;
@@ -270,8 +281,23 @@ export const PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE: string = PERSON_FAILURE_SE
 
 export const PROVIDER_ENDED_WITH_OPEN_TOOLS_USER_MESSAGE: string = PERSON_FAILURE_SENTENCES.endedWithOpenTools;
 
-export function formatUserFacingTurnFailure(error: unknown, now = Date.now()): string {
-  return `${PERSON_FAILURE_PREFIX}${publicRuntimeFailureDetail(error, now)}`;
+/**
+ * What the operator alone reads under the sentence, when the chat is their own direct chat or the
+ * terminal: the cause (operatorRuntimeFailureDetail) and where to find the turn. A person anywhere
+ * else, including the owner in a group, reads the sentence only (spec quality/error-contract).
+ */
+export interface OperatorFailureNote {
+  cause: string;
+  /** The trace turn id, for `ravi sessions trace`. */
+  reference?: string;
+}
+
+export function formatUserFacingTurnFailure(error: unknown, now = Date.now(), operator?: OperatorFailureNote): string {
+  const notice = `${PERSON_FAILURE_PREFIX}${publicRuntimeFailureDetail(error, now)}`;
+  if (!operator?.cause) return notice;
+  const lines = [notice, `Causa: ${operator.cause}`];
+  if (operator.reference) lines.push(`Turno: ${operator.reference}`);
+  return lines.join("\n");
 }
 
 /**

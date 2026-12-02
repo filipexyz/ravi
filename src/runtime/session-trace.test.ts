@@ -6725,6 +6725,37 @@ describe("runtime session trace instrumentation", () => {
     expect(traceTurnIds).toEqual(["turn-internal-failure"]);
   });
 
+  // The operator reading alone (their own direct chat) gets the cause and the turn under the
+  // sentence; anyone else gets the sentence only (spec quality/error-contract).
+  it.each([
+    { operator: true, name: "the operator's own direct chat" },
+    { operator: false, name: "anyone else's chat" },
+  ])("adds the cause to a failed turn's notice only in $name", async ({ operator }) => {
+    const attachedSource = attachSpeakingOutputChat();
+    const rawError = "Claude provider error (overloaded): API Error: 529 Overloaded";
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentSource: attachedSource,
+      ...(operator ? { currentTurnAuthority: { _operatorPrivateReader: true } } : {}),
+    });
+    seedAdapterTrace(streaming, "turn-operator-failure");
+    const responses: string[] = [];
+    const emitSpy = spyOn(nats, "emit").mockImplementation(async (topic: string, data: unknown) => {
+      if (topic === `ravi.session.${SESSION_NAME}.response` && data && typeof data === "object") {
+        const response = (data as { response?: unknown }).response;
+        if (typeof response === "string") responses.push(response);
+      }
+    });
+    try {
+      await runTraceLoop(streaming, makeRuntimeSession([{ type: "turn.failed", error: rawError, recoverable: false }]));
+    } finally {
+      emitSpy.mockRestore();
+    }
+
+    const sentence = `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.providerUnavailable}`;
+    expect(responses).toEqual([operator ? `${sentence}\nCausa: ${rawError}\nTurno: turn-operator-failure` : sentence]);
+  });
+
   it("deduplicates user-facing provider session limit failures within the same reset window", () => {
     const now = new Date("2026-06-16T15:56:00-03:00").getTime();
     const scope = "codex:whatsapp:main:120363424772797713@g.us";
