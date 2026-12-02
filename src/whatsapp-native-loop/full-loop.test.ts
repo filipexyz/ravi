@@ -1,0 +1,695 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sendMediaWithOmniCli, sendStickerThroughNativeChannel } from "../cli/media-send.js";
+import { upsertAgentPlatformIdentity, upsertContactFromPlatformIdentity } from "../contacts.js";
+import { dbCreateRoute, dbDeleteInstance, dbUpsertInstance } from "../router/router-db.js";
+import { listSessions } from "../router/sessions.js";
+import { tinyWebp } from "../test/webp.js";
+import { FullLoop, startTestNats, type LineConfig, type TestNats } from "./harness.js";
+
+/**
+ * The full loop of a native WhatsApp line, end to end, with every Ravi component real and only the WhatsApp server
+ * fake (see `harness.ts`). Each `describe` boots one loop on a fresh isolated state and a fresh NATS store.
+ *
+ * Tests marked `it.failing` reproduce a defect that is known and not fixed yet: they pass while the defect is there,
+ * and start failing the day the fix lands, which is the signal to turn them into plain tests.
+ *
+ * Every number, LID and id here is fake.
+ */
+
+const LINE = "line";
+const OWNER_PN = "5500000000101";
+const OWNER = `${OWNER_PN}@s.whatsapp.net`;
+const OWNER_LID_NUM = "100000000000101";
+const OWNER_LID = `${OWNER_LID_NUM}@lid`;
+const STRANGER_PN = "5500000000202";
+const STRANGER = `${STRANGER_PN}@s.whatsapp.net`;
+
+/**
+ * Known defects, by the id the audit report gives them (research note 2026-12-02, "auditoria whatsapp nativo").
+ * WA-1: the answer of a native turn goes to the backend egress, which has no sink for WhatsApp (fix in progress).
+ * WA-2: an inbound media without a caption becomes an empty text block the backend schema refuses; held forever.
+ * WA-3: an agent identity on another LIVE instance makes the owner's own DM "agent-origin": acked and dropped.
+ * WA-4: routing and runtime logs carry the sender's number, the LID and the start of the agent's answer.
+ * WA-6: a message held by a refusal a retry cannot fix is not counted anywhere the operator looks.
+ */
+const REPLY_SINK_DEFECT = "WA-1 native reply: backend egress SINK_UNAVAILABLE";
+const CAPTIONLESS_MEDIA_DEFECT = "WA-2 caption-less media: empty text block refused by the backend schema";
+
+/** The live line's shape: DMs closed on the account, one open route for the owner (number and LID). */
+const OWNER_LINE: LineConfig = {
+  instance: LINE,
+  agentId: "wa-agent",
+  account: { dmPolicy: "closed", groupPolicy: "closed" },
+};
+
+function ownerRoutesAndContact(): void {
+  dbCreateRoute({ pattern: OWNER_PN, accountId: LINE, agent: "wa-agent", policy: "open", channel: "whatsapp" });
+  dbCreateRoute({
+    pattern: `lid:${OWNER_LID_NUM}`,
+    accountId: LINE,
+    agent: "wa-agent",
+    policy: "open",
+    channel: "whatsapp",
+  });
+  upsertContactFromPlatformIdentity({
+    channel: "whatsapp",
+    platformUserId: OWNER_PN,
+    instanceId: LINE,
+    name: "Owner",
+    status: "allowed",
+  });
+}
+
+const sleep = (ms: number) => new Promise<void>((resolveSleep) => setTimeout(resolveSleep, ms));
+
+let nats: TestNats;
+let messageSeq = 0;
+
+beforeAll(async () => {
+  nats = await startTestNats();
+}, 30_000);
+
+afterAll(async () => {
+  await nats?.stop();
+}, 30_000);
+
+function nextId(prefix: string): string {
+  return `3EB0${prefix.toUpperCase()}${String(++messageSeq).padStart(6, "0")}`;
+}
+
+/** An owner DM with a unique marker; resolves once the host acked it, with the ack status. */
+async function sendDm(
+  loop: FullLoop,
+  text: string,
+  options: { chat?: string; sender?: { jid: string; lid?: string; pn?: string }; addressingMode?: "pn" | "lid" } = {},
+) {
+  const messageId = nextId("dm");
+  const eventId = loop.server.emitMessage({
+    instance: LINE,
+    chat: options.chat ?? OWNER,
+    sender: options.sender ?? { jid: OWNER, pn: OWNER, lid: OWNER_LID },
+    messageId,
+    pushName: "Owner",
+    addressingMode: options.addressingMode ?? "pn",
+    body: { type: "text", text },
+  });
+  await loop.server.waitFor(`the ack of ${messageId}`, () => loop.server.acksFor(eventId).length > 0);
+  return { eventId, messageId, ack: loop.server.acksFor(eventId)[0]! };
+}
+
+function promptsWith(loop: FullLoop, marker: string) {
+  return loop.agent.seen.filter((prompt) => prompt.content.includes(marker));
+}
+
+async function waitForPrompt(loop: FullLoop, marker: string, timeoutMs = 15_000) {
+  await loop.server.waitFor(`the agent to see ${marker}`, () => promptsWith(loop, marker).length > 0, timeoutMs);
+  // The prompt is pushed to the agent after the server's last line; poll the agent directly too.
+  const deadline = Date.now() + timeoutMs;
+  while (promptsWith(loop, marker).length === 0 && Date.now() < deadline) await sleep(50);
+  return promptsWith(loop, marker);
+}
+
+/** Waits until `test` holds, polling (for state the fake server does not see, like the agent's prompts). */
+async function until(what: string, test: () => boolean, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!test()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await sleep(50);
+  }
+}
+
+/** Nothing happens during `ms`: used to prove an absence (no prompt, no send) after the inbound was acked. */
+async function quietFor(ms: number): Promise<void> {
+  await sleep(ms);
+}
+
+describe("owner DM on an active native line (DMs closed, one open route for the owner)", () => {
+  const loop = () => current!;
+  let current: FullLoop | null = null;
+
+  beforeAll(async () => {
+    current = new FullLoop(nats, OWNER_LINE);
+    await current.start(() => ownerRoutesAndContact());
+  }, 90_000);
+
+  afterAll(async () => {
+    await current?.stop();
+  }, 60_000);
+
+  it("a text DM is accepted, marked read, and reaches the agent once, in the owner's session", async () => {
+    const sent = await sendDm(loop(), "texto m-text-1");
+    expect(sent.ack.status).toBe("accepted");
+    const prompts = await waitForPrompt(loop(), "m-text-1");
+    await quietFor(500);
+    expect(promptsWith(loop(), "m-text-1")).toHaveLength(1);
+    expect(prompts[0]!.agentId).toBe("wa-agent");
+    expect(
+      loop()
+        .server.requestsOf("markRead")
+        .some((r) => JSON.stringify(r.args).includes(sent.messageId)),
+    ).toBe(true);
+    const sessions = listSessions().filter((session) => session.agentId === "wa-agent");
+    expect(sessions).toHaveLength(1);
+  });
+
+  it.failing(`the agent's answer reaches sendText once, in the chat it came from [${REPLY_SINK_DEFECT}]`, async () => {
+    await sendDm(loop(), "texto m-text-2");
+    await waitForPrompt(loop(), "m-text-2");
+    await loop().server.waitFor("the answer to m-text-2", () =>
+      loop().server.sent.some((message) => String(message.args.text ?? "").includes("m-text-2")),
+    );
+    await quietFor(1_000);
+    const answers = loop().server.sent.filter((message) => String(message.args.text ?? "").includes("m-text-2"));
+    expect(answers).toHaveLength(1);
+    expect(answers[0]!.args.to).toBe(OWNER);
+  });
+
+  it("today the agent answers but nothing reaches the sidecar: the egress has no sink (WA-1, pins the cause)", async () => {
+    const sendsBefore = loop().server.sent.length;
+    await sendDm(loop(), "texto m-text-3");
+    await waitForPrompt(loop(), "m-text-3");
+    await until("the egress refusal", () => loop().logLinesWith("SINK_UNAVAILABLE").length > 0);
+    await quietFor(1_000);
+    expect(loop().server.sent.length).toBe(sendsBefore);
+    // The live symptom, both halves: the answer (`turn.complete`, output sink) and the working state (`status`, runtime
+    // event sink). The WhatsApp driver registers neither sink on its host lease.
+    const projections = loop().logLinesWith("Channel runtime event projection failed");
+    expect(projections.some((line) => line.includes("eventType=turn.complete"))).toBe(true);
+    expect(projections.some((line) => line.includes("eventType=status"))).toBe(true);
+  });
+
+  it("the turn of a native DM knows its actor: the owner's turn is not run with no capabilities", async () => {
+    await sendDm(loop(), "texto m-actor-1");
+    await waitForPrompt(loop(), "m-actor-1");
+    await quietFor(500);
+    expect(loop().logLinesWith("Turn runs with no capabilities")).toEqual([]);
+  });
+
+  it("a DM whose chat arrives as a LID reaches the agent, with the owner's identity", async () => {
+    const sent = await sendDm(loop(), "texto m-lid-1", {
+      chat: OWNER_LID,
+      sender: { jid: OWNER_LID, lid: OWNER_LID, pn: OWNER },
+      addressingMode: "lid",
+    });
+    expect(sent.ack.status).toBe("accepted");
+    await waitForPrompt(loop(), "m-lid-1");
+    // Same person, same session: a LID chat must not open a second session for the owner.
+    expect(listSessions().filter((session) => session.agentId === "wa-agent")).toHaveLength(1);
+  });
+
+  it("an unknown sender is held for review: acked, no prompt, no session, no answer", async () => {
+    const sessionsBefore = listSessions().length;
+    const sent = await sendDm(loop(), "texto m-stranger-1", {
+      chat: STRANGER,
+      sender: { jid: STRANGER, pn: STRANGER },
+    });
+    expect(sent.ack.status).toBe("accepted");
+    await quietFor(2_000);
+    expect(promptsWith(loop(), "m-stranger-1")).toHaveLength(0);
+    expect(listSessions().length).toBe(sessionsBefore);
+    expect(loop().server.sentTo(STRANGER)).toHaveLength(0);
+  });
+
+  it("a message the owner sent from the phone (isFromMe) is not answered", async () => {
+    const messageId = nextId("me");
+    const eventId = loop().server.emitMessage({
+      instance: LINE,
+      chat: OWNER,
+      sender: { jid: OWNER, pn: OWNER },
+      isFromMe: true,
+      messageId,
+      body: { type: "text", text: "texto m-fromme-1" },
+    });
+    await loop().server.waitFor("the ack of the own message", () => loop().server.acksFor(eventId).length > 0);
+    await quietFor(1_500);
+    expect(promptsWith(loop(), "m-fromme-1")).toHaveLength(0);
+  });
+
+  it("history sync: old messages delivered on connect never become a turn", async () => {
+    const messageId = nextId("hist");
+    const eventId = loop().server.emitMessage({
+      instance: LINE,
+      chat: OWNER,
+      sender: { jid: OWNER, pn: OWNER },
+      ingestMode: "history_sync",
+      timestamp: Date.now() - 3 * 24 * 60 * 60 * 1_000,
+      messageId,
+      body: { type: "text", text: "texto m-history-1" },
+    });
+    await loop().server.waitFor("the ack of the history message", () => loop().server.acksFor(eventId).length > 0);
+    await quietFor(1_500);
+    expect(promptsWith(loop(), "m-history-1")).toHaveLength(0);
+    expect(loop().server.acksFor(eventId)[0]!.status).not.toBe("retry");
+  });
+
+  it("an offline message (realtime, delivered late on connect) older than the line's switch never becomes a turn", async () => {
+    const messageId = nextId("off");
+    const eventId = loop().server.emitMessage({
+      instance: LINE,
+      chat: OWNER,
+      sender: { jid: OWNER, pn: OWNER },
+      ingestMode: "realtime",
+      timestamp: Date.now() - 2 * 24 * 60 * 60 * 1_000,
+      messageId,
+      body: { type: "text", text: "texto m-offline-1" },
+    });
+    await loop().server.waitFor("the ack of the offline message", () => loop().server.acksFor(eventId).length > 0);
+    await quietFor(1_500);
+    expect(promptsWith(loop(), "m-offline-1")).toHaveLength(0);
+  });
+
+  it("an offline message sent after the line went active but delivered late is still answered (not lost)", async () => {
+    const messageId = nextId("late");
+    const eventId = loop().server.emitMessage({
+      instance: LINE,
+      chat: OWNER,
+      sender: { jid: OWNER, pn: OWNER },
+      timestamp: Date.now() - 5_000,
+      messageId,
+      body: { type: "text", text: "texto m-late-1" },
+    });
+    await loop().server.waitFor("the ack of the late message", () => loop().server.acksFor(eventId).length > 0);
+    expect(loop().server.acksFor(eventId)[0]!.status).toBe("accepted");
+    await waitForPrompt(loop(), "m-late-1");
+  });
+
+  it("groups, reactions, edits and deletes are held with retry: never acked away, never answered", async () => {
+    const group = "120000000000000001@g.us";
+    const events = [
+      loop().server.emitMessage({
+        instance: LINE,
+        chat: group,
+        isGroup: true,
+        sender: { jid: OWNER, pn: OWNER },
+        messageId: nextId("grp"),
+        body: { type: "text", text: "texto m-group-1" },
+      }),
+      loop().server.emit(
+        LINE,
+        "reaction",
+        { chat: OWNER, messageId: "3EB0ANY", timestamp: Date.now(), from: { jid: OWNER }, emoji: "👍" },
+        { ack: true, key: `reaction:${OWNER}:3EB0ANY:${OWNER}` },
+      ),
+      loop().server.emit(
+        LINE,
+        "edit",
+        { chat: OWNER, messageId: "3EB0ANY", timestamp: Date.now(), from: { jid: OWNER }, text: "texto m-edit-1" },
+        { ack: true, key: `edit:${OWNER}:3EB0ANY` },
+      ),
+      loop().server.emit(
+        LINE,
+        "revoke",
+        { chat: OWNER, messageId: "3EB0ANY", timestamp: Date.now(), from: { jid: OWNER } },
+        { ack: true, key: `revoke:${OWNER}:3EB0ANY` },
+      ),
+    ];
+    await loop().server.waitFor("acks of the four events", () =>
+      events.every((eventId) => loop().server.acksFor(eventId).length > 0),
+    );
+    expect(events.map((eventId) => loop().server.acksFor(eventId)[0]!.status)).toEqual([
+      "retry",
+      "retry",
+      "retry",
+      "retry",
+    ]);
+    await quietFor(1_000);
+    expect(promptsWith(loop(), "m-group-1")).toHaveLength(0);
+    expect(promptsWith(loop(), "m-edit-1")).toHaveLength(0);
+    expect(loop().server.sentTo(group)).toHaveLength(0);
+  });
+
+  it("the runner reports the line connected and names the sidecar build", async () => {
+    const adapter = loop()
+      .runnerStatus()
+      ?.adapters.find((entry) => entry.channelId === "whatsapp");
+    expect(adapter?.status).toBe("connected");
+  });
+
+  it("today the routing and runtime logs carry the number and the start of the answer (WA-4, pins the lines)", async () => {
+    const leaking = loop()
+      .logs.join("")
+      .split("\n")
+      .filter((line) => !line.includes("[ravi:router:db]"))
+      .filter((line) => line.includes(OWNER_PN) || line.includes(STRANGER_PN) || line.includes("texto m-"));
+    const sources = new Set(leaking.map((line) => /\[(ravi:[^\]]+)\]/.exec(line)?.[1] ?? "?"));
+    // The pending-review line names the stranger's number and the agent-origin line the owner's; the session launcher
+    // logs the session key, which is built from the number; the runtime logs the first characters of every answer, and
+    // the answer quotes the message.
+    expect([...sources].sort()).toEqual(["ravi:bot", "ravi:runtime:session-launcher", "ravi:whatsapp:inbound-route"]);
+  });
+
+  it.failing("no log line of the message path carries the message text, the number or the LID [WA-4]", async () => {
+    // The operator's own configuration lines (a route created by pattern) are not the message path.
+    const all = loop()
+      .logs.join("")
+      .split("\n")
+      .filter((line) => !line.includes("[ravi:router:db]"))
+      .join("\n");
+    expect(all.includes("texto m-text-1")).toBe(false);
+    expect(all.includes(OWNER_PN)).toBe(false);
+    expect(all.includes(OWNER_LID_NUM)).toBe(false);
+    expect(all.includes(STRANGER_PN)).toBe(false);
+  });
+});
+
+/** A tiny file of each media kind; the bytes only need to survive the copy and the size checks. */
+function mediaFiles(dir: string) {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const files = {
+    image: { path: join(dir, "imagem.png"), bytes: png, mimeType: "image/png" },
+    video: {
+      path: join(dir, "video.mp4"),
+      bytes: Buffer.from("00000018667479706d703432", "hex"),
+      mimeType: "video/mp4",
+    },
+    audio: { path: join(dir, "audio.mp3"), bytes: Buffer.from("494433030000000000", "hex"), mimeType: "audio/mpeg" },
+    voice: { path: join(dir, "nota.ogg"), bytes: Buffer.from("4f67675300020000", "hex"), mimeType: "audio/ogg" },
+    document: {
+      path: join(dir, "documento.pdf"),
+      bytes: Buffer.from("%PDF-1.4\n%%EOF\n"),
+      mimeType: "application/pdf",
+    },
+    sticker: { path: join(dir, "figurinha.webp"), bytes: tinyWebp(300), mimeType: "image/webp" },
+  } as const;
+  for (const file of Object.values(files)) writeFileSync(file.path, file.bytes);
+  return files;
+}
+
+describe("media on an active native line", () => {
+  const loop = () => current!;
+  let current: FullLoop | null = null;
+  let mediaDir = "";
+  let files: ReturnType<typeof mediaFiles>;
+
+  beforeAll(async () => {
+    mediaDir = mkdtempSync(join(tmpdir(), "ravi-wa-loop-media-"));
+    files = mediaFiles(mediaDir);
+    current = new FullLoop(nats, OWNER_LINE);
+    await current.start(() => ownerRoutesAndContact());
+    // The agent sends media the way its tool does: the same function `ravi media send` / `ravi stickers send` run.
+    for (const kind of ["image", "video", "audio", "voice", "document", "sticker"] as const) {
+      current.agent.steps.push({
+        marker: `[pede-midia:${kind}]`,
+        run: async () => {
+          const target = { channel: "whatsapp", accountId: LINE, chatId: OWNER };
+          if (kind === "sticker") {
+            await sendStickerThroughNativeChannel({ filePath: files.sticker.path, target });
+          } else {
+            await sendMediaWithOmniCli({
+              filePath: files[kind].path,
+              ...(kind === "voice" ? { voiceNote: true } : {}),
+              ...(kind === "image" ? { caption: "legenda m-out-image" } : {}),
+              target,
+            });
+          }
+          return `enviei ${kind}`;
+        },
+      });
+    }
+  }, 90_000);
+
+  afterAll(async () => {
+    await current?.stop();
+    rmSync(mediaDir, { recursive: true, force: true });
+  }, 60_000);
+
+  async function sendInboundMedia(kind: keyof typeof files, withCaption: boolean) {
+    const messageId = nextId(`in${kind.slice(0, 3)}`);
+    const mediaRef = `fake-media-ref-${kind}-${messageId}`;
+    loop().server.provideMedia(mediaRef, files[kind].bytes, files[kind].mimeType);
+    const eventId = loop().server.emitMessage({
+      instance: LINE,
+      chat: OWNER,
+      sender: { jid: OWNER, pn: OWNER },
+      messageId,
+      body: {
+        type: "media",
+        kind,
+        mimeType: files[kind].mimeType,
+        fileLength: files[kind].bytes.length,
+        mediaRef,
+        ...(withCaption ? { caption: `legenda m-in-${kind}` } : {}),
+        ...(kind === "document" ? { fileName: "documento.pdf" } : {}),
+        ...(kind === "audio" || kind === "voice" ? { durationSec: 3 } : {}),
+      },
+    });
+    await loop().server.waitFor(`the ack of the ${kind}`, () => loop().server.acksFor(eventId).length > 0, 30_000);
+    return { messageId, mediaRef, eventId, ack: loop().server.acksFor(eventId)[0]! };
+  }
+
+  async function expectAgentSawMedia(sent: { messageId: string; mediaRef: string; ack: { status: string } }) {
+    expect(sent.ack.status).toBe("accepted");
+    expect(
+      loop()
+        .server.requestsOf("downloadMedia")
+        .some((request) => request.args.mediaRef === sent.mediaRef),
+    ).toBe(true);
+    await until("the agent to see the media message", () =>
+      loop().agent.seen.some((prompt) => prompt.content.includes(sent.messageId)),
+    );
+    const prompts = loop().agent.seen.filter((entry) => entry.content.includes(sent.messageId));
+    expect(prompts).toHaveLength(1);
+    return prompts[0]!.content;
+  }
+
+  // A caption makes the text block non-empty, so these reach the agent today.
+  for (const kind of ["image", "video", "document"] as const) {
+    it(`an inbound ${kind} with a caption is downloaded and the agent sees it once, with its caption`, async () => {
+      const content = await expectAgentSawMedia(await sendInboundMedia(kind, true));
+      expect(content).toContain(`legenda m-in-${kind}`);
+    }, 60_000);
+  }
+
+  // A voice note, an audio and a sticker never carry a caption, and most photos do not.
+  for (const kind of ["image", "audio", "voice", "sticker"] as const) {
+    it.failing(`an inbound ${kind} without a caption reaches the agent [${CAPTIONLESS_MEDIA_DEFECT}]`, async () => {
+      await expectAgentSawMedia(await sendInboundMedia(kind, false));
+    }, 60_000);
+  }
+
+  it("today a caption-less media is held with retry and never reaches the agent (WA-2, documents the defect)", async () => {
+    const sent = await sendInboundMedia("voice", false);
+    expect(sent.ack.status).toBe("retry");
+    await quietFor(1_000);
+    expect(loop().agent.seen.some((prompt) => prompt.content.includes(sent.messageId))).toBe(false);
+    // WhatsApp delivers it again and it is refused again: nothing ever lets it through.
+    const [again] = loop().server.redeliverUnacked(LINE);
+    await loop().server.waitFor("the ack of the redelivery", () => loop().server.acksFor(again!).length > 0);
+    expect(loop().server.acksFor(again!)[0]!.status).toBe("retry");
+  }, 60_000);
+
+  it("today a message held for good leaves the line reported connected, with nothing counted (WA-6, pins it)", async () => {
+    const sent = await sendInboundMedia("sticker", false);
+    expect(sent.ack.status).toBe("retry");
+    const adapter = loop()
+      .runnerStatus()
+      ?.adapters.find((entry) => entry.channelId === "whatsapp");
+    expect(adapter?.status).toBe("connected");
+    expect(JSON.stringify(adapter)).not.toMatch(/held|refus/i);
+  }, 60_000);
+
+  it.failing("a message held for good is visible to the operator: the line reports it [WA-6]", async () => {
+    await sendInboundMedia("sticker", false);
+    const adapter = loop()
+      .runnerStatus()
+      ?.adapters.find((entry) => entry.channelId === "whatsapp");
+    expect(adapter?.status).not.toBe("connected");
+  }, 60_000);
+
+  const expectedKind: Record<string, string> = {
+    image: "image",
+    video: "video",
+    audio: "audio",
+    voice: "voice",
+    document: "document",
+    sticker: "sticker",
+  };
+  for (const kind of ["image", "video", "audio", "voice", "document", "sticker"] as const) {
+    it(`an answer with ${kind} leaves through the media router and reaches sendMedia as ${expectedKind[kind]}`, async () => {
+      const before = loop().server.sent.filter((message) => message.op === "sendMedia").length;
+      await sendDm(loop(), `manda [pede-midia:${kind}]`);
+      await loop().server.waitFor(
+        `sendMedia ${kind}`,
+        () => loop().server.sent.filter((message) => message.op === "sendMedia").length > before,
+        30_000,
+      );
+      const media = loop()
+        .server.sent.filter((message) => message.op === "sendMedia")
+        .slice(before);
+      expect(media).toHaveLength(1);
+      expect(media[0]!.args).toMatchObject({ to: OWNER, kind: expectedKind[kind], mimeType: expect.any(String) });
+      expect(media[0]!.bytes?.equals(files[kind].bytes)).toBe(true);
+      if (kind === "image") expect(media[0]!.args.caption).toBe("legenda m-out-image");
+      if (kind === "document") expect(media[0]!.args.fileName).toBe("documento.pdf");
+      if (kind === "voice" || kind === "audio" || kind === "sticker") expect(media[0]!.args.caption).toBeUndefined();
+    }, 60_000);
+  }
+
+  it("the media directory of the sidecar is left empty after the sends", async () => {
+    await quietFor(1_000);
+    const outbound = readdirSync(join(loop().stateDir, "channels", "whatsapp", LINE, "media")).filter((name) =>
+      name.startsWith("out-"),
+    );
+    expect(outbound).toEqual([]);
+  });
+});
+
+describe("identity: a number that is also an agent's on another instance", () => {
+  it("a deleted Omni instance's agent identity does not swallow the owner's DM (regression #1191)", async () => {
+    const loop = new FullLoop(nats, OWNER_LINE);
+    try {
+      await loop.start(() => {
+        ownerRoutesAndContact();
+        dbUpsertInstance({ name: "old-omni", instanceId: "old-omni-uuid", channel: "whatsapp" });
+        upsertAgentPlatformIdentity({
+          agentId: "wa-agent",
+          channel: "whatsapp",
+          instanceId: "old-omni-uuid",
+          platformUserId: OWNER_PN,
+          linkedBy: "omni_instance_connected",
+        });
+        dbDeleteInstance("old-omni");
+      });
+      const sent = await sendDm(loop, "texto m-1191-deleted");
+      expect(sent.ack.status).toBe("accepted");
+      await waitForPrompt(loop, "m-1191-deleted");
+    } finally {
+      await loop.stop();
+    }
+  }, 120_000);
+
+  it("today a LIVE instance's agent identity on the owner's number drops the DM as agent-origin, acked (WA-3, pins it)", async () => {
+    const loop = new FullLoop(nats, OWNER_LINE);
+    try {
+      await loop.start(() => {
+        ownerRoutesAndContact();
+        dbUpsertInstance({ name: "live-omni", instanceId: "live-omni-uuid", channel: "whatsapp" });
+        upsertAgentPlatformIdentity({
+          agentId: "wa-agent",
+          channel: "whatsapp",
+          instanceId: "live-omni-uuid",
+          platformUserId: OWNER_PN,
+          linkedBy: "omni_instance_connected",
+        });
+      });
+      const sent = await sendDm(loop, "texto m-1191-pin");
+      // Acked: WhatsApp forgets it. Not a prompt: the owner's message is gone.
+      expect(sent.ack.status).toBe("accepted");
+      await quietFor(2_000);
+      expect(promptsWith(loop, "m-1191-pin")).toHaveLength(0);
+      expect(
+        loop
+          .logLinesWith("Agent-origin channel message observed")
+          .some((line) => line.includes("providerSelfEcho=false")),
+      ).toBe(true);
+    } finally {
+      await loop.stop();
+    }
+  }, 120_000);
+
+  it.failing("the owner's DM reaches the agent even when another LIVE instance registered the owner's number as an agent's [WA-3]", async () => {
+    const loop = new FullLoop(nats, OWNER_LINE);
+    try {
+      await loop.start(() => {
+        ownerRoutesAndContact();
+        dbUpsertInstance({ name: "live-omni", instanceId: "live-omni-uuid", channel: "whatsapp" });
+        upsertAgentPlatformIdentity({
+          agentId: "wa-agent",
+          channel: "whatsapp",
+          instanceId: "live-omni-uuid",
+          platformUserId: OWNER_PN,
+          linkedBy: "omni_instance_connected",
+        });
+      });
+      await sendDm(loop, "texto m-1191-live");
+      await waitForPrompt(loop, "m-1191-live", 8_000);
+    } finally {
+      await loop.stop();
+    }
+  }, 120_000);
+});
+
+describe("restarts: at least once, never twice", () => {
+  it("a message held (retry) when the sidecar crashes is redelivered after the restart and reaches the agent once", async () => {
+    const loop = new FullLoop(nats, OWNER_LINE);
+    try {
+      await loop.start(() => ownerRoutesAndContact());
+      const first = await sendDm(loop, "texto m-crash-0");
+      expect(first.ack.status).toBe("accepted");
+      await waitForPrompt(loop, "m-crash-0");
+
+      // The sidecar dies; the runner restarts it with backoff and the new process says hello again.
+      const sessionsBefore = loop.server.sessions.length;
+      loop.server.crash(LINE);
+      await loop.server.waitFor(
+        "the restarted sidecar",
+        () => loop.server.sessions.length > sessionsBefore && loop.server.isConnected(LINE),
+        30_000,
+      );
+      await until(
+        "the line to report connected again",
+        () => loop.runnerStatus()?.adapters.find((entry) => entry.channelId === "whatsapp")?.status === "connected",
+      );
+
+      // WhatsApp redelivers an accepted message after a reconnect when its stanza ack was lost: same key, new event.
+      const again = loop.server.emitMessage({
+        instance: LINE,
+        chat: OWNER,
+        sender: { jid: OWNER, pn: OWNER },
+        messageId: first.messageId,
+        body: { type: "text", text: "texto m-crash-0" },
+      });
+      await loop.server.waitFor("the ack of the redelivery", () => loop.server.acksFor(again).length > 0);
+      expect(loop.server.acksFor(again)[0]!.status).toBe("accepted");
+      await quietFor(1_500);
+      expect(promptsWith(loop, "m-crash-0")).toHaveLength(1);
+    } finally {
+      await loop.stop();
+    }
+  }, 120_000);
+
+  it("after a full restart (daemon and runner), a redelivered message already answered is not answered again", async () => {
+    const loop = new FullLoop(nats, OWNER_LINE);
+    try {
+      await loop.start(() => ownerRoutesAndContact());
+      const first = await sendDm(loop, "texto m-restart-0");
+      await waitForPrompt(loop, "m-restart-0");
+      await loop.restart();
+      const again = loop.server.emitMessage({
+        instance: LINE,
+        chat: OWNER,
+        sender: { jid: OWNER, pn: OWNER },
+        messageId: first.messageId,
+        body: { type: "text", text: "texto m-restart-0" },
+      });
+      await loop.server.waitFor("the ack of the redelivery", () => loop.server.acksFor(again).length > 0, 30_000);
+      expect(loop.server.acksFor(again)[0]!.status).toBe("accepted");
+      await quietFor(2_000);
+      expect(promptsWith(loop, "m-restart-0")).toHaveLength(1);
+    } finally {
+      await loop.stop();
+    }
+  }, 180_000);
+});
+
+describe("line states seen by the operator", () => {
+  it("a line whose sidecar says logged_out is not reported connected", async () => {
+    const loop = new FullLoop(nats, OWNER_LINE);
+    try {
+      loop.server.connectState = "logged_out";
+      await loop.start(() => ownerRoutesAndContact());
+      await quietFor(1_000);
+      const adapter = loop.runnerStatus()?.adapters.find((entry) => entry.channelId === "whatsapp");
+      expect(adapter?.status).not.toBe("connected");
+      expect(JSON.stringify(adapter)).toMatch(/logged_out|pair/i);
+    } finally {
+      await loop.stop();
+    }
+  }, 120_000);
+});

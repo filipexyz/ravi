@@ -22,7 +22,11 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/health.ts": ["src/channels/health.test.ts"],
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
+  // The full loop of a native WhatsApp line (real components, fake WhatsApp server): its harness changes with it.
+  "src/whatsapp-native-loop/": ["src/whatsapp-native-loop/full-loop.test.ts"],
   "src/channels/": [
+    // The full loop of a native WhatsApp line, end to end with the real components and a fake WhatsApp server.
+    "src/whatsapp-native-loop/full-loop.test.ts",
     // Where an installed runner finds the packaged sidecar, and the stable detail of a failed native start.
     "src/channels/whatsapp/protocol/package-root.test.ts",
     // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
