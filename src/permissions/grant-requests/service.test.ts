@@ -14,7 +14,7 @@ import {
   registerGrantorIdentityResolver,
   unregisterGrantorIdentityResolver,
 } from "../../approval/grantor.js";
-import { dbCreateAgent, dbUpsertChat } from "../../router/router-db.js";
+import { dbCreateAgent, dbUpdateAgent, dbUpsertChat } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { setPermissionAuditPublisherForTest } from "../denials.js";
 import { dbEnsureContactChatGrant, dbGetContactChatGrant, dbListContactChatGrants } from "../contact-chat-grants.js";
@@ -159,6 +159,7 @@ describe("grant requests (core, no channel)", () => {
     });
 
     it("offers an agent contact-sandbox plan only to the owner, and a plan for another mode is a new request", async () => {
+      dbUpdateAgent("xone", { defaults: { runtimePermissions: { contactSandbox: "restricted" } } });
       const { addContactTag } = await import("../../contacts.js");
       addContactTag(admin.id, "permission-owner");
       const adapter = fakeAdapter("chan-a", [

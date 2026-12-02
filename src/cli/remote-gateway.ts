@@ -289,9 +289,29 @@ export function requiresRemoteGateway(env: NodeJS.ProcessEnv = process.env): boo
  */
 const SANDBOX_CONNECT_ERRORS = new Set(["ECONNREFUSED", "EACCES", "EPERM"]);
 
+/**
+ * Whether this process runs inside a provider sandbox that may cut the network. Codex exports
+ * `CODEX_SANDBOX_NETWORK_DISABLED=1` for a network-less sandbox and `CODEX_SANDBOX` (e.g.
+ * `seatbelt`) for any sandbox it spawns a command in. Only used to explain an error, never to grant.
+ */
+export function isInsideProviderSandbox(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CODEX_SANDBOX_NETWORK_DISABLED === "1" || Boolean(env.CODEX_SANDBOX?.trim());
+}
+
+/**
+ * Connect errors raised before the request left this process: the socket was never opened, so the
+ * daemon ran nothing. Bun reports a refused or forbidden unix socket as `FailedToOpenSocket`.
+ */
+const GATEWAY_PRE_SEND_ERRORS = new Set(["ECONNREFUSED", "EACCES", "EPERM", "ConnectionRefused", "FailedToOpenSocket"]);
+
+function errorCodeOf(error: unknown): string | null {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && code ? code : null;
+}
+
 export function isProviderSandboxBlockingGateway(env: NodeJS.ProcessEnv = process.env): boolean {
   const failure = getLastHostGatewayFailure();
-  if (env.CODEX_SANDBOX_NETWORK_DISABLED !== "1" || !failure) return false;
+  if (!isInsideProviderSandbox(env) || !failure) return false;
   // Only a connect the sandbox refuses outright. A timeout is a busy daemon and
   // keeps the transient retry path; a missing socket is a stopped daemon.
   return failure.reason === "refused" || (failure.reason === "error" && SANDBOX_CONNECT_ERRORS.has(failure.code ?? ""));
@@ -303,6 +323,23 @@ function sandboxEscalationAction(): string {
   return `Nothing was run. Ask once to run the same literal ravi command with escalated permissions, outside the sandbox${fallback}; the daemon still checks it against your access. If that escalation is refused, report the block and do not repeat the command.`;
 }
 
+/**
+ * The provider sandbox kept this command from reaching the gateway. Nothing was run and a retry
+ * inside the same sandbox fails the same way, so it is not retryable; the cause (the connect
+ * error) is in the message, not only in the details.
+ */
+function sandboxBlockedGatewayError(op: string, cause: string | null): ContractError {
+  const message = `The provider sandbox blocked this command from reaching the Ravi gateway${cause ? ` (connect failed: ${cause})` : ""}; nothing was run and retrying inside the sandbox will not help. Ask once to run the same literal ravi command with escalated permissions; if that is refused, report the block and do not repeat it. If this is a contact turn, the agent runs its contacts in the restricted sandbox (contactSandbox restricted): only the operator or the owner lifts it.`;
+  return new ContractError(op, "GATEWAY_REQUIRED", message, 1, {
+    ...errorDiagnostic(message, { operation: op }),
+    ...{
+      retryable: false,
+      transient: false,
+      suggestedAction: sandboxEscalationAction(),
+    },
+  });
+}
+
 export function gatewayRequiredError(
   op: string,
   installedOperator = false,
@@ -310,16 +347,7 @@ export function gatewayRequiredError(
 ): ContractError {
   const failure = getLastHostGatewayFailure();
   if (isProviderSandboxBlockingGateway(env)) {
-    const message =
-      "The provider sandbox blocked this command from reaching the Ravi gateway; retrying inside the sandbox will not help. Ask once to run the same literal ravi command with escalated permissions; if that is refused, report the block and do not repeat it.";
-    return new ContractError(op, "GATEWAY_REQUIRED", message, 1, {
-      ...errorDiagnostic(message, { operation: op }),
-      ...{
-        retryable: false,
-        transient: false,
-        suggestedAction: sandboxEscalationAction(),
-      },
-    });
+    return sandboxBlockedGatewayError(op, failure?.code ?? failure?.reason ?? null);
   }
   let detail = "";
   if (failure) {
@@ -355,7 +383,17 @@ export function gatewayRequiredError(
  * so the outcome is unknown: transient, but never "nothing was run", and a
  * command that changes state is checked before it is repeated.
  */
-export function gatewayTransportFailureError(op: string, caughtError: unknown): ContractError {
+export function gatewayTransportFailureError(
+  op: string,
+  caughtError: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): ContractError {
+  const code = errorCodeOf(caughtError);
+  // Inside a provider sandbox a connect that never opened is the sandbox, not a busy daemon:
+  // say so, and do not ask for a retry that can only fail the same way.
+  if (code && GATEWAY_PRE_SEND_ERRORS.has(code) && isInsideProviderSandbox(env)) {
+    return sandboxBlockedGatewayError(op, code);
+  }
   return new ContractError(op, "SERVER_UNAVAILABLE", "Remote gateway request failed.", 1, {
     ...errorDiagnostic(caughtError, { operation: op }),
     ...{

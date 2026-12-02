@@ -16,16 +16,32 @@ export interface AgentRuntimePermissionsConfig {
   capabilities?: Array<string | Partial<ContextCapability>>;
   /**
    * How a contact turn (a person held below the agent) runs on the codex provider.
-   * Absent = "restricted" (read-only sandbox). "agent" = the agent's own sandbox and
-   * approval policy: the contact gets the agent's write power on disk (apply_patch).
-   * Break-glass: only the operator sets it (Luís, 28/11, for the Convit agent cassia).
+   * Absent or "agent" = the agent's own sandbox and approval policy: the contact gets
+   * the agent's write power on disk (apply_patch); every ravi call is still bounded by
+   * the contact's ceiling at the gateway. "restricted" = a read-only, network-less
+   * sandbox, only when the agent says so explicitly. Off by default since 02/12 (Luís:
+   * "temos que desativar o sandbox. ele não funciona."); it never turns on as a side
+   * effect of a chat grant.
    */
-  contactSandbox?: "agent";
+  contactSandbox?: AgentContactSandboxMode;
 }
 
-/** True when the agent's contact turns run in the agent's own codex sandbox. */
+export const AGENT_CONTACT_SANDBOX_MODES = ["agent", "restricted"] as const;
+export type AgentContactSandboxMode = (typeof AGENT_CONTACT_SANDBOX_MODES)[number];
+
+/**
+ * The contact sandbox mode an agent runs with. Only an explicit "restricted" turns
+ * the contact sandbox on; nothing stored means "agent".
+ */
+export function agentContactSandboxMode(
+  config: AgentRuntimePermissionsConfig | null | undefined,
+): AgentContactSandboxMode {
+  return config?.contactSandbox === "restricted" ? "restricted" : "agent";
+}
+
+/** True when the agent's contact turns run in the agent's own codex sandbox (the default). */
 export function agentContactSandboxIsAgent(config: AgentRuntimePermissionsConfig | null | undefined): boolean {
-  return config?.contactSandbox === "agent";
+  return agentContactSandboxMode(config) === "agent";
 }
 
 export function formatAgentRuntimePermissionProfileChoices(): string {
@@ -230,7 +246,9 @@ function normalizeAgentRuntimePermissionsConfig(value: unknown): AgentRuntimePer
   const config: AgentRuntimePermissionsConfig = {};
   if (profile && profile !== "none") config.profile = profile;
   if (capabilities?.length) config.capabilities = capabilities;
-  if (value.contactSandbox === "agent") config.contactSandbox = "agent";
+  if (value.contactSandbox === "agent" || value.contactSandbox === "restricted") {
+    config.contactSandbox = value.contactSandbox;
+  }
   return Object.keys(config).length > 0 ? config : null;
 }
 
@@ -238,7 +256,9 @@ function compactRuntimePermissionsConfig(config: AgentRuntimePermissionsConfig):
   return {
     ...(config.profile ? { profile: config.profile } : {}),
     ...(config.capabilities?.length ? { capabilities: config.capabilities } : {}),
-    ...(config.contactSandbox === "agent" ? { contactSandbox: "agent" as const } : {}),
+    ...(config.contactSandbox === "agent" || config.contactSandbox === "restricted"
+      ? { contactSandbox: config.contactSandbox }
+      : {}),
   };
 }
 

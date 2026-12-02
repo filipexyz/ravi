@@ -6,7 +6,7 @@
 export const SDK_VERSION = "0.2.1";
 
 /** SHA-256 fingerprint of the registry projection at codegen time. */
-export const REGISTRY_HASH = "sha256:a99539ae80d4d56ac9d991c9f9442c77f939259d1d1b9483702cb1abce6ecb27";
+export const REGISTRY_HASH = "sha256:9069db1effd107f3f3902e79c10c4a12b095570a9b07ff9bc6c511b7cc611c8a";
 
 /** Git SHA of the source tree at codegen time. `"unknown"` outside git. */
-export const GIT_SHA = "feaac6c455db";
+export const GIT_SHA = "578aed72b58e";

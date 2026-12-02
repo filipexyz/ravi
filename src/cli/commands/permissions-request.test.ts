@@ -514,7 +514,18 @@ describe("permissions request: the owner approves widening an agent", () => {
       }),
     ).not.toBeNull();
   });
-  it("turns on an agent's contact sandbox on the owner's approval only, from the mode it had when asked", async () => {
+  it("refuses to ask the owner for an agent whose contacts already run in its own sandbox (the default)", async () => {
+    expect(agentContactSandboxOf("plain")).toBe("agent");
+    expect(await ask({ profile: "contact-sandbox", to: "agent:plain" })).toMatchObject({
+      code: "CONTACT_SANDBOX_ALREADY_HELD",
+    });
+    expect(delivered).toEqual([]);
+  });
+
+  it("lifts an agent's explicit contact sandbox on the owner's approval only, from the mode it had when asked", async () => {
+    dbUpdateAgent("plain", {
+      defaults: { runtimePermissions: { profile: "bootstrap", contactSandbox: "restricted" } },
+    });
     const preview = await ask({ profile: "contact-sandbox", to: "agent:plain", execute: false });
     expect((preview as { details: { plan: Record<string, unknown> } }).details.plan).toMatchObject({
       profile: "agent-contact-sandbox",
@@ -550,7 +561,10 @@ describe("permissions request: the owner approves widening an agent", () => {
     });
   });
 
-  it("writes nothing when the sandbox was turned on by other means before the approval", async () => {
+  it("writes nothing when the restriction was lifted by other means before the approval", async () => {
+    dbUpdateAgent("plain", {
+      defaults: { runtimePermissions: { profile: "bootstrap", contactSandbox: "restricted" } },
+    });
     const asked = (await ask({ profile: "contact-sandbox", to: "agent:plain" })) as { requestId: string };
     dbUpdateAgent("plain", { defaults: { runtimePermissions: { profile: "bootstrap", contactSandbox: "agent" } } });
     expect(agentContactSandboxOf("plain")).toBe("agent");
@@ -561,7 +575,10 @@ describe("permissions request: the owner approves widening an agent", () => {
     expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
   });
 
-  it("asks only for one agent, and the full-access request does not turn the sandbox on", async () => {
+  it("asks only for one agent, and the full-access request does not lift the restriction", async () => {
+    dbUpdateAgent("plain", {
+      defaults: { runtimePermissions: { profile: "bootstrap", contactSandbox: "restricted" } },
+    });
     expect(await ask({ profile: "contact-sandbox", to: `contact:${grantee.id}`, chat: chatId })).toMatchObject({
       code: "USAGE_ERROR",
     });
@@ -574,7 +591,10 @@ describe("permissions request: the owner approves widening an agent", () => {
     expect(agentContactSandboxOf("plain")).toBe("restricted");
   });
 
-  it("an agent turn still cannot turn the sandbox on, even inside another approval, and is told to ask the owner", async () => {
+  it("an agent turn still cannot lift the restriction, even inside another approval, and is told to ask the owner", async () => {
+    dbUpdateAgent("plain", {
+      defaults: { runtimePermissions: { profile: "bootstrap", contactSandbox: "restricted" } },
+    });
     const attempt = () =>
       runWithContext({ agentId: "main", sessionName: "main", suppressCliOutput: true }, () =>
         new AgentsCommands().permissions("plain", undefined, undefined, true, undefined, "agent", true),

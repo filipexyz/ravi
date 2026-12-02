@@ -90,6 +90,7 @@ import {
   getAgentRuntimePermissionsConfigFromDefaults,
   normalizeAgentRuntimePermissionProfile,
   type AgentRuntimePermissionsConfig,
+  agentContactSandboxMode,
 } from "../../permissions/agent-default-capabilities-provider.js";
 import {
   MODEL_BROKER_REQUIRED_SETTING,
@@ -553,8 +554,8 @@ function expandsRuntimePermissionAuthority(
   if (after?.profile === "chat-only") {
     return false;
   }
-  // A contact turn moving into the agent's own sandbox gains the agent's disk.
-  if (after?.contactSandbox === "agent" && before?.contactSandbox !== "agent") {
+  // A contact turn leaving an explicit restricted sandbox for the agent's own gains the agent's disk.
+  if (agentContactSandboxMode(after) === "agent" && agentContactSandboxMode(before) === "restricted") {
     return true;
   }
   if (before?.profile === "chat-only") {
@@ -593,7 +594,7 @@ function describeRuntimePermissionConfig(config: AgentRuntimePermissionsConfig |
   if (config.capabilities?.length) {
     parts.push(`${config.capabilities.length} explicit`);
   }
-  if (config.contactSandbox === "agent") parts.push("contact turns in the agent sandbox");
+  if (config.contactSandbox === "restricted") parts.push("contact turns in the restricted sandbox");
   return parts.join(" + ");
 }
 
@@ -1907,7 +1908,7 @@ SOURCES
     @Option({
       flags: "--contact-sandbox <mode>",
       description:
-        "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: the owner approves it in the channel (`ravi permissions request contact-sandbox --to agent:<id>`), or the operator terminal sets it",
+        "How a contact turn runs on codex: agent (default: the agent's own sandbox; the contact gets the agent's disk write power, and every ravi call is still bounded by the contact's ceiling) or restricted (opt-in: a read-only sandbox without network). Leaving restricted is break-glass: the owner approves it in the channel (`ravi permissions request contact-sandbox --to agent:<id>`), or the operator terminal sets it",
     })
     contactSandboxInput?: string,
     @Option({
@@ -1996,8 +1997,9 @@ SOURCES
       }
     }
     if (nextConfig && contactSandbox !== undefined) {
-      if (contactSandbox === "agent") {
-        nextConfig.contactSandbox = "agent";
+      // "agent" is the default, so it is stored as nothing; only an explicit "restricted" is kept.
+      if (contactSandbox === "restricted") {
+        nextConfig.contactSandbox = "restricted";
       } else {
         delete nextConfig.contactSandbox;
       }
@@ -2078,6 +2080,11 @@ SOURCES
     } else {
       console.log(`\u2713 Agent runtime defaults updated: ${id} -> ${describeRuntimePermissionConfig(storedAfter)}`);
       printAgentRuntimeDefaultsGuidance(id);
+      if (agentContactSandboxMode(storedAfter) === "restricted" && agentContactSandboxMode(before) !== "restricted") {
+        console.log(
+          "  Contact sandbox on: a person held below this agent (a chat grant included) now runs read-only and without network on codex; their ravi calls fail with GATEWAY_REQUIRED until escalated. Lift it with --contact-sandbox agent.",
+        );
+      }
       if (after?.profile === "full-access") {
         console.log(
           "  Break-glass: materializes admin system:*, execute executable:*, use tool:*, and use skill:* for the agent and its own automation turns",

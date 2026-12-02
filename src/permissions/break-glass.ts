@@ -194,6 +194,11 @@ interface AgentPermissionsConfigLike {
   contactSandbox?: string | null;
 }
 
+/** Only an explicit "restricted" turns the contact sandbox on; anything else is the agent's own sandbox. */
+function contactSandboxModeOf(config: AgentPermissionsConfigLike | null | undefined): "agent" | "restricted" {
+  return config?.contactSandbox === "restricted" ? "restricted" : "agent";
+}
+
 /** Break-glass an agent runtime config carries: the full-access profile or break-glass capabilities. */
 export function agentConfigBreakGlassReasons(
   config: AgentPermissionsConfigLike | null | undefined,
@@ -206,9 +211,9 @@ export function agentConfigBreakGlassReasons(
   // chat-only drops every capability at runtime, so it confers nothing EFFECTIVE.
   // What it stores still counts ("stored"): another profile change would wake it.
   if (profile === "chat-only" && mode === "effective") return [];
+  // The contact sandbox is off by default (contact turns run in the agent's own sandbox), so
+  // `contactSandbox: "agent"` is no longer break-glass of its own: every agent has it.
   const reasons = profile === "full-access" ? ["full-access"] : [];
-  // A contact turn in the agent's own sandbox hands that person the agent's disk.
-  if (config.contactSandbox === "agent") reasons.push("contact-sandbox-agent");
   const capabilities = (config.capabilities ?? []).flatMap((value): CapabilityLike[] => {
     if (typeof value === "string") {
       const [permission, objectType, ...rest] = value.split(":");
@@ -235,10 +240,13 @@ export function agentConfigBreakGlassReasons(
  * agent's own ceiling is out of this check (spec permissions/break-glass).
  */
 /**
- * `contactSandbox: "agent"` hands an agent's disk to the people who talk to it. That power is not the
- * agent's own, so the usual exits do not apply: an agent that already holds break-glass, or an agent
- * changing itself, is still refused. Only the operator terminal turns it on, or the owner's approval of
- * that exact change (`ravi permissions request contact-sandbox --to agent:<id>`); no other approval opens it.
+ * Leaving an explicit `contactSandbox: "restricted"` hands an agent's disk to the people who talk to it.
+ * The contact sandbox is off by default, so only an agent the operator restricted on purpose has
+ * something to lose here. That power is not the agent's own, so the usual exits do not apply: an agent
+ * that already holds break-glass, or an agent changing itself, is still refused. Only the operator
+ * terminal lifts it, or the owner's approval of that exact change
+ * (`ravi permissions request contact-sandbox --to agent:<id>`); no other approval opens it. Turning the
+ * sandbox on (restricted) is never refused.
  */
 export function assertContactSandboxChangeAllowed(
   action: string,
@@ -246,13 +254,13 @@ export function assertContactSandboxChangeAllowed(
   before: AgentPermissionsConfigLike | null | undefined,
   after: AgentPermissionsConfigLike | null | undefined,
 ): void {
-  if (after?.contactSandbox !== "agent" || before?.contactSandbox === "agent") return;
+  if (contactSandboxModeOf(after) !== "agent" || contactSandboxModeOf(before) === "agent") return;
   // Only the operator terminal, or the owner's approval of this exact change (an `agent-contact-sandbox`
   // request): no other approval opens it.
   if (contactSandboxApprovalOpen()) return;
   if (!callerIsAgentOrRemote()) return;
   throw new CliExpectedError(
-    `${action}: contactSandbox agent on ${targetAgentId} gives the agent's disk to its contacts and is for the operator terminal; no agent turns it on, for itself or another agent.`,
+    `${action}: lifting contactSandbox restricted on ${targetAgentId} gives the agent's disk to its contacts and is for the operator terminal; no agent lifts it, for itself or another agent.`,
     "FULL_ACCESS_APPROVAL_REQUIRED",
     3,
     `Ask the owner to approve it, in the channel where they are: ravi permissions request contact-sandbox --to agent:${targetAgentId} --execute`,
