@@ -127454,12 +127454,19 @@ class RaviSchemas {
             "type": "string"
           },
           "type": "array"
+        },
+        "fromPins": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
         "baseline",
         "fromCapabilities",
-        "fromGrants"
+        "fromGrants",
+        "fromPins"
       ],
       "type": "object"
     }
@@ -134736,6 +134743,44 @@ class RaviSchemas {
       "const": true,
       "type": "boolean"
     },
+    "pagination": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "limit",
+        "cursor",
+        "nextCursor",
+        "hasMore"
+      ],
+      "type": "object"
+    },
     "provider": {
       "const": "slack",
       "type": "string"
@@ -134758,7 +134803,8 @@ class RaviSchemas {
     "accountId",
     "channels",
     "ungroupedChannelIds",
-    "capabilities"
+    "capabilities",
+    "pagination"
   ],
   "type": "object"
 }

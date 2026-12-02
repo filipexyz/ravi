@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "c768ae818cd47547"
+    "version": "18928c9117071b01"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -143959,12 +143959,19 @@
                             "type": "string"
                           },
                           "type": "array"
+                        },
+                        "fromPins": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
                         "baseline",
                         "fromCapabilities",
-                        "fromGrants"
+                        "fromGrants",
+                        "fromPins"
                       ],
                       "type": "object"
                     }
@@ -151577,6 +151584,44 @@
                       "const": true,
                       "type": "boolean"
                     },
+                    "pagination": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cursor": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "hasMore": {
+                          "type": "boolean"
+                        },
+                        "limit": {
+                          "type": "number"
+                        },
+                        "nextCursor": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "limit",
+                        "cursor",
+                        "nextCursor",
+                        "hasMore"
+                      ],
+                      "type": "object"
+                    },
                     "provider": {
                       "const": "slack",
                       "type": "string"
@@ -151599,7 +151644,8 @@
                     "accountId",
                     "channels",
                     "ungroupedChannelIds",
-                    "capabilities"
+                    "capabilities",
+                    "pagination"
                   ],
                   "type": "object"
                 }
