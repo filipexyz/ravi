@@ -1907,7 +1907,7 @@ SOURCES
     @Option({
       flags: "--contact-sandbox <mode>",
       description:
-        "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: the owner approves it in the channel (`ravi permissions request contact-sandbox --to agent:<id>`), or the operator terminal sets it",
+        "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: the owner approves it in the channel (`ravi permissions request contact-sandbox --to agent:<id> --execute`), or the operator terminal sets it",
     })
     contactSandboxInput?: string,
     @Option({

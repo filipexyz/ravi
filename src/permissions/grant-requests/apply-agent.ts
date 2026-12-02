@@ -10,7 +10,7 @@ import {
   buildAgentRuntimePermissionsDefaults,
   getAgentRuntimePermissionsConfigFromDefaults,
 } from "../agent-default-capabilities-provider.js";
-import { CONTACT_SANDBOX_APPROVAL_PREFIX, runApprovedBreakGlassGrant } from "../break-glass.js";
+import { runApprovedAgentContactSandboxChange, runApprovedBreakGlassGrant } from "../break-glass.js";
 import { getAgent, rebaseAgentDefaults } from "../../router/config.js";
 import { revokeLiveRuntimeContextsForAgent } from "../../runtime/context-registry.js";
 import type { AgentContactSandboxGrantPlan, AgentFullAccessGrantPlan } from "./types.js";
@@ -64,7 +64,7 @@ export function applyAgentFullAccessPlan(
   });
 }
 
-/** The agent's contact sandbox mode as a plan records it: `none` when nothing is stored. */
+/** The agent's contact sandbox mode as a plan records it: `restricted` (the default) when nothing is stored. */
 export function agentContactSandboxOf(agentId: string): string | null {
   const agent = getAgent(agentId);
   if (!agent) return null;
@@ -73,15 +73,15 @@ export function agentContactSandboxOf(agentId: string): string | null {
 
 /**
  * Turn on `contactSandbox: "agent"` for the agent the owner approved, from the
- * mode it had when asked. The approval scope is the only one that opens the
- * contact-sandbox guard (`CONTACT_SANDBOX_APPROVAL_PREFIX`); a full-access
- * approval does not. Live contexts are revoked around the write.
+ * mode it had when asked. Its scope (`runApprovedAgentContactSandboxChange`)
+ * is the only one that opens the contact-sandbox guard; a full-access approval
+ * does not. Live contexts are revoked around the write.
  */
 export function applyAgentContactSandboxPlan(
   requestId: string,
   plan: AgentContactSandboxGrantPlan,
 ): { readonly changed: boolean; readonly beforeContactSandbox: string } {
-  return runApprovedBreakGlassGrant(`${CONTACT_SANDBOX_APPROVAL_PREFIX}${requestId}`, () => {
+  return runApprovedAgentContactSandboxChange(requestId, () => {
     const agent = getAgent(plan.agentId);
     if (!agent) throw new AgentPlanStaleError(`Agent ${plan.agentId} no longer exists; nothing was applied.`);
     const before = getAgentRuntimePermissionsConfigFromDefaults(agent.defaults);
