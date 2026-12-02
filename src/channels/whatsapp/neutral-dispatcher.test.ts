@@ -323,6 +323,7 @@ describe("native dispatcher: the ack answers what really happened", () => {
 
   it("logs a refusal of the backend with its code and request id, and never the text or the sender", async () => {
     const warnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
+    const errors: Array<{ message: string; fields: Record<string, unknown> }> = [];
     const h = harness(publishResult(), {
       accept: async () =>
         ({
@@ -333,6 +334,7 @@ describe("native dispatcher: the ack answers what really happened", () => {
           error: { code: "INVALID_REQUEST", category: "validation", retryable: false },
         }) as never,
       warn: (message, fields) => warnings.push({ message, fields }),
+      error: (message, fields) => errors.push({ message, fields }),
     });
     const secret = input({
       text: "segredo do cliente 4242",
@@ -340,17 +342,57 @@ describe("native dispatcher: the ack answers what really happened", () => {
     });
     expect(await h.dispatcher.dispatch(secret)).toEqual({ status: "retry", reason: "ingress_invalid_request" });
 
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.fields).toMatchObject({
+    // A refusal a retry cannot fix is an error line: the operator has to act.
+    expect(warnings).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.fields).toMatchObject({
       instance: "main",
       code: "INVALID_REQUEST",
+      retryable: false,
       channelInstanceId: "main",
       requestId: "whatsapp_request_abc",
     });
-    const logged = JSON.stringify(warnings);
+    const logged = JSON.stringify([...warnings, ...errors]);
     expect(logged).not.toContain("segredo");
     expect(logged).not.toContain("5511900000002");
     expect(logged).not.toContain("Contact Two");
+  });
+
+  it("warns about a retryable refusal and does not mark the line, then marks it on a final one until a message goes through", async () => {
+    const warnings: string[] = [];
+    const errors: string[] = [];
+    let refusal: { code: string; retryable: boolean } | undefined = { code: "UNAVAILABLE", retryable: true };
+    const h = harness(publishResult(), {
+      accept: async () =>
+        refusal === undefined
+          ? accepted
+          : ({
+              ...accepted,
+              disposition: "rejected",
+              binding: undefined,
+              error: {
+                code: refusal.code,
+                category: refusal.retryable ? "availability" : "internal",
+                retryable: refusal.retryable,
+              },
+            } as never),
+      warn: (message) => warnings.push(message),
+      error: (message) => errors.push(message),
+    });
+
+    expect(await h.dispatcher.dispatch(input())).toEqual({ status: "retry", reason: "ingress_unavailable" });
+    expect(warnings).toHaveLength(1);
+    expect(errors).toHaveLength(0);
+    expect(h.dispatcher.heldIngressRefusal()).toBeUndefined();
+
+    refusal = { code: "INTERNAL", retryable: false };
+    expect(await h.dispatcher.dispatch(input())).toEqual({ status: "retry", reason: "ingress_internal" });
+    expect(errors).toHaveLength(1);
+    expect(h.dispatcher.heldIngressRefusal()).toEqual({ code: "INTERNAL", at: 1_796_070_100_000 });
+
+    refusal = undefined;
+    expect(await h.dispatcher.dispatch(input())).toEqual({ status: "accepted" });
+    expect(h.dispatcher.heldIngressRefusal()).toBeUndefined();
   });
 
   it("holds the message when the session of the route cannot be found", async () => {
