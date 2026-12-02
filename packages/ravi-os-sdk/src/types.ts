@@ -1653,6 +1653,33 @@ export type AgentsUpdateReturn = {
   written: string[];
 };
 
+/** Input shape for `apps.allow`. */
+export type AppsAllowInput = {
+  agent: string;
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.allow`. */
+export type AppsAllowReturn = ({
+  agent: string;
+  changed: boolean;
+  exposedTo?: string[];
+  id: string;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
 /** Input shape for `apps.check`. */
 export type AppsCheckInput = {
   id?: string;
@@ -1862,7 +1889,7 @@ export type AppsInstallReturn = ({
   }>;
   expiresAt: number;
   hints: string[];
-  profile: "app-trust" | "app-install";
+  profile: "app-trust" | "app-install" | "app-allow";
   requestId: string;
   reused: boolean;
   status: "pending";
@@ -2280,7 +2307,7 @@ export type AppsTrustReturn = ({
   }>;
   expiresAt: number;
   hints: string[];
-  profile: "app-trust" | "app-install";
+  profile: "app-trust" | "app-install" | "app-allow";
   requestId: string;
   reused: boolean;
   status: "pending";
@@ -19207,7 +19234,7 @@ export type PermissionsRequestStatusReturn = {
     contactId: string;
   }>;
   expiresAt: number;
-  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox" | "app-trust" | "app-install";
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox" | "app-trust" | "app-install" | "app-allow";
   raiseExecutorCeiling?: boolean;
   reason?: string | null;
   requestId: string;

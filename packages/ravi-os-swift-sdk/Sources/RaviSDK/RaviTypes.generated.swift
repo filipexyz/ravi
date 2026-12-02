@@ -1600,6 +1600,32 @@ public struct AgentsUpdateReturn: Codable, Sendable {
   }
 }
 
+public struct AppsAllowOptions: Codable, Sendable {
+  public var agent: String?
+  public var execute: Bool?
+
+  public init(agent: String? = nil, execute: Bool? = nil) {
+    self.agent = agent
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsAllowReturn = RaviJSON
+
 public struct AppsCheckReturn: Codable, Sendable {
   public var checked: Double
   public var ok: Bool
