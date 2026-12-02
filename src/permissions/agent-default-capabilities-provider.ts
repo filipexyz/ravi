@@ -248,6 +248,12 @@ function normalizeAgentRuntimePermissionsConfig(value: unknown): AgentRuntimePer
   if (capabilities?.length) config.capabilities = capabilities;
   if (value.contactSandbox === "agent" || value.contactSandbox === "restricted") {
     config.contactSandbox = value.contactSandbox;
+  } else if (
+    typeof value.contactSandbox === "string" ? value.contactSandbox.trim() !== "" : value.contactSandbox != null
+  ) {
+    // The only key that turns a protection on fails closed: a stored value nobody understands
+    // (a typo, a future version) keeps the contact sandbox rather than dropping it.
+    config.contactSandbox = "restricted";
   }
   return Object.keys(config).length > 0 ? config : null;
 }

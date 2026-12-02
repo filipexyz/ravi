@@ -17,6 +17,7 @@ import {
   inspectDoctor,
   probeDoctorRunnerAdapters,
   runDoctor,
+  buildContactSandboxCheck,
 } from "./doctor.js";
 
 const tempDirs: string[] = [];
@@ -2067,5 +2068,33 @@ describe("buildRuntimeCredentialPoolsCheck", () => {
 
   it("passes with no managed credentials", () => {
     expect(buildRuntimeCredentialPoolsCheck([], NOW).status).toBe("ok");
+  });
+});
+
+describe("doctor: codex contact sandbox (off by default since 02/12)", () => {
+  it("lists the codex agents whose contacts run in the agent's own sandbox, and how to turn it on", () => {
+    const check = buildContactSandboxCheck([
+      { id: "nba-front", provider: "codex", defaults: null },
+      { id: "cassia", provider: "codex", defaults: { runtimePermissions: { contactSandbox: "agent" } } },
+      { id: "locked", provider: "codex", defaults: { runtimePermissions: { contactSandbox: "restricted" } } },
+      { id: "chat", provider: "claude", defaults: null },
+    ]);
+    expect(check.id).toBe("agents.contact_sandbox");
+    expect(check.status).toBe("ok");
+    expect(check.severity).toBe("info");
+    expect(check.details).toEqual(["nba-front", "cassia"]);
+    expect(check.fixHint).toContain("--contact-sandbox restricted --execute");
+    expect(check.data).toMatchObject({ codexAgents: 3, restrictedAgents: 1 });
+  });
+
+  it("says nothing to fix when every codex agent is restricted or there is none", () => {
+    expect(buildContactSandboxCheck([{ id: "chat", provider: "claude", defaults: null }]).summary).toBe(
+      "no codex agents",
+    );
+    const all = buildContactSandboxCheck([
+      { id: "locked", provider: "codex", defaults: { runtimePermissions: { contactSandbox: "restricted" } } },
+    ]);
+    expect(all.severity).toBeUndefined();
+    expect(all.details).toBeUndefined();
   });
 });

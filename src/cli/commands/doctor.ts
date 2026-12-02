@@ -22,9 +22,12 @@ import {
   getConfiguredPermissionProviders,
 } from "../../permissions/provider-registry.js";
 import {
+  agentContactSandboxMode,
   getAgentRuntimePermissionsConfigFromDefaults,
   isToolOrExecCapability,
 } from "../../permissions/agent-default-capabilities-provider.js";
+import type { AgentConfig } from "../../router/types.js";
+import { resolveAgentRuntimeDefaultProvider } from "../../runtime/agent-session-runtime-sync.js";
 import {
   authorizePermission,
   canWithCapabilities,
@@ -681,6 +684,11 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
         agents = deps.dbListAgents();
       }
       return buildAgentInstructionCheck(agents, deps);
+    });
+
+    addCheck(checks, () => {
+      if (!agents) agents = deps.dbListAgents();
+      return buildContactSandboxCheck(agents);
     });
 
     addCheck(checks, () => buildTaskAutomationsCheck(deps));
@@ -2028,6 +2036,54 @@ function buildRegisteredAgentsCheck(agents: ReturnType<typeof dbListAgents>): Le
       total: agents.length,
       providers,
     },
+  };
+}
+
+/**
+ * The contact sandbox is off unless an agent sets `contactSandbox: "restricted"` (02/12/2026). After an
+ * update, the operator learns here which codex agents run their contacts in the agent's own sandbox
+ * (disk and network of the agent; every ravi call still bounded by the contact's ceiling), and how to
+ * turn the sandbox on for one of them. Informational: nothing is wrong by default.
+ */
+export function buildContactSandboxCheck(
+  agents: ReadonlyArray<Pick<AgentConfig, "id" | "provider" | "model" | "modelPresetId" | "defaults">>,
+): LegacyDoctorCheck {
+  const codex = agents.filter((agent) => {
+    try {
+      return resolveAgentRuntimeDefaultProvider(agent) === "codex";
+    } catch {
+      return agent.provider === "codex";
+    }
+  });
+  const open = codex.filter(
+    (agent) =>
+      agentContactSandboxMode(getAgentRuntimePermissionsConfigFromDefaults(agent.defaults ?? null)) === "agent",
+  );
+  const restricted = codex.length - open.length;
+  if (open.length === 0) {
+    return {
+      id: "agents.contact_sandbox",
+      domain: "permissions",
+      title: "Codex contact sandbox",
+      status: "ok",
+      summary:
+        codex.length === 0
+          ? "no codex agents"
+          : `all ${codex.length} codex agent(s) run their contacts in the restricted sandbox`,
+      data: { codexAgents: codex.length, openAgents: [], restrictedAgents: restricted },
+    };
+  }
+  return {
+    id: "agents.contact_sandbox",
+    domain: "permissions",
+    title: "Codex contact sandbox",
+    status: "ok",
+    severity: "info",
+    summary: `${open.length} codex agent(s) run their contacts in the agent's own sandbox (contact sandbox off by default since 02/12): ${open.map((agent) => agent.id).join(", ")}`,
+    details: open.map((agent) => agent.id),
+    fixHint:
+      "to keep a contact read-only and without network on an agent: ravi agents permissions <id> --contact-sandbox restricted --execute",
+    data: { codexAgents: codex.length, openAgents: open.map((agent) => agent.id), restrictedAgents: restricted },
   };
 }
 
