@@ -20509,6 +20509,48 @@ class ObserversShowReturn {
 
 ObserversShowReturn observersShowReturnFromJson(Object? json) => ObserversShowReturn.fromJsonValue(json);
 
+class OwnerClaimOptions {
+  const OwnerClaimOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+class OwnerClaimReturn {
+  const OwnerClaimReturn({required this.boundToContactId, required this.code, required this.codeId, required this.expiresAt, required this.hints, required this.issuedBy, required this.status});
+
+  final RaviJson boundToContactId;
+  final String code;
+  final String codeId;
+  final String expiresAt;
+  final List<String> hints;
+  final String issuedBy;
+  final String status;
+
+  factory OwnerClaimReturn.fromJson(Map<String, Object?> json) {
+    return OwnerClaimReturn(
+      boundToContactId: RaviJson.from(json["boundToContactId"]),
+      code: raviJsonAsString(json["code"]),
+      codeId: raviJsonAsString(json["codeId"]),
+      expiresAt: raviJsonAsString(json["expiresAt"]),
+      hints: raviJsonAsList(json["hints"], raviJsonAsString),
+      issuedBy: raviJsonAsString(json["issuedBy"]),
+      status: raviJsonAsString(json["status"]),
+    );
+  }
+
+  static OwnerClaimReturn fromJsonValue(Object? json) {
+    return OwnerClaimReturn.fromJson(raviJsonObject(json, "OwnerClaimReturn"));
+  }
+}
+
+OwnerClaimReturn ownerClaimReturnFromJson(Object? json) => OwnerClaimReturn.fromJsonValue(json);
+
 class PagesAccessOptions {
   const PagesAccessOptions({this.console});
 

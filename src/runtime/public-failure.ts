@@ -99,22 +99,31 @@ const ACCOUNT_ON_HOLD_TEXT = /\b(?:account[ _]on[ _]hold|on hold)\b/i;
 // RuntimeProviderUnavailableError (provider-unavailable.ts): the provider CLI is missing or not executable.
 const RUNTIME_MISSING_TEXT = /\bruntime (?:is not installed|cannot be executed) on this host\b/i;
 
-// Text that names a model provider or its API: an unclassified failure carrying it reads as the AI
-// service's problem; anything else is Ravi's own (`internal`).
+// Text that carries a model provider's signature: its name, its error envelope ("provider error (...)",
+// "API Error", one of the providers' own error types) or its API path. An unclassified failure carrying
+// it reads as the AI service's problem; anything else is Ravi's own (`internal`). Words and codes that
+// Ravi's own errors use too ("provider", "account", "organization", `usage_error`, `safe_error`) are
+// not a signature on their own.
 const PROVIDER_TEXT_SIGNAL =
-  /\bprovider\b|\bAPI Error\b|\b(?:anthropic|openai|claude|codex|gemini|deepseek|openrouter|xai|grok)\b|\/v1\/|\b(?:organization|account)\b/i;
+  /\b(?:anthropic|openai|claude|codex|gemini|deepseek|openrouter|xai|grok)\b|\bprovider error\b|\bAPI Error\b|\b(?:api|overloaded|rate_limit|authentication|invalid_request|permission|not_found|billing)_error\b|\/v1\//i;
+
+// Whole reason phrases proxies and gateways write in lowercase after the status ("503 upstream connect
+// error", "502 bad gateway"); a capitalized phrase or a JSON body is read as a status on its own. A
+// single common word ("not found", "upstream") is not enough: "404 not found in registry" is text.
+const LOWERCASE_STATUS_PHRASE =
+  /(?:bad gateway|bad request|service unavailable|gateway time-?out|upstream connect error|upstream request timeout|too many requests|overloaded|internal server error|unauthorized|forbidden|payment required|request time-?out|unprocessable entity)\b/;
+const LEADING_STATUS_REASON = new RegExp(`^(?:[A-Z{]|status code\\b|${LOWERCASE_STATUS_PHRASE.source})`);
 
 /**
  * Provider SDKs put the HTTP status in the message: OpenAI-compatible clients (pi) as
  * "402 Insufficient Balance" or "429 status code (no body)", Anthropic's as "529 {...}",
- * claude-provider as "(http_402)". A leading number followed by ordinary text ("404 arquivos
- * processados") is not a status.
+ * claude-provider as "(http_402)", proxies as "503 upstream connect error". A leading number
+ * followed by ordinary text ("404 arquivos processados") is not a status.
  */
 export function providerFailureStatus(text: string): number | undefined {
-  const match =
-    /^(?:Error:\s*)?([45]\d\d)\s+(?=[A-Z{]|status code\b)/.exec(text) ??
-    /\bhttp_([45]\d\d)\b/i.exec(text) ??
-    /\b(?:HTTP|status(?: code)?)[\s:=]+([45]\d\d)\b/i.exec(text);
+  const leading = /^(?:Error:\s*)?([45]\d\d)\s+(.*)$/s.exec(text);
+  if (leading && LEADING_STATUS_REASON.test(leading[2]!)) return Number(leading[1]);
+  const match = /\bhttp_([45]\d\d)\b/i.exec(text) ?? /\b(?:HTTP|status(?: code)?)[\s:=]+([45]\d\d)\b/i.exec(text);
   return match ? Number(match[1]) : undefined;
 }
 
@@ -294,7 +303,11 @@ export interface OperatorFailureNote {
 }
 
 export function formatUserFacingTurnFailure(error: unknown, now = Date.now(), operator?: OperatorFailureNote): string {
-  const notice = `${PERSON_FAILURE_PREFIX}${publicRuntimeFailureDetail(error, now)}`;
+  return appendOperatorFailureNote(`${PERSON_FAILURE_PREFIX}${publicRuntimeFailureDetail(error, now)}`, operator);
+}
+
+/** A person-facing notice with the operator's note (cause, then turn) under it, when there is one. */
+export function appendOperatorFailureNote(notice: string, operator?: OperatorFailureNote): string {
   if (!operator?.cause) return notice;
   const lines = [notice, `Causa: ${operator.cause}`];
   if (operator.reference) lines.push(`Turno: ${operator.reference}`);

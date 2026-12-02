@@ -1,5 +1,8 @@
-import { describe, expect, test } from "bun:test";
-import { startChatRelogin, type StartDeviceLogin } from "./chat-relogin.js";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chatReloginPendingPath, resumeChatRelogin, startChatRelogin, type StartDeviceLogin } from "./chat-relogin.js";
 import { CloudAuthError } from "./errors.js";
 import type { CloudLoginLost } from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
@@ -49,6 +52,29 @@ function deviceLogin(approver: CloudCredentials | Error, stored: CloudCredential
   });
 }
 
+let stateDir: string;
+let previousStateDir: string | undefined;
+
+beforeEach(() => {
+  previousStateDir = process.env.RAVI_STATE_DIR;
+  stateDir = mkdtempSync(join(tmpdir(), "ravi-chat-relogin-"));
+  process.env.RAVI_STATE_DIR = stateDir;
+});
+
+afterEach(() => {
+  if (previousStateDir === undefined) delete process.env.RAVI_STATE_DIR;
+  else process.env.RAVI_STATE_DIR = previousStateDir;
+  rmSync(stateDir, { recursive: true, force: true });
+});
+
+const resumeState = {
+  consoleUrl: "https://console.example.test",
+  installationId: "inst",
+  deviceCode: "device-secret",
+  config: {},
+  intervalSeconds: 5,
+};
+
 describe("chat re-login of a lost Console login", () => {
   test("the same account approving restores the login", async () => {
     const stored: CloudCredentials[] = [];
@@ -78,5 +104,84 @@ describe("chat re-login of a lost Console login", () => {
 
   test("a lost login with no Console address gives no link", async () => {
     await expect(startChatRelogin({ ...lost, consoleUrl: null })).rejects.toThrow("no approval link");
+  });
+
+  test("a lost login that names no account gets no link (fail closed)", async () => {
+    let started = false;
+    await expect(
+      startChatRelogin(
+        { ...lost, userId: null, userEmail: null },
+        {
+          startDeviceLogin: async () => {
+            started = true;
+            throw new Error("must not start");
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "CREDENTIALS_INVALID" });
+    expect(started).toBe(false);
+  });
+
+  test("a Console refusal that is not the account check keeps its cause", async () => {
+    const relogin = await startChatRelogin(lost, {
+      startDeviceLogin: deviceLogin(new CloudAuthError("CREDENTIALS_INVALID", "Console rejected the exchange"), []),
+    });
+    expect(await relogin.outcome).toEqual({ status: "failed", cause: "Console rejected the exchange" });
+  });
+
+  test("a daemon that restarts keeps waiting on the link the owner already has", async () => {
+    let approve!: () => void;
+    const approved = new Promise<void>((resolve) => {
+      approve = resolve;
+    });
+    const stored: CloudCredentials[] = [];
+    await startChatRelogin(lost, {
+      startDeviceLogin: async () => ({
+        authUrl: "https://console.example.test/device?code=ABCD",
+        userCode: "ABCD",
+        expiresInSeconds: 900,
+        // The first daemon dies before the approval: its wait never settles.
+        complete: () => new Promise(() => {}),
+        resume: resumeState,
+      }),
+    });
+    expect(existsSync(chatReloginPendingPath())).toBe(true);
+
+    let resumedWith: unknown = null;
+    const resumed = await resumeChatRelogin(lost, {
+      startDeviceLogin: async (input) => {
+        resumedWith = input.resume;
+        return {
+          expiresInSeconds: null,
+          complete: async () => {
+            await approved;
+            const credentials = creds("user-1", "owner@example.test");
+            input.acceptCredentials(credentials);
+            stored.push(credentials);
+            return { credentials };
+          },
+        };
+      },
+    });
+    expect(resumedWith).toEqual(resumeState);
+    approve();
+    expect(await resumed?.outcome).toEqual({ status: "restored", userEmail: "owner@example.test" });
+    expect(stored).toHaveLength(1);
+    expect(existsSync(chatReloginPendingPath())).toBe(false);
+  });
+
+  test("an expired or foreign pending approval is not resumed", async () => {
+    await startChatRelogin(lost, {
+      now: () => 0,
+      startDeviceLogin: async () => ({
+        authUrl: "https://console.example.test/device?code=ABCD",
+        expiresInSeconds: 60,
+        complete: () => new Promise(() => {}),
+        resume: resumeState,
+      }),
+    });
+    expect(await resumeChatRelogin({ ...lost, id: "another-loss" }, { now: () => 1_000 })).toBeNull();
+    expect(await resumeChatRelogin(lost, { now: () => 61_000 })).toBeNull();
+    expect(existsSync(chatReloginPendingPath())).toBe(false);
   });
 });

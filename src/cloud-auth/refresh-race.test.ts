@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConsoleApiClient, refreshCredentialsForStore } from "./client.js";
 import { CloudAuthError } from "./errors.js";
+import { readCloudLastIdentity, rememberCloudIdentity } from "./last-identity.js";
 import { cloudLoginLostPath, readCloudLoginLost, recordCloudLoginLost } from "./login-lost.js";
 import { cloudRefreshLockPath } from "./refresh-lock.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "./storage.js";
@@ -244,6 +245,36 @@ describe("one Console login refresh per machine", () => {
     expect(first).not.toBeNull();
     expect(second?.id).toBe(first?.id);
     expect(second?.userId).toBe("user-1");
+  });
+
+  test("a lost login stored without its identity names the last known account", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION });
+    // An earlier login of this machine named the account (any stored login with identity is remembered).
+    rememberCloudIdentity(login(consoleServer.url, "refresh-old"));
+    const anonymous = { ...login(consoleServer.url, "refresh-0"), user: null, organization: null };
+    await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: anonymous,
+      write: () => {},
+      delete: deleteCloudCredentials,
+    });
+    consoleServer.expireRaceGrace();
+    await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: anonymous,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+    }).catch(() => null);
+    const lost = readCloudLoginLost();
+    expect(lost?.userId).toBe("user-1");
+    expect(lost?.userEmail).toBe("owner@example.test");
+  });
+
+  test("a stored login remembers its account; one without identity keeps the last one", () => {
+    writeCloudCredentials(login("http://127.0.0.1:9", "refresh-a"));
+    expect(readCloudLastIdentity()?.userId).toBe("user-1");
+    writeCloudCredentials({ ...login("http://127.0.0.1:9", "refresh-b"), user: null });
+    expect(readCloudLastIdentity()?.userEmail).toBe("owner@example.test");
   });
 
   test("a new login removes the loss record", () => {

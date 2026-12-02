@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "55f17c603a0d8a59"
+    "version": "26a215f790ab34ba"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -107909,6 +107909,109 @@
         ]
       }
     },
+    "/api/v1/owner/claim": {
+      "post": {
+        "operationId": "owner.claim",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "execute": {
+                    "description": "Create the code. Without it, prints the plan and exits 3",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "boundToContactId": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "codeId": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": "string"
+                    },
+                    "hints": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "issuedBy": {
+                      "enum": [
+                        "operator-terminal",
+                        "contact"
+                      ],
+                      "type": "string"
+                    },
+                    "status": {
+                      "const": "issued",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "codeId",
+                    "code",
+                    "expiresAt",
+                    "boundToContactId",
+                    "issuedBy",
+                    "hints"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Create a one-time code that makes whoever sends it to the bot, in a direct message, the owner of an installation that has none (10 min, single use). From a chat, only a person who already holds admin can ask, and the code is theirs alone.",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/api/v1/pages/access": {
       "post": {
         "operationId": "pages.access",
@@ -178741,6 +178844,10 @@
     {
       "description": "Inspect Observation Plane bindings",
       "name": "observers"
+    },
+    {
+      "description": "The installation owner: the person who approves access requests",
+      "name": "owner"
     },
     {
       "description": "Manage project-owned Ravi Pages and publish content through Console",

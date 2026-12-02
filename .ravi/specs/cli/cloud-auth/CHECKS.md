@@ -101,3 +101,16 @@ Expected:
 - `src/signals/watch/cloud-login-owner-alert.test.ts`: the notice carries the
   approval link and no terminal; a pending link blocks a second one; the owner
   hears the outcome; after a wrong account a new link goes out an hour later.
+- `src/cloud-auth/chat-relogin.test.ts`: a loss record with no account gets no
+  link; a Console refusal that is not the account check is `failed`, not
+  `wrong_account`.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: with the approval still
+  pending (a restarted daemon), a new link goes out once the first link's
+  validity plus the margin has passed.
+- `src/cloud-auth/refresh-race.test.ts`: a stored login remembers its account;
+  a loss of a login stored without identity names the last known account.
+- `src/cloud-auth/chat-relogin.test.ts`: a restarted daemon resumes the pending
+  approval with the saved device login and restores the login; an expired or
+  foreign pending approval is not resumed.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: after a restart the sweep
+  waits on the sent link, sends no second link, and tells the owner the outcome.

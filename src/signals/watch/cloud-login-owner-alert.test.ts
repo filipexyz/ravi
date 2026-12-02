@@ -6,7 +6,12 @@ import type { ChatRelogin, ChatReloginOutcome } from "../../cloud-auth/chat-relo
 import type { CloudLoginLost } from "../../cloud-auth/login-lost.js";
 import { closeRouterDb } from "../../router/router-db.js";
 import { tickSignals } from "../tick.js";
-import { CLOUD_LOGIN_RETRY_MS, cloudLoginOwnerAlertText, runCloudLoginOwnerAlert } from "./cloud-login-owner-alert.js";
+import {
+  CLOUD_LOGIN_RETRY_MS,
+  cloudLoginOwnerAlertText,
+  runCloudLoginOwnerAlert,
+  resetCloudLoginOwnerAlertForTests,
+} from "./cloud-login-owner-alert.js";
 
 let stateDir: string;
 let previousStateDir: string | undefined;
@@ -39,6 +44,7 @@ beforeEach(() => {
   previousStateDir = process.env.RAVI_STATE_DIR;
   stateDir = mkdtempSync(join(tmpdir(), "ravi-cloud-login-alert-"));
   process.env.RAVI_STATE_DIR = join(stateDir, ".ravi");
+  resetCloudLoginOwnerAlertForTests();
 });
 
 afterEach(() => {
@@ -198,5 +204,66 @@ describe("owner notice of a lost Console login", () => {
     });
     expect(lostTick.watchers).toContainEqual({ id: "signals.watch.cloud_login.owner", raised: true, resolved: false });
     expect(sent.filter((text) => text.includes("login do Console"))).toHaveLength(1);
+  });
+
+  test("a restart that drops the pending approval holds the next link only for the link's validity", async () => {
+    const sent: string[] = [];
+    const now = Date.now();
+    const input = {
+      execute: true,
+      readLost: () => lost,
+      // Never settles: the daemon that waited on it is gone.
+      startRelogin: async () => relogin(new Promise<ChatReloginOutcome>(() => {})),
+      notifyOwner: async (text: string) => {
+        sent.push(text);
+        return true;
+      },
+    };
+    await runCloudLoginOwnerAlert({ ...input, now });
+    const whileValid = await runCloudLoginOwnerAlert({ ...input, now: now + 10 * 60_000 });
+    expect(whileValid.skipped).toBe("already_notified");
+    const afterExpiry = await runCloudLoginOwnerAlert({ ...input, now: now + 21 * 60_000 });
+    expect(afterExpiry.notified).toBe(true);
+    expect(sent.filter((text) => text.includes("device?code=ABCD"))).toHaveLength(2);
+  });
+
+  test("after a restart the daemon waits on the sent link instead of sending another", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const now = Date.now();
+    await runCloudLoginOwnerAlert({
+      execute: true,
+      now,
+      readLost: () => lost,
+      resumeRelogin: async () => null,
+      startRelogin: async () => relogin(new Promise<ChatReloginOutcome>(() => {})),
+      notifyOwner,
+    });
+    // The daemon restarts: the wait in memory is gone.
+    resetCloudLoginOwnerAlertForTests();
+    let resumed = 0;
+    const result = await runCloudLoginOwnerAlert({
+      execute: true,
+      now: now + 5 * 60_000,
+      readLost: () => lost,
+      resumeRelogin: async () => {
+        resumed += 1;
+        return {
+          outcome: Promise.resolve<ChatReloginOutcome>({ status: "restored", userEmail: "owner@example.test" }),
+        };
+      },
+      startRelogin: async () => {
+        throw new Error("must not send a second link");
+      },
+      notifyOwner,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(result.skipped).toBe("already_notified");
+    expect(resumed).toBe(1);
+    expect(sent.filter((text) => text.includes("device?code=ABCD"))).toHaveLength(1);
+    expect(sent.at(-1)).toContain("de volta");
   });
 });
