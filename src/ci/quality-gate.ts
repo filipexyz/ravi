@@ -290,6 +290,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/router/router-db.trigger-session-check.test.ts",
     // Channel handover stamp: `mode_since` moves only when the mode changes, and a revived row never inherits one.
     "src/router/router-db.channel-mode-since.test.ts",
+    "src/router/router-db.retired-instance.test.ts",
     // Open channel threads own their session name: missing child and key mismatch are told apart.
     "src/router/thread-identity.test.ts",
     // Crash-recovery storage covers both the router schema and its typed runtime DAO.

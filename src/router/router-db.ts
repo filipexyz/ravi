@@ -11263,6 +11263,21 @@ export function dbDeleteInstance(name: string): boolean {
 }
 
 /**
+ * True when the instance that carries this provider instance id is
+ * soft-deleted (`instances.instance_id` is unique). An id no instance row
+ * knows returns false: unknown is not proof of retirement (native lines and
+ * other providers keep their own ids).
+ */
+export function dbIsRetiredInstanceId(instanceId: string): boolean {
+  const trimmed = instanceId.trim();
+  if (!trimmed) return false;
+  const row = getDb().prepare("SELECT deleted_at FROM instances WHERE instance_id = ?").get(trimmed) as
+    | { deleted_at: number | null }
+    | undefined;
+  return row?.deleted_at != null;
+}
+
+/**
  * Restore a soft-deleted instance.
  */
 export function dbRestoreInstance(name: string): boolean {
