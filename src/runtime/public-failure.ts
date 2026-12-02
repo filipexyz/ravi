@@ -25,6 +25,7 @@ const PROVIDER_MODEL_UNAVAILABLE_MESSAGE: string = PERSON_FAILURE_SENTENCES.mode
 const RUNTIME_CREDENTIAL_RESOLUTION_PATTERNS = [
   /\bNo managed runtime credential could be resolved\b/i,
   /\bRejected credentials:/i,
+  /\bPool refused \d+ entr(?:y|ies)\b/i,
 ];
 
 // Provider account, quota and availability failures (Claude SDK error frames

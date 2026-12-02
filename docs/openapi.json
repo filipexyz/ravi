@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "daed62a95f2c8c77"
+    "version": "3eaf14329d0521fb"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -134347,6 +134347,10 @@
                     "receipt": {
                       "additionalProperties": false,
                       "properties": {
+                        "confirmedAfterTimeout": {
+                          "const": true,
+                          "type": "boolean"
+                        },
                         "dedupeWindowSeconds": {
                           "exclusiveMinimum": 0,
                           "maximum": 9007199254740991,

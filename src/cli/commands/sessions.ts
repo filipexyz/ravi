@@ -65,7 +65,11 @@ import { ensureSessionCloneProvisioners } from "../../channels/session-clone-pro
 import { nats } from "../../nats.js";
 import { SESSION_MODEL_CHANGED_TOPIC, type SessionModelChangedEvent } from "../../session-control.js";
 import { publishSessionPrompt } from "../../omni/session-stream.js";
-import { isPromptPublishTimeout, threadSendPublishTimeoutError } from "../../sessions/thread-send-timeout.js";
+import {
+  isPromptPublishTimeout,
+  THREAD_SEND_BUDGET_MS,
+  threadSendPublishTimeoutError,
+} from "../../sessions/thread-send-timeout.js";
 import {
   DEFAULT_DELIVERY_BARRIER,
   DELIVERY_BARRIER_VALUES,
@@ -124,7 +128,7 @@ import {
   parseSessionRuntimeUpdateAxes,
   SessionRuntimeUpdateError,
 } from "../../runtime/session-runtime-update.js";
-import { DEFAULT_RUNTIME_PROBE_TIMEOUT_MS } from "../../runtime/runtime-probe.js";
+import { DEFAULT_RUNTIME_PROBE_TIMEOUT_MS, type RuntimeProbeResult } from "../../runtime/runtime-probe.js";
 import { getRuntimeModelPreset } from "../../runtime/model-preset-store.js";
 import { enforceCliCommandAccess, listCliCommandAccessCandidates } from "../command-access.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
@@ -873,6 +877,9 @@ export const sessionThreadSendReturnSchema = z
         deduplicatedBy: z.enum(["key", "content"]),
         idempotencyKey: z.string().nullable(),
         dedupeWindowSeconds: z.number().int().positive(),
+        // Present (true) only when the first publish timed out and the retry found the instruction already in the
+        // stream: queued once, from that lost attempt or from an identical send inside the window.
+        confirmedAfterTimeout: z.literal(true).optional(),
       })
       .strict()
       .optional(),
@@ -2726,6 +2733,35 @@ const SESSION_UPDATE_USAGE_HINT = "Fix the value named in the message; see: ravi
  * (a legacy value outside the format the envelope accepts): such an id could be
  * refused by the validator or expand as a shell glob, so no command is built.
  */
+/** Plain-language step for a failed runtime probe, by where it stopped. */
+function describeRuntimeProbePhase(phase: RuntimeProbeResult["phase"]): string {
+  switch (phase) {
+    case "provider":
+      return "loading the runtime provider";
+    case "credential":
+      return "choosing a managed credential";
+    case "session-start":
+      return "starting the provider session";
+    case "turn":
+      return "running the test turn";
+    default:
+      return "running the probe";
+  }
+}
+
+/** What the operator does next after a rolled-back probe, by the step that failed. */
+function runtimeProbeFailureNextStep(probe: RuntimeProbeResult, agentId: string | undefined): string {
+  if (probe.phase === "credential") {
+    const agent = agentId ? ` --agent ${agentId}` : "";
+    const upstream = probe.upstreamProvider ? ` --upstream ${probe.upstreamProvider}` : "";
+    return `No credential in the pool can serve ${probe.provider}/${probe.model}; each refusal and its reason is in the error. Fix that credential (model or agent allowlist, upstream, health) or add one, confirm with ravi runtime credentials select --provider ${probe.provider} --model ${probe.model}${upstream}${agent} --json, then retry ravi sessions update`;
+  }
+  if (probe.timedOut) {
+    return "The provider did not answer within the probe timeout; retry with a larger --probe-timeout or check the provider's health, then retry ravi sessions update";
+  }
+  return "Pick a model/provider this installation can run (see the probe error), then retry ravi sessions update";
+}
+
 function sessionRuntimeRestoreCommand(
   label: string,
   changed: { provider: boolean; model: boolean; effort: boolean; thinking: boolean },
@@ -5037,8 +5073,7 @@ export class SessionCommands {
       let suggestedAction: string;
       if (result.rolledBack) {
         outcome = `restored the previous runtime config for ${label}`;
-        suggestedAction =
-          "Pick a model/provider this installation can run (see the probe error), then retry ravi sessions update";
+        suggestedAction = runtimeProbeFailureNextStep(result.probe, s.agentId);
       } else if (!result.rollbackError) {
         // The conditional restore ran and found a newer update: that is known
         // even when its values could not be read back.
@@ -5068,7 +5103,7 @@ export class SessionCommands {
       contractFail(
         "sessions update",
         "RUNTIME_PROBE_FAILED",
-        `Liveness probe failed for ${result.effective.provider}/${result.effective.model ?? "(default model)"}; ${outcome}. Probe error: ${probeError}`,
+        `Liveness probe failed for ${result.effective.provider}/${result.effective.model ?? "(default model)"} while ${describeRuntimeProbePhase(result.probe.phase)}; ${outcome}. Probe error: ${probeError}`,
         {
           ...{
             asJson,
@@ -5076,6 +5111,15 @@ export class SessionCommands {
               session: { sessionKey: result.sessionKey, sessionName: result.sessionName },
               effective: result.effective,
               probe: result.probe,
+              // Typed projection (agent-contract `runtimeProbe`): where the probe
+              // stopped and, at the credential step, each refused entry and why.
+              runtimeProbe: {
+                phase: result.probe.phase ?? null,
+                provider: result.probe.provider,
+                model: result.probe.model,
+                upstreamProvider: result.probe.upstreamProvider ?? null,
+                rejectedCredentials: result.probe.rejectedCredentials ?? [],
+              },
               // Reaches the envelope through a typed projection (agent-contract
               // `runtimeUpdate`): flags and the four override ids, nothing else.
               runtimeUpdate: {
@@ -9251,6 +9295,7 @@ export class SessionCommands {
       return;
     }
     let result: Awaited<ReturnType<typeof sendSlackThreadMessage>>;
+    const sendStartedAt = Date.now();
     try {
       result = await sendSlackThreadMessage({
         parentSession: session,
@@ -9261,6 +9306,7 @@ export class SessionCommands {
         deliveryBarrierSource: delivery.source,
         ...(continueThread ? { continueRequested: true } : {}),
         ...(idempotencyKey?.trim() ? { idempotencyKey } : {}),
+        deadlineAt: sendStartedAt + THREAD_SEND_BUDGET_MS,
       });
     } catch (error) {
       if (isPromptPublishTimeout(error)) throw threadSendPublishTimeoutError(error);
@@ -9295,6 +9341,7 @@ export class SessionCommands {
         deduplicatedBy: result.deduplicatedBy,
         idempotencyKey: idempotencyKey?.trim() || null,
         dedupeWindowSeconds: THREAD_SEND_DEDUPE_WINDOW_SECONDS,
+        ...(result.confirmedAfterTimeout ? { confirmedAfterTimeout: true as const } : {}),
       },
       ...(openDecisionWaits.length ? { openDecisionWaits } : {}),
     };
@@ -9308,6 +9355,11 @@ export class SessionCommands {
           ? `Receipt: duplicate. An identical send (same ${result.deduplicatedBy === "key" ? "--idempotency-key" : "message"}) already queued it within the last ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s; nothing new was queued. Message ${result.messageId}`
           : `Receipt: queued. Message ${result.messageId}. Repeating this exact command within ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s is safe: it reports duplicate instead of queueing it twice.`,
       );
+      // The retry found it already in the stream: queued once, but from this send's lost attempt or an identical one.
+      if (result.confirmedAfterTimeout)
+        console.log(
+          `The first attempt timed out and the retry found the instruction already queued: it is in the queue once, either from that attempt or from an identical send within the last ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s.`,
+        );
       for (const wait of openDecisionWaits)
         console.log(
           `Decision ${wait.decisionId} is still open: a message does not answer it. Record the answer with ravi decisions answer ${wait.decisionId} --text "..." --execute`,

@@ -21,6 +21,8 @@ export interface CloudLoginLost {
   /** Why it happened, in a sentence, with no secret. */
   reason: string;
   consoleUrl: string | null;
+  /** The Console user whose login was lost; a re-login is accepted only for this user. */
+  userId: string | null;
   userEmail: string | null;
   organizationName: string | null;
 }
@@ -29,10 +31,18 @@ export function cloudLoginLostPath(env: NodeJS.ProcessEnv = process.env): string
   return join(getRaviStateDir(env), "cloud-auth", "login-lost.json");
 }
 
+/**
+ * Record the loss once. While a loss is recorded (until a new login removes
+ * it), later refusals are the same loss: several processes that still held
+ * the login in memory each get refused in turn, and each one must not become
+ * a new notice to the owner.
+ */
 export function recordCloudLoginLost(
-  input: Omit<CloudLoginLost, "version" | "id" | "at"> & { at?: string },
+  input: Omit<CloudLoginLost, "version" | "id" | "at" | "userId"> & { at?: string; userId?: string | null },
   env: NodeJS.ProcessEnv = process.env,
 ): CloudLoginLost {
+  const existing = readCloudLoginLost(env);
+  if (existing) return existing;
   const at = input.at ?? new Date().toISOString();
   const record: CloudLoginLost = {
     version: 1,
@@ -41,6 +51,7 @@ export function recordCloudLoginLost(
     code: input.code,
     reason: input.reason,
     consoleUrl: input.consoleUrl,
+    userId: input.userId ?? null,
     userEmail: input.userEmail,
     organizationName: input.organizationName,
   };
@@ -61,6 +72,7 @@ export function readCloudLoginLost(env: NodeJS.ProcessEnv = process.env): CloudL
       code: parsed.code,
       reason: typeof parsed.reason === "string" ? parsed.reason : "",
       consoleUrl: typeof parsed.consoleUrl === "string" ? parsed.consoleUrl : null,
+      userId: typeof parsed.userId === "string" ? parsed.userId : null,
       userEmail: typeof parsed.userEmail === "string" ? parsed.userEmail : null,
       organizationName: typeof parsed.organizationName === "string" ? parsed.organizationName : null,
     };

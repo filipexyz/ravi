@@ -216,8 +216,10 @@ machine (`refreshCredentialsForStore`, `src/cloud-auth/client.ts`):
 
 - every refresh MUST run under the file lock `<state>/cloud-auth/refresh.lock`
   (`withCloudRefreshLock`, `src/cloud-auth/refresh-lock.ts`), shared by all
-  local processes; a lock whose holder is gone or that is older than the stale
-  limit is broken without ever taking a live lock away;
+  local processes; the holder touches the lock file while it refreshes, so a
+  live holder is never judged stale by age; a lock whose holder is gone or that
+  stopped being touched past the stale limit is broken without ever taking a
+  live lock away;
 - under the lock the refresh MUST read the stored login again; when it is the
   same login (installation and user) with a different refresh token, another
   process already rotated it, and that login MUST be used as it is (or refreshed
@@ -230,20 +232,32 @@ machine (`refreshCredentialsForStore`, `src/cloud-auth/client.ts`):
   retryable, saying the newest stored login is used on retry;
 - a refusal that loses the login (`AUTH_EXPIRED`, `AUTH_REQUIRED`,
   `INSTALLATION_REVOKED`, `CREDENTIALS_INVALID`) MUST say it is not retryable,
-  why the login was lost, the cause, and that only the operator's `ravi login`
-  fixes it.
+  why the login was lost and the cause, and point to the owner's approval of a
+  new login, never to a terminal.
 
 ### Lost Login Notice
 
 When a refusal loses the login, the CLI MUST record it in
-`<state>/cloud-auth/login-lost.json` (code, time, user email, organization; no
-token). Any successful write of credentials (a new `ravi login`, a refresh)
-MUST remove the record. The daemon sweep (`runCloudLoginOwnerAlert`,
+`<state>/cloud-auth/login-lost.json` (code, time, user id, user email,
+organization; no token). The first refusal records the loss; later refusals
+(other processes that still held the login) MUST keep that record, so one loss
+is one notice. Any successful write of credentials (a new login, a refresh)
+MUST remove the record.
+
+The daemon sweep (`runCloudLoginOwnerAlert`,
 `src/signals/watch/cloud-login-owner-alert.ts`) MUST tell the owner in their own
 direct chat once per recorded loss, whether signals are on or off, trying the
 owner's chats in order; an unconfirmed delivery is not marked, so the next
-sweep tries again. The core picks the owner's targets; channel adapters only
-deliver.
+sweep tries again. The owner MUST NOT need a terminal: the notice says what
+stopped and that the Ravi resumes on its own, and carries a device-login
+approval link (`startChatRelogin`, `src/cloud-auth/chat-relogin.ts`, on top of
+`startCloudLogin`). The approved login is stored only when the approving
+Console account is the one that was lost; another account stores nothing. The
+owner hears how it ended (restored, wrong account, expired); a link that did
+not restore the login is followed by a new one an hour later, and a pending
+link blocks a second one. Only when no link can be made does the notice name
+`ravi login` on the machine, with the reason. The core picks the owner's
+targets; channel adapters only deliver.
 
 ## Person Of The Turn
 
