@@ -100,7 +100,10 @@ export function resolveAuth(request: Request, config: GatewayAuthConfig = {}): R
 }
 
 function defaultResolver(token: string): ContextRecord | null {
-  return resolveRuntimeContext(token, { touch: true });
+  // A detached job's held turn context (`jobs/continuation.ts`) authenticates
+  // here only to reach the CLI command gate, which limits it to reads and the
+  // job itself; every other consumer resolves it as revoked.
+  return resolveRuntimeContext(token, { touch: true, allowJobContinuation: true });
 }
 
 function unauthenticated(reason: Exclude<AuthFailureReason, null>): ResolvedAuth {

@@ -447,6 +447,24 @@ runtime history; an emergency interrupt remains immediate.
   were CLI-only until 30/11 and almost no detached job was ever registered.
   Such a command validates its inputs when the call arrives through the gateway
   (`ToolContext.transport === "gateway"`), since the daemon acts on them.
+- A turn that ends while a detached job it registered still runs MUST NOT
+  revoke the job's authority outright, and MUST NOT hand the job more than the
+  turn had. The turn context becomes a job continuation
+  (`jobs/continuation.ts`): held, capped at 2 h, valid only through the CLI
+  command gate and only for `read` commands and the job's own `jobs
+  finish|tail|show|list|wait`; dead (as if revoked) to every other consumer
+  (host tools, credential broker, apps, MCP, child issue, approvals). Its
+  dependents are revoked at the turn boundary as before; it is revoked when the
+  last job holding it ends (`dbFinishJob`) or by the runner sweep. An
+  eligibility revocation (actor blocked, agent deleted, profile reduced, context
+  no longer live) is never turned into a continuation.
+- A `ravi` call refused inside a detached job because its turn ended (the
+  continuation refused a write, or the context is gone) is recorded on the job:
+  the job closes `failed` even on exit 0 and its outcome names the refused
+  command. A refusal inside a job never reads as an empty result. Until 02/12
+  every call (including `jobs finish`) got 401 after the turn ended, and a
+  metrics script read the refusal as "zero owners" and raised a false security
+  alert.
 - New public commands MUST NOT increase either return-schema debt baseline.
 - A public return schema is concrete: no final `unknown`, `any`, unknown array,
   empty passthrough object or arbitrary `additionalProperties` contract.

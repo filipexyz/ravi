@@ -1,0 +1,240 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { enforceCliCommandAccess } from "../cli/command-access.js";
+import { runWithContext } from "../cli/context.js";
+import { dbGetContext, type ContextRecord } from "../router/router-db.js";
+import { createRuntimeContext, resolveRuntimeContext } from "../runtime/context-registry.js";
+import { isRuntimeContextLive } from "../runtime/context-liveness.js";
+import {
+  cleanupIsolatedRaviState,
+  createIsolatedRaviState,
+  RAVI_RUNTIME_CONTEXT_ENV_KEYS,
+} from "../test/ravi-state.js";
+import {
+  holdTurnContextForLiveJobs,
+  JOB_CONTINUATION_DENIED,
+  JOB_CONTINUATION_MAX_MS,
+  JOB_CONTINUATION_RELEASED_REASON,
+  jobContinuationAllowsCommand,
+  readJobContinuation,
+  recordJobAuthDenial,
+  releaseJobContinuation,
+  sweepJobContinuations,
+} from "./continuation.js";
+import { buildJobOutcomeSummary } from "./runner.js";
+import { dbFinishJob, dbGetJob, dbRegisterJob } from "./store.js";
+
+let stateDir: string | null = null;
+const savedEnv: Record<string, string | undefined> = {};
+let seq = 0;
+
+beforeEach(async () => {
+  stateDir = await createIsolatedRaviState("ravi-job-continuation-test-");
+  for (const key of RAVI_RUNTIME_CONTEXT_ENV_KEYS) {
+    savedEnv[key] = process.env[key];
+    delete process.env[key];
+  }
+});
+
+afterEach(async () => {
+  for (const key of RAVI_RUNTIME_CONTEXT_ENV_KEYS) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
+  await cleanupIsolatedRaviState(stateDir);
+  stateDir = null;
+});
+
+function turnContext(): ContextRecord {
+  return createRuntimeContext({
+    kind: "turn-runtime",
+    agentId: "main",
+    sessionName: "main",
+    capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+    metadata: { authorityMode: "agent-identity" },
+    ttlMs: 60_000,
+  });
+}
+
+function registerJob(contextId: string | null, pid: number | null = process.pid) {
+  seq += 1;
+  return dbRegisterJob({
+    id: `job_cont_${Date.now()}_${seq}`,
+    contextId,
+    sessionName: "main",
+    agentId: "main",
+    command: "sleep 600",
+    cwd: null,
+    logPath: join(tmpdir(), `ravi-job-cont-${Date.now()}-${seq}.log`),
+    pid,
+  });
+}
+
+const alive = () => true;
+const dead = () => false;
+
+describe("job continuation: a turn that ends with a running detached job", () => {
+  it("holds the turn context for the job instead of revoking it", () => {
+    const ctx = turnContext();
+    const job = registerJob(ctx.contextId);
+    const now = Date.now();
+
+    expect(holdTurnContextForLiveJobs(ctx.contextId, "turn_context_completed", { now, isAlive: alive })).toBe(true);
+
+    const held = dbGetContext(ctx.contextId)!;
+    expect(held.revokedAt ?? null).toBeNull();
+    expect(held.expiresAt).toBe(now + JOB_CONTINUATION_MAX_MS);
+    expect(readJobContinuation(held.metadata)).toMatchObject({
+      jobIds: [job.id],
+      turnEndedReason: "turn_context_completed",
+    });
+  });
+
+  it("is dead to every consumer except the CLI command gate", () => {
+    const ctx = turnContext();
+    registerJob(ctx.contextId);
+    holdTurnContextForLiveJobs(ctx.contextId, "turn_context_superseded", { isAlive: alive });
+
+    // Broker, apps, MCP, host tools and child issue resolve keys and check
+    // liveness without opting in: for them the held context is revoked.
+    expect(resolveRuntimeContext(ctx.contextKey, { touch: false })).toBeNull();
+    expect(isRuntimeContextLive(dbGetContext(ctx.contextId)!)).toBe(false);
+    // The gateway opts in, and only to reach the command gate.
+    expect(resolveRuntimeContext(ctx.contextKey, { touch: false, allowJobContinuation: true })?.contextId).toBe(
+      ctx.contextId,
+    );
+    expect(isRuntimeContextLive(dbGetContext(ctx.contextId)!, Date.now(), { allowJobContinuation: true })).toBe(true);
+  });
+
+  it("never holds for an eligibility revocation, a turn with no job, or a dead job", () => {
+    const ctx = turnContext();
+    registerJob(ctx.contextId);
+    expect(holdTurnContextForLiveJobs(ctx.contextId, "turn_actor_no_longer_eligible", { isAlive: alive })).toBe(false);
+    expect(holdTurnContextForLiveJobs(ctx.contextId, "turn_context_not_live", { isAlive: alive })).toBe(false);
+    expect(holdTurnContextForLiveJobs(ctx.contextId, "turn_context_completed", { isAlive: dead })).toBe(false);
+
+    const other = turnContext();
+    expect(holdTurnContextForLiveJobs(other.contextId, "turn_context_completed", { isAlive: alive })).toBe(false);
+    expect(readJobContinuation(dbGetContext(ctx.contextId)!.metadata)).toBeNull();
+  });
+
+  it("allows only reads and the job's own commands", () => {
+    expect(jobContinuationAllowsCommand({ group: "contacts", command: "find", kind: "read" })).toBe(true);
+    expect(jobContinuationAllowsCommand({ group: "jobs", command: "finish", kind: "mutate" })).toBe(true);
+    expect(jobContinuationAllowsCommand({ group: "jobs", command: "tail", kind: "read" })).toBe(true);
+    expect(jobContinuationAllowsCommand({ group: "contacts", command: "tag", kind: "mutate" })).toBe(false);
+    expect(jobContinuationAllowsCommand({ group: "jobs", command: "kill", kind: "mutate" })).toBe(false);
+    expect(jobContinuationAllowsCommand({ group: "jobs", command: "run", kind: "mutate" })).toBe(false);
+    expect(jobContinuationAllowsCommand({ group: "permissions", command: "allow", kind: "admin" })).toBe(false);
+  });
+
+  it("the CLI gate lets a read through and refuses a write with a typed reason", () => {
+    const ctx = turnContext();
+    registerJob(ctx.contextId);
+    holdTurnContextForLiveJobs(ctx.contextId, "turn_context_completed", { isAlive: alive });
+    const record = resolveRuntimeContext(ctx.contextKey, { touch: false, allowJobContinuation: true })!;
+
+    const read = runWithContext({ agentId: "main", context: record }, () =>
+      enforceCliCommandAccess({
+        group: "contacts",
+        command: "find",
+        access: { kind: "read", resource: "contacts", action: "find", risk: "low" },
+        source: "gateway",
+      }),
+    );
+    expect(read.allowed).toBe(true);
+
+    const write = runWithContext({ agentId: "main", context: record }, () =>
+      enforceCliCommandAccess({
+        group: "contacts",
+        command: "tag",
+        access: { kind: "mutate", resource: "contacts", action: "tag", risk: "medium" },
+        source: "gateway",
+      }),
+    );
+    expect(write.allowed).toBe(false);
+    expect(write.denialDetails).toMatchObject({ reason: JOB_CONTINUATION_DENIED, contextId: ctx.contextId });
+    expect(write.errorMessage).toContain("contacts tag");
+
+    const finish = runWithContext({ agentId: "main", context: record }, () =>
+      enforceCliCommandAccess({
+        group: "jobs",
+        command: "finish",
+        access: { kind: "mutate", resource: "jobs", action: "finish", risk: "low" },
+        source: "gateway",
+      }),
+    );
+    expect(finish.allowed).toBe(true);
+  });
+
+  it("releases the context when the last job holding it finishes", () => {
+    const ctx = turnContext();
+    const first = registerJob(ctx.contextId);
+    const second = registerJob(ctx.contextId);
+    holdTurnContextForLiveJobs(ctx.contextId, "turn_context_completed", { isAlive: alive });
+
+    dbFinishJob(first.id, { status: "succeeded", exitCode: 0, signal: null });
+    expect(dbGetContext(ctx.contextId)!.revokedAt ?? null).toBeNull();
+
+    dbFinishJob(second.id, { status: "succeeded", exitCode: 0, signal: null });
+    const revoked = dbGetContext(ctx.contextId)!;
+    expect(revoked.revokedAt).toBeGreaterThan(0);
+    expect(revoked.metadata?.revocationReason ?? JOB_CONTINUATION_RELEASED_REASON).toBe(
+      JOB_CONTINUATION_RELEASED_REASON,
+    );
+  });
+
+  it("the reconcile sweep releases a continuation whose job died without finish", () => {
+    const ctx = turnContext();
+    registerJob(ctx.contextId);
+    holdTurnContextForLiveJobs(ctx.contextId, "turn_context_completed", { isAlive: alive });
+
+    expect(sweepJobContinuations({ isAlive: alive })).toBe(0);
+    expect(sweepJobContinuations({ isAlive: dead })).toBe(1);
+    expect(dbGetContext(ctx.contextId)!.revokedAt).toBeGreaterThan(0);
+    expect(releaseJobContinuation(ctx.contextId, { isAlive: dead })).toBe(false);
+  });
+
+  it("a job whose ravi call was refused closes failed with the reason, even on exit 0", () => {
+    const ctx = turnContext();
+    const job = registerJob(ctx.contextId);
+    expect(recordJobAuthDenial(ctx.contextId, "contacts tag", JOB_CONTINUATION_DENIED)).toBe(1);
+
+    dbFinishJob(job.id, { status: "succeeded", exitCode: 0, signal: null });
+    const finished = dbGetJob(job.id)!;
+    expect(finished.status).toBe("failed");
+    expect(finished.exitCode).toBe(0);
+    expect(finished.authDenials).toBe(1);
+    expect(buildJobOutcomeSummary(finished)).toContain("foram recusadas porque o turno que o lançou terminou");
+    expect(buildJobOutcomeSummary(finished)).toContain("contacts tag");
+  });
+
+  it("a job without refusals keeps its real outcome", () => {
+    const ctx = turnContext();
+    const job = registerJob(ctx.contextId);
+    dbFinishJob(job.id, { status: "succeeded", exitCode: 0, signal: null });
+    const finished = dbGetJob(job.id)!;
+    expect(finished.status).toBe("succeeded");
+    expect(buildJobOutcomeSummary(finished)).not.toContain("recusadas");
+  });
+
+  it("a context revoked under a running job still marks it failed when its call is refused", () => {
+    const ctx = turnContext();
+    const job = registerJob(ctx.contextId);
+    const record = { ...dbGetContext(ctx.contextId)!, revokedAt: 1 };
+    const result = runWithContext({ agentId: "main", context: record }, () =>
+      enforceCliCommandAccess({
+        group: "contacts",
+        command: "find",
+        access: { kind: "read", resource: "contacts", action: "find", risk: "low" },
+        source: "gateway",
+      }),
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.denialDetails).toMatchObject({ reason: "runtime_context_inactive" });
+    dbFinishJob(job.id, { status: "succeeded", exitCode: 0, signal: null });
+    expect(dbGetJob(job.id)!.status).toBe("failed");
+  });
+});
