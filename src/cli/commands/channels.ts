@@ -65,7 +65,7 @@ import {
 } from "../../router/router-db.js";
 import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { logger } from "../../utils/logger.js";
-import { Arg, CliOnly, Command, CommandAccess, Group, Option, Returns, Scope } from "../decorators.js";
+import { Arg, CliOnly, Command, CommandAccess, Entrypoint, Group, Option, Returns, Scope } from "../decorators.js";
 import { fail } from "../context.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import { jsonObjectSchema, strictCliOffsetPaginationSchema } from "../return-schemas.js";
@@ -1213,7 +1213,7 @@ export class ChannelsCommands {
   @Command({ name: "run", description: "Run channel runner in foreground (used by PM2)" })
   @CommandAccess({ kind: "mutate", resource: "channels", action: "run", risk: "high" })
   @Scope("open")
-  @CliOnly()
+  @Entrypoint({ control: "ravi channels status, ravi channels restart" })
   async run() {
     await runChannelRunnerFromEnv();
   }

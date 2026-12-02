@@ -31,7 +31,7 @@ import "reflect-metadata";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import qrcode from "qrcode-terminal";
-import { Group, Command, CommandAccess, CliOnly, Arg, Option } from "../decorators.js";
+import { Arg, Command, CommandAccess, Entrypoint, Group, Option } from "../decorators.js";
 import { contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail } from "../context.js";
 import { resolveContactPolicyActor } from "../contact-policy-actor.js";
@@ -1487,7 +1487,7 @@ export class InstancesCommands {
   // --------------------------------------------------------------------------
   @Command({ name: "connect", description: "Connect an instance to omni (QR code for WhatsApp)" })
   @CommandAccess({ kind: "mutate", resource: "instances", action: "connect", risk: "high", input: ["name"] })
-  @CliOnly()
+  @Entrypoint({ control: "ravi instances status <name>; ravi whatsapp link <account> --phone <digits>" })
   async connect(
     @Arg("name", { description: "Instance name" }) name: string,
     @Option({ flags: "--channel <channel>", description: "Channel type (default: whatsapp)" }) channelOpt?: string,

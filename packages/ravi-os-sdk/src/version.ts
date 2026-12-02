@@ -9,4 +9,4 @@ export const SDK_VERSION = "0.2.1";
 export const REGISTRY_HASH = "sha256:9b4fde36c45ddb50ee02a4200f167a1d59b73d7940f4f2de840a1f6bf646d32e";
 
 /** Git SHA of the source tree at codegen time. `"unknown"` outside git. */
-export const GIT_SHA = "8d791274ea3b";
+export const GIT_SHA = "50f567889ae2";
