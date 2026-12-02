@@ -69,13 +69,8 @@ export function gatewayRequestIdleTimeoutSeconds(
   defaultSeconds: number = DEFAULT_HTTP_IDLE_TIMEOUT_SECONDS,
 ): number | null {
   if (request.method !== "POST") return null;
-  let pathname: string;
-  try {
-    pathname = new URL(request.url).pathname;
-  } catch {
-    return null;
-  }
-  const cmd = table.byPath.get(pathname);
+  if (!URL.canParse(request.url)) return null;
+  const cmd = table.byPath.get(new URL(request.url).pathname);
   if (!cmd) return null;
   const meta = getCommandsMetadata(cmd.cls).find((entry) => entry.method === cmd.method);
   const wait = meta?.remoteTimeoutMs;
