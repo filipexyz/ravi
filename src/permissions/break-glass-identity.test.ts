@@ -193,6 +193,82 @@ describe("an admin agent cannot point an identity at a break-glass contact", () 
   });
 });
 
+function captureError(fn: () => unknown): Record<string, any> {
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    fn();
+  } catch (err) {
+    return err as Record<string, any>;
+  } finally {
+    log.mockRestore();
+  }
+  throw new Error("expected the command to stop");
+}
+
+// Console bug 91c4bcf9: a preview writes nothing, so break-glass must not hide the
+// plan. The preview shows it and says the operator applies it; --execute stays refused.
+describe("a preview of a write that break-glass refuses shows the plan", () => {
+  it("agents permissions full-access without --execute returns the plan and the operator path, and writes nothing", () => {
+    dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
+    dbCreateAgent({ id: "victim", cwd: "/tmp" });
+    const commands = new AgentsCommands();
+    const preview = runWithContext(ADMIN_AGENT, () =>
+      captureError(() => commands.permissions("victim", "full-access", undefined, true)),
+    );
+    expect(preview).toMatchObject({ code: "WRITE_REQUIRES_EXECUTE", exitCode: 3 });
+    expect(preview.details.dryRun).toBe(true);
+    expect(preview.details.plan).toMatchObject({
+      agentId: "victim",
+      afterProfile: "full-access",
+      approvalRequired: true,
+      approvalMode: "operator-terminal",
+    });
+    expect(preview.details.suggestedAction).toContain("ravi agents permissions victim full-access --execute");
+    expect(preview.message).toContain("needs the operator");
+    expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).not.toContain("full-access");
+    // The write itself stays refused from the same turn.
+    runWithContext(ADMIN_AGENT, () => {
+      expectBreakGlassDenied(() =>
+        commands.permissions("victim", "full-access", undefined, true, undefined, undefined, true),
+      );
+    });
+    expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).not.toContain("full-access");
+  });
+
+  it("the operator terminal preview is a plain dry-run, without the approval marker", () => {
+    dbCreateAgent({ id: "victim", cwd: "/tmp" });
+    const preview = captureError(() => new AgentsCommands().permissions("victim", "full-access", undefined, true));
+    expect(preview).toMatchObject({ code: "WRITE_REQUIRES_EXECUTE", exitCode: 3 });
+    expect(preview.details.plan.approvalRequired).toBeUndefined();
+  });
+
+  it("contacts merge preview onto a break-glass contact shows the plan; the authority refusal still blocks", () => {
+    const owner = seedOwner("5511900007101");
+    upsertContact("5511900007102", "Stranger");
+    allowContact("5511900007102");
+    const stranger = getContact("5511900007102")!;
+    const commands = new ContactsCommands();
+
+    const preview = runWithContext(ADMIN_AGENT, () => captureError(() => commands.merge(stranger.id, owner.id, true)));
+    expect(preview).toMatchObject({ code: "WRITE_REQUIRES_EXECUTE", exitCode: 3 });
+    expect(preview.details.plan).toMatchObject({
+      source: stranger.id,
+      target: owner.id,
+      approvalRequired: true,
+      approvalMode: "operator-terminal",
+    });
+    runWithContext(ADMIN_AGENT, () => {
+      expectBreakGlassDenied(() => commands.merge(stranger.id, owner.id, true, true));
+    });
+    expect(getContact(stranger.id)?.id).toBe(stranger.id);
+
+    // Without admin authority the preview is still refused: the preview exception is break-glass only.
+    const plain = agentCtx("plain-agent", ["use:tool:*"]);
+    const denied = runWithContext(plain, () => captureError(() => commands.merge(stranger.id, owner.id, true)));
+    expect(denied.code).toBe("PERMISSION_DENIED");
+  });
+});
+
 describe("an agent never raises another agent to break-glass", () => {
   it("refuses full-access and break-glass capabilities for another agent, before any write", () => {
     dbCreateAgent({ id: "xone-like", cwd: "/tmp" });

@@ -28,7 +28,11 @@ import {
   declareCommandReturns,
 } from "./operational-return-schemas.js";
 import { getScopeContext, filterVisibleAgents, canViewAgent } from "../../permissions/scope.js";
-import { assertAgentBreakGlassRaiseAllowed } from "../../permissions/break-glass.js";
+import {
+  assertAgentBreakGlassRaiseAllowed,
+  breakGlassPreviewPlanFields,
+  previewBreakGlassRefusal,
+} from "../../permissions/break-glass.js";
 import { nats } from "../../nats.js";
 import {
   getAgent,
@@ -2002,9 +2006,14 @@ SOURCES
       nextConfig && Object.keys(nextConfig).length > 0 ? nextConfig : null;
 
     // Spec permissions/break-glass: an agent never raises ANOTHER agent to break-glass.
-    assertAgentBreakGlassRaiseAllowed("agents permissions", id, before, after, { warnOperator: false });
+    // The write path throws; a preview (no --execute) shows the plan and says the
+    // operator applies it, because a dry-run writes nothing (Console bug 91c4bcf9).
+    const raiseCheck = () =>
+      assertAgentBreakGlassRaiseAllowed("agents permissions", id, before, after, { warnOperator: false });
+    if (execute === true) raiseCheck();
+    const raiseRefusal = execute === true ? null : previewBreakGlassRefusal(raiseCheck);
 
-    if (execute !== true && expandsRuntimePermissionAuthority(before, after)) {
+    if (execute !== true && (raiseRefusal || expandsRuntimePermissionAuthority(before, after))) {
       // A brake protects only authority expansion. Revocation, capability
       // removal, and no-op updates execute immediately to reduce exposure.
       contractDryRun(
@@ -2017,8 +2026,20 @@ SOURCES
           afterPresent: after !== null,
           afterProfile: after?.profile ?? null,
           afterCapabilitiesCount: after?.capabilities?.length ?? 0,
+          ...(raiseRefusal ? breakGlassPreviewPlanFields() : {}),
         },
-        { asJson },
+        {
+          asJson,
+          ...(raiseRefusal
+            ? {
+                rerun: {
+                  message: `Applying it needs the operator: ${raiseRefusal.message}`,
+                  suggestedAction:
+                    raiseRefusal.suggestedAction ?? "Ask the operator to run this command from a terminal",
+                },
+              }
+            : {}),
+        },
       );
     }
 
