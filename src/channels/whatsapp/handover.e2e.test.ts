@@ -79,7 +79,7 @@ describe("handover from the reference path to the native channel", () => {
             senderPlatformIdentity: null,
             senderContact: null,
           })) as never,
-          recordInboundLedger: (() => {}) as never,
+          recordInboundLedger: (() => ({ canonicalMessageId: "cm_test" })) as never,
         },
         guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
       },

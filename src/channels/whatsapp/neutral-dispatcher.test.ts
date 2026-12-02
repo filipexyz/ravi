@@ -29,6 +29,7 @@ function input(overrides: Partial<WhatsAppInboundDispatchInput> = {}): WhatsAppI
     accountId: "main",
     chatJid: CHAT,
     canonicalChatId: "chat_1",
+    canonicalMessageId: "cm_row_1",
     externalId: "3EB0A1B2C3D4",
     dedupKey: `main:${CHAT}:3EB0A1B2C3D4`,
     from: CHAT,
@@ -189,7 +190,8 @@ describe("native dispatcher: what it publishes", () => {
       key: "agent:main:whatsapp:main:dm:5511900000002",
       name: "main-whatsapp-5511900000002",
     });
-    expect(resolved.canonical).toEqual({ chatId: "chat_1", messageId: "msg_1" });
+    // The backend looks the message up by the canonical row the ledger wrote, never by the provider id.
+    expect(resolved.canonical).toEqual({ chatId: "chat_1", messageId: "cm_row_1" });
     expect(h.sentinel).toHaveLength(0);
   });
 
@@ -511,6 +513,7 @@ describe("native dispatcher: picked by the channel row, through the driver", () 
     })) as never,
     recordInboundLedger: (() => {
       ledgerWrites += 1;
+      return { canonicalMessageId: "cm_test" };
     }) as never,
     grantQuoteReplyAnnouncement: () => null,
   };
