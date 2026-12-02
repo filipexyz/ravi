@@ -64,7 +64,11 @@ import { ensureSessionCloneProvisioners } from "../../channels/session-clone-pro
 import { nats } from "../../nats.js";
 import { SESSION_MODEL_CHANGED_TOPIC, type SessionModelChangedEvent } from "../../session-control.js";
 import { publishSessionPrompt } from "../../omni/session-stream.js";
-import { isPromptPublishTimeout, threadSendPublishTimeoutError } from "../../sessions/thread-send-timeout.js";
+import {
+  isPromptPublishTimeout,
+  THREAD_SEND_BUDGET_MS,
+  threadSendPublishTimeoutError,
+} from "../../sessions/thread-send-timeout.js";
 import {
   DEFAULT_DELIVERY_BARRIER,
   DELIVERY_BARRIER_VALUES,
@@ -9237,6 +9241,7 @@ export class SessionCommands {
       return;
     }
     let result: Awaited<ReturnType<typeof sendSlackThreadMessage>>;
+    const sendStartedAt = Date.now();
     try {
       result = await sendSlackThreadMessage({
         parentSession: session,
@@ -9247,6 +9252,7 @@ export class SessionCommands {
         deliveryBarrierSource: delivery.source,
         ...(continueThread ? { continueRequested: true } : {}),
         ...(idempotencyKey?.trim() ? { idempotencyKey } : {}),
+        deadlineAt: sendStartedAt + THREAD_SEND_BUDGET_MS,
       });
     } catch (error) {
       if (isPromptPublishTimeout(error)) throw threadSendPublishTimeoutError(error);
@@ -9294,6 +9300,11 @@ export class SessionCommands {
           ? `Receipt: duplicate. An identical send (same ${result.deduplicatedBy === "key" ? "--idempotency-key" : "message"}) already queued it within the last ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s; nothing new was queued. Message ${result.messageId}`
           : `Receipt: queued. Message ${result.messageId}. Repeating this exact command within ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s is safe: it reports duplicate instead of queueing it twice.`,
       );
+      // The retry found it already in the stream: queued once, but from this send's lost attempt or an identical one.
+      if (result.confirmedAfterTimeout)
+        console.log(
+          `The first attempt timed out and the retry found the instruction already queued: it is in the queue once, either from that attempt or from an identical send within the last ${THREAD_SEND_DEDUPE_WINDOW_SECONDS} s.`,
+        );
       for (const wait of openDecisionWaits)
         console.log(
           `Decision ${wait.decisionId} is still open: a message does not answer it. Record the answer with ravi decisions answer ${wait.decisionId} --text "..." --execute`,

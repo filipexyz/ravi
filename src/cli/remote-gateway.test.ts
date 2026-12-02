@@ -15,7 +15,7 @@ import {
   connectorNotLinkedError,
 } from "../link/connectors.js";
 import { cloudErrorToContractError } from "./cloud-error-contract.js";
-import { ContractError, expectedErrorToContractError } from "./agent-contract.js";
+import { ContractError, expectedErrorToContractError, mapExecutionErrorToContractError } from "./agent-contract.js";
 import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import { threadSendPublishTimeoutError } from "../sessions/thread-send-timeout.js";
 import { presentationProfile, withPresentationContract } from "./library-contract.js";
@@ -3575,7 +3575,13 @@ describe("Ravi app CLI failures over the gateway", () => {
 describe("thread-send under a saturated daemon", () => {
   it("turns a prompt publish that never got its ack into a typed, retryable, may-have-run failure", async () => {
     const op = "sessions thread-send";
-    const timeout = new SessionPromptPublishTimeoutError(3, "slack-thread-send:r:k", new Error("TIMEOUT"));
+    const timeout = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "slack-thread-send:r:k",
+      waitedMs: 21_500,
+      cause: new Error("TIMEOUT"),
+    });
     const contract = expectedErrorToContractError(op, threadSendPublishTimeoutError(timeout));
     expect(contract).not.toBeNull();
     // What the agent in the turn sees after the gateway round-trip.
@@ -3621,5 +3627,44 @@ describe("a 2xx gateway answer with no body", () => {
         bodyBytes: new Uint8Array(),
       }),
     ).toBeNull();
+  });
+});
+
+describe("any command whose session prompt was not confirmed in time", () => {
+  it("names the operation, where it stopped, whether it may have run and whether repeating is safe", async () => {
+    const op = "sessions report";
+    const timeout = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 1,
+      messageId: undefined,
+      waitedMs: 5_000,
+      cause: Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" }),
+    });
+    const contract = mapExecutionErrorToContractError(op, timeout);
+    expect(contract.code).toBe("PROMPT_PUBLISH_TIMEOUT");
+    const response = contractErrorResponse(contract);
+    const wire = JSON.parse(await response.text());
+    expect(wire.error.message).not.toContain("failed internally");
+    expect(wire.error.message).toContain("sessions report");
+    expect(wire.error.retryable).toBe(true);
+    expect(wire.error.transient).toBe(true);
+    expect(wire.error.mayHaveRun).toBe(true);
+    // No message id: a blind repeat could queue it twice, so the advice is to check first.
+    expect(wire.error.suggestedAction).toContain("check the session's history");
+  });
+
+  it("says nothing was queued when it stopped before the publish", () => {
+    const timeout = new SessionPromptPublishTimeoutError({
+      phase: "infrastructure",
+      attempts: 0,
+      messageId: "m",
+      waitedMs: 5_000,
+      cause: new Error("TIMEOUT"),
+    });
+    const contract = mapExecutionErrorToContractError("sessions send", timeout);
+    const envelope = contract.envelope();
+    expect(envelope.error.mayHaveRun).toBe(false);
+    expect(envelope.error.retryable).toBe(true);
+    expect(envelope.error.suggestedAction).toContain("Nothing was queued");
   });
 });

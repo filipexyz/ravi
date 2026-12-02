@@ -1396,6 +1396,11 @@ export interface SlackThreadSendResult {
    * window): nothing new was queued, so a retried send never doubles an instruction.
    */
   duplicate: boolean;
+  /**
+   * The first publish timed out and the retry found the message already in the stream: it is queued once, but the
+   * stream cannot say whether the copy is that lost attempt or an identical send inside the window.
+   */
+  confirmedAfterTimeout: boolean;
   /** What made the send repeatable: the caller's own key, or the message content when none was given. */
   deduplicatedBy: "key" | "content";
 }
@@ -1687,6 +1692,8 @@ export async function sendSlackThreadMessage(
      * message content is the key, so retrying the identical command after a timeout cannot double it.
      */
     idempotencyKey?: string;
+    /** Epoch ms by which the publish must be done: the caller's remaining budget (see THREAD_SEND_BUDGET_MS). */
+    deadlineAt?: number;
   },
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<SlackThreadSendResult> {
@@ -1755,6 +1762,7 @@ export async function sendSlackThreadMessage(
     .digest("hex")
     .slice(0, 32)}`;
   let duplicate = false;
+  let confirmedAfterTimeout = false;
   await dependencies.publishPrompt(
     child.name ?? child.sessionKey,
     {
@@ -1780,13 +1788,23 @@ export async function sendSlackThreadMessage(
     },
     {
       messageId,
+      ...(input.deadlineAt !== undefined ? { deadlineAt: input.deadlineAt } : {}),
       onAck: (ack) => {
         duplicate = ack.duplicate;
+        confirmedAfterTimeout = ack.confirmedAfterTimeout === true;
       },
     },
   );
   if (reopened) await updateSlackThreadCard(record, { status: "reopened" }, dependencies);
-  return { record, reopened, continued: reuse.continued, messageId, duplicate, deduplicatedBy };
+  return {
+    record,
+    reopened,
+    continued: reuse.continued,
+    messageId,
+    duplicate,
+    confirmedAfterTimeout,
+    deduplicatedBy,
+  };
 }
 
 /** The root card of a thread reopened by the delivery of a parent's queued instruction. Best effort. */

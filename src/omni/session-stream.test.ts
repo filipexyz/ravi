@@ -9,6 +9,7 @@ import {
   publishSessionPromptWithRetry,
   reportSessionPromptPublishAck,
   resolveSessionPromptPublishOptions,
+  runSessionPromptPrePublishStep,
   SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS,
   SESSION_PROMPT_PUBLISH_ATTEMPTS,
   SessionPromptPublishTimeoutError,
@@ -377,38 +378,38 @@ function natsTimeout(): Error {
 describe("idempotent session prompt publish under a saturated daemon", () => {
   const noDelay = async () => {};
 
-  it("repeats an ack timeout with the same message id and reports the prompt queued once", async () => {
+  it("repeats an ack timeout with the same message id and reports it queued, confirmed after the timeout", async () => {
     const calls: Array<{ msgID?: string; timeout?: number } | undefined> = [];
-    const verdicts: boolean[] = [];
+    const verdicts: Array<{ duplicate: boolean; confirmedAfterTimeout?: boolean }> = [];
     await publishSessionPromptWithRetry(
       async (publishOptions) => {
         calls.push(publishOptions);
-        // The first attempt reached the stream but its ack was lost: the retry is that copy.
+        // The first attempt reached the stream but its ack was lost: the retry finds that copy.
         if (calls.length === 1) throw natsTimeout();
         return { duplicate: true };
       },
-      { messageId: "slack-thread-send:r:k", onAck: (ack) => verdicts.push(ack.duplicate) },
+      { messageId: "slack-thread-send:r:k", onAck: (ack) => verdicts.push(ack) },
       { delay: noDelay },
     );
     expect(calls).toEqual([
       { msgID: "slack-thread-send:r:k", timeout: SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS },
       { msgID: "slack-thread-send:r:k", timeout: SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS },
     ]);
-    // The duplicate is this call's own timed-out attempt, not an earlier send: queued, not duplicate.
-    expect(verdicts).toEqual([false]);
+    // Queued once; the stream cannot say whether the copy is this call's lost attempt or an identical send.
+    expect(verdicts).toEqual([{ duplicate: false, confirmedAfterTimeout: true }]);
   });
 
   it("keeps the duplicate verdict when the first ack already says an earlier send queued it", async () => {
-    const verdicts: boolean[] = [];
+    const verdicts: Array<{ duplicate: boolean; confirmedAfterTimeout?: boolean }> = [];
     await publishSessionPromptWithRetry(
       async () => ({ duplicate: true }),
-      { messageId: "slack-thread-send:r:k", onAck: (ack) => verdicts.push(ack.duplicate) },
+      { messageId: "slack-thread-send:r:k", onAck: (ack) => verdicts.push(ack) },
       { delay: noDelay },
     );
-    expect(verdicts).toEqual([true]);
+    expect(verdicts).toEqual([{ duplicate: true }]);
   });
 
-  it("gives up after the attempt budget with a typed timeout that names the message id", async () => {
+  it("gives up after the attempt budget with a typed timeout that says it may already be queued", async () => {
     let attempts = 0;
     const retried: number[] = [];
     const failure = await publishSessionPromptWithRetry(
@@ -422,12 +423,16 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(attempts).toBe(SESSION_PROMPT_PUBLISH_ATTEMPTS);
     expect(retried).toEqual([1, 2]);
     expect(isSessionPromptPublishTimeoutError(failure)).toBe(true);
-    expect((failure as SessionPromptPublishTimeoutError).code).toBe("PROMPT_PUBLISH_TIMEOUT");
-    expect((failure as SessionPromptPublishTimeoutError).messageId).toBe("slack-thread-send:r:k");
-    expect((failure as SessionPromptPublishTimeoutError).attempts).toBe(SESSION_PROMPT_PUBLISH_ATTEMPTS);
+    const timeout = failure as SessionPromptPublishTimeoutError;
+    expect(timeout.code).toBe("PROMPT_PUBLISH_TIMEOUT");
+    expect(timeout.phase).toBe("publish");
+    expect(timeout.messageId).toBe("slack-thread-send:r:k");
+    expect(timeout.attempts).toBe(SESSION_PROMPT_PUBLISH_ATTEMPTS);
+    expect(timeout.mayHaveRun).toBe(true);
+    expect(timeout.idempotent).toBe(true);
   });
 
-  it("never repeats a publish without a message id: a second copy could not be told apart", async () => {
+  it("never repeats a publish without a message id, and still answers a typed timeout, not a bare TIMEOUT", async () => {
     let attempts = 0;
     const failure = await publishSessionPromptWithRetry(
       async (publishOptions) => {
@@ -439,8 +444,13 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
       { delay: noDelay },
     ).catch((error: unknown) => error);
     expect(attempts).toBe(1);
-    expect(isSessionPromptPublishTimeoutError(failure)).toBe(false);
-    expect(isSessionPromptPublishAckTimeout(failure)).toBe(true);
+    expect(isSessionPromptPublishTimeoutError(failure)).toBe(true);
+    const timeout = failure as SessionPromptPublishTimeoutError;
+    expect(timeout.phase).toBe("publish");
+    expect(timeout.attempts).toBe(1);
+    expect(timeout.mayHaveRun).toBe(true);
+    expect(timeout.idempotent).toBe(false);
+    expect(isSessionPromptPublishAckTimeout(timeout.cause)).toBe(true);
   });
 
   it("does not retry a failure that is not an ack timeout", async () => {
@@ -455,6 +465,57 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     ).catch((error: unknown) => error);
     expect(attempts).toBe(1);
     expect((failure as Error).message).toBe("stream not found");
+  });
+
+  it("waits only what is left of the caller's deadline, and stops before an attempt it has no time for", async () => {
+    let clock = 0;
+    const timeouts: number[] = [];
+    const failure = await publishSessionPromptWithRetry(
+      async (publishOptions) => {
+        timeouts.push(publishOptions?.timeout ?? -1);
+        clock += publishOptions?.timeout ?? 0;
+        throw natsTimeout();
+      },
+      { messageId: "m", deadlineAt: 10_000 },
+      { delay: async (ms) => void (clock += ms), now: () => clock },
+    ).catch((error: unknown) => error);
+    // 7 s, then the 2.75 s left; a third attempt would have under 1 s and is not started.
+    expect(timeouts).toEqual([SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS, 10_000 - 7_250]);
+    expect((failure as SessionPromptPublishTimeoutError).attempts).toBe(2);
+    expect(clock).toBeLessThanOrEqual(10_000);
+  });
+
+  it("says nothing was sent when the earlier steps used up the whole budget", async () => {
+    let published = false;
+    const failure = await publishSessionPromptWithRetry(
+      async () => {
+        published = true;
+        return {};
+      },
+      { messageId: "m", deadlineAt: 500 },
+      { delay: async () => {}, now: () => 0 },
+    ).catch((error: unknown) => error);
+    expect(published).toBe(false);
+    const timeout = failure as SessionPromptPublishTimeoutError;
+    expect(timeout.phase).toBe("budget");
+    expect(timeout.attempts).toBe(0);
+    expect(timeout.mayHaveRun).toBe(false);
+  });
+
+  it("turns a timeout before the publish into a typed failure that says nothing was sent", async () => {
+    const failure = await runSessionPromptPrePublishStep("infrastructure", "m", async () => {
+      throw natsTimeout();
+    }).catch((error: unknown) => error);
+    const timeout = failure as SessionPromptPublishTimeoutError;
+    expect(isSessionPromptPublishTimeoutError(timeout)).toBe(true);
+    expect(timeout.phase).toBe("infrastructure");
+    expect(timeout.mayHaveRun).toBe(false);
+    expect(timeout.message).toContain("nothing was sent");
+    // Any other failure is left as it was.
+    const other = await runSessionPromptPrePublishStep("connect", "m", async () => {
+      throw new Error("auth failed");
+    }).catch((error: unknown) => error);
+    expect((other as Error).message).toBe("auth failed");
   });
 
   it("keeps the whole retry inside the CLI gateway's 30 s budget", () => {

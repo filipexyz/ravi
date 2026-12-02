@@ -43,3 +43,12 @@ normative: false
 - `src/utils/event-loop-lag.test.ts`: a loop on schedule logs nothing; a late loop logs its lag, CPU share and the
   oldest work in flight; the log is rate-limited and carries the count and the worst lag; stop ends the timer.
   Mutant killed: every tick counted as late.
+- Follow-up of #1210 (review N1–N4): `src/omni/session-stream.test.ts` covers the typed timeout without a message
+  id (one attempt, `idempotent: false`), the phase and `mayHaveRun` of a stop before the publish
+  (`runSessionPromptPrePublishStep`), the deadline (attempts wait only what is left; no pause or attempt without
+  1 s; a used-up budget is `budget`, nothing sent) and `confirmedAfterTimeout` on a retry's duplicate.
+  `src/cli/remote-gateway.test.ts` covers the central mapping for another command (`sessions report`): operation in
+  the message, flags kept on the wire, "check the history" without a message id, "nothing was queued" before the
+  publish. `src/cli/commands/sessions.test.ts` covers the 25 s budget handed to the publish, `mayHaveRun: false`
+  on a stop before it and the receipt line after a timed-out attempt. `src/channels/slack/thread-lifecycle.test.ts`
+  covers the deadline and `confirmedAfterTimeout` passing through.

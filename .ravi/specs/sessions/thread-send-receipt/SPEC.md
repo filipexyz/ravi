@@ -24,6 +24,7 @@ applies_to:
   - src/cli/remote-gateway.ts
   - src/cli/registry.ts
   - src/utils/event-loop-lag.ts
+  - src/cli/agent-contract.ts
 owners:
   - ravi-dev
 status: active
@@ -65,13 +66,25 @@ Under load (02/12, daemon at 96% CPU) the stream's ack did not arrive in time, `
   Only a `duplicate` on the first attempt means an earlier send queued it.
 - When every attempt times out, `thread-send` fails with `THREAD_SEND_TIMEOUT`: `retryable`, `transient`,
   `mayHaveRun`, and the advice to repeat the exact same command inside 60 s. It is never `UNHANDLED_ERROR`.
+- Every prompt publish that times out is typed (`PROMPT_PUBLISH_TIMEOUT`), for every command, not only
+  `thread-send`, and never a bare `TIMEOUT`: the error carries the phase where it stopped (`connect`,
+  `infrastructure`, `budget` or `publish`), the attempts, the time waited, whether it may have run (only
+  `publish`) and whether a repeat is safe (only with a message id). The gateway maps it centrally
+  (`promptPublishTimeoutToContractError`): a publish without a message id is never repeated, and its advice is to
+  check the session's history before repeating; a stop before the publish says nothing was queued.
+- `thread-send` gives the publish a deadline (`THREAD_SEND_BUDGET_MS`, 25 s from the start of the command): each
+  attempt waits only what is left, no attempt or retry pause starts without 1 s left, and a budget used up before
+  the publish fails as `budget` (nothing sent) instead of running into the gateway's own 30 s timeout.
+- A retry that finds the message already in the stream after this send's own timed-out attempt is `queued` with
+  `confirmedAfterTimeout`; the text output says the copy is either that attempt's or an identical send's inside the
+  window. Only a first-attempt `duplicate` is reported as `duplicate`.
 - The CLI keeps `transient` and `mayHaveRun` of a remote failure: an agent in a turn sees the same flags as the
   terminal.
 - A 2xx gateway answer with no body is `GATEWAY_EMPTY_RESPONSE` (retryable, may have run), never an empty
   exit 0: the dispatcher answers every success with JSON (at least `{}`).
 - The daemon measures its own event-loop lag and, when it runs more than 500 ms late, logs the worst lag, its CPU
   share and the oldest gateway commands in flight (at most one line per 10 s), so the next saturation names
-  what kept it busy.
+  what kept it busy. The in-flight list is what was running, not proof of what blocked.
 
 ## create-thread receipt
 

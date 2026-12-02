@@ -1475,6 +1475,36 @@ describe("Slack thread orchestration", () => {
     ).rejects.toThrow("Slack thread not found for this session: unknown-thread");
   });
 
+  it("hands the publish its deadline and reports a send confirmed only after a timed-out attempt", async () => {
+    const fixture = seedPendingCreation();
+    const { prompts, dependencies } = capture();
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    const parent = getSession("ravi-parent")!;
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    prompts.length = 0;
+    const seen: Array<PublishSessionPromptOptions | undefined> = [];
+    const lostAckDependencies = {
+      ...dependencies,
+      publishPrompt: mock(
+        async (_sessionName: string, _payload: Record<string, unknown>, options?: PublishSessionPromptOptions) => {
+          seen.push(options);
+          // What the stream retry reports when its own first attempt timed out and the retry found the copy.
+          options?.onAck?.({ duplicate: false, confirmedAfterTimeout: true });
+        },
+      ),
+    };
+    const sent = await sendSlackThreadMessage(
+      { parentSession: parent, ref: child.name!, message: "Rebase the stack", deadlineAt: 123_456 },
+      lostAckDependencies,
+    );
+    expect(seen[0]?.deadlineAt).toBe(123_456);
+    expect(sent).toMatchObject({ duplicate: false, confirmedAfterTimeout: true });
+
+    // Without a deadline the publish keeps its fixed attempts.
+    await sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message: "Another" }, lostAckDependencies);
+    expect(seen[1]?.deadlineAt).toBeUndefined();
+  });
+
   it("makes a repeated thread-send safe: the same key or the same content collapses to one queued instruction", async () => {
     const fixture = seedPendingCreation();
     const { prompts, dependencies } = capture();
