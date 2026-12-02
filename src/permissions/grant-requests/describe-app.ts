@@ -1,8 +1,15 @@
 /**
  * The words an approver reads for an app plan, in the core so every channel
- * says the same thing. Plain text: adapters add their own emphasis and escaping.
- * Labels and ids come from the stored plan, never from what the asker typed.
+ * says the same thing. Plain text: adapters add their own escaping.
+ *
+ * Everything shown comes from the stored plan, but some of it was chosen by the
+ * asker (the folder path) or by the app's manifest (version, grants, operation
+ * ids). Channels render text as markup, so every such value goes through
+ * `shown()`: one line, no control characters, no markup characters, a length
+ * cap. A value the agent typed is also labelled as given by the agent, so a
+ * crafted path can never pass for a line the core wrote.
  */
+import { safeId } from "./labels.js";
 import type { AppInstallGrantPlan, AppTrustGrantPlan } from "./types.js";
 
 export type GrantPlanLanguage = "en" | "pt";
@@ -17,15 +24,44 @@ export interface AppPlanDescription {
 }
 
 const MAX_LISTED = 12;
+const MAX_VALUE = 120;
+
+/**
+ * A value from the asker or the manifest, as the approver may see it: control
+ * characters and line breaks become spaces, characters any channel reads as
+ * markup (`*`, `_`, `~`, backtick, `<`, `>`, `|`, `[`, `]`, `#`) become `?`,
+ * whitespace collapses, and the result is capped.
+ */
+export function shown(value: string, max = MAX_VALUE): string {
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+    .replace(/[*_~`<>|[\]#\\]/g, "?")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length <= max) return cleaned || "?";
+  return `${cleaned.slice(0, max - 1)}…`;
+}
 
 function list(items: readonly string[], none: string): string {
   if (items.length === 0) return none;
-  const shown = items.slice(0, MAX_LISTED).join(", ");
-  return items.length > MAX_LISTED ? `${shown} (+${items.length - MAX_LISTED})` : shown;
+  const shownItems = items.slice(0, MAX_LISTED).map((item) => shown(item, 60));
+  const joined = shownItems.join(", ");
+  return items.length > MAX_LISTED ? `${joined} (+${items.length - MAX_LISTED})` : joined;
 }
 
 function short(hash: string): string {
-  return hash.slice(0, 12);
+  return safeId(hash).slice(0, 12);
+}
+
+function operationsLine(plan: AppTrustGrantPlan, pt: boolean): string {
+  const operations = plan.operations ?? [];
+  if (operations.length === 0) {
+    return pt ? "Operações liberadas: nenhuma declarada." : "Operations allowed: none declared.";
+  }
+  const items = operations.map((operation) =>
+    operation.mutating ? `${operation.id} ${pt ? "(muda estado)" : "(changes state)"}` : operation.id,
+  );
+  return pt ? `Operações liberadas: ${list(items, "nenhuma")}.` : `Operations allowed: ${list(items, "none")}.`;
 }
 
 export function describeAppPlan(
@@ -34,65 +70,76 @@ export function describeAppPlan(
   language: GrantPlanLanguage,
 ): AppPlanDescription {
   const pt = language === "pt";
-  const who = asker ? (pt ? `O agente ${asker}` : `Agent ${asker}`) : pt ? "Um agente" : "An agent";
+  const agent = asker ? safeId(asker) : "";
+  const who = agent ? (pt ? `O agente ${agent}` : `Agent ${agent}`) : pt ? "Um agente" : "An agent";
+  const appId = safeId(plan.appId);
   if (plan.profile === "app-trust") {
+    const manifest = shown(plan.manifestPath);
     return pt
       ? {
           title: "Pedido para confiar num app",
           lines: [
-            `${who} pede para confiar no app ${plan.appLabel} (app:${plan.appId}) em turnos restritos (DMs de contatos).`,
-            `Manifesto: ${plan.manifestPath} (sha256 ${short(plan.manifestSha256)}).`,
+            `${who} pede para confiar no app ${plan.appLabel} (app:${appId}) em turnos restritos (DMs de contatos).`,
+            `Manifesto: ${manifest} (sha256 ${short(plan.manifestSha256)}).`,
+            operationsLine(plan, true),
             plan.trustedBeforeSha256
               ? `Hoje ele confia em outra versão do manifesto (sha256 ${short(plan.trustedBeforeSha256)}).`
               : "Hoje ele não é confiável em turnos restritos.",
-            "Contatos com turno restrito passam a poder chamar as operações desse app. Se o manifesto mudar antes da aprovação, nada é aplicado.",
+            "Contatos com turno restrito passam a poder chamar essas operações. Se o manifesto mudar antes da aprovação, nada é aplicado.",
           ],
-          scope: `Escopo: app ${plan.appId}, este manifesto`,
+          scope: `Escopo: app ${appId}, este manifesto`,
           applied: `O app ${plan.appLabel} agora é confiável em turnos restritos.`,
         }
       : {
           title: "App trust requested",
           lines: [
-            `${who} asks to trust app ${plan.appLabel} (app:${plan.appId}) in restricted turns (contacts' DMs).`,
-            `Manifest: ${plan.manifestPath} (sha256 ${short(plan.manifestSha256)}).`,
+            `${who} asks to trust app ${plan.appLabel} (app:${appId}) in restricted turns (contacts' DMs).`,
+            `Manifest: ${manifest} (sha256 ${short(plan.manifestSha256)}).`,
+            operationsLine(plan, false),
             plan.trustedBeforeSha256
               ? `Today another manifest is trusted (sha256 ${short(plan.trustedBeforeSha256)}).`
               : "Today it is not trusted in restricted turns.",
-            "Contacts whose turns run restricted can then call this app's operations. If the manifest changes before you approve, nothing is applied.",
+            "Contacts whose turns run restricted can then call these operations. If the manifest changes before you approve, nothing is applied.",
           ],
-          scope: `Scope: app ${plan.appId}, this manifest`,
+          scope: `Scope: app ${appId}, this manifest`,
           applied: `App ${plan.appLabel} is now trusted in restricted turns.`,
         };
   }
   const from = plan.from;
   const code = plan.appClass === "code";
+  const version = shown(plan.version, 40);
+  const fromVersion = from ? shown(from.version, 40) : "";
+  const folder = shown(plan.sourceDir);
+  const allowAgents = plan.allowAgents.map((entry) => safeId(entry));
   return pt
     ? {
         title: from ? "Pedido para atualizar um app" : "Pedido para instalar um app",
         lines: [
-          `${who} pede para ${from ? "atualizar" : "instalar"} o app ${plan.appLabel} (app:${plan.appId}) ${plan.version}${from ? ` (hoje ${from.version})` : ""} da pasta ${plan.sourceDir} (árvore ${short(plan.treeHash)}).`,
+          `${who} pede para ${from ? "atualizar" : "instalar"} o app ${plan.appLabel} (app:${appId}) ${version}${from ? ` (hoje ${fromVersion})` : ""}.`,
+          `Pasta (informada pelo agente): ${folder} (árvore ${short(plan.treeHash)}).`,
           `Passa a poder: ${list(plan.grantsAdded, "nada novo")}. Deixa de poder: ${list(plan.grantsRemoved, "nada")}.`,
           ...(code ? ["Atenção: este app roda comandos próprios (não só ravi), com a autoridade do operador."] : []),
-          plan.allowAgents.length > 0
-            ? `Fica visível para: ${plan.allowAgents.join(", ")}.`
+          allowAgents.length > 0
+            ? `Fica visível para: ${allowAgents.join(", ")}.`
             : "Nenhum agente novo passa a vê-lo.",
           ...(plan.trust ? ["Também passa a ser confiável em turnos restritos (DMs de contatos)."] : []),
           "Se a pasta ou o app instalado mudar antes da aprovação, nada é aplicado.",
         ],
-        scope: `Escopo: app ${plan.appId}`,
-        applied: `O app ${plan.appLabel} ${plan.version} está instalado${plan.trust ? " e é confiável em turnos restritos" : ""}.`,
+        scope: `Escopo: app ${appId}`,
+        applied: `O app ${plan.appLabel} ${version} está instalado${plan.trust ? " e é confiável em turnos restritos" : ""}.`,
       }
     : {
         title: from ? "App update requested" : "App install requested",
         lines: [
-          `${who} asks to ${from ? "update" : "install"} app ${plan.appLabel} (app:${plan.appId}) ${plan.version}${from ? ` (today ${from.version})` : ""} from folder ${plan.sourceDir} (tree ${short(plan.treeHash)}).`,
+          `${who} asks to ${from ? "update" : "install"} app ${plan.appLabel} (app:${appId}) ${version}${from ? ` (today ${fromVersion})` : ""}.`,
+          `Folder (given by the agent): ${folder} (tree ${short(plan.treeHash)}).`,
           `Gains: ${list(plan.grantsAdded, "nothing new")}. Loses: ${list(plan.grantsRemoved, "nothing")}.`,
           ...(code ? ["Warning: this app runs its own commands (not only ravi), with the operator's authority."] : []),
-          plan.allowAgents.length > 0 ? `Visible to: ${plan.allowAgents.join(", ")}.` : "No new agent sees it.",
+          allowAgents.length > 0 ? `Visible to: ${allowAgents.join(", ")}.` : "No new agent sees it.",
           ...(plan.trust ? ["It is also trusted in restricted turns (contacts' DMs)."] : []),
           "If the folder or the installed app changes before you approve, nothing is applied.",
         ],
-        scope: `Scope: app ${plan.appId}`,
-        applied: `App ${plan.appLabel} ${plan.version} is installed${plan.trust ? " and trusted in restricted turns" : ""}.`,
+        scope: `Scope: app ${appId}`,
+        applied: `App ${plan.appLabel} ${version} is installed${plan.trust ? " and trusted in restricted turns" : ""}.`,
       };
 }

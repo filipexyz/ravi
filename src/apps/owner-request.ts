@@ -14,7 +14,11 @@ import type { AppInstallGrantPlan, AppTrustGrantPlan } from "../permissions/gran
 
 export class AppRequestPlanError extends Error {
   constructor(
-    readonly code: "APP_TRUST_NOT_REQUESTED" | "APP_SOURCE_NOT_ABSOLUTE" | "APP_ALLOW_AGENT_INVALID",
+    readonly code:
+      | "APP_TRUST_NOT_REQUESTED"
+      | "APP_SOURCE_NOT_ABSOLUTE"
+      | "APP_SOURCE_INVALID"
+      | "APP_ALLOW_AGENT_INVALID",
     message: string,
     readonly suggestedAction: string,
   ) {
@@ -33,6 +37,18 @@ export function buildAppTrustPlan(appId: string, env: NodeJS.ProcessEnv = proces
     );
   }
   const id = record.manifest.id;
+  const declared = record.manifest.operations;
+  const entries =
+    declared && typeof declared === "object" && !Array.isArray(declared)
+      ? Object.entries(declared as Record<string, unknown>)
+      : [];
+  const operations = entries
+    .map(([operationId, operation]) => ({
+      id: operationId,
+      mutating:
+        typeof operation === "object" && operation !== null && (operation as { mutating?: unknown }).mutating === true,
+    }))
+    .sort((left, right) => left.id.localeCompare(right.id));
   return {
     profile: "app-trust",
     appId: id,
@@ -40,6 +56,7 @@ export function buildAppTrustPlan(appId: string, env: NodeJS.ProcessEnv = proces
     manifestPath: record.path,
     manifestSha256: manifestFileSha256(record.path),
     trustedBeforeSha256: trustedManifestSha256(id, env),
+    operations,
   };
 }
 
@@ -52,6 +69,14 @@ export function buildAppInstallPlan(
       "APP_SOURCE_NOT_ABSOLUTE",
       `--from must be an absolute folder path on the host (got ${input.sourceDir}): the install runs in the daemon, not in your working directory.`,
       "Pass the absolute path of the app folder, the one that holds ravi.app.json.",
+    );
+  }
+  // The path is shown to the owner on the approval prompt: a control character could forge a line there.
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(input.sourceDir)) {
+    throw new AppRequestPlanError(
+      "APP_SOURCE_INVALID",
+      "--from contains a control character (a line break, tab or similar); nothing was requested.",
+      "Pass the folder path as one plain line, the one that holds ravi.app.json.",
     );
   }
   const allowAgents = [...new Set(input.allowAgents.map((agent) => agent.trim()).filter(Boolean))].sort();

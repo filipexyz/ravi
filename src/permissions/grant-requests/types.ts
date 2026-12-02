@@ -105,6 +105,8 @@ export interface AppTrustGrantPlan {
   readonly manifestSha256: string;
   /** The manifest sha256 trusted when asked, or null when the app was not trusted. */
   readonly trustedBeforeSha256: string | null;
+  /** The operations restricted turns may call once trusted, as the manifest declares them. */
+  readonly operations?: readonly { readonly id: string; readonly mutating: boolean }[];
 }
 
 /**

@@ -89,7 +89,13 @@ export function applyAppTrustPlan(
       `The manifest of ${plan.appId} does not request sandbox.callableFromRestrictedTurns, or is invalid; nothing was applied.`,
     );
   }
-  return { changed: trustApp(record, env).changed };
+  try {
+    return { changed: trustApp(record, env, undefined, plan.manifestSha256).changed };
+  } catch (error) {
+    throw new AppPlanStaleError(
+      `${error instanceof Error ? error.message : String(error)} The manifest changed after the request; ask again.`,
+    );
+  }
 }
 
 /**
