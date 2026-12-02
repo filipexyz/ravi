@@ -66,13 +66,16 @@ testando o router.
 Apps de terceiros chegam pela loja oficial (indice assinado em
 `filipexyz/ravi-apps`). Instalar e confiar sao decisoes do dono, mas ninguem
 precisa de terminal: de um turno, `ravi apps install --from <pasta absoluta>
-[--allow <agente>] [--trust] --execute` e `ravi apps trust <id> --execute`
-pedem ao dono no canal dele (cartao no Slack, "aprovo" no WhatsApp) e devolvem
-`pending` com o id do pedido; acompanhe com `ravi permissions request-status
-<id>`. `uninstall`, `revoke` e `untrust` so tiram poder e rodam direto do
-turno; atencao: `uninstall` tira o app de todos os agentes (vai para a lixeira
-da loja, so o operador restaura) e fica registrado para o dono. `update`, `rollback` e `allow` ainda saem `APP_STORE_OPERATOR_ONLY`
-(exit 3) ate ganharem o mesmo pedido ao dono. O agente pode procurar e conferir:
+[--allow <agente>] [--trust] --execute`, `ravi apps trust <id> --execute` e
+`ravi apps allow <id> --agent <agente> --execute` pedem ao dono no canal dele
+(cartao no Slack, "aprovo" no WhatsApp) e devolvem `pending` com o id do
+pedido; acompanhe com `ravi permissions request-status <id>`. `uninstall`,
+`revoke` e `untrust` so tiram poder e rodam direto do turno; atencao:
+`uninstall` tira o app de todos os agentes (vai para a lixeira da loja, so o
+operador restaura) e deixa um evento de auditoria com quem fez, sem avisar
+ninguem; avise o dono voce mesmo. `update` e `rollback` ainda saem
+`APP_STORE_OPERATOR_ONLY` (exit 3) ate ganharem o mesmo pedido ao dono. O
+agente pode procurar e conferir:
 
 ```bash
 ravi apps search [texto] --json
@@ -88,8 +91,9 @@ ravi apps allow <app-id> --agent <agent> --execute
 ```
 
 - App instalado pela loja fica invisivel para todo agente ate `apps allow`,
-  mesmo com `full-access` ou `use:app:*`. Se um app da loja "sumiu", peca ao
-  operador para rodar `ravi apps verify` e `ravi apps allow`.
+  mesmo com `full-access` ou `use:app:*`. Se um app da loja "sumiu", rode
+  `ravi apps verify <id>` e peca com `ravi apps allow <id> --agent <agente>
+  --execute` (o dono aprova no canal).
 - O indice so aceita apps `compose`: todo comando e o proprio `ravi`, e o
   codigo do app roda como operacao `script` no sandbox (QuickJS em
   WebAssembly, sem disco, rede, ambiente ou processos). O app nunca faz mais

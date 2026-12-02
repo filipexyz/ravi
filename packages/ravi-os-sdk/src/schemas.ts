@@ -9227,6 +9227,150 @@ export const AgentsUpdateReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `apps.allow`. */
+export const AppsAllowInputSchema = {
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "Agent id",
+          "type": "string"
+        },
+        "execute": {
+          "description": "Allow; default is a dry-run that shows the plan (exit 3)",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Installed app id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "id"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "agent": {
+      "description": "Agent id",
+      "type": "string"
+    },
+    "execute": {
+      "description": "Allow; default is a dry-run that shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `apps.allow`. */
+export const AppsAllowReturnSchema = {
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "exposedTo": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "agent",
+        "changed"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install",
+            "app-allow"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `apps.check`. */
 export const AppsCheckInputSchema = {
   "additionalProperties": false,
@@ -10351,7 +10495,8 @@ export const AppsInstallReturnSchema = {
         "profile": {
           "enum": [
             "app-trust",
-            "app-install"
+            "app-install",
+            "app-allow"
           ],
           "type": "string"
         },
@@ -12692,7 +12837,8 @@ export const AppsTrustReturnSchema = {
         "profile": {
           "enum": [
             "app-trust",
-            "app-install"
+            "app-install",
+            "app-allow"
           ],
           "type": "string"
         },
@@ -101594,7 +101740,8 @@ export const PermissionsRequestStatusReturnSchema = {
         "agent-full-access",
         "agent-contact-sandbox",
         "app-trust",
-        "app-install"
+        "app-install",
+        "app-allow"
       ],
       "type": "string"
     },

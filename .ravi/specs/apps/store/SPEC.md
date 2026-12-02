@@ -80,11 +80,21 @@ can do without the operator's explicit, per-agent decision.
   directly (nothing to approve when power only goes down). `uninstall` removes
   the app for every agent (its files go to the store trash, which only the
   operator restores); from a turn it publishes `ravi.audit.app_uninstall` with
-  the agent and session that did it. From a turn, `revoke` answers only what
-  it changed, not which agents still see the app. `update`,
-  `rollback`, `allow` and `apps index *` are still `@CliOnly` and refuse a
-  runtime context with `APP_STORE_OPERATOR_ONLY`, exit 3, until they get an
-  owner plan (see `install`).
+  the agent and session that did it. That event stays in the audit stream:
+  nothing notifies the owner, so a description MUST NOT promise that the owner
+  sees it. From a turn, `revoke` answers only what it changed, not which
+  agents still see the app. `update`, `rollback` and `apps index *` are still
+  `@CliOnly` and refuse a runtime context with `APP_STORE_OPERATOR_ONLY`, exit
+  3, until they get an owner plan (see `install`).
+- `allow` is a gateway and SDK command. From a turn it never exposes the app by
+  itself: `ravi apps allow <id> --agent <agent> --execute` records an
+  `app-allow` plan (app, target agent, installed version and tree hash, the
+  operations and `context.allow` the app carries, and its class) and offers it
+  to the owner like `install`. A "no" closes that app for that agent for 30
+  minutes, not for other agents. At approval the receipt is read again: an app
+  that is gone, or whose tree hash is not the plan's, applies nothing and the
+  request reads `failed` with the reason. From the operator's terminal it
+  applies as before.
 - `install` is not CLI-only: it is a gateway and SDK command. From a turn it
   never installs by itself and is never refused or sent to a terminal: `ravi
   apps install --from <absolute folder> [--allow <agents>] [--trust] --execute`
@@ -98,6 +108,10 @@ can do without the operator's explicit, per-agent decision.
   install) for 30 minutes. At approval the folder is read again: a different
   tree hash, or an installed version that is no longer the one the plan
   replaces, applies nothing and the request reads `failed` with the reason.
+  With `--trust`, the folder's manifest is checked against the approved sha256
+  before anything is written, so a changed manifest installs nothing; a trust
+  that still fails after the install (disk, permission) reads `failed` with
+  "installed but not trusted", never as if nothing happened.
   From the operator's terminal `install` applies directly, `--allow` and
   `--trust` included. An official-index install from a turn is not offered yet
   (`APP_INSTALL_OFFICIAL_FROM_TURN_UNSUPPORTED`, follow-up).

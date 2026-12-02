@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "d8fe88698deff23a"
+    "version": "d1b49be9f440913b"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -10377,6 +10377,178 @@
         ]
       }
     },
+    "/api/v1/apps/allow": {
+      "post": {
+        "operationId": "apps.allow",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "agent": {
+                        "description": "Agent id",
+                        "type": "string"
+                      },
+                      "execute": {
+                        "description": "Allow; default is a dry-run that shows the plan (exit 3)",
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "description": "Installed app id",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "agent",
+                      "id"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "properties": {
+                  "agent": {
+                    "description": "Agent id",
+                    "type": "string"
+                  },
+                  "execute": {
+                    "description": "Allow; default is a dry-run that shows the plan (exit 3)",
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "description": "Installed app id",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "agent": {
+                          "type": "string"
+                        },
+                        "changed": {
+                          "type": "boolean"
+                        },
+                        "exposedTo": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "agent",
+                        "changed"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "app": {
+                          "type": "string"
+                        },
+                        "deliveries": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "channel": {
+                                "type": "string"
+                              },
+                              "contactId": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "channel"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "expiresAt": {
+                          "type": "number"
+                        },
+                        "hints": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "profile": {
+                          "enum": [
+                            "app-trust",
+                            "app-install",
+                            "app-allow"
+                          ],
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "reused": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "const": "pending",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "requestId",
+                        "reused",
+                        "expiresAt",
+                        "profile",
+                        "app",
+                        "deliveries",
+                        "hints"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [],
+        "summary": "Let one agent see and run a store app. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
     "/api/v1/apps/check": {
       "post": {
         "operationId": "apps.check",
@@ -11591,7 +11763,8 @@
                         "profile": {
                           "enum": [
                             "app-trust",
-                            "app-install"
+                            "app-install",
+                            "app-allow"
                           ],
                           "type": "string"
                         },
@@ -14139,7 +14312,8 @@
                         "profile": {
                           "enum": [
                             "app-trust",
-                            "app-install"
+                            "app-install",
+                            "app-allow"
                           ],
                           "type": "string"
                         },
@@ -14250,7 +14424,7 @@
           }
         },
         "security": [],
-        "summary": "Remove a store app for every agent (kept in the store's trash; only the operator restores it). It only takes power away, so a turn may run it too; a turn's uninstall is audited to the owner",
+        "summary": "Remove a store app for every agent (kept in the store's trash; only the operator restores it). It only takes power away, so a turn may run it too; a turn's uninstall publishes an audit event (ravi.audit.app_uninstall), and nobody is notified",
         "tags": [
           "apps"
         ]
@@ -114220,7 +114394,8 @@
                         "agent-full-access",
                         "agent-contact-sandbox",
                         "app-trust",
-                        "app-install"
+                        "app-install",
+                        "app-allow"
                       ],
                       "type": "string"
                     },

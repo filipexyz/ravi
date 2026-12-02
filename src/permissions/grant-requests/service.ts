@@ -13,7 +13,14 @@ import {
   applyAgentContactSandboxPlan,
   applyAgentFullAccessPlan,
 } from "./apply-agent.js";
-import { appInstallHeld, applyAppInstallPlan, applyAppTrustPlan, appTrustHeld } from "./apply-app.js";
+import {
+  appAllowHeld,
+  appInstallHeld,
+  applyAppAllowPlan,
+  applyAppInstallPlan,
+  applyAppTrustPlan,
+  appTrustHeld,
+} from "./apply-app.js";
 import {
   claimGrantRequest,
   createGrantRequest,
@@ -39,6 +46,7 @@ import type {
 } from "./types.js";
 import {
   isAgentContactSandboxGrantPlan,
+  isAppAllowGrantPlan,
   isAppGrantPlan,
   isAppInstallGrantPlan,
   isAppTrustGrantPlan,
@@ -191,6 +199,7 @@ function planAlreadyHeld(plan: GrantRequestPlan): boolean {
   if (isAgentContactSandboxGrantPlan(plan)) return agentContactSandboxOf(plan.agentId) === "agent";
   if (isAppTrustGrantPlan(plan)) return appTrustHeld(plan);
   if (isAppInstallGrantPlan(plan)) return appInstallHeld(plan);
+  if (isAppAllowGrantPlan(plan)) return appAllowHeld(plan);
   return agentRuntimeProfileOf(plan.agentId) === "full-access";
 }
 
@@ -260,6 +269,12 @@ function alreadyHeldError(plan: GrantRequestPlan, closedOpenRequest = false): Gr
       `App ${plan.appId} ${plan.version} is already installed from this exact folder${plan.allowAgents.length ? `, visible to ${plan.allowAgents.join(", ")}` : ""}${plan.trust ? " and trusted" : ""}: there is nothing to approve and nobody was asked.${closed}`,
     );
   }
+  if (isAppAllowGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `Agent ${plan.agentId} already sees app ${plan.appId} ${plan.version}: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
   if (isAgentContactSandboxGrantPlan(plan)) {
     return new GrantRequestError(
       "already_held",
@@ -290,7 +305,7 @@ function noEligibleGrantorError(plan?: GrantRequestPlan): GrantRequestError {
     return new GrantRequestError(
       "no_eligible_grantor",
       plan && isAppGrantPlan(plan)
-        ? "Installing or trusting an app is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
+        ? "Installing, trusting or showing an app to an agent is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
         : "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
     );
   }
@@ -662,7 +677,7 @@ function applyApprovedContactSandboxPlan(
 
 function applyApprovedAppPlan(
   request: GrantRequestRecord,
-  plan: Extract<GrantRequestPlan, { profile: "app-trust" | "app-install" }>,
+  plan: Extract<GrantRequestPlan, { profile: "app-trust" | "app-install" | "app-allow" }>,
   actor: VerifiedActor,
   approverContactId: string,
   now: number,
@@ -670,7 +685,11 @@ function applyApprovedAppPlan(
   let changed = false;
   let errorText: string | undefined;
   try {
-    changed = isAppTrustGrantPlan(plan) ? applyAppTrustPlan(plan).changed : applyAppInstallPlan(plan).changed;
+    changed = isAppTrustGrantPlan(plan)
+      ? applyAppTrustPlan(plan).changed
+      : isAppAllowGrantPlan(plan)
+        ? applyAppAllowPlan(plan).changed
+        : applyAppInstallPlan(plan).changed;
   } catch (error) {
     errorText = error instanceof Error ? error.message : String(error);
     log.warn("Approved app request could not be applied", { requestId: request.id, error: errorText });

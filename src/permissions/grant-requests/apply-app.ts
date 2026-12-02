@@ -12,6 +12,7 @@ import { isAbsolute } from "node:path";
 import { getAppManifest } from "../../apps/service.js";
 import { commitChange, prepareLocalInstall, setExposure, type GrantsDiff } from "../../apps/store/install.js";
 import { readReceipt } from "../../apps/store/receipts.js";
+import { sha256Hex } from "../../apps/store/package.js";
 import {
   AppTrustManifestMismatchError,
   manifestFileSha256,
@@ -19,7 +20,7 @@ import {
   trustedManifestSha256,
 } from "../../apps/trust.js";
 import type { RaviAppManifestRecord } from "../../apps/types.js";
-import type { AppInstallGrantPlan, AppTrustGrantPlan } from "./types.js";
+import type { AppAllowGrantPlan, AppInstallGrantPlan, AppTrustGrantPlan } from "./types.js";
 
 /**
  * Trust the manifest only if it is the sha the owner approved. Only that
@@ -151,6 +152,16 @@ export function applyAppInstallPlan(
         `The folder ${plan.sourceDir} changed after the request (tree ${prepared.plan.treeHash.slice(0, 12)}, approved ${plan.treeHash.slice(0, 12)}); nothing was applied. Ask again.`,
       );
     }
+    // Fail before writing anything: a manifest that is not the approved one must not end up installed and untrusted.
+    if (plan.trust && plan.manifestSha256 !== undefined) {
+      const manifest = prepared.files.find((file) => file.path === "ravi.app.json");
+      const sha = manifest ? sha256Hex(manifest.content) : null;
+      if (sha !== plan.manifestSha256) {
+        throw new AppPlanStaleError(
+          `The manifest in ${plan.sourceDir} is not the approved one; nothing was installed or trusted. Ask again.`,
+        );
+      }
+    }
     commitChange(prepared, { env });
   }
   const exposedTo = new Set(readReceipt(plan.appId, env)?.exposedTo ?? []);
@@ -166,7 +177,14 @@ export function applyAppInstallPlan(
         `${plan.appId} was installed, but its manifest does not request sandbox.callableFromRestrictedTurns: it was not trusted.`,
       );
     }
-    trustWithApprovedSha(record, env, plan.manifestSha256);
+    try {
+      trustWithApprovedSha(record, env, plan.manifestSha256);
+    } catch (error) {
+      if (unchanged) throw error;
+      // This approval wrote the install (and any exposure): say so, so the owner does not read "nothing happened".
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`${plan.appId} ${plan.version} was installed but not trusted: ${detail}`, { cause: error });
+    }
     trusted = true;
   }
   return { changed: !unchanged, version: plan.version, trusted, exposedTo: [...exposedTo].sort() };
@@ -185,4 +203,32 @@ export function appInstallHeld(plan: AppInstallGrantPlan, env: NodeJS.ProcessEnv
     // no-cause: an unreadable installed manifest is not trusted, so the plan still has work to do.
     return false;
   }
+}
+
+/**
+ * Show the installed app to the agent the owner approved. The installed tree
+ * hash must still be the one in the plan: a different version (or none) applies
+ * nothing.
+ */
+export function applyAppAllowPlan(
+  plan: AppAllowGrantPlan,
+  env: NodeJS.ProcessEnv = process.env,
+): { readonly changed: boolean; readonly exposedTo: string[] } {
+  const receipt = readReceipt(plan.appId, env);
+  if (!receipt) {
+    throw new AppPlanStaleError(`${plan.appId} is no longer installed; nothing was applied.`);
+  }
+  if (receipt.treeHash !== plan.treeHash) {
+    throw new AppPlanStaleError(
+      `${plan.appId} changed after the request (now ${receipt.version}, approved ${plan.version}); nothing was applied. Ask again.`,
+    );
+  }
+  const { receipt: next, changed } = setExposure(plan.appId, plan.agentId, true, { env });
+  return { changed, exposedTo: [...next.exposedTo].sort() };
+}
+
+/** The agent already sees this exact version of the app. */
+export function appAllowHeld(plan: AppAllowGrantPlan, env: NodeJS.ProcessEnv = process.env): boolean {
+  const receipt = readReceipt(plan.appId, env);
+  return receipt?.treeHash === plan.treeHash && receipt.exposedTo.includes(plan.agentId);
 }

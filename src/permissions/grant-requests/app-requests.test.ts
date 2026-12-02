@@ -8,7 +8,7 @@ import {
   seedApprovalContact,
 } from "../../approval/test-support.js";
 import { addContactTag } from "../../contacts.js";
-import { buildAppInstallPlan, buildAppTrustPlan } from "../../apps/owner-request.js";
+import { buildAppAllowPlan, buildAppInstallPlan, buildAppTrustPlan } from "../../apps/owner-request.js";
 import { getAppManifest } from "../../apps/service.js";
 import { readReceipt } from "../../apps/store/receipts.js";
 import { isAppTrusted, trustedManifestSha256 } from "../../apps/trust.js";
@@ -425,6 +425,36 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(adapter.delivered).toEqual([]);
     });
 
+    it("a plan whose manifest sha is not the folder's installs nothing (checked before any write)", async () => {
+      const real = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: true, allowAgents: ["nba"] }, env);
+      const plan = { ...real, manifestSha256: "0".repeat(64) };
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("failed");
+      expect(decided.request.reason).toContain("nothing was installed or trusted");
+      expect(readReceipt("nba", env)).toBeNull();
+      expect(trustedManifestSha256("nba", env)).toBeNull();
+    }, 30_000);
+
+    it("a trust that fails after the install says the app was installed but not trusted", async () => {
+      const plan = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: true, allowAgents: [] }, env);
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      const trustDir = join(stateDir, "app-trust");
+      mkdirSync(trustDir, { recursive: true });
+      chmodSync(trustDir, 0o500);
+      try {
+        const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+        if (decided.kind !== "decided") throw new Error("not decided");
+        expect(decided.request.outcome).toBe("failed");
+        expect(decided.request.reason).toContain("was installed but not trusted");
+        expect(decided.request.reason).toMatch(/EACCES|permission denied/i);
+        expect(readReceipt("nba", env)?.treeHash).toBe(plan.treeHash);
+      } finally {
+        chmodSync(trustDir, 0o700);
+      }
+    }, 30_000);
+
     it("tells the owner what the app gains, and that it is trusted for restricted turns", () => {
       const plan = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: true, allowAgents: ["nba"] }, env);
       const pt = describeAppPlan(plan, "nba", "pt");
@@ -433,6 +463,76 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(pt.lines.join("\n")).toContain("Fica visível para: nba");
       const en = describeAppPlan(plan, "nba", "en");
       expect(en.title).toBe("App install requested");
+    });
+  });
+  describe("allow an installed app to one agent", () => {
+    let plan: ReturnType<typeof buildAppAllowPlan>;
+    beforeEach(async () => {
+      const folder = join(stateDir, "incoming/nba-query-app");
+      writeApp(folder, manifest("nba"));
+      const install = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      const { request } = await requestGrant({ plan: install, requester }, deps([adapter]));
+      decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      expect(readReceipt("nba", env)?.exposedTo).toEqual([]);
+      plan = buildAppAllowPlan("nba", "nba", env);
+    }, 30_000);
+
+    it("asks only the owner, and their approval shows the app to that agent only", async () => {
+      expect(readReceipt("nba", env)?.treeHash).toBe(plan.treeHash);
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      expect(request.grantorContactIds).toEqual([owner.id]);
+      expect(readReceipt("nba", env)?.exposedTo).toEqual([]);
+      const refused = decide(request.id, APPROVAL_TEST_SUPERADMIN_PHONE, otherAdmin.id);
+      expect(refused.kind).not.toBe("decided");
+      expect(readReceipt("nba", env)?.exposedTo).toEqual([]);
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("applied");
+      expect(readReceipt("nba", env)?.exposedTo).toEqual(["nba"]);
+    });
+
+    it("applies nothing when the installed app changed after the request", async () => {
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      const folder = join(stateDir, "incoming/nba-v2");
+      writeApp(folder, manifest("nba", { version: "1.1.0" }));
+      const update = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      const updated = await requestGrant({ plan: update, requester }, deps([adapter]));
+      decide(updated.request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      expect(readReceipt("nba", env)?.version).toBe("1.1.0");
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("failed");
+      expect(decided.request.reason).toContain("changed after the request");
+      expect(readReceipt("nba", env)?.exposedTo).toEqual([]);
+    }, 30_000);
+
+    it("a no for one agent does not close the same app for another agent", async () => {
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id, "reject");
+      await expect(requestGrant({ plan, requester }, deps([adapter]))).rejects.toMatchObject({
+        code: "recently_rejected",
+      });
+      const other = buildAppAllowPlan("nba", "sales", env);
+      const asked = await requestGrant({ plan: other, requester }, deps([adapter]));
+      expect(asked.request.status).toBe("pending");
+    });
+
+    it("an agent that already sees this version is held: nobody is asked", async () => {
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      await expect(requestGrant({ plan, requester }, deps([adapter]))).rejects.toMatchObject({ code: "already_held" });
+    });
+
+    it("an app that is not installed is refused before anyone is asked", () => {
+      expect(() => buildAppAllowPlan("ghost", "nba", env)).toThrow(/not installed/);
+    });
+
+    it("tells the owner which agent, version, operations and Ravi commands", () => {
+      const pt = describeAppPlan(plan, "nba", "pt");
+      expect(pt.title).toBe("Pedido para liberar um app a um agente");
+      expect(pt.lines.join("\n")).toContain("o agente nba ver e usar o app");
+      expect(pt.lines.join("\n")).toContain("Operações liberadas: nba.read.");
+      expect(describeAppPlan(plan, "nba", "en").scope).toBe("Scope: app nba, agent nba");
     });
   });
 });
