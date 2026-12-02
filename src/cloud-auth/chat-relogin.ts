@@ -59,6 +59,15 @@ export async function startChatRelogin(
       },
     );
   }
+  if (!lost.userId && !lost.userEmail) {
+    // Fail closed: with no known account, any Console account approving the link would be stored.
+    throw new CloudAuthError(
+      "CREDENTIALS_INVALID",
+      "The lost login names no Console account, so an approval link could restore someone else's login; no link is sent.",
+      { retryable: false },
+    );
+  }
+  let rejectedOtherAccount = false;
   let rejectedEmail: string | null = null;
   const started = await (deps.startDeviceLogin ?? defaultStartDeviceLogin)({
     consoleUrl: lost.consoleUrl,
@@ -68,8 +77,9 @@ export async function startChatRelogin(
         ? credentials.user?.id === lost.userId
         : lost.userEmail
           ? credentials.user?.email?.toLowerCase() === lost.userEmail.toLowerCase()
-          : true;
+          : false;
       if (!sameUser) {
+        rejectedOtherAccount = true;
         rejectedEmail = credentials.user?.email ?? null;
         throw new CloudAuthError(
           "CREDENTIALS_INVALID",
@@ -88,7 +98,8 @@ export async function startChatRelogin(
   const outcome: Promise<ChatReloginOutcome> = started.complete().then(
     ({ credentials }) => ({ status: "restored" as const, userEmail: credentials.user?.email ?? null }),
     (error: unknown) => {
-      if (rejectedEmail !== null || (error instanceof CloudAuthError && error.code === "CREDENTIALS_INVALID")) {
+      // Only the account check above means "another account"; any other refusal keeps its real cause.
+      if (rejectedOtherAccount) {
         return { status: "wrong_account" as const, userEmail: rejectedEmail };
       }
       if (error instanceof CloudAuthError && (error.code === "AUTH_PENDING" || error.code === "AUTH_EXPIRED")) {

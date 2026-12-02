@@ -252,10 +252,15 @@ sweep tries again. The owner MUST NOT need a terminal: the notice says what
 stopped and that the Ravi resumes on its own, and carries a device-login
 approval link (`startChatRelogin`, `src/cloud-auth/chat-relogin.ts`, on top of
 `startCloudLogin`). The approved login is stored only when the approving
-Console account is the one that was lost; another account stores nothing. The
-owner hears how it ended (restored, wrong account, expired); a link that did
-not restore the login is followed by a new one an hour later, and a pending
-link blocks a second one. Only when no link can be made does the notice name
+Console account is the one that was lost; another account stores nothing, and
+a loss record that names no account (no user id, no email) gets no link at all
+(fail closed). "Another account" is reported only when that account check
+refused the login; any other refusal reaches the owner with its real cause.
+The owner hears how it ended (restored, wrong account, expired, failed); a link
+that did not restore the login is followed by a new one an hour later. When a
+link is sent, the next one is held only for the link's validity plus five
+minutes, written at send time, so a daemon restart that drops the pending
+approval does not hold the next link for hours. Only when no link can be made does the notice name
 `ravi login` on the machine, with the reason. The core picks the owner's
 targets; channel adapters only deliver.
 

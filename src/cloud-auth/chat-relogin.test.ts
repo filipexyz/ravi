@@ -79,4 +79,27 @@ describe("chat re-login of a lost Console login", () => {
   test("a lost login with no Console address gives no link", async () => {
     await expect(startChatRelogin({ ...lost, consoleUrl: null })).rejects.toThrow("no approval link");
   });
+
+  test("a lost login that names no account gets no link (fail closed)", async () => {
+    let started = false;
+    await expect(
+      startChatRelogin(
+        { ...lost, userId: null, userEmail: null },
+        {
+          startDeviceLogin: async () => {
+            started = true;
+            throw new Error("must not start");
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "CREDENTIALS_INVALID" });
+    expect(started).toBe(false);
+  });
+
+  test("a Console refusal that is not the account check keeps its cause", async () => {
+    const relogin = await startChatRelogin(lost, {
+      startDeviceLogin: deviceLogin(new CloudAuthError("CREDENTIALS_INVALID", "Console rejected the exchange"), []),
+    });
+    expect(await relogin.outcome).toEqual({ status: "failed", cause: "Console rejected the exchange" });
+  });
 });
