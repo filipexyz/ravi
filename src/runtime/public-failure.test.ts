@@ -191,24 +191,28 @@ describe("public runtime failures", () => {
   });
 
   it.each([
-    "Runtime provider requires full access for this agent.",
     "See https://status.openai.com for updates.",
-    "Provider says see /docs/auth for remediation.",
-    "Provider says path=/docs/auth for remediation.",
     "Account cannot call /v1/responses; verify access.",
-    "Organization acme is not defined for this account.",
     "Claude provider error (unexpected_shape): no message",
-  ])("never echoes a provider's text, and blames the AI service when the text names one: %s", (raw) => {
+    "api_error: unexpected upstream response shape",
+  ])("never echoes a provider's text, and blames the AI service when the text carries its signature: %s", (raw) => {
     const formatted = formatUserFacingTurnFailure(raw);
     expect(formatted).toBe(notice(S.unknown));
   });
 
-  // An unclassified failure with no provider in it is Ravi's own error, not the AI service's.
+  // An unclassified failure with no provider signature is Ravi's own error, not the AI service's,
+  // even when it says "provider", "account" or "organization" (review N2 of #1225).
   it.each([
     "Conversation 019a0000-1111-7222-8333-444455556666 is busy. Try again later.",
     "Error: Error: retry later",
     "[ede_diagnostic] result_type=user stop_reason=tool_use",
     "404 arquivos processados antes da falha",
+    "Runtime provider requires full access for this agent.",
+    "Provider says see /docs/auth for remediation.",
+    "provider not configured for agent main",
+    "account not found for contact c_123",
+    "Organization acme is not defined for this account.",
+    "organization policy denied the request",
     "x".repeat(500),
   ])("never echoes the runtime's own text, and calls it an internal error: %s", (raw) => {
     const formatted = formatUserFacingTurnFailure(raw);
@@ -223,6 +227,10 @@ describe("public runtime failures", () => {
     ['529 {"type":"error","error":{"type":"overloaded_error"}}', 529],
     ["Claude provider error (http_401): OAuth token has expired", 401],
     ["upstream returned status code 503", 503],
+    // Proxies and gateways write the reason phrase in lowercase (review N1 of #1225).
+    ["503 upstream connect error or disconnect/reset before headers", 503],
+    ["502 bad gateway", 502],
+    ["504 gateway timeout", 504],
     ["404 arquivos processados antes da falha", undefined],
     ["500 mensagens na fila", undefined],
   ])("reads the provider's HTTP status from its text: %s", (text, status) => {
