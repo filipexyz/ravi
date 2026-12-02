@@ -35,7 +35,13 @@ export interface RetentionCandidate {
   count: number;
   olderThanDays: number;
   oldest?: string;
+  /** The scan hit its entry or time budget: `count` is a lower bound. */
+  partial?: boolean;
 }
+
+/** Budget of the candidate scan, so `ravi doctor` stays fast on a huge directory. */
+export const RETENTION_SCAN_MAX_ENTRIES = 20_000;
+export const RETENTION_SCAN_BUDGET_MS = 5_000;
 
 /** The areas worth naming when the disk is short; paths that do not exist are skipped. */
 export function storageAreas(
@@ -107,11 +113,18 @@ export function countRetentionCandidates(
     exists?: (path: string) => boolean;
     list?: (path: string) => string[];
     mtimeMs?: (path: string) => number;
+    /** Monotonic clock for the time budget. */
+    clock?: () => number;
+    maxEntries?: number;
+    budgetMs?: number;
   } = {},
 ): RetentionCandidate[] {
   const exists = fs.exists ?? existsSync;
   const list = fs.list ?? ((path: string) => readdirSync(path));
   const mtimeMs = fs.mtimeMs ?? ((path: string) => statSync(path).mtimeMs);
+  const clock = fs.clock ?? (() => performance.now());
+  const maxEntries = fs.maxEntries ?? RETENTION_SCAN_MAX_ENTRIES;
+  const deadline = clock() + (fs.budgetMs ?? RETENTION_SCAN_BUDGET_MS);
   const out: RetentionCandidate[] = [];
   for (const rule of RETENTION_PROPOSAL) {
     const path = join(stateDir, rule.relative);
@@ -126,7 +139,14 @@ export function countRetentionCandidates(
       // no-cause: An unreadable area is left out of the proposal; nothing is deleted either way.
       continue;
     }
+    let partial = false;
+    let scanned = 0;
     for (const entry of entries) {
+      if (scanned >= maxEntries || clock() > deadline) {
+        partial = true;
+        break;
+      }
+      scanned += 1;
       let modified: number;
       try {
         modified = mtimeMs(join(path, entry));
@@ -145,6 +165,7 @@ export function countRetentionCandidates(
       count,
       olderThanDays: rule.olderThanDays,
       ...(oldest !== null ? { oldest: new Date(oldest).toISOString().slice(0, 10) } : {}),
+      ...(partial ? { partial: true } : {}),
     });
   }
   return out;

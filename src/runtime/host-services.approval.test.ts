@@ -198,6 +198,32 @@ describe("runtime command approval on Slack", () => {
     }
   });
 
+  it("refuses a heavy command in a bridge turn too when the state disk is critical", async () => {
+    dbSetSetting("disk.warn_free_gib", "2000000");
+    dbSetSetting("disk.critical_free_gib", "1000000");
+    resetDiskHeadroomCache();
+    try {
+      const context = dbCreateContext({
+        contextId: "ctx_bridge_disk_turn",
+        contextKey: "rctx_bridge_disk_turn",
+        kind: "turn-runtime",
+        agentId,
+        sessionName: "bridge-turn",
+        capabilities: bootstrapCaps,
+        metadata: { bridgeTurnId: "bridge-turn-1" },
+        createdAt: 1000,
+      });
+      expect(context.metadata?.bridgeTurnId).toBe("bridge-turn-1");
+      const services = createRuntimeHostServices({ context, agentId, sessionName: "bridge-turn", toolContext: {} });
+      const refused = await services.authorizeCommandExecution({ command: "bun install" });
+      expect(delivered).toHaveLength(0);
+      expect(refused).toMatchObject({ approved: false });
+      expect((refused as { reason?: string }).reason).toContain("Disk space is critical");
+    } finally {
+      resetDiskHeadroomCache();
+    }
+  });
+
   it("lets a heavy command go through approval as before when the disk is fine", async () => {
     dbSetSetting("disk.warn_free_gib", "0.001");
     dbSetSetting("disk.critical_free_gib", "0.0001");

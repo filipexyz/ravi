@@ -63,6 +63,35 @@ describe("storage areas", () => {
 });
 
 describe("retention candidates (dry run)", () => {
+  it("stops at the entry budget and marks the count as a lower bound", () => {
+    const now = Date.UTC(2026, 11, 2);
+    const entries = Array.from({ length: 50 }, (_, index) => `t${index}`);
+    const candidates = countRetentionCandidates("/s", now, {
+      exists: (path) => path === "/s/tasks",
+      list: () => entries,
+      mtimeMs: () => now - 100 * 86_400_000,
+      maxEntries: 10,
+    });
+    expect(candidates).toEqual([
+      { area: "tasks", path: "/s/tasks", count: 10, olderThanDays: 30, oldest: "2026-08-24", partial: true },
+    ]);
+  });
+
+  it("stops at the time budget and marks the count as a lower bound", () => {
+    const now = Date.UTC(2026, 11, 2);
+    let tick = 0;
+    const candidates = countRetentionCandidates("/s", now, {
+      exists: (path) => path === "/s/tasks",
+      list: () => ["a", "b", "c", "d"],
+      mtimeMs: () => now - 100 * 86_400_000,
+      // Each read of the clock is 1 s later; the budget is 2.5 s.
+      clock: () => (tick += 1000),
+      budgetMs: 2500,
+    });
+    expect(candidates[0]?.partial).toBe(true);
+    expect(candidates[0]?.count).toBeLessThan(4);
+  });
+
   it("counts entries older than each rule without deleting anything", () => {
     const day = 86_400_000;
     const now = Date.UTC(2026, 11, 2);

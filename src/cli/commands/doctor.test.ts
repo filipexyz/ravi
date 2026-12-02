@@ -518,6 +518,48 @@ describe("inspectDoctor", () => {
     expect(JSON.stringify(finding?.evidence)).toContain("dry-run, nothing deleted");
   });
 
+  it("keeps every retention count in the evidence when many areas are measured", () => {
+    const deps = makeHealthyDeps();
+    const areas = Array.from({ length: 8 }, (_, index) => ({
+      id: `area-${index}`,
+      path: `${deps.homeDir()}/.ravi/area-${index}`,
+      kind: "retention" as const,
+      bytes: (10 - index) * 1024 ** 3,
+    }));
+    const report = inspectDoctor(
+      {
+        ...deps,
+        statDisk: () => ({ totalBytes: 460 * 1024 ** 3, freeBytes: 2 * 1024 ** 3, deviceId: 66 }),
+      },
+      {
+        storage: {
+          areas,
+          retentionCandidates: [
+            { area: "tasks", path: `${deps.homeDir()}/.ravi/tasks`, count: 12, olderThanDays: 30 },
+            { area: "jobs", path: `${deps.homeDir()}/.ravi/jobs/runs`, count: 7, olderThanDays: 14 },
+            {
+              area: "artifacts",
+              path: `${deps.homeDir()}/.ravi/artifacts/blobs`,
+              count: 5000,
+              olderThanDays: 90,
+              partial: true,
+            },
+          ],
+        },
+      },
+    );
+    const finding = report.findings.find((item) => item.id === "runtime.disk_space_low");
+    const evidence = JSON.stringify(finding?.evidence);
+    expect(finding?.evidence?.length).toBe(12);
+    expect(evidence).toContain("tasks: 12 entries");
+    expect(evidence).toContain("jobs: 7 entries");
+    expect(evidence).toContain("artifacts: at least 5000 entries");
+    expect(evidence).toContain("scan stopped early");
+    expect(evidence).toContain("area-0");
+    const check = report.checks.find((item) => item.id === "runtime.disk_space_low");
+    expect((check?.data?.storage as { areas: unknown[] } | undefined)?.areas).toHaveLength(8);
+  });
+
   it("errors the disk/temp pressure check when free space is critically low", () => {
     const deps = makeHealthyDeps();
     const report = inspectDoctor({

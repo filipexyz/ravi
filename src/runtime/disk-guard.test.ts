@@ -72,6 +72,40 @@ describe("heavy commands under a critical disk", () => {
     expect(findHeavyDiskCommand("echo hi; /opt/homebrew/bin/brew install jq")).toBe("brew install");
   });
 
+  it("reads quotes like the shell: quoted text is one word and never a command", () => {
+    // A quoted path with spaces is the value of -C, not two words.
+    expect(findHeavyDiskCommand('git -C "/tmp/my repo" worktree add /tmp/wt')).toBe("git worktree add");
+    expect(findHeavyDiskCommand("git -C '/tmp/my repo' worktree add /tmp/wt")).toBe("git worktree add");
+    // Operators inside quotes are text.
+    expect(findHeavyDiskCommand("echo 'status; bun install'")).toBeNull();
+    expect(findHeavyDiskCommand('echo "a && npm ci" | tee /tmp/x')).toBeNull();
+    expect(findHeavyDiskCommand('git commit -m "run bun install later"')).toBeNull();
+    // The same words outside quotes still run.
+    expect(findHeavyDiskCommand("echo status; bun install")).toBe("bun install");
+    // Command substitution runs, even inside double quotes.
+    expect(findHeavyDiskCommand('echo "$(bun install)"')).toBe("bun install");
+    expect(findHeavyDiskCommand("echo `npm ci`")).toBe("npm ci");
+    expect(findHeavyDiskCommand("echo '$(bun install)'")).toBeNull();
+    // Redirections are not the background operator.
+    expect(findHeavyDiskCommand("bun test src/x 2>&1 | tail")).toBe("bun test");
+    expect(findHeavyDiskCommand("(cd /x && bun install)")).toBe("bun install");
+    expect(findHeavyDiskCommand("if bun install; then echo ok; fi")).toBe("bun install");
+    expect(findHeavyDiskCommand("ls # bun install")).toBeNull();
+  });
+
+  it("refuses only the docker compose and buildx operations that write a lot", () => {
+    expect(findHeavyDiskCommand("docker compose ps")).toBeNull();
+    expect(findHeavyDiskCommand("docker compose down")).toBeNull();
+    expect(findHeavyDiskCommand("docker compose logs -f api")).toBeNull();
+    expect(findHeavyDiskCommand("docker compose -f x.yml up -d")).toBe("docker compose up");
+    expect(findHeavyDiskCommand("docker compose pull")).toBe("docker compose pull");
+    expect(findHeavyDiskCommand("docker buildx build .")).toBe("docker buildx build");
+    expect(findHeavyDiskCommand("docker buildx ls")).toBeNull();
+    expect(findHeavyDiskCommand("docker-compose build")).toBe("docker-compose build");
+    expect(findHeavyDiskCommand("docker-compose down")).toBeNull();
+    expect(findHeavyDiskCommand("docker build -t x .")).toBe("docker build");
+  });
+
   it("leaves reads and light commands alone", () => {
     expect(findHeavyDiskCommand("git status && git worktree list")).toBeNull();
     expect(findHeavyDiskCommand("git worktree remove /tmp/wt")).toBeNull();

@@ -1065,8 +1065,10 @@ function legacyStatus(status: LegacyDoctorCheckStatus): DoctorCheckStatus {
   return "fail";
 }
 
+const DOCTOR_EVIDENCE_ROWS = 12;
+
 function detailsToEvidence(details: string[] | undefined): DoctorEvidence[] {
-  return (details ?? []).slice(0, 12).map((detail) => ({ label: detail }));
+  return (details ?? []).slice(0, DOCTOR_EVIDENCE_ROWS).map((detail) => ({ label: detail }));
 }
 
 function inferDomain(id: string): string {
@@ -1655,20 +1657,27 @@ function buildDiskSpaceCheck(
         },
       }
     : {};
+  // The evidence keeps DOCTOR_EVIDENCE_ROWS rows: the targets and every
+  // retention count first, then as many of the largest areas as fit.
+  const retentionDetails = storage
+    ? storage.retentionCandidates.map(
+        (candidate) =>
+          `retention candidate · ${candidate.area}: ${candidate.partial ? "at least " : ""}${candidate.count} entries older than ${candidate.olderThanDays} days` +
+          (candidate.oldest ? ` (oldest ${candidate.oldest})` : "") +
+          (candidate.partial ? " · scan stopped early" : "") +
+          " · dry-run, nothing deleted",
+      )
+    : [];
+  const areaRows = Math.max(0, DOCTOR_EVIDENCE_ROWS - details.length - retentionDetails.length);
   const storageDetails = storage
     ? [
+        ...retentionDetails,
         ...storage.areas
-          .slice(0, 8)
+          .slice(0, areaRows)
           .map(
             (area) =>
               `uses ${formatBytes(area.bytes)} · ${area.id} (${area.kind}) · ${redactHomePath(area.path, home)}`,
           ),
-        ...storage.retentionCandidates.map(
-          (candidate) =>
-            `retention candidate · ${candidate.area}: ${candidate.count} entries older than ${candidate.olderThanDays} days` +
-            (candidate.oldest ? ` (oldest ${candidate.oldest})` : "") +
-            " · dry-run, nothing deleted",
-        ),
       ]
     : [];
 
