@@ -1803,6 +1803,93 @@ describe("remote gateway exit taxonomy", () => {
     expect(JSON.stringify(error?.envelope())).not.toContain("SECRET");
   });
 
+  function failedPublication(error: Record<string, unknown>) {
+    return remoteGatewayErrorToContractError(
+      "pr publish",
+      result({
+        status: 500,
+        body: JSON.stringify({
+          success: false,
+          op: "pr publish",
+          exitCode: 1,
+          outcome: "failed",
+          error: {
+            message: "PRIVATE_REMOTE_TEXT_9X",
+            retryable: false,
+            suggestedAction: "PRIVATE_REMOTE_ACTION_9X",
+            ...error,
+          },
+        }),
+      }),
+    )?.envelope().error;
+  }
+
+  // E12 (02/12): every failed publication used to read "pr publish failed (<code>). Check the input ...".
+  it("reads a publication timeout from its typed fields and says where the budget is set", () => {
+    const envelope = failedPublication({
+      code: "PUBLICATION_TIMEOUT",
+      retryable: true,
+      timeout: {
+        phase: "objects",
+        budgetMs: 184_000,
+        objectsUploaded: 6,
+        objectCount: 11,
+        bytesUploaded: 1_258_291,
+        uploadBytes: 6_291_456,
+      },
+    });
+    expect(envelope?.message).toBe(
+      "pr publish ran out of its 184s budget in phase objects, after GitHub confirmed 6 of 11 objects (1.2 MiB of 6.0 MiB).",
+    );
+    expect(envelope?.suggestedAction).toContain("same --expect-sha");
+    expect(envelope?.suggestedAction).toContain("does not cross the gateway");
+    expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  it("reads an expired turn context as such, with a next step the agent can take", () => {
+    const envelope = failedPublication({ code: "CONTEXT_EXPIRED" });
+    expect(envelope?.message).toBe("The turn's runtime context expired, so pr publish did not run.");
+    expect(envelope?.suggestedAction).toContain("from a new turn");
+    expect(envelope?.suggestedAction).not.toContain("--help");
+    expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  it.each([
+    "PUBLICATION_REQUEST_TIMEOUT",
+    "PR_PUBLICATION_INCOMPLETE",
+    "RUNTIME_CONTEXT_INACTIVE",
+    "GITHUB_SECRET_DETECTED",
+    "NON_FAST_FORWARD",
+    "REMOTE_REF_CHANGED",
+    "LOCAL_HEAD_CHANGED",
+    "WORKTREE_DIRTY",
+    "PUBLICATION_LIMIT",
+    "GIT_FORMAT_UNSUPPORTED",
+    "PR_CONFLICT",
+    "PUBLICATION_BUSY",
+    "FOLLOW_RUNTIME_UNAVAILABLE",
+    "GIT_OBJECT_MISMATCH",
+  ])("reads %s as what happened, never as an input error", (code) => {
+    const envelope = failedPublication({ code });
+    expect(envelope?.message).not.toContain("Check the input");
+    expect(envelope?.message).not.toContain(`(${code})`);
+    expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  it("keeps the generic headline for a publication code it does not know", () => {
+    const envelope = failedPublication({ code: "SOMETHING_NEW" });
+    expect(envelope?.message).toBe(
+      "pr publish failed (SOMETHING_NEW). Check the input with 'pr publish --help'; report the requestId if it persists.",
+    );
+    expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  it("names the push-protection fix instead of pointing at --help", () => {
+    const envelope = failedPublication({ code: "GITHUB_SECRET_DETECTED" });
+    expect(envelope?.message).toBe("GitHub push protection refused the upload: a secret was detected.");
+    expect(envelope?.suggestedAction).toContain("Remove the secret from the commit");
+  });
+
   it.each([
     [MEDIA_SEND_FAILED_CODE, true, MEDIA_SEND_FAILED_MESSAGE, MEDIA_SEND_FAILED_SUGGESTED_ACTION],
     [OMNI_AUTH_FAILED_CODE, false, OMNI_AUTH_FAILED_MESSAGE, OMNI_AUTH_FAILED_SUGGESTED_ACTION],
