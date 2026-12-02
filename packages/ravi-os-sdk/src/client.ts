@@ -498,8 +498,8 @@ export class RaviClient {
       });
     },
     /** Hide a store app from one agent. It only takes power away, so a turn may run it too */
-    revoke: async (id: string, options?: {
-      agent?: string;
+    revoke: async (id: string, options: {
+      agent: string;
     }): Promise<AppsRevokeReturn> => {
       return this.transport.call({
         groupSegments: ["apps"],
@@ -562,7 +562,7 @@ export class RaviClient {
         body: { id, ...(options ?? {}) },
       });
     },
-    /** Remove a store app (kept in the store's trash). It only takes power away, so a turn may run it too */
+    /** Remove a store app for every agent (kept in the store's trash; only the operator restores it). It only takes power away, so a turn may run it too; a turn's uninstall is audited to the owner */
     uninstall: async (id: string): Promise<AppsUninstallReturn> => {
       return this.transport.call({
         groupSegments: ["apps"],

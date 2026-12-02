@@ -664,7 +664,7 @@ class AppsNamespace {
     );
   }
 
-  Future<AppsRevokeReturn> revoke(String id, [AppsRevokeOptions options = const AppsRevokeOptions()]) async {
+  Future<AppsRevokeReturn> revoke(String id, AppsRevokeOptions options) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);
     options.encodeBody(requestBody);

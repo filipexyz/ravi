@@ -11530,6 +11530,26 @@ export const AppsRefreshReturnSchema = {
 /** JSON Schema for the input body of `apps.revoke`. */
 export const AppsRevokeInputSchema = {
   "additionalProperties": false,
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "Agent id",
+          "type": "string"
+        },
+        "id": {
+          "description": "Installed app id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "id"
+      ],
+      "type": "object"
+    }
+  ],
   "properties": {
     "agent": {
       "description": "Agent id",
@@ -11569,8 +11589,7 @@ export const AppsRevokeReturnSchema = {
   "required": [
     "id",
     "agent",
-    "changed",
-    "exposedTo"
+    "changed"
   ],
   "type": "object"
 } as const satisfies SdkJsonSchema;

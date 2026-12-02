@@ -2060,7 +2060,7 @@ export type AppsRefreshReturn = {
 
 /** Input shape for `apps.revoke`. */
 export type AppsRevokeInput = {
-  agent?: string;
+  agent: string;
   id: string;
 };
 
@@ -2068,7 +2068,7 @@ export type AppsRevokeInput = {
 export type AppsRevokeReturn = {
   agent: string;
   changed: boolean;
-  exposedTo: string[];
+  exposedTo?: string[];
   id: string;
 };
 

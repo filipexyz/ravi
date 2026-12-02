@@ -2013,10 +2013,10 @@ public struct AppsRevokeOptions: Codable, Sendable {
 public struct AppsRevokeReturn: Codable, Sendable {
   public var agent: String
   public var changed: Bool
-  public var exposedTo: [String]
+  public var exposedTo: [String]?
   public var id: String
 
-  public init(agent: String, changed: Bool, exposedTo: [String], id: String) {
+  public init(agent: String, changed: Bool, exposedTo: [String]? = nil, id: String) {
     self.agent = agent
     self.changed = changed
     self.exposedTo = exposedTo
