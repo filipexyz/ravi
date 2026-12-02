@@ -65,7 +65,10 @@ export async function startTestNats(): Promise<TestNats> {
     stdio: ["ignore", "pipe", "pipe"],
   });
   // A suite that dies (a timeout, a crash) must not leave its NATS server behind: it holds a port and a store.
-  const killOnExit = () => child.kill("SIGKILL");
+  const killOnExit = () => {
+    child.kill("SIGKILL");
+    rmSync(store, { recursive: true, force: true });
+  };
   process.once("exit", killOnExit);
   const url = await new Promise<string>((resolveUrl, rejectUrl) => {
     let output = "";
@@ -321,6 +324,13 @@ export class FullLoop {
     this.agent.unregister();
     await this.server.stop();
     if (this.binDir) rmSync(this.binDir, { recursive: true, force: true });
-    if (this.stateDir) await cleanupIsolatedRaviState(this.stateDir);
+    if (this.stateDir) {
+      await cleanupIsolatedRaviState(this.stateDir);
+      // A write that was in flight when the loop stopped (an inbound media saved under the agent's cwd) can recreate
+      // part of the directory after the cleanup: remove it again now and once more when the process exits.
+      const stateDir = this.stateDir;
+      rmSync(stateDir, { recursive: true, force: true });
+      process.once("exit", () => rmSync(stateDir, { recursive: true, force: true }));
+    }
   }
 }
