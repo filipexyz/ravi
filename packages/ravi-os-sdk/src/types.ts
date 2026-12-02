@@ -2058,6 +2058,20 @@ export type AppsRefreshReturn = {
   source: string;
 };
 
+/** Input shape for `apps.revoke`. */
+export type AppsRevokeInput = {
+  agent?: string;
+  id: string;
+};
+
+/** Return shape for `apps.revoke`. */
+export type AppsRevokeReturn = {
+  agent: string;
+  changed: boolean;
+  exposedTo: string[];
+  id: string;
+};
+
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -2271,6 +2285,31 @@ export type AppsTrustReturn = ({
   reused: boolean;
   status: "pending";
 });
+
+/** Input shape for `apps.uninstall`. */
+export type AppsUninstallInput = {
+  id: string;
+};
+
+/** Return shape for `apps.uninstall`. */
+export type AppsUninstallReturn = {
+  id: string;
+  trash: string;
+  uninstalled: true;
+  version: string;
+};
+
+/** Input shape for `apps.untrust`. */
+export type AppsUntrustInput = {
+  id: string;
+};
+
+/** Return shape for `apps.untrust`. */
+export type AppsUntrustReturn = {
+  changed: boolean;
+  id: string;
+  trusted: boolean;
+};
 
 /** Input shape for `apps.verify`. */
 export type AppsVerifyInput = {

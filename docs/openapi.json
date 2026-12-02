@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "62109e5eb3e8baca"
+    "version": "62147bf52478d1c9"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -12856,6 +12856,82 @@
         ]
       }
     },
+    "/api/v1/apps/revoke": {
+      "post": {
+        "operationId": "apps.revoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent": {
+                    "description": "Agent id",
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "Installed app id",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agent": {
+                      "type": "string"
+                    },
+                    "changed": {
+                      "type": "boolean"
+                    },
+                    "exposedTo": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "agent",
+                    "changed",
+                    "exposedTo"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [],
+        "summary": "Hide a store app from one agent. It only takes power away, so a turn may run it too",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
     "/api/v1/apps/run": {
       "post": {
         "operationId": "apps.run",
@@ -14086,6 +14162,141 @@
         },
         "security": [],
         "summary": "Trust this exact app manifest for restricted turns. From the operator's terminal it applies; from a turn it asks the installation owner, who approves in their channel",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/v1/apps/uninstall": {
+      "post": {
+        "operationId": "apps.uninstall",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "description": "Installed app id",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "trash": {
+                      "type": "string"
+                    },
+                    "uninstalled": {
+                      "const": true,
+                      "type": "boolean"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "uninstalled",
+                    "id",
+                    "version",
+                    "trash"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [],
+        "summary": "Remove a store app (kept in the store's trash). It only takes power away, so a turn may run it too",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/v1/apps/untrust": {
+      "post": {
+        "operationId": "apps.untrust",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "description": "App id",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "changed": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "trusted": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "trusted",
+                    "changed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [],
+        "summary": "Revoke restricted-turn app trust. It only takes power away, so a turn may run it too",
         "tags": [
           "apps"
         ]
