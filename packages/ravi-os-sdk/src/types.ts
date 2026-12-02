@@ -10874,6 +10874,29 @@ export type ContactsUnlinkInput = {
 /** Return shape for `contacts.unlink`. */
 export type ContactsUnlinkReturn = Record<string, unknown>;
 
+/** Input shape for `contacts.unlink-agent`. */
+export type ContactsUnlinkAgentInput = {
+  platformIdentity: string;
+  reason?: string;
+};
+
+/** Return shape for `contacts.unlink-agent`. */
+export type ContactsUnlinkAgentReturn = {
+  agent: string;
+  changedCount: number;
+  identity: {
+    channel: string;
+    id: string;
+    instanceId: string;
+    linkReason: string | null;
+    ownerId: string | null;
+    ownerType: string | null;
+    platformUserId: string;
+  };
+  reason: string;
+  status: "unlinked";
+};
+
 /** Input shape for `contacts.untag`. */
 export type ContactsUntagInput = {
   contact: string;

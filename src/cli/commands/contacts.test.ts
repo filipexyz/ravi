@@ -25,6 +25,9 @@ const blockContactCalls: string[] = [];
 const upsertContactCalls: Array<{ phone: string; name?: string | null }> = [];
 const platformIdentityAdds: Array<Record<string, unknown>> = [];
 const agentIdentityLinks: Array<Record<string, unknown>> = [];
+const platformIdentitiesById = new Map<string, Record<string, unknown>>();
+const agentIdentityUnlinks: Array<{ id: string; reason: string | null | undefined; actor?: unknown }> = [];
+let unlinkContactIdentityError: Error | null = null;
 
 function pageRecords<T>(
   records: T[],
@@ -181,7 +184,19 @@ mock.module("../../contacts.js", () => ({
   removeContactTag: () => {},
   setOptOut: () => {},
   linkContactIdentity: () => {},
-  unlinkContactIdentity: () => null,
+  unlinkContactIdentity: () => {
+    if (unlinkContactIdentityError) throw unlinkContactIdentityError;
+    return null;
+  },
+  getPlatformIdentityById: (id: string) => platformIdentitiesById.get(id) ?? null,
+  unlinkAgentPlatformIdentity: (id: string, reason?: string | null, actor?: unknown) => {
+    const identity = platformIdentitiesById.get(id);
+    if (!identity) return { status: "not_found" };
+    if (identity.ownerType !== "agent") return { status: "not_agent", identity };
+    agentIdentityUnlinks.push({ id, reason, actor });
+    platformIdentitiesById.delete(id);
+    return { status: "unlinked", identity };
+  },
   mergeContacts: (targetId: string, sourceId: string) => {
     mergeCall = { targetId, sourceId };
     return { merged: 2 };
@@ -301,8 +316,9 @@ mock.module("../../session-trace/session-trace-db.js", () => ({
   }),
 }));
 
+let scopeAgentForTests: string | undefined;
 mock.module("../../permissions/scope.js", () => ({
-  getScopeContext: () => undefined,
+  getScopeContext: () => (scopeAgentForTests ? { agentId: scopeAgentForTests } : undefined),
   isScopeEnforced: () => false,
   canAccessSession: () => true,
   canModifySession: () => true,
@@ -703,6 +719,10 @@ describe("contacts agent-first contract", () => {
     upsertContactCalls.length = 0;
     platformIdentityAdds.length = 0;
     agentIdentityLinks.length = 0;
+    platformIdentitiesById.clear();
+    agentIdentityUnlinks.length = 0;
+    unlinkContactIdentityError = null;
+    scopeAgentForTests = undefined;
   });
 
   it("links a platform identity to an agent so bot senders resolve to an agent actor", () => {
@@ -736,6 +756,77 @@ describe("contacts agent-first contract", () => {
 
     expect(error.code).toBe("AGENT_NOT_FOUND");
     expect(agentIdentityLinks).toHaveLength(0);
+  });
+
+  function agentIdentity(id: string, ownerType: string, ownerId: string): Record<string, unknown> {
+    return {
+      id,
+      ownerType,
+      ownerId,
+      channel: "whatsapp",
+      instanceId: "omni-deleted-uuid",
+      platformUserId: "5511900000001",
+      linkReason: "omni_instance_connected",
+    };
+  }
+
+  it("unlinks an agent-owned identity by id and records the reason", () => {
+    platformIdentitiesById.set("pi_agent1", agentIdentity("pi_agent1", "agent", "main"));
+    const payload = new ContactsCommands().unlinkAgent("pi_agent1", "stale omni instance", true);
+    expect(agentIdentityUnlinks).toMatchObject([{ id: "pi_agent1", reason: "stale omni instance" }]);
+    // The timeline names who unlinked it (the verified actor of the call), not a bare "system".
+    expect(agentIdentityUnlinks[0]!.actor).toMatchObject({ actorType: expect.any(String) });
+    expect(payload).toMatchObject({
+      status: "unlinked",
+      agent: "main",
+      reason: "stale omni instance",
+      identity: { id: "pi_agent1", ownerType: "agent", linkReason: "omni_instance_connected" },
+      changedCount: 1,
+    });
+  });
+
+  it("refuses an agent turn, for another agent's identity and for its own", () => {
+    platformIdentitiesById.set("pi_agent1", agentIdentity("pi_agent1", "agent", "main"));
+    platformIdentitiesById.set("pi_self", agentIdentity("pi_self", "agent", "worker"));
+    scopeAgentForTests = "worker";
+    for (const id of ["pi_agent1", "pi_self"]) {
+      const error = expectContractError(() => new ContactsCommands().unlinkAgent(id, undefined, true));
+      expect(error.code).toBe("OPERATOR_TERMINAL_REQUIRED");
+      expect(error.exitCode).toBe(3);
+      expect(error.details.suggestedAction).toContain(`ravi contacts unlink-agent ${id}`);
+    }
+    expect(agentIdentityUnlinks).toHaveLength(0);
+    expect(platformIdentitiesById.has("pi_agent1")).toBe(true);
+    expect(platformIdentitiesById.has("pi_self")).toBe(true);
+  });
+
+  it("refuses a value instead of a pi_ id", () => {
+    const error = expectContractError(() => new ContactsCommands().unlinkAgent("5511900000001", undefined, true));
+    expect(error.code).toBe("USAGE_ERROR");
+    expect(agentIdentityUnlinks).toHaveLength(0);
+  });
+
+  it("refuses a contact-owned identity and points to contacts unlink", () => {
+    platformIdentitiesById.set("pi_person", agentIdentity("pi_person", "contact", "c_person"));
+    const error = expectContractError(() => new ContactsCommands().unlinkAgent("pi_person", undefined, true));
+    expect(error.code).toBe("IDENTITY_NOT_AGENT_OWNED");
+    expect(error.details.suggestedAction).toContain("ravi contacts unlink pi_person");
+    expect(agentIdentityUnlinks).toHaveLength(0);
+    expect(platformIdentitiesById.has("pi_person")).toBe(true);
+  });
+
+  it("answers not found for an unknown id", () => {
+    const error = expectContractError(() => new ContactsCommands().unlinkAgent("pi_missing", undefined, true));
+    expect(error.code).toBe("IDENTITY_NOT_FOUND");
+  });
+
+  it("contacts unlink on an agent-owned identity is a typed refusal, not a crash", () => {
+    unlinkContactIdentityError = new Error("Platform identity pi_agent1 is owned by agent, not a contact");
+    const error = expectContractError(() =>
+      new ContactsCommands().unlink("pi_agent1", undefined, undefined, undefined, true),
+    );
+    expect(error.code).toBe("IDENTITY_NOT_CONTACT_OWNED");
+    expect(error.details.suggestedAction).toContain("ravi contacts unlink-agent pi_agent1");
   });
 
   function expectContractError(run: () => unknown): InstanceType<typeof ContractError> {

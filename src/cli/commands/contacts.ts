@@ -7,12 +7,14 @@ import "reflect-metadata";
 import { Group, Command, CommandAccess, Scope, Arg, Option } from "../decorators.js";
 import { fail } from "../context.js";
 import { resolveContactPolicyActor } from "../contact-policy-actor.js";
+import { callerIsAgentOrRemote } from "../../permissions/break-glass.js";
 import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { buildCliOffsetPagination, paginateCliItems, parseCliListLimit, parseCliListOffset } from "../pagination.js";
 import {
   commandEnvelopeReturnSchema,
   declareCommandReturns,
   platformIdentityLinkReturnSchema,
+  platformIdentityUnlinkAgentReturnSchema,
 } from "./operational-return-schemas.js";
 import { nats } from "../../nats.js";
 import { resolvePendingContact } from "../pending-contact.js";
@@ -42,7 +44,10 @@ import {
   removeContactTag,
   setOptOut,
   linkContactIdentity,
+  unlinkAgentPlatformIdentity,
   unlinkContactIdentity,
+  getPlatformIdentityById,
+  type PlatformIdentity,
   upsertAgentPlatformIdentity,
   mergeContacts,
   getContactDetails,
@@ -1888,7 +1893,33 @@ export class ContactsCommands {
     instanceId?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    const details = unlinkContactIdentity(platformIdentityRef, reason ?? null, { channel, instanceId });
+    let details: ReturnType<typeof unlinkContactIdentity>;
+    try {
+      details = unlinkContactIdentity(platformIdentityRef, reason ?? null, { channel, instanceId });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const ownedBy = /^Platform identity (\S+) is owned by (\S+), not a contact$/.exec(message);
+      if (ownedBy) {
+        const [, identityId, ownerType] = ownedBy;
+        contractFail("contacts unlink", "IDENTITY_NOT_CONTACT_OWNED", message, {
+          asJson,
+          exitCode: 1,
+          details:
+            ownerType === "agent"
+              ? { suggestedAction: `Remove an agent-owned identity with: ravi contacts unlink-agent ${identityId}` }
+              : {},
+          diagnostic: errorDiagnostic(err, { operation: "contacts unlink" }),
+        });
+      }
+      if (/is ambiguous \(\d+ matches\)/.test(message)) {
+        contractFail("contacts unlink", "IDENTITY_AMBIGUOUS", message, {
+          asJson,
+          exitCode: 1,
+          diagnostic: errorDiagnostic(err, { operation: "contacts unlink" }),
+        });
+      }
+      throw err;
+    }
     const payload = {
       status: details ? ("unlinked" as const) : ("not_found" as const),
       platformIdentity: platformIdentityRef,
@@ -1905,6 +1936,102 @@ export class ContactsCommands {
       console.log(`Platform identity not found: ${platformIdentityRef}`);
     } else {
       console.log(`✓ Identity unlinked: ${platformIdentityRef}`);
+    }
+    return payload;
+  }
+
+  @Scope("writeContacts")
+  @Command({
+    name: "unlink-agent",
+    description:
+      "Remove an agent-owned platform identity (operator terminal only; the number stops resolving as that agent)",
+  })
+  @CommandAccess({ kind: "mutate", resource: "contacts", action: "unlink-agent", risk: "medium" })
+  unlinkAgent(
+    @Arg("platformIdentity", { description: "Agent-owned platform identity ID (pi_...)" }) platformIdentityId: string,
+    @Option({ flags: "--reason <text>", description: "Reason for the unlink audit event" }) reason?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const op = "contacts unlink-agent";
+    const diagnostic = errorDiagnostic(reason, { operation: op });
+    if (!platformIdentityId.trim().startsWith("pi_")) {
+      contractFail(op, "USAGE_ERROR", "Pass the platform identity id (pi_...); values are ambiguous across instances", {
+        asJson,
+        exitCode: 2,
+        details: { suggestedAction: "Find the pi_ id with: ravi contacts info <contact> --json" },
+        diagnostic,
+      });
+    }
+    // Removing an agent identity turns that agent's loop and echo suppression
+    // off for the number: it is the operator's call, from a terminal. No agent
+    // turn (its own identity or another agent's) and no Console invocation.
+    if (callerIsAgentOrRemote()) {
+      contractFail(
+        op,
+        "OPERATOR_TERMINAL_REQUIRED",
+        "Removing an agent identity turns off that agent's loop and echo suppression for the number; only the operator terminal does it.",
+        {
+          asJson,
+          exitCode: 3,
+          details: {
+            suggestedAction: `Ask the operator to run, from a terminal: ravi contacts unlink-agent ${platformIdentityId.trim()}`,
+          },
+          diagnostic,
+        },
+      );
+    }
+    const notFound = (): never =>
+      contractFail(op, "IDENTITY_NOT_FOUND", `Agent platform identity not found: ${platformIdentityId}`, {
+        asJson,
+        exitCode: 1,
+        diagnostic,
+      });
+    // A caller scoped to some agents must not unlink, nor learn about, an
+    // identity of an agent it cannot see: it gets the same not-found answer.
+    const scopeCtx = getScopeContext();
+    const canSeeOwner = (ownerId: string | null) =>
+      !isScopeEnforced(scopeCtx) || (ownerId !== null && canViewAgent(scopeCtx, ownerId));
+    const existing = getPlatformIdentityById(platformIdentityId.trim()) ?? notFound();
+    if (existing.ownerType !== "agent") {
+      contractFail(
+        op,
+        "IDENTITY_NOT_AGENT_OWNED",
+        `Platform identity ${existing.id} is owned by ${existing.ownerType ?? "nobody"}, not an agent`,
+        {
+          asJson,
+          exitCode: 1,
+          details:
+            existing.ownerType === "contact"
+              ? { suggestedAction: `A contact-owned identity is removed with: ravi contacts unlink ${existing.id}` }
+              : {},
+          diagnostic,
+        },
+      );
+    }
+    if (!canSeeOwner(existing.ownerId)) notFound();
+
+    const unlinkReason = reason?.trim() || "cli_unlink_agent";
+    const result = unlinkAgentPlatformIdentity(existing.id, unlinkReason, resolveContactPolicyActor());
+    const identity: PlatformIdentity = result.status === "unlinked" ? result.identity : notFound();
+    const payload = {
+      status: "unlinked" as const,
+      agent: identity.ownerId ?? "",
+      reason: unlinkReason,
+      identity: {
+        id: identity.id,
+        channel: identity.channel,
+        instanceId: identity.instanceId,
+        platformUserId: identity.platformUserId,
+        ownerType: identity.ownerType,
+        ownerId: identity.ownerId,
+        linkReason: identity.linkReason,
+      },
+      changedCount: 1,
+    };
+    if (asJson) {
+      printJson(payload);
+    } else {
+      console.log(`✓ Agent identity unlinked: ${identity.id} (agent ${identity.ownerId ?? "-"}, ${identity.channel})`);
     }
     return payload;
   }
@@ -2171,6 +2298,7 @@ declareCommandReturns(ContactsCommands, {
   tag: commandEnvelopeReturnSchema,
   timeline: commandEnvelopeReturnSchema,
   unlink: commandEnvelopeReturnSchema,
+  unlinkAgent: platformIdentityUnlinkAgentReturnSchema,
   untag: commandEnvelopeReturnSchema,
 });
 

@@ -2486,6 +2486,13 @@ public struct ContactsNamespace: Sendable {
     return try await transport.call(groupSegments: ["contacts"], command: "unlink", body: requestBody, as: ContactsUnlinkReturn.self)
   }
 
+  public func unlinkAgent(_ platformIdentity: String, _ options: ContactsUnlinkAgentOptions = .init()) async throws -> ContactsUnlinkAgentReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["platformIdentity"] = try RaviJSON.fromEncodable(platformIdentity)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["contacts"], command: "unlink-agent", body: requestBody, as: ContactsUnlinkAgentReturn.self)
+  }
+
   public func untag(_ contact: String, _ tag: String) async throws -> ContactsUntagReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["contact"] = try RaviJSON.fromEncodable(contact)

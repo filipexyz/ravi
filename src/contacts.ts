@@ -7669,6 +7669,133 @@ export function resolveAgentPlatformIdentity(input: {
   return rowToPlatformIdentity(rows[0]);
 }
 
+/**
+ * Agent-owned platform identities whose `instance_id` belongs to a
+ * soft-deleted instance. Sender resolution already ignores them; this is the
+ * report the operator cleans up with `ravi contacts unlink-agent <id>`.
+ */
+export function listRetiredAgentPlatformIdentities(
+  isRetiredInstanceId: (instanceId: string) => boolean = dbIsRetiredInstanceId,
+): PlatformIdentity[] {
+  const database = ensureDb();
+  const rows = database
+    .prepare(
+      `
+      SELECT * FROM platform_identities
+      WHERE owner_type = 'agent' AND instance_id <> ''
+      ORDER BY channel, instance_id, id
+    `,
+    )
+    .all() as PlatformIdentityRow[];
+  return rows.filter((row) => isRetiredInstanceId(row.instance_id)).map(rowToPlatformIdentity);
+}
+
+export interface AgentContactIdentityConflict {
+  agentIdentity: PlatformIdentity;
+  contactIdentity: PlatformIdentity;
+}
+
+/**
+ * The same platform user id owned by a counting agent identity and by a
+ * contact identity. Sender resolution checks the receiving instance first, so
+ * the contact row can win and let that agent's messages in as a person's
+ * (e.g. a LID that spoke as a person while the agent's instance was deleted,
+ * and the instance was restored later). Nothing resolves it automatically:
+ * the operator decides with `contacts unlink` or `contacts unlink-agent`.
+ */
+export function listAgentContactIdentityConflicts(
+  isRetiredInstanceId: (instanceId: string) => boolean = dbIsRetiredInstanceId,
+): AgentContactIdentityConflict[] {
+  const database = ensureDb();
+  const rows = database
+    .prepare(
+      `
+      SELECT a.id AS agent_identity_id, c.id AS contact_identity_id
+      FROM platform_identities a
+      JOIN platform_identities c
+        ON c.channel = a.channel
+       AND c.normalized_platform_user_id = a.normalized_platform_user_id
+       AND c.owner_type = 'contact'
+      WHERE a.owner_type = 'agent'
+      ORDER BY a.channel, a.normalized_platform_user_id, c.id
+    `,
+    )
+    .all() as Array<{ agent_identity_id: string; contact_identity_id: string }>;
+  const conflicts: AgentContactIdentityConflict[] = [];
+  for (const row of rows) {
+    const agentIdentity = getPlatformIdentityById(row.agent_identity_id);
+    const contactIdentity = getPlatformIdentityById(row.contact_identity_id);
+    if (!agentIdentity || !contactIdentity) continue;
+    if (agentIdentity.instanceId && isRetiredInstanceId(agentIdentity.instanceId)) continue;
+    conflicts.push({ agentIdentity, contactIdentity });
+  }
+  return conflicts;
+}
+
+export function getPlatformIdentityById(platformIdentityId: string): PlatformIdentity | null {
+  const row = ensureDb().prepare("SELECT * FROM platform_identities WHERE id = ?").get(platformIdentityId) as
+    | PlatformIdentityRow
+    | undefined;
+  return row ? rowToPlatformIdentity(row) : null;
+}
+
+export type UnlinkAgentPlatformIdentityResult =
+  | { status: "unlinked"; identity: PlatformIdentity }
+  | { status: "not_found" }
+  | { status: "not_agent"; identity: PlatformIdentity };
+
+/**
+ * Remove an agent-owned platform identity by its `pi_` id, so the number stops
+ * resolving as that agent. Contact-owned identities are refused here (they go
+ * through `unlinkContactIdentity` and its guards). Writes an `unlink` event.
+ */
+export function unlinkAgentPlatformIdentity(
+  platformIdentityId: string,
+  reason?: string | null,
+  actor?: ContactPolicyActor | null,
+): UnlinkAgentPlatformIdentityResult {
+  const database = ensureDb();
+  const row = database.prepare("SELECT * FROM platform_identities WHERE id = ?").get(platformIdentityId.trim()) as
+    | PlatformIdentityRow
+    | undefined;
+  if (!row) return { status: "not_found" };
+  const identity = rowToPlatformIdentity(row);
+  if (row.owner_type !== "agent") return { status: "not_agent", identity };
+
+  const unlinkReason = reason?.trim() || "manual";
+  database.transaction(() => {
+    database.prepare("DELETE FROM platform_identities WHERE id = ? AND owner_type = 'agent'").run(row.id);
+    database
+      .prepare(
+        `
+        INSERT OR IGNORE INTO identity_link_events (
+          id, event_type, source_owner_type, source_owner_id, platform_identity_id,
+          confidence, reason, actor_type, actor_id, metadata_json
+        )
+        VALUES (?, 'unlink', 'agent', ?, ?, 1.0, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        stableId("ile", ["unlink", "agent", row.owner_id ?? "", row.id, unlinkReason, String(Date.now())]),
+        row.owner_id,
+        row.id,
+        unlinkReason,
+        actor?.actorType ?? "system",
+        actor?.actorId ?? null,
+        metadataJson({
+          source: "contacts_cli",
+          channel: row.channel,
+          instanceId: row.instance_id || null,
+          linkReason: row.link_reason ?? null,
+          ...(actor?.sessionKey ? { sessionKey: actor.sessionKey } : {}),
+          ...(actor?.chatId ? { chatId: actor.chatId } : {}),
+          ...(actor?.evidence ? { actorEvidence: actor.evidence } : {}),
+        }),
+      );
+  })();
+  return { status: "unlinked", identity };
+}
+
 export function getAgentPlatformIdentity(input: {
   agentId: string;
   channel?: string | null;

@@ -3296,6 +3296,18 @@ class ContactsNamespace {
     );
   }
 
+  Future<ContactsUnlinkAgentReturn> unlinkAgent(String platformIdentity, [ContactsUnlinkAgentOptions options = const ContactsUnlinkAgentOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["platformIdentity"] = RaviJson.from(platformIdentity);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["contacts"],
+      command: "unlink-agent",
+      body: requestBody,
+      decode: contactsUnlinkAgentReturnFromJson,
+    );
+  }
+
   Future<ContactsUntagReturn> untag(String contact, String tag) async {
     final requestBody = <String, RaviJson>{};
     requestBody["contact"] = RaviJson.from(contact);

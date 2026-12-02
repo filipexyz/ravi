@@ -53,8 +53,12 @@ import {
   projectContactEventToCrmActivity,
   proposeCrmFact,
   removeContactMetadata,
+  getPlatformIdentityById,
+  listAgentContactIdentityConflicts,
+  listRetiredAgentPlatformIdentities,
   resolveAgentPlatformIdentity,
   resolvePlatformIdentity,
+  unlinkAgentPlatformIdentity,
   setContactMetadata,
   snoozeCrmTask,
   unlinkContactIdentity,
@@ -2042,6 +2046,82 @@ describe("contacts identity graph schema", () => {
       const after = intake();
       expect(after.platformIdentity?.ownerType ?? null).not.toBe("agent");
       expect(after.contact?.name).toBe("Person");
+    });
+
+    it("lists the agent identities of deleted instances and unlinks one by id", () => {
+      registerOldAgentNumber();
+      upsertAgentPlatformIdentity({
+        agentId: "generic",
+        channel: "whatsapp",
+        instanceId: "live-uuid",
+        platformUserId: "5511900000002",
+        linkedBy: "auto",
+      });
+      dbUpsertInstance({ name: "live-account", instanceId: "live-uuid", channel: "whatsapp" });
+      expect(listRetiredAgentPlatformIdentities()).toHaveLength(0);
+
+      dbDeleteInstance("old-account");
+      const retired = listRetiredAgentPlatformIdentities();
+      expect(retired.map((identity) => identity.instanceId)).toEqual([OLD_INSTANCE]);
+
+      const removed = unlinkAgentPlatformIdentity(retired[0]!.id, "stale omni instance", {
+        actorType: "user",
+        actorId: null,
+        evidence: { via: "terminal" },
+      });
+      expect(removed.status).toBe("unlinked");
+      const event = new Database(join(stateDir!, "chat.db"), { readonly: true })
+        .prepare(
+          "SELECT actor_type, actor_id, metadata_json FROM identity_link_events WHERE event_type = 'unlink' AND platform_identity_id = ?",
+        )
+        .get(retired[0]!.id) as { actor_type: string; actor_id: string | null; metadata_json: string };
+      expect(event.actor_type).toBe("user");
+      expect(JSON.parse(event.metadata_json)).toMatchObject({ actorEvidence: { via: "terminal" } });
+      expect(getPlatformIdentityById(retired[0]!.id)).toBeNull();
+      expect(listRetiredAgentPlatformIdentities()).toHaveLength(0);
+      expect(unlinkAgentPlatformIdentity(retired[0]!.id).status).toBe("not_found");
+      // The other agent identity is untouched.
+      expect(resolveAgentPlatformIdentity({ channel: "whatsapp", platformUserId: "5511900000002" })).toMatchObject({
+        ownerId: "generic",
+      });
+    });
+
+    it("reports an id owned by a live agent and by a contact, not one of a deleted instance", () => {
+      const LID = "35082100000009@lid";
+      dbUpsertInstance({ name: "old-account", instanceId: OLD_INSTANCE, channel: "whatsapp" });
+      upsertAgentPlatformIdentity({
+        agentId: "generic",
+        channel: "whatsapp",
+        instanceId: OLD_INSTANCE,
+        platformUserId: LID,
+        linkedBy: "auto",
+      });
+      upsertContact(PHONE, "Person", "allowed", "manual");
+      dbDeleteInstance("old-account");
+      // During the deletion window the LID speaks as the person on another line.
+      ensureContactFromInbound({
+        channel: "whatsapp",
+        instanceId: "native-line",
+        platformSenderId: LID,
+        contactIdentity: PHONE,
+        chatType: "group",
+        intakeMode: "off",
+      });
+      expect(listAgentContactIdentityConflicts()).toHaveLength(0);
+
+      dbRestoreInstance("old-account");
+      const conflicts = listAgentContactIdentityConflicts();
+      expect(conflicts).toHaveLength(1);
+      expect(conflicts[0]!.agentIdentity).toMatchObject({ ownerType: "agent", ownerId: "generic" });
+      expect(conflicts[0]!.contactIdentity).toMatchObject({ ownerType: "contact", instanceId: "native-line" });
+    });
+
+    it("refuses to unlink a contact-owned identity as an agent one", () => {
+      upsertContact(PHONE, "Person", "allowed", "manual");
+      const person = getContactDetails(PHONE)!;
+      const identity = person.platformIdentities[0]!;
+      expect(unlinkAgentPlatformIdentity(identity.id).status).toBe("not_agent");
+      expect(getPlatformIdentityById(identity.id)).not.toBeNull();
     });
 
     it("lets the caller decide which instances count as retired", () => {

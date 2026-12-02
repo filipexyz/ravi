@@ -66,6 +66,26 @@ export const platformIdentityLinkReturnSchema = z
   })
   .strict();
 
+export const platformIdentityUnlinkAgentReturnSchema = z
+  .object({
+    status: z.literal("unlinked"),
+    agent: z.string(),
+    reason: z.string(),
+    identity: z
+      .object({
+        id: z.string(),
+        channel: z.string(),
+        instanceId: z.string(),
+        platformUserId: z.string(),
+        ownerType: z.string().nullable(),
+        ownerId: z.string().nullable(),
+        linkReason: z.string().nullable(),
+      })
+      .strict(),
+    changedCount: z.number(),
+  })
+  .strict();
+
 const contextCapabilityReturnSchema = z
   .object({
     permission: z.string(),
