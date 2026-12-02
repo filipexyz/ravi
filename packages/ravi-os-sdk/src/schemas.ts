@@ -5479,7 +5479,7 @@ export const AgentsPermissionsInputSchema = {
       "type": "boolean"
     },
     "contactSandbox": {
-      "description": "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: the owner approves it in the channel (`ravi permissions request contact-sandbox --to agent:<id>`), or the operator terminal sets it",
+      "description": "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: the owner approves it in the channel (`ravi permissions request contact-sandbox --to agent:<id> --execute`), or the operator terminal sets it",
       "type": "string"
     },
     "execute": {
@@ -34857,9 +34857,31 @@ export const ChannelsBackendIngressReturnSchema = {
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
           "type": "string"
         },
+        "reason": {
+          "enum": [
+            "usage_limit",
+            "rate_limited",
+            "provider_unavailable",
+            "no_credit",
+            "access_blocked",
+            "access_unavailable",
+            "account_problem",
+            "model_unavailable",
+            "runtime_unavailable",
+            "invalid_request",
+            "internal",
+            "unknown"
+          ],
+          "type": "string"
+        },
         "retryAfterMs": {
           "exclusiveMinimum": 0,
           "maximum": 86400000,
+          "type": "integer"
+        },
+        "retryAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
           "type": "integer"
         },
         "retryable": {
@@ -35037,9 +35059,31 @@ export const ChannelsBackendRuntimeInterruptReturnSchema = {
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
           "type": "string"
         },
+        "reason": {
+          "enum": [
+            "usage_limit",
+            "rate_limited",
+            "provider_unavailable",
+            "no_credit",
+            "access_blocked",
+            "access_unavailable",
+            "account_problem",
+            "model_unavailable",
+            "runtime_unavailable",
+            "invalid_request",
+            "internal",
+            "unknown"
+          ],
+          "type": "string"
+        },
         "retryAfterMs": {
           "exclusiveMinimum": 0,
           "maximum": 86400000,
+          "type": "integer"
+        },
+        "retryAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
           "type": "integer"
         },
         "retryable": {
@@ -35420,9 +35464,31 @@ export const ChannelsBackendRuntimeReadbackReturnSchema = {
                   "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
                   "type": "string"
                 },
+                "reason": {
+                  "enum": [
+                    "usage_limit",
+                    "rate_limited",
+                    "provider_unavailable",
+                    "no_credit",
+                    "access_blocked",
+                    "access_unavailable",
+                    "account_problem",
+                    "model_unavailable",
+                    "runtime_unavailable",
+                    "invalid_request",
+                    "internal",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
                 "retryAfterMs": {
                   "exclusiveMinimum": 0,
                   "maximum": 86400000,
+                  "type": "integer"
+                },
+                "retryAt": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
                   "type": "integer"
                 },
                 "retryable": {
@@ -36197,8 +36263,16 @@ export const ChannelsRestartReturnSchema = {
         "health": {
           "additionalProperties": false,
           "properties": {
+            "attempts": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
             "checkedAt": {
               "type": "number"
+            },
+            "detail": {
+              "type": "string"
             },
             "reachable": {
               "type": "boolean"
@@ -36215,6 +36289,11 @@ export const ChannelsRestartReturnSchema = {
                 "stopped"
               ],
               "type": "string"
+            },
+            "waitedMs": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -36329,6 +36408,48 @@ export const ChannelsRestartReturnSchema = {
                       },
                       "detail": {
                         "type": "string"
+                      },
+                      "held": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "lastHeldAt": {
+                            "type": "number"
+                          },
+                          "oldestHeldAt": {
+                            "type": "number"
+                          },
+                          "reasons": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "count": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "reason",
+                                "count"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "reasons"
+                        ],
+                        "type": "object"
                       },
                       "id": {
                         "type": "string"
@@ -37515,8 +37636,16 @@ export const ChannelsStartReturnSchema = {
         "health": {
           "additionalProperties": false,
           "properties": {
+            "attempts": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
             "checkedAt": {
               "type": "number"
+            },
+            "detail": {
+              "type": "string"
             },
             "reachable": {
               "type": "boolean"
@@ -37533,6 +37662,11 @@ export const ChannelsStartReturnSchema = {
                 "stopped"
               ],
               "type": "string"
+            },
+            "waitedMs": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -37647,6 +37781,48 @@ export const ChannelsStartReturnSchema = {
                       },
                       "detail": {
                         "type": "string"
+                      },
+                      "held": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "lastHeldAt": {
+                            "type": "number"
+                          },
+                          "oldestHeldAt": {
+                            "type": "number"
+                          },
+                          "reasons": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "count": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "reason",
+                                "count"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "reasons"
+                        ],
+                        "type": "object"
                       },
                       "id": {
                         "type": "string"
@@ -38357,8 +38533,16 @@ export const ChannelsStatusReturnSchema = {
     "health": {
       "additionalProperties": false,
       "properties": {
+        "attempts": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "checkedAt": {
           "type": "number"
+        },
+        "detail": {
+          "type": "string"
         },
         "reachable": {
           "type": "boolean"
@@ -38375,6 +38559,11 @@ export const ChannelsStatusReturnSchema = {
             "stopped"
           ],
           "type": "string"
+        },
+        "waitedMs": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -38489,6 +38678,48 @@ export const ChannelsStatusReturnSchema = {
                   },
                   "detail": {
                     "type": "string"
+                  },
+                  "held": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "count": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "lastHeldAt": {
+                        "type": "number"
+                      },
+                      "oldestHeldAt": {
+                        "type": "number"
+                      },
+                      "reasons": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "reason": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "reason",
+                            "count"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "count",
+                      "reasons"
+                    ],
+                    "type": "object"
                   },
                   "id": {
                     "type": "string"
@@ -39216,8 +39447,16 @@ export const ChannelsStopReturnSchema = {
         "health": {
           "additionalProperties": false,
           "properties": {
+            "attempts": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
             "checkedAt": {
               "type": "number"
+            },
+            "detail": {
+              "type": "string"
             },
             "reachable": {
               "type": "boolean"
@@ -39234,6 +39473,11 @@ export const ChannelsStopReturnSchema = {
                 "stopped"
               ],
               "type": "string"
+            },
+            "waitedMs": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -39348,6 +39592,48 @@ export const ChannelsStopReturnSchema = {
                       },
                       "detail": {
                         "type": "string"
+                      },
+                      "held": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "lastHeldAt": {
+                            "type": "number"
+                          },
+                          "oldestHeldAt": {
+                            "type": "number"
+                          },
+                          "reasons": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "count": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "reason",
+                                "count"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "reasons"
+                        ],
+                        "type": "object"
                       },
                       "id": {
                         "type": "string"

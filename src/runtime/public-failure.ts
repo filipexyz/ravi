@@ -1,15 +1,23 @@
 import { stripVTControlCharacters } from "node:util";
+import { errorDiagnostic } from "../utils/error-diagnostic.js";
+import { classifyRuntimeCredentialFailure } from "./credential-classifier.js";
+import { parseProviderResetTextEpochMs } from "./credential-reset-time.js";
 import { isRuntimeCredentialUnavailableError } from "./credential-unavailable.js";
+import {
+  isFixedPersonFailureSentence,
+  PERSON_FAILURE_PREFIX,
+  PERSON_FAILURE_SENTENCES,
+  type PersonFailure,
+  personFailureSentence,
+} from "./person-failure-sentence.js";
 import { isTransportFailureMessage } from "./transport-failure.js";
 
-const MAX_TURN_FAILURE_RESPONSE = 320;
-const INTERNAL_RUNTIME_FAILURE_MESSAGE =
-  "The agent could not complete this request because of an internal runtime error. Please try again.";
-const RUNTIME_CREDENTIAL_UNAVAILABLE_MESSAGE =
-  "The agent could not start because no model credential is available for it. Please contact the operator.";
-export const PROVIDER_TEMPORARILY_UNAVAILABLE_MESSAGE = "The agent is temporarily unavailable. Please try again later.";
-const PROVIDER_MODEL_UNAVAILABLE_MESSAGE =
-  "The agent's model is not available for its credential or region. Please contact the operator.";
+// What a person in the chat reads is Portuguese, a friendly reason and, when known, when the
+// service comes back; never the provider's raw text (decision dec_51454dff79b149eda3ea514ba4483c12,
+// 02/12/2026). The agent and the operator read the cause through operatorRuntimeFailureDetail.
+const INTERNAL_RUNTIME_FAILURE_MESSAGE: string = PERSON_FAILURE_SENTENCES.internal;
+export const PROVIDER_TEMPORARILY_UNAVAILABLE_MESSAGE: string = PERSON_FAILURE_SENTENCES.providerUnavailable;
+const PROVIDER_MODEL_UNAVAILABLE_MESSAGE: string = PERSON_FAILURE_SENTENCES.modelUnavailable;
 
 // Managed credential pool rejections (runtime-request-builder) name internal
 // credential labels and policy reasons. Operators keep the full text in logs
@@ -76,15 +84,115 @@ const NATIVE_DIAGNOSTIC_PATTERNS = [
   /^codex websocket (?:error|closed)\b/i,
 ];
 
-const UUID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+// A leading notice marker (this module's own prefix, or the English "Error:" of older releases).
+const LEADING_NOTICE_PREFIX = /^(?:(?:\u26A0\uFE0F?|Error:)\s*)+/i;
+
+// Limits the provider wrote in its own words; the credential classifier types the rest.
+const USAGE_LIMIT_TEXT = /\b(?:usage|weekly|daily|monthly|session) limit\b|\bout of extra usage\b/i;
+const RATE_LIMIT_TEXT = /\brate[ _-]?limit/i;
+const MODEL_MISSING_TEXT = /\bmodel_not_found\b|\bunknown model\b|\bmodel (?:not found|does not exist)\b/i;
+const ACCESS_REFUSED_TEXT =
+  /\b(?:invalid|expired|revoked)\s+(?:api[ _-]?key|oauth token|credentials?)\b|\bAuthenticationError\b|\b(?:sign|log) ?in again\b/i;
+const PERMISSION_TEXT = /\bPermissionError\b/;
+const MODEL_OR_REGION_TEXT = /\b(?:models?|regions?)\b/i;
+const ACCOUNT_ON_HOLD_TEXT = /\b(?:account[ _]on[ _]hold|on hold)\b/i;
+// RuntimeProviderUnavailableError (provider-unavailable.ts): the provider CLI is missing or not executable.
+const RUNTIME_MISSING_TEXT = /\bruntime (?:is not installed|cannot be executed) on this host\b/i;
+
+/**
+ * Provider SDKs put the HTTP status in the message: OpenAI-compatible clients (pi) as
+ * "402 Insufficient Balance", claude-provider as "(http_402)".
+ */
+export function providerFailureStatus(text: string): number | undefined {
+  const match =
+    /^(?:Error:\s*)?([45]\d\d)\s/.exec(text) ??
+    /\bhttp_([45]\d\d)\b/i.exec(text) ??
+    /\b(?:HTTP|status(?: code)?)[\s:=]+([45]\d\d)\b/i.exec(text);
+  return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * The reason a person reads for a provider failure written as text, with the reset time the
+ * provider gave when there is one; `null` when the text is not a recognizable provider failure.
+ * Shared by the chat sentence below and the channel-backend safe error (runtime-events).
+ */
+export function classifyPersonFailureText(detail: string, now = Date.now()): PersonFailure | null {
+  const httpStatus = providerFailureStatus(detail);
+  const providerCode = /provider error \(([a-z0-9_]+)\)/i.exec(detail)?.[1];
+  // Only the failure class is used; the text does not say which provider wrote it.
+  const signal = classifyRuntimeCredentialFailure({
+    runtimeProvider: "claude",
+    message: detail,
+    now,
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    ...(providerCode ? { providerCode } : {}),
+  });
+  const resetAt =
+    signal.resetAt ?? (USAGE_LIMIT_TEXT.test(detail) ? parseProviderResetTextEpochMs(detail, now) : undefined);
+  const usageLimit = (): PersonFailure => ({
+    reason: "usage_limit",
+    ...(resetAt !== undefined ? { retryAt: resetAt } : {}),
+  });
+  switch (signal.kind) {
+    case "quota_exhausted":
+      return usageLimit();
+    case "rate_limited":
+      // A limit with a reset time, or one the provider calls a usage limit, is a usage window.
+      if (resetAt !== undefined || USAGE_LIMIT_TEXT.test(detail)) return usageLimit();
+      return { reason: "rate_limited", ...(signal.retryAfterMs ? { retryAt: now + signal.retryAfterMs } : {}) };
+    case "billing_blocked":
+      return { reason: ACCOUNT_ON_HOLD_TEXT.test(detail) ? "account_problem" : "no_credit" };
+    case "auth_invalid":
+      return { reason: "access_blocked" };
+    case "permission_denied":
+      return { reason: signal.scope === "request" ? "model_unavailable" : "access_blocked" };
+    case "provider_overloaded":
+    case "network_transient":
+      return { reason: "provider_unavailable" };
+    case "context_limit":
+    case "invalid_request":
+      return { reason: MODEL_MISSING_TEXT.test(detail) ? "model_unavailable" : "invalid_request" };
+    default:
+      if (MODEL_MISSING_TEXT.test(detail)) return { reason: "model_unavailable" };
+      if (USAGE_LIMIT_TEXT.test(detail)) return usageLimit();
+      if (RATE_LIMIT_TEXT.test(detail)) return { reason: "rate_limited" };
+      if (ACCESS_REFUSED_TEXT.test(detail)) return { reason: "access_blocked" };
+      if (PERMISSION_TEXT.test(detail))
+        return { reason: MODEL_OR_REGION_TEXT.test(detail) ? "model_unavailable" : "access_blocked" };
+      return null;
+  }
+}
+
+/**
+ * The pool's refusal written as text ("Rejected credentials: <id>: status:exhausted; ..."), for a
+ * path that only has the text: every usable credential exhausted reads as a usage limit, a
+ * cooldown as a rate limit, a refused sign-in as blocked access; anything else, no access.
+ */
+export function classifyCredentialResolutionFailureText(detail: string): PersonFailure {
+  const reasons = [...detail.matchAll(/:\s*((?:status:)?[a-z_]+(?::[A-Za-z0-9_.*[\]-]+)*)\s*(?=[;,.]|$)/g)].map(
+    (match) => match[1]!,
+  );
+  const failed = reasons.filter((reason) => !/_not_allowed$|^model_denied$|^upstream_mismatch$|_lease$/.test(reason));
+  const relevant = failed.length > 0 ? failed : reasons;
+  if (relevant.length > 0 && relevant.every((reason) => reason === "status:exhausted"))
+    return { reason: "usage_limit" };
+  if (relevant.length > 0 && relevant.every((reason) => reason === "status:cooldown" || reason === "cooldown"))
+    return { reason: "rate_limited" };
+  if (
+    relevant.length > 0 &&
+    relevant.every((reason) => /^(?:status:(?:needs_reauth|invalid|disabled)|disabled)$/.test(reason))
+  )
+    return { reason: "access_blocked" };
+  return { reason: "access_unavailable" };
+}
 
 export function isRuntimeCredentialResolutionFailure(detail: string): boolean {
   return RUNTIME_CREDENTIAL_RESOLUTION_PATTERNS.some((pattern) => pattern.test(detail));
 }
 
-export function publicRuntimeFailureDetail(error: unknown): string {
-  // The pool's outage (kind, since, next reset) is computed without labels, so
-  // chat learns how long and why, not which credential.
+export function publicRuntimeFailureDetail(error: unknown, now = Date.now()): string {
+  // The pool's outage (kind and next reset) is computed without labels, so the chat learns why
+  // and when, never which credential.
   if (isRuntimeCredentialUnavailableError(error)) return error.publicMessage;
   const raw = runtimeFailureText(error);
   if (raw === null) {
@@ -96,11 +204,16 @@ export function publicRuntimeFailureDetail(error: unknown): string {
     .split("\n")
     .map((line) => line.trim())
     .find(Boolean);
-  const detail = (firstLine ?? text.trim()).replace(/^(?:Error:\s*)+/i, "").trim();
+  const detail = (firstLine ?? text.trim()).replace(LEADING_NOTICE_PREFIX, "").trim();
+
+  // Already a sentence for a person (a turn that stopped after tools, a capacity notice, ...).
+  if (isFixedPersonFailureSentence(detail)) return detail;
 
   if (isRuntimeCredentialResolutionFailure(detail)) {
-    return RUNTIME_CREDENTIAL_UNAVAILABLE_MESSAGE;
+    return personFailureSentence(classifyCredentialResolutionFailureText(detail), now);
   }
+
+  if (RUNTIME_MISSING_TEXT.test(detail)) return PERSON_FAILURE_SENTENCES.runtimeUnavailable;
 
   if (
     !detail ||
@@ -117,32 +230,49 @@ export function publicRuntimeFailureDetail(error: unknown): string {
     return PROVIDER_MODEL_UNAVAILABLE_MESSAGE;
   }
 
+  const providerFailure = classifyPersonFailureText(detail, now);
+  if (providerFailure) return personFailureSentence(providerFailure, now);
+
   if (PROVIDER_ACCOUNT_FAILURE_PATTERNS.some((pattern) => pattern.test(detail))) {
     return PROVIDER_TEMPORARILY_UNAVAILABLE_MESSAGE;
   }
 
-  // Provider transport drops ("Connection error.", ECONNRESET, socket hang up,
-  // ...) die before the provider answers. They are not actionable in chat and
-  // the raw client text must never reach the user, so they map to the same
-  // honest "temporarily unavailable" line as provider availability failures.
+  // Provider transport drops ("Connection error.", ECONNRESET, socket hang up, ...) die before
+  // the provider answers; they read as the service being down for a moment.
   if (isTransportFailureMessage(detail)) {
     return PROVIDER_TEMPORARILY_UNAVAILABLE_MESSAGE;
   }
 
-  const redacted = detail.replace(UUID_PATTERN, "<id>");
-  return redacted.length > MAX_TURN_FAILURE_RESPONSE
-    ? `${redacted.slice(0, MAX_TURN_FAILURE_RESPONSE - 15)}... [truncated]`
-    : redacted;
+  // Anything else is the provider's or the runtime's own text: internal detail a person cannot
+  // act on. The agent and the operator read it in full (operatorRuntimeFailureDetail).
+  return PERSON_FAILURE_SENTENCES.unknown;
 }
 
-export const PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE =
-  "The model stopped after finishing tools. Send another message to continue.";
+const MAX_OPERATOR_FAILURE_DETAIL = 600;
 
-export const PROVIDER_ENDED_WITH_OPEN_TOOLS_USER_MESSAGE =
-  "The model stopped while a tool was still running. The command may not have finished. Send another message to continue.";
+/**
+ * The failure as the agent and the operator read it: the real cause chain on one line, with
+ * secrets removed by the shared diagnostic redactor and nothing replaced by a chat sentence.
+ * Credential labels, pool reasons, provider text and paths stay: the agent and the operator act
+ * on them. People in the chat read {@link publicRuntimeFailureDetail} instead
+ * (spec quality/error-contract: "Agent and operator see the whole cause").
+ */
+export function operatorRuntimeFailureDetail(error: unknown): string {
+  const oneLine = stripControlCharacters(errorDiagnostic(error).cause)
+    .replace(/\s*\n\s*Caused by:\s*/g, "; caused by: ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return oneLine.length > MAX_OPERATOR_FAILURE_DETAIL
+    ? `${oneLine.slice(0, MAX_OPERATOR_FAILURE_DETAIL)} [truncated]`
+    : oneLine;
+}
 
-export function formatUserFacingTurnFailure(error: unknown): string {
-  return `Error: ${publicRuntimeFailureDetail(error)}`;
+export const PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE: string = PERSON_FAILURE_SENTENCES.endedAfterTools;
+
+export const PROVIDER_ENDED_WITH_OPEN_TOOLS_USER_MESSAGE: string = PERSON_FAILURE_SENTENCES.endedWithOpenTools;
+
+export function formatUserFacingTurnFailure(error: unknown, now = Date.now()): string {
+  return `${PERSON_FAILURE_PREFIX}${publicRuntimeFailureDetail(error, now)}`;
 }
 
 /**
@@ -152,10 +282,7 @@ export function formatUserFacingTurnFailure(error: unknown): string {
  * chat text never matches.
  */
 export function isProviderUnavailableChatText(text: string): boolean {
-  const normalized = stripControlCharacters(text)
-    .trim()
-    .replace(/^(?:Error:\s*)+/i, "")
-    .trim();
+  const normalized = stripControlCharacters(text).trim().replace(LEADING_NOTICE_PREFIX, "").trim();
   return normalized === PROVIDER_TEMPORARILY_UNAVAILABLE_MESSAGE;
 }
 

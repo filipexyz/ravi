@@ -326,6 +326,8 @@ export interface SignalTickDependencies {
   /** Owner notice when the disk is almost full and the signals system is off. Tests inject it. */
   notifyOwner?: (text: string) => Promise<boolean>;
   probe?: typeof import("./probes.js").probeSignal;
+  /** Reads the record of a lost Console login (owner notice). Tests inject it. */
+  readCloudLoginLost?: () => import("../cloud-auth/login-lost.js").CloudLoginLost | null;
 }
 
 export interface SignalBudget {

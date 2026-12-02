@@ -139,16 +139,48 @@ const defaultLookups: PlatformIdentityLookups = {
   resolveAgentPlatformIdentity: (input) => resolveAgentPlatformIdentity(input),
 };
 
-export function resolveSenderPlatformIdentity(
-  input: {
-    channel: string;
-    instanceId: string;
-    normalizedSenderId: string;
-    rawSenderId: string;
-    rawProviderSenderId: string;
-  },
+export interface SenderIdentityInput {
+  channel: string;
+  instanceId: string;
+  normalizedSenderId: string;
+  rawSenderId: string;
+  rawProviderSenderId: string;
+  /**
+   * Proof that Ravi itself wrote this message (its provider id is in Ravi's send record). When given, an agent identity
+   * registered by ANOTHER instance makes the sender that agent only with the proof: the same number can be a person's
+   * phone that an agent account also uses, and a person's message must not become agent-origin. Without it (the Omni
+   * consumer, a group) the number alone decides, as before.
+   */
+  foreignAgentProof?: () => boolean;
+}
+
+/** An agent identity some other instance registered (not the receiving one, not the legacy empty scope). */
+export function isForeignAgentIdentity(identity: PlatformIdentity, receivingInstanceId: string): boolean {
+  return identity.ownerType === "agent" && identity.instanceId !== "" && identity.instanceId !== receivingInstanceId;
+}
+
+/**
+ * The agent identity of another instance that the cross-instance step would take for this sender, or null when the
+ * receiving instance already knows the sender or no other instance registered the number as an agent's.
+ */
+export function findForeignAgentIdentity(
+  input: SenderIdentityInput,
   lookups: PlatformIdentityLookups = defaultLookups,
 ): PlatformIdentity | null {
+  const { senderIds } = senderIdCandidates(input);
+  for (const platformUserId of senderIds) {
+    if (lookups.resolvePlatformIdentity({ channel: input.channel, instanceId: input.instanceId, platformUserId })) {
+      return null;
+    }
+  }
+  for (const platformUserId of senderIds) {
+    const identity = lookups.resolveAgentPlatformIdentity({ channel: input.channel, platformUserId });
+    if (identity) return isForeignAgentIdentity(identity, input.instanceId) ? identity : null;
+  }
+  return null;
+}
+
+function senderIdCandidates(input: SenderIdentityInput): { senderIds: string[]; phoneFallbackIds: string[] } {
   const rawSenderIsLid = input.channel === "whatsapp" && isWhatsAppLidSender(input.rawProviderSenderId);
   const senderIds = uniqueStrings([
     input.normalizedSenderId,
@@ -159,6 +191,14 @@ export function resolveSenderPlatformIdentity(
     input.channel === "whatsapp" && rawSenderIsLid && input.normalizedSenderId === input.rawSenderId
       ? []
       : uniqueStrings([input.normalizedSenderId, input.rawSenderId]);
+  return { senderIds, phoneFallbackIds };
+}
+
+export function resolveSenderPlatformIdentity(
+  input: SenderIdentityInput,
+  lookups: PlatformIdentityLookups = defaultLookups,
+): PlatformIdentity | null {
+  const { senderIds, phoneFallbackIds } = senderIdCandidates(input);
 
   for (const platformUserId of senderIds) {
     const identity = lookups.resolvePlatformIdentity({
@@ -176,7 +216,12 @@ export function resolveSenderPlatformIdentity(
   // not get downgraded to legacy phone contacts on sibling accounts.
   for (const platformUserId of senderIds) {
     const identity = lookups.resolveAgentPlatformIdentity({ channel: input.channel, platformUserId });
-    if (identity) return identity;
+    if (!identity) continue;
+    // A person's number that another instance's agent also uses: the agent only with Ravi's send record as proof.
+    if (input.foreignAgentProof && isForeignAgentIdentity(identity, input.instanceId) && !input.foreignAgentProof()) {
+      break;
+    }
+    return identity;
   }
 
   const fallbackLookups = [

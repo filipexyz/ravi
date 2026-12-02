@@ -253,6 +253,22 @@ export const NativeChannelRuntimeHealthSchema = z.object({
   connectedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   lastPongAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   reconnectCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  /** Messages the line holds (answered the provider `retry`, not accepted since): count, ages and stable reasons. */
+  held: z
+    .object({
+      count: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      oldestHeldAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+      lastHeldAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+      reasons: z
+        .array(
+          z.object({
+            reason: ChannelBackendWireKindSchema,
+            count: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+          }),
+        )
+        .max(16),
+    })
+    .optional(),
 });
 
 export type NativeChannelDriverCapability = z.infer<typeof NativeChannelDriverCapabilitySchema>;

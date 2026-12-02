@@ -10,6 +10,11 @@
  */
 
 import type { RuntimeCredentialSelectionRequest } from "./credential-types.js";
+import {
+  type PersonFailureReason,
+  personCredentialWaitNotice,
+  personFailureSentence,
+} from "./person-failure-sentence.js";
 
 export type RuntimeCredentialOutageKind =
   | "usage_limit"
@@ -115,32 +120,32 @@ export function describeRuntimeCredentialOutage(
   };
 }
 
-const OUTAGE_PHRASE: Record<RuntimeCredentialOutageKind, string> = {
-  usage_limit: "every model credential it can use has reached its usage limit",
-  cooldown: "every model credential it can use is rate limited",
-  needs_reauth: "every model credential it can use needs to be signed in again",
-  invalid: "every model credential it can use was rejected by the provider",
-  disabled: "every model credential it can use is disabled",
-  not_allowed: "no model credential is allowed for this agent or model",
-  unavailable: "no model credential is available for it",
+// What a person reads for each outage kind (decision dec_51454dff79b149eda3ea514ba4483c12):
+// Portuguese, a friendly reason and when it comes back, never which credential.
+const OUTAGE_REASON: Record<RuntimeCredentialOutageKind, PersonFailureReason> = {
+  usage_limit: "usage_limit",
+  cooldown: "rate_limited",
+  needs_reauth: "access_blocked",
+  invalid: "access_blocked",
+  disabled: "access_blocked",
+  not_allowed: "model_unavailable",
+  unavailable: "access_unavailable",
 };
 
-/** Chat text: the kind of outage and how long, never a credential label. */
+/** Chat text: the kind of outage and, when the pool knows it, when a credential frees up. Never a label. */
 export function formatRuntimeCredentialOutageMessage(outage: RuntimeCredentialOutage, now: number): string {
-  const timing: string[] = [];
-  if (outage.since !== undefined && outage.since <= now) {
-    timing.push(`for ${formatDuration(now - outage.since)}`);
-  }
-  if (outage.nextRecheckAt !== undefined && outage.nextRecheckAt > now) {
-    timing.push(`the next one frees up in ${formatDuration(outage.nextRecheckAt - now)}`);
-  }
-  const suffix = timing.length > 0 ? ` (${timing.join("; ")})` : "";
-  return `The agent could not start because ${OUTAGE_PHRASE[outage.kind]}${suffix}. Please contact the operator.`;
+  return personFailureSentence(
+    {
+      reason: OUTAGE_REASON[outage.kind],
+      ...(outage.nextRecheckAt !== undefined ? { retryAt: outage.nextRecheckAt } : {}),
+    },
+    now,
+  );
 }
 
 /** Appended when the held message will run by itself once a credential is usable again, within `ttlMs`. */
 export function formatRuntimeCredentialWaitNotice(ttlMs: number): string {
-  return `Your message is kept for up to ${formatDuration(ttlMs)} and will run as soon as a credential is available.`;
+  return personCredentialWaitNotice(ttlMs);
 }
 
 export function formatDuration(ms: number): string {

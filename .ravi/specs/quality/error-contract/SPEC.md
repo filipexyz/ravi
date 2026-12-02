@@ -1,0 +1,65 @@
+---
+id: quality/error-contract
+title: "Error Contract"
+kind: capability
+domain: quality
+capability: error-contract
+tags:
+  - errors
+  - observability
+  - agents
+applies_to:
+  - src/cli/agent-contract.ts
+  - src/sdk/gateway/errors.ts
+  - src/sdk/gateway/dispatcher.ts
+  - src/cli/remote-gateway.ts
+  - src/utils/error-diagnostic.ts
+  - src/utils/infrastructure-failure.ts
+  - src/runtime/public-failure.ts
+  - src/runtime/person-failure-sentence.ts
+  - src/runtime/credential-unavailable.ts
+  - src/channels/runtime-events.ts
+  - src/channels/backend-text-sinks.ts
+  - src/channels/slack/driver.ts
+  - packages/ravi-os-sdk/src/diagnostic-redactor.ts
+owners:
+  - dev
+status: draft
+normative: true
+---
+
+# Error Contract
+
+Every failure that crosses a boundary MUST explain itself: what happened, where it failed, why, and what to do next. A boundary is any place where a failure stops being code and becomes something an agent or a person reads: CLI output, the gateway HTTP response, a tool result returned to an agent, a turn failure delivered to a chat, a channel delivery failure, a detached job outcome, a cron run error, an approval card. The contract lives in the core and knows no channel; channels only render it.
+
+## Fields
+
+A failure at a boundary MUST carry:
+
+- `code`: stable and specific (`BUS_TIMEOUT`, `DISK_FULL`, `PERMISSION_DENIED`, `THREAD_SEND_TIMEOUT`). A generic code (`UNHANDLED_ERROR`, `COMMAND_FAILED`, `INTERNAL`) is allowed only when no classification exists. Each recurring generic case is a defect to classify.
+- `message`: one sentence that names the operation and states what happened, with the real cause in redacted form. It MUST NOT be a fixed sentence that hides a usable cause.
+- `cause`: the redacted cause chain (`errorDiagnostic`). "No error cause was supplied" is allowed only when the failure really has none.
+- `context.operation` and, for multi-step operations, the `phase` that failed (examples: credential selection, session start, first response; preflight, objects, ref, follow).
+- `suggestedAction`: a concrete next step, either a command to run or a person to ask. "Report to the operator" is allowed only for unclassified failures, and only with the `requestId` or operation that lets the operator find the log line.
+- `retryable`, plus `transient` for Ravi infrastructure failures (bus, gateway, daemon restarting). `mayHaveRun` MUST be set whenever the effect may already have happened. A failure that may have run MUST NOT tell the caller to repeat a write blind.
+- `requestId` when the failure went through the gateway.
+
+## Rules
+
+- **No masking.** A boundary MUST NOT replace a usable cause with a generic headline. An unclassified failure states its redacted cause in the headline (`<op> failed: <cause>`). The generic "failed internally" headline is reserved for failures with no usable cause.
+- **Known infrastructure failures are classified.** A request on the internal bus (NATS) that timed out is `BUS_TIMEOUT` (transient, retryable, may have run). A request nobody received is `BUS_UNAVAILABLE` and says nothing was run; a request whose link dropped after sending is `BUS_UNAVAILABLE` and may have run. A full disk (`SQLITE_FULL`, `ENOSPC`, "database or disk is full") is `DISK_FULL` and points to `ravi doctor`. Memory exhaustion stays `SQLITE_CAPACITY`. Detection walks the cause chain: the failure is usually wrapped by the command that hit it.
+- **Redaction removes values, not explanations.** Secrets, user content, request bodies and local paths are redacted. Status lists, refusal reasons, credential health (`status:exhausted`, `disabled`, `cooldown`), error codes and phase names are explanations, not secrets, and MUST survive. A redactor that erases a whole line because a label looks sensitive (for example `Rejected credentials:`) violates this rule.
+- **Persisted reasons stay readable.** A refusal or failure persisted for later diagnosis (permission denials, cron runs, job outcomes) MUST keep its structured reason (capability, source, who approves). Storing it only as `[REDACTED:content]` violates this rule.
+- **No silent success.** A command MUST NOT print nothing and exit 0 when its result is unknown. An empty or cut answer is a typed, retryable failure that says the command may have run.
+- **No error after the effect.** A command whose effect was applied MUST NOT answer with a failure for a response-shape problem. That is drift telemetry (see `sdk/gateway/errors`).
+- **Codes are not messages.** An error whose message is only a code or an internal diagnostic (`INTAKE_DENIED`, `TIMEOUT`, `terminated`, `[ede_diagnostic] ...`) MUST be wrapped in a sentence that says what happened.
+- **Network failures name the target.** A connection failure MUST name the host or service and the operation that was trying to reach it.
+- **Third parties keep their words.** A failure from GitHub, a model provider, Slack, WhatsApp or the Omni gateway MUST carry that party's name, status and sanitized message.
+- **Agent and operator see the whole cause; a person in a chat reads a sentence.** The agent and the operator read the redacted cause on their own surfaces (live state, observer digest, `sessions send --wait`, trace; see `runtime`). A person in a chat, including someone outside the organization, reads one Portuguese sentence with a friendly reason and, when Ravi knows it, how long until the service comes back (decision `dec_51454dff79b149eda3ea514ba4483c12`, 02/12/2026). The sentence MUST NOT carry a credential name, the provider's or the runtime's raw text, a path, an internal error or a request id. A failure the core cannot classify reads the generic sentence, never its raw text.
+- **The core picks the sentence; a channel delivers it.** The sentences and the reasons live in `src/runtime/person-failure-sentence.ts` and know no channel. A comeback time is shown only for a usage limit or a rate limit whose reset Ravi knows (from the provider or from the credential pool), as a relative time ("em cerca de 2 horas"), because a clock time depends on the reader's time zone. A channel-backend safe error carries the class as `reason` and the comeback time as `retryAt` (epoch ms), so every renderer, including an external backend through the SDK, shows the same sentence. The SDK keeps the same reason list.
+
+## Enforcement
+
+- `bun scripts/error-cause-scan.ts` (see `quality/ci-gates/error-causes`) keeps rejecting new swallowed causes.
+- Contract tests prove each classified family and the headline rule at the CLI, tool and gateway boundaries (see CHECKS).
+- The ratchet MUST grow to reject new code that masks a cause at a boundary, throws a code as a message, or prints an empty success. Until it does, those rules are enforced by review.

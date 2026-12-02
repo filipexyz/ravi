@@ -1,4 +1,5 @@
 import type { RuntimePromptMessage } from "./runtime/types.js";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./runtime/person-failure-sentence.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, setDefaultTimeout } from "bun:test";
 import type { ApprovalServiceDependencies } from "./approval/service.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "./test/ravi-state.js";
@@ -1054,8 +1055,7 @@ describe("RaviBot runtime guards", () => {
       emittedEvents.some(
         (entry) =>
           entry.topic === `ravi.session.${sessionKey}.response` &&
-          entry.data?.response ===
-            "Error: The agent could not complete this request because of an internal runtime error. Please try again.",
+          entry.data?.response === `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.internal}`,
       ),
     ).toBe(true);
   });
@@ -1092,9 +1092,7 @@ describe("RaviBot runtime guards", () => {
 
     const response = emittedEvents.find((entry) => entry.topic === `ravi.session.${sessionKey}.response`)?.data
       ?.response;
-    expect(response).toBe(
-      "Error: The agent could not complete this request because of an internal runtime error. Please try again.",
-    );
+    expect(response).toBe(`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.internal}`);
     expect(String(response)).not.toContain("TypeError");
     expect(String(response).length).toBeLessThanOrEqual(340);
   });

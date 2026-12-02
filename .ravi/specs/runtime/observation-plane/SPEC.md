@@ -148,6 +148,8 @@ A binding MAY carry `metadata.when`, a list of conditions from `src/runtime/obse
 - `turn.failed`, `turn.interrupt`: the terminal type, with the runtime reason code (`reason` or `abortReason`), never provider error text, because condition lines sit outside the data boundary.
 - `tool.idle`: a `tool.inactive` event in the turn.
 
+A provider `turn.failed` event carries `payload.error`, the failure's cause as agents and the operator read it (credential-shaped values redacted), and `payload.publicError`, the sentence the chat got. The digest shows `payload.error` on its `end:` line, inside the data boundary; condition lines never use it.
+
 The delivery carries the condition lines (`⚠ <condition> (turn <id>): <detail>`) outside the data boundary and the condition names in its metadata. A rule with `metadata.when` MUST use `end_of_turn` delivery; unknown condition names are rejected. A condition-gated binding MUST NOT arm a pulse. When the binding's profile has no `{{delivery.conditions}}` placeholder (another profile or an older snapshot), the condition lines MUST be prepended to the prompt.
 
 ### Observer memory

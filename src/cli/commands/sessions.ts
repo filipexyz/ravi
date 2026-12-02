@@ -24,6 +24,7 @@ import {
   ContractError,
   contractDryRun,
   contractFail,
+  mapExecutionErrorToContractError,
   pickFields,
   projectRuntimeUpdateAxisValue,
 } from "../agent-contract.js";
@@ -240,7 +241,7 @@ import {
   noteSessionSendWaitRuntimeEvent,
 } from "../session-send-wait.js";
 import type { RuntimeProviderId } from "../../runtime/types.js";
-import { publicRuntimeFailureDetail } from "../../runtime/public-failure.js";
+import { operatorRuntimeFailureDetail } from "../../runtime/public-failure.js";
 import { locateRuntimeTranscript } from "../../transcripts.js";
 import {
   countHistory,
@@ -2810,11 +2811,16 @@ function failSessionUsage(op: string, message: string, suggestedAction: string, 
 
 function failSessionRelay(op: string, error: unknown, asJson?: boolean): never {
   if (error instanceof ContractError) throw error;
-  contractFail(op, "SESSION_RELAY_FAILED", publicRuntimeFailureDetail(error), {
+  // A failure the shared boundary classifies (a typed publish timeout, the internal bus, a full
+  // disk, state not prepared) keeps its own code, retry flags and next step.
+  const classified = mapExecutionErrorToContractError(op, error);
+  if (classified.code !== "UNHANDLED_ERROR") throw classified;
+  // The caller is an agent or the operator: the real cause, not the chat sentence for a failed turn.
+  contractFail(op, "SESSION_RELAY_FAILED", operatorRuntimeFailureDetail(error), {
     ...{
       asJson,
       details: {
-        suggestedAction: "Confirm the daemon and NATS runtime are available, then retry",
+        suggestedAction: "Confirm the daemon and NATS runtime are available (ravi daemon status), then retry",
       },
     },
     diagnostic: errorDiagnostic(error, { operation: op }),
@@ -7728,15 +7734,23 @@ export class SessionCommands {
     await Promise.race([streaming, new Promise((r) => setTimeout(r, 100))]);
 
     if (completionState.kind === "failed" || completionState.kind === "interrupted") {
-      contractFail("sessions send", "SESSION_RUNTIME_FAILED", publicRuntimeFailureDetail(completionState.error), {
-        ...{
-          asJson: options.asJson,
-          details: {
-            suggestedAction: "Inspect the target session runtime and retry",
+      // The caller is an agent or the operator, so it reads the real cause (redacted for secrets),
+      // never the sentence the chat shows a person (spec quality/error-contract).
+      const outcome = completionState.kind === "failed" ? "failed" : "was interrupted";
+      contractFail(
+        "sessions send",
+        "SESSION_RUNTIME_FAILED",
+        `Session ${sessionName} ${outcome} on this turn: ${operatorRuntimeFailureDetail(completionState.error)}`,
+        {
+          ...{
+            asJson: options.asJson,
+            details: {
+              suggestedAction: `Read the cause; ravi sessions trace ${sessionName} shows the failed turn. Retry once the cause is fixed`,
+            },
           },
+          diagnostic: errorDiagnostic(completionState.error, { operation: "sessions send" }),
         },
-        diagnostic: errorDiagnostic(publicRuntimeFailureDetail(completionState.error), { operation: "sessions send" }),
-      });
+      );
     }
     if (completionState.kind === "timeout") {
       contractFail("sessions send", "SESSION_WAIT_TIMEOUT", formatWaitTimeoutError(sessionName), {

@@ -234,13 +234,15 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
 disk. It is turned on by the operator terminal, or by the owner's approval of
 that exact change in their own channel:
 
-- `ravi permissions request contact-sandbox --to agent:<id>` records a plan
+- `ravi permissions request contact-sandbox --to agent:<id> --execute` records a plan
+  (without `--execute` it only shows the plan and notifies no one)
   `agent-contact-sandbox` (agent, sandbox mode when asked) and offers it only to
   the owner (`planNeedsOwner`), checked again at the decision; another admin
   cannot decide it. TTL, single use, cooldown after a rejection and the audit
   event (`intent: contact-sandbox`) are the ones of every grant request.
-- The write runs inside an approval scope whose id starts with
-  `agent-contact-sandbox:`. Only that scope opens the contact-sandbox guard
+- The write runs inside an approval scope of kind `agent-contact-sandbox`, a
+  typed field set by `runApprovedAgentContactSandboxChange`, never read from the
+  approval id: an id that looks like one opens nothing. Only that scope opens the contact-sandbox guard
   (`assertContactSandboxChangeAllowed`); a full-access approval, a denial card or
   any other approval does not. An agent turn alone is still refused, and told to
   ask the owner.

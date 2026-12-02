@@ -2,7 +2,16 @@ import { JSONCodec } from "nats";
 
 export const CHANNEL_RUNNER_HEALTH_SCHEMA_VERSION = 1 as const;
 export const CHANNEL_RUNNER_HEALTH_SUBJECT_PREFIX = "_RAVI.channels.health";
-export const DEFAULT_CHANNEL_RUNNER_HEALTH_TIMEOUT_MS = 750;
+/**
+ * How long a health read waits for the runner, per attempt; the second attempt runs only after a timeout.
+ *
+ * Measured on 02/12 against the live runner (load ~4): 4 of 30 reads took 2.2 s to 3.6 s, all of it before the runner
+ * built its answer (its event loop was busy) and ~1 ms on the way back; at load 9 to 10, half the reads passed the old
+ * single 750 ms wait, so `ravi channels status` said `unreachable` and `ravi channels start` bounced a runner that was
+ * alive. A runner that is gone has no subscriber and NATS answers `no_responders` at once, so the longer wait costs
+ * only when the runner is alive and busy.
+ */
+export const DEFAULT_CHANNEL_RUNNER_HEALTH_ATTEMPT_TIMEOUTS_MS: readonly number[] = [1_500, 5_000];
 
 export type ChannelAdapterHealthState =
   | "disabled"
@@ -23,6 +32,19 @@ export interface ChannelAdapterHealth {
   connectedAt?: number;
   lastPongAt?: number;
   reconnectCount?: number;
+  /**
+   * Messages the line holds: it answered the provider `retry` and has not accepted them since. A connected line with
+   * held messages is still connected; this is what tells the operator that something is stuck.
+   */
+  held?: ChannelAdapterHeldMessages;
+}
+
+export interface ChannelAdapterHeldMessages {
+  count: number;
+  oldestHeldAt?: number;
+  lastHeldAt?: number;
+  /** Stable reason codes, most frequent first. */
+  reasons: Array<{ reason: string; count: number }>;
 }
 
 export interface ChannelRunnerRuntimeStatus {
@@ -69,7 +91,14 @@ export type ChannelRunnerHealthProbeFailureReason =
 
 export type ChannelRunnerHealthProbeResult =
   | { reachable: true; snapshot: ChannelRunnerHealthSnapshot }
-  | { reachable: false; reason: ChannelRunnerHealthProbeFailureReason };
+  | {
+      reachable: false;
+      reason: ChannelRunnerHealthProbeFailureReason;
+      /** How long the probe waited for an answer in total (across attempts); set when a request was sent. */
+      waitedMs?: number;
+      /** How many requests the probe sent. */
+      attempts?: number;
+    };
 
 export interface ChannelRunnerHealthMessage {
   readonly data: Uint8Array;
@@ -152,7 +181,12 @@ export function startChannelRunnerHealthResponder(options: {
 
 export async function probeChannelRunnerHealth(options: {
   pid: number;
+  /** One attempt with this wait (the old form). `attemptTimeoutsMs` wins when both are set. */
   timeoutMs?: number;
+  /** The wait of each attempt; a later attempt runs only after a timeout. */
+  attemptTimeoutsMs?: readonly number[];
+  /** Clock for `waitedMs` (tests). */
+  now?: () => number;
   connect?: () => Promise<ChannelRunnerHealthRequestConnection>;
 }): Promise<ChannelRunnerHealthProbeResult> {
   let subject: string;
@@ -169,14 +203,30 @@ export async function probeChannelRunnerHealth(options: {
     return { reachable: false, reason: "nats_unavailable" };
   }
 
-  let response: { readonly data: Uint8Array };
-  try {
-    response = await connection.request(subject, codec.encode({}), {
-      timeout: options.timeoutMs ?? DEFAULT_CHANNEL_RUNNER_HEALTH_TIMEOUT_MS,
-    });
-  } catch (error) {
-    return { reachable: false, reason: healthRequestFailureReason(error) };
+  // `timeoutMs` keeps the single-attempt form for callers (and tests) that pass one wait.
+  const attemptTimeouts =
+    options.attemptTimeoutsMs ??
+    (options.timeoutMs !== undefined ? [options.timeoutMs] : DEFAULT_CHANNEL_RUNNER_HEALTH_ATTEMPT_TIMEOUTS_MS);
+  const now = options.now ?? (() => performance.now());
+  const startedAt = now();
+  let response: { readonly data: Uint8Array } | undefined;
+  let attempts = 0;
+  for (const timeout of attemptTimeouts) {
+    attempts += 1;
+    try {
+      response = await connection.request(subject, codec.encode({}), { timeout });
+      break;
+    } catch (error) {
+      const reason = healthRequestFailureReason(error);
+      const waitedMs = Math.max(0, Math.round(now() - startedAt));
+      // Only a timeout is worth another attempt: the runner may be alive and busy. `no_responders` means nobody listens
+      // on the runner's subject (gone or not subscribed yet), and NATS being down will not heal in a second.
+      if (reason !== "timeout" || attempts >= attemptTimeouts.length) {
+        return { reachable: false, reason, waitedMs, attempts };
+      }
+    }
   }
+  if (!response) return { reachable: false, reason: "timeout", waitedMs: Math.round(now() - startedAt), attempts };
 
   let decoded: unknown;
   try {
@@ -256,7 +306,24 @@ function isChannelAdapterHealth(value: unknown): value is ChannelAdapterHealth {
   ) {
     return false;
   }
+  if (value.held !== undefined && !isAdapterHeldMessages(value.held)) return false;
   return true;
+}
+
+function isAdapterHeldMessages(value: unknown): value is ChannelAdapterHeldMessages {
+  if (!isRecord(value)) return false;
+  if (typeof value.count !== "number" || !Number.isSafeInteger(value.count) || value.count < 0) return false;
+  if (value.oldestHeldAt !== undefined && !isFiniteNumber(value.oldestHeldAt)) return false;
+  if (value.lastHeldAt !== undefined && !isFiniteNumber(value.lastHeldAt)) return false;
+  if (!Array.isArray(value.reasons)) return false;
+  return value.reasons.every(
+    (entry) =>
+      isRecord(entry) &&
+      typeof entry.reason === "string" &&
+      typeof entry.count === "number" &&
+      Number.isSafeInteger(entry.count) &&
+      entry.count >= 0,
+  );
 }
 
 const CHANNEL_ADAPTER_HEALTH_STATES = new Set<unknown>([

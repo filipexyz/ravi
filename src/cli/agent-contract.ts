@@ -22,6 +22,7 @@ import type { Command as CommanderCommand, CommanderError } from "commander";
 import { isStateNotReadyError, PREPARE_STATE_COMMAND } from "../db/state-readiness.js";
 import { isSqliteCapacityError, SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
 import { isRuntimeContextError } from "../runtime/context-errors.js";
+import { classifyInfrastructureFailure } from "../utils/infrastructure-failure.js";
 import { getContext } from "./context.js";
 import { CliExpectedError } from "./expected-error.js";
 import {
@@ -641,15 +642,97 @@ export function expectedErrorToContractError(op: string, error: unknown): Contra
   });
 }
 
+/** Diagnostic texts that carry no explanation: an unclassified failure without one keeps the generic headline. */
+const UNEXPLAINED_CAUSES = new Set(["No error cause was supplied", "Error object has no message or cause"]);
+const MAX_UNHANDLED_HEADLINE_CAUSE = 400;
+
+/**
+ * Headline of an unclassified failure. It states the redacted cause the envelope already
+ * carries in `cause` instead of hiding it behind "failed internally": agents read the
+ * headline first, and "failed internally" turned input errors, timeouts and full disks
+ * into an unexplained stop (02/12/2026 inventory, E1). Only a failure with no usable
+ * cause keeps the generic sentence.
+ */
+export function unhandledFailureMessage(
+  op: string,
+  cause: unknown,
+  reportReference: "operation" | "requestId" = "operation",
+): string {
+  const oneLine =
+    typeof cause === "string" ? cause.replace(/\s*\n\s*Caused by:\s*/g, "; caused by: ").replace(/\s+/g, " ") : "";
+  const text = sanitizePublicContractMessage(oneLine);
+  if (!text || UNEXPLAINED_CAUSES.has(text) || text === op) {
+    return `${op} failed internally. Report the ${reportReference} to the operator before retrying.`;
+  }
+  const bounded =
+    text.length > MAX_UNHANDLED_HEADLINE_CAUSE ? `${text.slice(0, MAX_UNHANDLED_HEADLINE_CAUSE)} [truncated]` : text;
+  return `${op} failed: ${bounded}`;
+}
+
 export function unexpectedErrorToContractError(op: string, error?: unknown): ContractError {
+  const diagnostic = errorDiagnostic(error, { operation: op });
+  return new ContractError(op, "UNHANDLED_ERROR", unhandledFailureMessage(op, diagnostic.cause), CONTRACT_EXIT_ERROR, {
+    ...diagnostic,
+    suggestedAction: "Report the operation to the operator; do not automatically retry the command",
+  });
+}
+
+/**
+ * Infrastructure failures with a known meaning (02/12/2026 inventory, E1/E2): the internal
+ * bus (NATS) did not answer or refused the request, or the host disk is full. Each says
+ * what happened, whether the effect may have run and what to do, instead of
+ * `UNHANDLED_ERROR` ("failed internally, do not retry").
+ */
+export function infrastructureFailureToContractError(op: string, error: unknown): ContractError | null {
+  const failure = classifyInfrastructureFailure(error);
+  if (!failure) return null;
+  const diagnostic = errorDiagnostic(error, { operation: op, code: failure.sourceCode });
+  if (failure.kind === "disk_full") {
+    return new ContractError(
+      op,
+      "DISK_FULL",
+      `${op} could not save its state: the host disk is full (${failure.sourceCode}).`,
+      CONTRACT_EXIT_ERROR,
+      {
+        ...diagnostic,
+        retryable: false,
+        mayHaveRun: true,
+        suggestedAction:
+          "Free disk space on the host first (`ravi doctor` shows how much is free and what uses it). The write that failed was not saved, but earlier steps of the command may have run: check the state before repeating it.",
+      },
+    );
+  }
+  if (failure.kind === "bus_timeout") {
+    return new ContractError(
+      op,
+      "BUS_TIMEOUT",
+      `${op} did not get an answer from Ravi's internal message bus (NATS ${failure.sourceCode}) in time; the daemon is busy. The request may still have been handled.`,
+      CONTRACT_EXIT_ERROR,
+      {
+        ...diagnostic,
+        retryable: true,
+        transient: true,
+        mayHaveRun: true,
+        suggestedAction:
+          "Retry a read-only command. For one that changes state, check whether it already happened before repeating it (the same --idempotency-key never runs twice where the command accepts one).",
+      },
+    );
+  }
   return new ContractError(
     op,
-    "UNHANDLED_ERROR",
-    `${op} failed internally. Report the operation to the operator before retrying.`,
+    "BUS_UNAVAILABLE",
+    failure.mayHaveRun
+      ? `${op} lost its connection to Ravi's internal message bus (NATS ${failure.sourceCode}) after sending the request. The request may have been handled.`
+      : `${op} found no Ravi component answering on the internal message bus (NATS ${failure.sourceCode}); nothing was run. The daemon is starting, restarting or a component is down.`,
     CONTRACT_EXIT_ERROR,
     {
-      ...errorDiagnostic(error, { operation: op }),
-      suggestedAction: "Report the operation to the operator; do not automatically retry the command",
+      ...diagnostic,
+      retryable: true,
+      transient: true,
+      mayHaveRun: failure.mayHaveRun,
+      suggestedAction: failure.mayHaveRun
+        ? "Retry a read-only command. For one that changes state, check whether it already happened before repeating it."
+        : "Retry in a few seconds. If it keeps failing, the operator checks `ravi daemon status`.",
     },
   );
 }
@@ -729,6 +812,7 @@ export function mapExecutionErrorToContractError(op: string, error: unknown): Co
     runtimeContextErrorToContractError(op, error) ??
     stateNotReadyToContractError(op, error) ??
     stateSchemaBusyToContractError(op, error) ??
+    infrastructureFailureToContractError(op, error) ??
     sqliteCapacityToContractError(op, error) ??
     unexpectedErrorToContractError(op, error)
   );

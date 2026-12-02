@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRecentHistory, saveMessage, getChatDbPath } from "../db.js";
@@ -2557,10 +2558,8 @@ describe("runtime session trace instrumentation", () => {
     expect(error.outage.kind).toBe("usage_limit");
     expect(error.outage.since).toBe(failedAt);
     expect(error.outage.nextRecheckAt).toBe(resetAt);
-    // Chat text: kind and durations, never the label.
-    expect(error.publicMessage).toContain("reached its usage limit");
-    expect(error.publicMessage).toContain("for 20 min");
-    expect(error.publicMessage).toMatch(/frees up in (2 d 23 h|3 d)/);
+    // Chat text: Portuguese, the reason and when it comes back, never the label.
+    expect(error.publicMessage).toBe("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias.");
     expect(error.publicMessage).not.toContain("trace-secret-label");
   });
 
@@ -6359,9 +6358,7 @@ describe("runtime session trace instrumentation", () => {
     );
     expect(starts).toBe(2);
     expect(responses).toHaveLength(1);
-    expect(responses[0]?.data.response).toBe(
-      "Error: The agent could not respond right now. Send another message to try again.",
-    );
+    expect(responses[0]?.data.response).toBe(`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`);
     expect(dispatcher.stashedMessages.has(SESSION_KEY)).toBe(true);
     expect(alerts).toHaveLength(1);
     expect(runtimeEvents).toHaveLength(1);
@@ -6660,7 +6657,7 @@ describe("runtime session trace instrumentation", () => {
     expect(getSessionTurn("turn-failed")?.status).toBe("failed");
   });
 
-  it("keeps raw failure diagnostics internal while sanitizing the external response and live state", async () => {
+  it("keeps the chat response sanitized while the live state and observers get the cause", async () => {
     const attachedSource = attachSpeakingOutputChat();
     const rawError =
       "ENOENT: no such file or directory, scandir '/Users/luis/.cache/ravi/plugins/ravi-system/skills/slack'";
@@ -6675,6 +6672,22 @@ describe("runtime session trace instrumentation", () => {
         traceTurnIds.push((data as { traceTurnId?: unknown }).traceTurnId);
       }
     });
+    const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+    setObservationPromptPublisherForTests(async (sessionName, payload) => {
+      published.push({ sessionName, payload });
+    });
+    dbCreateAgent({ id: "trace-failure-observer", cwd: stateDir ?? "/tmp" });
+    dbUpsertObserverRule({
+      id: "trace-failures",
+      scope: "session",
+      sourceSession: SESSION_NAME,
+      observerAgentId: "trace-failure-observer",
+      observerRole: "trace-failures",
+      observerProfileId: "compact",
+      deliveryPolicy: "end_of_turn",
+      metadata: { when: ["turn.failed"] },
+    });
+    ensureObserverBindingsForSession({ sessionName: SESSION_NAME, session: makeSession() });
 
     try {
       await runTraceLoop(
@@ -6687,17 +6700,22 @@ describe("runtime session trace instrumentation", () => {
           },
         ]),
       );
+      await new Promise((resolve) => setTimeout(resolve, 50));
     } finally {
       emitSpy.mockRestore();
+      setObservationPromptPublisherForTests();
     }
 
-    expect(responses).toEqual([
-      "Error: The agent could not complete this request because of an internal runtime error. Please try again.",
-    ]);
+    // The person in the chat gets the sentence; the path never reaches the chat.
+    expect(responses).toEqual([`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.internal}`]);
     expect(responses.join("\n")).not.toContain("/Users/luis");
-    expect(getRuntimeLiveStateForSession(makeSession())?.summary).toBe(
-      "The agent could not complete this request because of an internal runtime error. Please try again.",
-    );
+    // Agents and the operator read the live state and the observer digest: they get the cause
+    // (02/12/2026 error inventory, E4).
+    expect(getRuntimeLiveStateForSession(makeSession())?.summary).toBe(rawError);
+    expect(published).toHaveLength(1);
+    const prompt = String(published[0]?.payload.prompt);
+    expect(prompt).toContain("end: failed: ENOENT: no such file or directory, scandir");
+    expect(prompt).not.toContain("internal runtime error");
 
     const terminal = listSessionEventsForTest(SESSION_KEY).find((event) => event.eventType === "turn.failed");
     expect(terminal?.error).toBe(rawError);
