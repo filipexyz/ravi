@@ -4,6 +4,7 @@ import { nats } from "../nats.js";
 import { updateSessionContext, updateSessionDisplayName, updateSessionSource } from "../router/index.js";
 import { dbGetSetting } from "../router/router-db.js";
 import { createSessionTraceRunId, recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
+import { logRef } from "../channels/log-ref.js";
 import { logger } from "../utils/logger.js";
 import { DEFAULT_RUNTIME_PROVIDER_ID, assertRuntimeCompatibility } from "./provider-registry.js";
 import { completeRuntimeCredentialAttempt, markRuntimeCredentialAttemptStarted } from "./credential-store.js";
@@ -313,7 +314,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
 
   log.info("startRuntimeSession", {
     sessionName,
-    dbSessionKey,
+    sessionRef: logRef(dbSessionKey),
     provider: runtimeProviderId,
     providerSessionId: canResumeStoredSession ? storedProviderSessionId : undefined,
     willResume: canResumeStoredSession,

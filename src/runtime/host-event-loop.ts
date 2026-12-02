@@ -4029,7 +4029,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           log.info("Assistant message", {
             runId,
             interrupted: streaming.interrupted,
-            text: messageText.slice(0, 100),
+            answerChars: messageText.length,
           });
 
           if (streaming.interrupted) {
