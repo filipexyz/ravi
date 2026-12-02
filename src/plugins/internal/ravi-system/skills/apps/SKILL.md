@@ -64,9 +64,14 @@ testando o router.
 ## Loja De Apps
 
 Apps de terceiros chegam pela loja oficial (indice assinado em
-`filipexyz/ravi-apps`). Instalar e liberar sao decisoes do operador, no
-terminal dele; de um turno de agente esses comandos saem `APP_STORE_OPERATOR_ONLY`
-(exit 3). O agente pode procurar e conferir:
+`filipexyz/ravi-apps`). Instalar e confiar sao decisoes do dono, mas ninguem
+precisa de terminal: de um turno, `ravi apps install --from <pasta absoluta>
+[--allow <agente>] [--trust] --execute` e `ravi apps trust <id> --execute`
+pedem ao dono no canal dele (cartao no Slack, "aprovo" no WhatsApp) e devolvem
+`pending` com o id do pedido; acompanhe com `ravi permissions request-status
+<id>`. `uninstall`, `revoke` e `untrust` so tiram poder e rodam direto do
+turno. `update`, `rollback` e `allow` ainda saem `APP_STORE_OPERATOR_ONLY`
+(exit 3) ate ganharem o mesmo pedido ao dono. O agente pode procurar e conferir:
 
 ```bash
 ravi apps search [texto] --json

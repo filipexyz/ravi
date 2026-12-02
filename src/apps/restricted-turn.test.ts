@@ -253,9 +253,6 @@ describe("restricted app sandbox exception", () => {
       await expect(asked).rejects.toBeInstanceOf(ContractError);
       // No approval adapter in this fixture: the owner cannot be reached, so nothing was requested or applied.
       await expect(asked).rejects.toMatchObject({ code: "APP_APPROVAL_UNAVAILABLE" });
-      await expect(
-        runWithContext({ transport, agentId: "held-app", context }, async () => cli.untrust("sample", true)),
-      ).rejects.toBeInstanceOf(ContractError);
     }
     expect(isAppTrusted(record(), env)).toBe(false);
     process.env.RAVI_CONTEXT_KEY = key;
@@ -265,6 +262,18 @@ describe("restricted app sandbox exception", () => {
     expect(() => cli.trust("sample", true, false)).toThrow(ContractError);
     expect(cli.trust("sample", true, true)).toMatchObject({ trusted: true });
     expect(cli.untrust("sample", true).trusted).toBe(false);
+  });
+
+  it("untrust only takes power away, so a turn runs it directly", async () => {
+    process.env.RAVI_STATE_DIR = dir;
+    const cli = new AppsCommands();
+    expect(cli.trust("sample", true, true)).toMatchObject({ trusted: true });
+    expect(isAppTrusted(record(), env)).toBe(true);
+    const result = await runWithContext({ transport: "gateway", agentId: "held-app", context }, async () =>
+      cli.untrust("sample", true),
+    );
+    expect(result).toEqual({ id: "sample", trusted: false, changed: true });
+    expect(isAppTrusted(record(), env)).toBe(false);
   });
 
   it("accepts quoted literal data while refusing active expansions and malformed quoting", () => {
