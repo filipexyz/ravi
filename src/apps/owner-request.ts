@@ -29,7 +29,7 @@ export function buildAppTrustPlan(appId: string, env: NodeJS.ProcessEnv = proces
     throw new AppRequestPlanError(
       "APP_TRUST_NOT_REQUESTED",
       `App ${record.id} has no valid manifest requesting sandbox.callableFromRestrictedTurns, so there is nothing to trust.`,
-      `Fix the manifest (${record.path}) to request sandbox.callableFromRestrictedTurns, or install the revised folder with: ravi apps request-install --from <absolute folder> --trust --execute`,
+      `Fix the manifest (${record.path}) to request sandbox.callableFromRestrictedTurns, or install the revised folder with: ravi apps install --from <absolute folder> --trust --execute`,
     );
   }
   const id = record.manifest.id;

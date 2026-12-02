@@ -1591,6 +1591,42 @@ class AppsImportCliReturn {
 
 AppsImportCliReturn appsImportCliReturnFromJson(Object? json) => AppsImportCliReturn.fromJsonValue(json);
 
+class AppsInstallOptions {
+  const AppsInstallOptions({this.allow, this.allowCode, this.execute, this.from, this.trust, this.version});
+
+  final String? allow;
+  final bool? allowCode;
+  final bool? execute;
+  final String? from;
+  final bool? trust;
+  final String? version;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (allow != null) {
+      into["allow"] = RaviJson.from(allow);
+    }
+    if (allowCode != null) {
+      into["allowCode"] = RaviJson.from(allowCode);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (from != null) {
+      into["from"] = RaviJson.from(from);
+    }
+    if (trust != null) {
+      into["trust"] = RaviJson.from(trust);
+    }
+    if (version != null) {
+      into["version"] = RaviJson.from(version);
+    }
+  }
+}
+
+typedef AppsInstallReturn = RaviJson;
+
+AppsInstallReturn appsInstallReturnFromJson(Object? json) => RaviJson.from(json);
+
 class AppsListOptions {
   const AppsListOptions({this.limit, this.offset, this.source});
 
@@ -1694,110 +1730,6 @@ class AppsRefreshReturn {
 }
 
 AppsRefreshReturn appsRefreshReturnFromJson(Object? json) => AppsRefreshReturn.fromJsonValue(json);
-
-class AppsRequestInstallOptions {
-  const AppsRequestInstallOptions({this.allow, this.allowCode, this.execute, this.from, this.trust});
-
-  final String? allow;
-  final bool? allowCode;
-  final bool? execute;
-  final String? from;
-  final bool? trust;
-
-  void encodeBody(Map<String, RaviJson> into) {
-    if (allow != null) {
-      into["allow"] = RaviJson.from(allow);
-    }
-    if (allowCode != null) {
-      into["allowCode"] = RaviJson.from(allowCode);
-    }
-    if (execute != null) {
-      into["execute"] = RaviJson.from(execute);
-    }
-    if (from != null) {
-      into["from"] = RaviJson.from(from);
-    }
-    if (trust != null) {
-      into["trust"] = RaviJson.from(trust);
-    }
-  }
-}
-
-class AppsRequestInstallReturn {
-  const AppsRequestInstallReturn({required this.app, required this.deliveries, required this.expiresAt, required this.hints, required this.profile, required this.requestId, required this.reused, required this.status});
-
-  final String app;
-  final List<RaviJson> deliveries;
-  final double expiresAt;
-  final List<String> hints;
-  final String profile;
-  final String requestId;
-  final bool reused;
-  final String status;
-
-  factory AppsRequestInstallReturn.fromJson(Map<String, Object?> json) {
-    return AppsRequestInstallReturn(
-      app: raviJsonAsString(json["app"]),
-      deliveries: raviJsonAsList(json["deliveries"], RaviJson.from),
-      expiresAt: raviJsonAsDouble(json["expiresAt"]),
-      hints: raviJsonAsList(json["hints"], raviJsonAsString),
-      profile: raviJsonAsString(json["profile"]),
-      requestId: raviJsonAsString(json["requestId"]),
-      reused: raviJsonAsBool(json["reused"]),
-      status: raviJsonAsString(json["status"]),
-    );
-  }
-
-  static AppsRequestInstallReturn fromJsonValue(Object? json) {
-    return AppsRequestInstallReturn.fromJson(raviJsonObject(json, "AppsRequestInstallReturn"));
-  }
-}
-
-AppsRequestInstallReturn appsRequestInstallReturnFromJson(Object? json) => AppsRequestInstallReturn.fromJsonValue(json);
-
-class AppsRequestTrustOptions {
-  const AppsRequestTrustOptions({this.execute});
-
-  final bool? execute;
-
-  void encodeBody(Map<String, RaviJson> into) {
-    if (execute != null) {
-      into["execute"] = RaviJson.from(execute);
-    }
-  }
-}
-
-class AppsRequestTrustReturn {
-  const AppsRequestTrustReturn({required this.app, required this.deliveries, required this.expiresAt, required this.hints, required this.profile, required this.requestId, required this.reused, required this.status});
-
-  final String app;
-  final List<RaviJson> deliveries;
-  final double expiresAt;
-  final List<String> hints;
-  final String profile;
-  final String requestId;
-  final bool reused;
-  final String status;
-
-  factory AppsRequestTrustReturn.fromJson(Map<String, Object?> json) {
-    return AppsRequestTrustReturn(
-      app: raviJsonAsString(json["app"]),
-      deliveries: raviJsonAsList(json["deliveries"], RaviJson.from),
-      expiresAt: raviJsonAsDouble(json["expiresAt"]),
-      hints: raviJsonAsList(json["hints"], raviJsonAsString),
-      profile: raviJsonAsString(json["profile"]),
-      requestId: raviJsonAsString(json["requestId"]),
-      reused: raviJsonAsBool(json["reused"]),
-      status: raviJsonAsString(json["status"]),
-    );
-  }
-
-  static AppsRequestTrustReturn fromJsonValue(Object? json) {
-    return AppsRequestTrustReturn.fromJson(raviJsonObject(json, "AppsRequestTrustReturn"));
-  }
-}
-
-AppsRequestTrustReturn appsRequestTrustReturnFromJson(Object? json) => AppsRequestTrustReturn.fromJsonValue(json);
 
 class AppsRunOptions {
   const AppsRunOptions({this.execute});
@@ -2010,6 +1942,22 @@ class AppsShowReturn {
 }
 
 AppsShowReturn appsShowReturnFromJson(Object? json) => AppsShowReturn.fromJsonValue(json);
+
+class AppsTrustOptions {
+  const AppsTrustOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef AppsTrustReturn = RaviJson;
+
+AppsTrustReturn appsTrustReturnFromJson(Object? json) => RaviJson.from(json);
 
 class AppsVerifyReturn {
   const AppsVerifyReturn({required this.apps, required this.ok});

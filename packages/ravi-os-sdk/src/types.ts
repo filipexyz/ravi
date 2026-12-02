@@ -1835,6 +1835,39 @@ export type AppsImportCliReturn = {
   warnings: string[];
 };
 
+/** Input shape for `apps.install`. */
+export type AppsInstallInput = {
+  allow?: string;
+  allowCode?: boolean;
+  execute?: boolean;
+  from?: string;
+  id?: string;
+  trust?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.install`. */
+export type AppsInstallReturn = ({
+  exposedTo: string[];
+  id: string;
+  installed: true;
+  treeHash: string;
+  trusted: boolean;
+  version: string;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
 /** Input shape for `apps.list`. */
 export type AppsListInput = {
   limit?: string;
@@ -2025,51 +2058,6 @@ export type AppsRefreshReturn = {
   source: string;
 };
 
-/** Input shape for `apps.request-install`. */
-export type AppsRequestInstallInput = {
-  allow?: string;
-  allowCode?: boolean;
-  execute?: boolean;
-  from?: string;
-  trust?: boolean;
-};
-
-/** Return shape for `apps.request-install`. */
-export type AppsRequestInstallReturn = {
-  app: string;
-  deliveries: Array<{
-    channel: string;
-    contactId: string;
-  }>;
-  expiresAt: number;
-  hints: string[];
-  profile: "app-trust" | "app-install";
-  requestId: string;
-  reused: boolean;
-  status: "pending";
-};
-
-/** Input shape for `apps.request-trust`. */
-export type AppsRequestTrustInput = {
-  execute?: boolean;
-  id: string;
-};
-
-/** Return shape for `apps.request-trust`. */
-export type AppsRequestTrustReturn = {
-  app: string;
-  deliveries: Array<{
-    channel: string;
-    contactId: string;
-  }>;
-  expiresAt: number;
-  hints: string[];
-  profile: "app-trust" | "app-install";
-  requestId: string;
-  reused: boolean;
-  status: "pending";
-};
-
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -2258,6 +2246,31 @@ export type AppsShowReturn = {
     warnings: string[];
   };
 };
+
+/** Input shape for `apps.trust`. */
+export type AppsTrustInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.trust`. */
+export type AppsTrustReturn = ({
+  changed: boolean;
+  id: string;
+  trusted: boolean;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
 
 /** Input shape for `apps.verify`. */
 export type AppsVerifyInput = {

@@ -373,20 +373,23 @@ export function gatewayTransportFailureError(op: string, caughtError: unknown): 
  * gateway route table by design, so the dispatch could only ever answer 404; the
  * real reason is that the command belongs to the operator's terminal.
  */
-export function cliOnlyCommandError(
-  op: string,
-  inTurn?: { readonly message: string; readonly suggestedAction: string },
-): ContractError {
-  const base =
-    "This command is exclusive to the local CLI and has no remote-call semantics: it cannot run from a turn inside a runtime session.";
-  const message = inTurn ? `${base} ${inTurn.message}` : base;
-  return new ContractError(op, "CLI_ONLY_COMMAND", message, 2, {
-    ...errorDiagnostic(message, { operation: op }),
-    ...{
-      retryable: false,
-      suggestedAction: inTurn?.suggestedAction ?? "Run it from a terminal on the host, outside a session turn.",
+export function cliOnlyCommandError(op: string): ContractError {
+  return new ContractError(
+    op,
+    "CLI_ONLY_COMMAND",
+    "This command is exclusive to the local CLI and has no remote-call semantics: it cannot run from a turn inside a runtime session.",
+    2,
+    {
+      ...errorDiagnostic(
+        "This command is exclusive to the local CLI and has no remote-call semantics: it cannot run from a turn inside a runtime session.",
+        { operation: op },
+      ),
+      ...{
+        retryable: false,
+        suggestedAction: "Run it from a terminal on the host, outside a session turn.",
+      },
     },
-  });
+  );
 }
 
 export function parseUnixGatewayUrl(raw: string): string | null {

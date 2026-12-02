@@ -254,9 +254,12 @@ operator's terminal, so an owner on WhatsApp was told to SSH into the server
 (NBA, 02/12 18:11Z). Installing or trusting an app widens what restricted turns
 and agents may run, so it follows the same owner request as raising an agent:
 
-- `ravi apps request-trust <id>` and `ravi apps request-install --from <absolute
-  folder> [--allow <agents>] [--trust]` build plans `app-trust` and
-  `app-install` in the grant-request core. Both need the owner
+- `apps trust` and `apps install` are no longer `@CliOnly` (direction of
+  02/12 18:19Z: nothing in the CLI is refused for being CLI-only). From a turn,
+  `ravi apps trust <id>` and `ravi apps install --from <absolute folder>
+  [--allow <agents>] [--trust]` build plans `app-trust` and `app-install` in
+  the grant-request core and return `pending`; from the operator's terminal
+  they apply directly. Both need the owner
   (`planNeedsOwner`). The plan pins what the owner reads: manifest path and
   SHA-256 (and what was trusted before); folder tree hash, version, the version
   it replaces, the grants added and dropped, the agents that will see it, and
@@ -267,10 +270,7 @@ and agents may run, so it follows the same owner request as raising an agent:
   records the reason on the request (`request-status` shows it).
 - Request identity is a key per profile and every pinned field
   (`planExactKey`); the cooldown after a "no" is per app (`planTargetKey`), so a
-  refused trust cannot be asked again through `request-install --trust`.
-- The refusal of a `@CliOnly` command can name an in-turn alternative
-  (`@CliOnly({ inTurn })`); `apps trust` and `apps install` name the requests
-  above instead of "run it from a terminal".
-- Not covered here (follow-ups): `apps allow` and `update`/`rollback` of
-  official apps still need the terminal; `untrust`, `uninstall` and `revoke`
-  reduce authority and stay with the operator.
+  refused trust cannot be asked again through `install --trust`.
+- Not covered here (follow-ups, design in the PR): official-index install,
+  `apps allow`, `update`, `rollback` through the same owner request; ending
+  `CLI_ONLY_COMMAND` for every other command.

@@ -10239,6 +10239,148 @@ export const AppsImportCliReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `apps.install`. */
+export const AppsInstallInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "allow": {
+      "description": "Comma-separated agents that see and run the app after install",
+      "type": "string"
+    },
+    "allowCode": {
+      "description": "With --from: accept an app that runs commands other than ravi",
+      "type": "boolean"
+    },
+    "execute": {
+      "description": "Install (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "from": {
+      "description": "Install a local app folder instead of the index (absolute path when called from a turn)",
+      "type": "string"
+    },
+    "id": {
+      "description": "App id in the index (omit with --from)",
+      "type": "string"
+    },
+    "trust": {
+      "description": "Also trust the installed manifest for restricted turns",
+      "type": "boolean"
+    },
+    "version": {
+      "description": "Exact version (default: newest installable)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `apps.install`. */
+export const AppsInstallReturnSchema = {
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "exposedTo": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "const": true,
+          "type": "boolean"
+        },
+        "treeHash": {
+          "type": "string"
+        },
+        "trusted": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installed",
+        "id",
+        "version",
+        "treeHash",
+        "exposedTo",
+        "trusted"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `apps.list`. */
 export const AppsListInputSchema = {
   "additionalProperties": false,
@@ -11385,185 +11527,6 @@ export const AppsRefreshReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
-/** JSON Schema for the input body of `apps.request-install`. */
-export const AppsRequestInstallInputSchema = {
-  "additionalProperties": false,
-  "properties": {
-    "allow": {
-      "description": "Comma-separated agents that see and run the app after install",
-      "type": "string"
-    },
-    "allowCode": {
-      "description": "Accept an app that runs commands other than ravi",
-      "type": "boolean"
-    },
-    "execute": {
-      "description": "Send the request to the owner. Without it, prints the plan and exits 3",
-      "type": "boolean"
-    },
-    "from": {
-      "description": "Absolute path of the app folder on the host (holds ravi.app.json)",
-      "type": "string"
-    },
-    "trust": {
-      "description": "Also trust the installed manifest for restricted turns",
-      "type": "boolean"
-    }
-  },
-  "type": "object"
-} as const satisfies SdkJsonSchema;
-
-/** JSON Schema for the return shape of `apps.request-install`. */
-export const AppsRequestInstallReturnSchema = {
-  "additionalProperties": false,
-  "properties": {
-    "app": {
-      "type": "string"
-    },
-    "deliveries": {
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "channel": {
-            "type": "string"
-          },
-          "contactId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "contactId",
-          "channel"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "expiresAt": {
-      "type": "number"
-    },
-    "hints": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "profile": {
-      "enum": [
-        "app-trust",
-        "app-install"
-      ],
-      "type": "string"
-    },
-    "requestId": {
-      "type": "string"
-    },
-    "reused": {
-      "type": "boolean"
-    },
-    "status": {
-      "const": "pending",
-      "type": "string"
-    }
-  },
-  "required": [
-    "status",
-    "requestId",
-    "reused",
-    "expiresAt",
-    "profile",
-    "app",
-    "deliveries",
-    "hints"
-  ],
-  "type": "object"
-} as const satisfies SdkJsonSchema;
-
-/** JSON Schema for the input body of `apps.request-trust`. */
-export const AppsRequestTrustInputSchema = {
-  "additionalProperties": false,
-  "properties": {
-    "execute": {
-      "description": "Send the request to the owner. Without it, prints the plan and exits 3",
-      "type": "boolean"
-    },
-    "id": {
-      "description": "App id",
-      "type": "string"
-    }
-  },
-  "required": [
-    "id"
-  ],
-  "type": "object"
-} as const satisfies SdkJsonSchema;
-
-/** JSON Schema for the return shape of `apps.request-trust`. */
-export const AppsRequestTrustReturnSchema = {
-  "additionalProperties": false,
-  "properties": {
-    "app": {
-      "type": "string"
-    },
-    "deliveries": {
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "channel": {
-            "type": "string"
-          },
-          "contactId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "contactId",
-          "channel"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "expiresAt": {
-      "type": "number"
-    },
-    "hints": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "profile": {
-      "enum": [
-        "app-trust",
-        "app-install"
-      ],
-      "type": "string"
-    },
-    "requestId": {
-      "type": "string"
-    },
-    "reused": {
-      "type": "boolean"
-    },
-    "status": {
-      "const": "pending",
-      "type": "string"
-    }
-  },
-  "required": [
-    "status",
-    "requestId",
-    "reused",
-    "expiresAt",
-    "profile",
-    "app",
-    "deliveries",
-    "hints"
-  ],
-  "type": "object"
-} as const satisfies SdkJsonSchema;
-
 /** JSON Schema for the input body of `apps.run`. */
 export const AppsRunInputSchema = {
   "additionalProperties": false,
@@ -12581,6 +12544,115 @@ export const AppsShowReturnSchema = {
     "app"
   ],
   "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `apps.trust`. */
+export const AppsTrustInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Trust it (terminal), or send the request to the owner (turn). Without it, prints the plan and exits 3",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "App id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `apps.trust`. */
+export const AppsTrustReturnSchema = {
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "trusted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "trusted",
+        "changed"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
 } as const satisfies SdkJsonSchema;
 
 /** JSON Schema for the input body of `apps.verify`. */

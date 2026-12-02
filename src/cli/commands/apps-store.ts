@@ -26,7 +26,11 @@ import {
 import { loadCachedSource, refreshSource } from "../../apps/store/source.js";
 import { OFFICIAL_APP_SOURCE } from "../../apps/store/trust.js";
 import { AppStoreError } from "../../apps/store/types.js";
-import { normalizeAppId } from "../../apps/service.js";
+import { AppRequestPlanError, buildAppInstallPlan } from "../../apps/owner-request.js";
+import { trustApp } from "../../apps/trust.js";
+import type { AppInstallGrantPlan } from "../../permissions/grant-requests/types.js";
+import { appsOwnerRequestReturnSchema, failAppRequestPlan, sendAppOwnerRequest } from "../app-owner-request.js";
+import { getAppManifest, normalizeAppId } from "../../apps/service.js";
 import {
   CONTRACT_EXIT_POLICY,
   CONTRACT_EXIT_USAGE,
@@ -65,14 +69,6 @@ function requireOperatorTerminal(op: string, asJson?: boolean): void {
     asJson,
     exitCode: CONTRACT_EXIT_POLICY,
     diagnostic: errorDiagnostic(message, { operation: op }),
-    ...(op === "apps install"
-      ? {
-          details: {
-            suggestedAction:
-              "From a turn: ravi apps request-install --from <absolute folder> --allow <agent> --trust --execute (drop --allow or --trust when not needed); the owner approves it on Slack or WhatsApp.",
-          },
-        }
-      : {}),
   });
 }
 
@@ -248,34 +244,91 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "install", description: "Install an app from the official index, or from a folder with --from" })
-  @CommandAccess({ kind: "mutate", resource: "apps", action: "install", risk: "high", requiresConfirmation: true })
-  @CliOnly({
-    inTurn: {
-      message: "From a turn, ask the installation owner to approve a folder install in their channel instead.",
-      suggestedAction:
-        "ravi apps request-install --from <absolute folder> --allow <agent> --trust --execute (drop --allow or --trust when not needed; the owner approves on Slack or WhatsApp, and nothing changes until then)",
-    },
+  @Command({
+    name: "install",
+    description:
+      "Install an app from the official index, or from a folder with --from. From a turn, a folder install asks the installation owner, who approves in their channel",
   })
+  @CommandAccess({ kind: "mutate", resource: "apps", action: "install", risk: "high", requiresConfirmation: true })
+  @Returns(
+    z.union([
+      z.object({
+        installed: z.literal(true),
+        id: z.string(),
+        version: z.string(),
+        treeHash: z.string(),
+        exposedTo: z.array(z.string()),
+        trusted: z.boolean(),
+      }),
+      appsOwnerRequestReturnSchema,
+    ]),
+  )
   async install(
     @Arg("id", { required: false, description: "App id in the index (omit with --from)" }) id?: string,
     @Option({ flags: "--version <version>", description: "Exact version (default: newest installable)" })
     version?: string,
-    @Option({ flags: "--from <dir>", description: "Install a local app folder instead of the index" }) from?: string,
+    @Option({
+      flags: "--from <dir>",
+      description: "Install a local app folder instead of the index (absolute path when called from a turn)",
+    })
+    from?: string,
     @Option({ flags: "--allow-code", description: "With --from: accept an app that runs commands other than ravi" })
     allowCode?: boolean,
+    @Option({ flags: "--allow <agents>", description: "Comma-separated agents that see and run the app after install" })
+    allow?: string,
+    @Option({ flags: "--trust", description: "Also trust the installed manifest for restricted turns" })
+    trust?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
-    @Option({ flags: "--execute", description: "Install; default is a dry-run that shows the plan (exit 3)" })
+    @Option({
+      flags: "--execute",
+      description:
+        "Install (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+    })
     execute?: boolean,
   ) {
     const op = "apps install";
-    requireOperatorTerminal(op, asJson);
     if (!id && !from) {
       contractFail(op, "USAGE_ERROR", "Give an app id, or --from <dir>.", {
         asJson,
         exitCode: CONTRACT_EXIT_USAGE,
         diagnostic: errorDiagnostic("Give an app id, or --from <dir>.", { operation: op }),
       });
+    }
+    const allowAgents = (allow ?? "").split(",");
+    if (hasRuntimeInvocationContext()) {
+      if (!from) {
+        contractFail(
+          op,
+          "APP_INSTALL_OFFICIAL_FROM_TURN_UNSUPPORTED",
+          "Installing from the official index is not yet offered to the owner from a turn: only a folder install (--from) is.",
+          {
+            asJson,
+            exitCode: CONTRACT_EXIT_POLICY,
+            diagnostic: errorDiagnostic("official install from a turn has no owner plan yet", { operation: op }),
+            details: {
+              suggestedAction:
+                "Install the app's folder with --from <absolute folder> --execute (the owner approves it), or ask the operator to run ravi apps install <id> --execute.",
+            },
+          },
+        );
+      }
+      // A turn never installs itself and is never sent to a terminal: the owner approves the exact plan.
+      let plan: AppInstallGrantPlan;
+      try {
+        plan = buildAppInstallPlan({
+          sourceDir: from.trim(),
+          allowCode: allowCode === true,
+          trust: trust === true,
+          allowAgents,
+        });
+        if (id && plan.appId !== appId(op, id, asJson)) {
+          throw new AppStoreError("APP_PACKAGE_INVALID", `The folder holds app ${plan.appId}, not ${id}.`, 2);
+        }
+      } catch (error) {
+        if (error instanceof AppRequestPlanError) failAppRequestPlan(op, error, asJson);
+        failStore(op, error, asJson);
+      }
+      return sendAppOwnerRequest(op, plan, { asJson, execute: execute === true });
     }
     try {
       const prepared = from
@@ -286,14 +339,40 @@ export class AppsStoreCommands {
       }
       if (!execute) {
         if (!asJson) printPlan(prepared.plan);
-        contractDryRun(op, { ...prepared.plan }, { asJson });
+        contractDryRun(op, { ...prepared.plan, allow: allowAgents.filter(Boolean), trust: trust === true }, { asJson });
       }
       const receipt = commitChange(prepared);
-      const payload = { installed: true, plan: prepared.plan, receipt };
+      let exposedTo = receipt.exposedTo;
+      for (const agent of [...new Set(allowAgents.map((entry) => entry.trim()).filter(Boolean))]) {
+        exposedTo = setExposure(receipt.id, agent, true).receipt.exposedTo;
+      }
+      let trusted = false;
+      if (trust === true) {
+        const record = getAppManifest(receipt.id);
+        if (!record.valid || record.manifest?.sandbox?.callableFromRestrictedTurns !== true) {
+          throw new AppStoreError(
+            "APP_TRUST_NOT_REQUESTED",
+            `${receipt.id} was installed, but its manifest does not request sandbox.callableFromRestrictedTurns: it was not trusted.`,
+            3,
+          );
+        }
+        trustApp(record);
+        trusted = true;
+      }
+      const payload = {
+        installed: true as const,
+        id: receipt.id,
+        version: receipt.version,
+        treeHash: receipt.treeHash,
+        exposedTo,
+        trusted,
+      };
       if (asJson) printJson(payload);
       else {
-        console.log(`Installed ${receipt.id}@${receipt.version}. No agent sees it yet.`);
-        console.log(`Next: ravi apps allow ${receipt.id} --agent <agent> --execute`);
+        console.log(`Installed ${receipt.id}@${receipt.version}.${trusted ? " Trusted for restricted turns." : ""}`);
+        if (exposedTo.length === 0)
+          console.log(`No agent sees it yet. Next: ravi apps allow ${receipt.id} --agent <agent> --execute`);
+        else console.log(`Visible to ${exposedTo.join(", ")}.`);
       }
       return payload;
     } catch (error) {

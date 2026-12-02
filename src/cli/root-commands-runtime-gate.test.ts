@@ -45,20 +45,6 @@ describe("root commands inside a runtime context", () => {
     });
   }
 
-  for (const [args, next] of [
-    [["apps", "trust", "nba", "--json"], "ravi apps request-trust <id> --execute"],
-    [["apps", "install", "--from", "/srv/app", "--json"], "ravi apps request-install --from <absolute folder>"],
-  ] as const) {
-    it(`refuses ravi ${args.slice(0, 2).join(" ")} in a turn and names the owner request instead of a terminal`, () => {
-      const result = runCli([...args], "rctx_dummy_root_gate");
-      expect(result.status).toBe(2);
-      const error = JSON.parse(result.stdout).error;
-      expect(error.code).toBe("CLI_ONLY_COMMAND");
-      expect(error.suggestedAction).toContain(next);
-      expect(error.suggestedAction).not.toContain("terminal");
-    });
-  }
-
   it("sends ravi update through the gateway (ravi daemon update), never installing in-process", () => {
     const result = runCli(["update", "--next", "--json"], "rctx_dummy_root_gate");
     expect(result.status).toBe(1);

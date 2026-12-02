@@ -243,23 +243,27 @@ describe("restricted app sandbox exception", () => {
     }
   });
 
-  it("only the local operator can trust; gateway and tools cannot mutate even with execute", async () => {
+  it("a turn never trusts directly: it asks the owner (here none can be reached), and only the local operator applies", async () => {
     process.env.RAVI_STATE_DIR = dir;
     const cli = new AppsCommands();
     for (const transport of ["tool", "gateway"] as const) {
-      await expect(
-        runWithContext({ transport, agentId: "held-app", context }, async () => cli.trust("sample", true, true)),
-      ).rejects.toBeInstanceOf(ContractError);
+      const asked = runWithContext({ transport, agentId: "held-app", context }, async () =>
+        cli.trust("sample", true, true),
+      );
+      await expect(asked).rejects.toBeInstanceOf(ContractError);
+      // No approval adapter in this fixture: the owner cannot be reached, so nothing was requested or applied.
+      await expect(asked).rejects.toMatchObject({ code: "APP_APPROVAL_UNAVAILABLE" });
       await expect(
         runWithContext({ transport, agentId: "held-app", context }, async () => cli.untrust("sample", true)),
       ).rejects.toBeInstanceOf(ContractError);
     }
     expect(isAppTrusted(record(), env)).toBe(false);
     process.env.RAVI_CONTEXT_KEY = key;
-    expect(() => cli.trust("sample", true, true)).toThrow();
+    await expect(cli.trust("sample", true, true)).rejects.toBeInstanceOf(ContractError);
+    expect(isAppTrusted(record(), env)).toBe(false);
     delete process.env.RAVI_CONTEXT_KEY;
-    expect(() => cli.trust("sample", true, false)).toThrow();
-    expect(cli.trust("sample", true, true).trusted).toBe(true);
+    expect(() => cli.trust("sample", true, false)).toThrow(ContractError);
+    expect(cli.trust("sample", true, true)).toMatchObject({ trusted: true });
     expect(cli.untrust("sample", true).trusted).toBe(false);
   });
 
