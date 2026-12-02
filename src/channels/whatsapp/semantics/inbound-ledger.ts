@@ -380,10 +380,15 @@ export interface RecordInboundLedgerInput {
   provenance: InboundProvenance;
 }
 
+/** What the ledger wrote: the id of the canonical `chat_messages` row (not the provider id), for the channel backend. */
+export interface RecordInboundLedgerResult {
+  readonly canonicalMessageId: string;
+}
+
 /** Write the message row and the chat participant, then queue the contact tag rules. */
-export function recordInboundLedger(input: RecordInboundLedgerInput): void {
+export function recordInboundLedger(input: RecordInboundLedgerInput): RecordInboundLedgerResult {
   const { actor, content, editInfo, provenance, rawPayload } = input;
-  dbUpsertChatMessage({
+  const stored = dbUpsertChatMessage({
     chatId: input.canonicalChatId,
     channel: input.channel,
     instanceId: input.instanceId,
@@ -465,4 +470,5 @@ export function recordInboundLedger(input: RecordInboundLedgerInput): void {
       }
     });
   }
+  return { canonicalMessageId: stored.canonicalMessageId };
 }

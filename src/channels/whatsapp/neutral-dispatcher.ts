@@ -316,7 +316,10 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
     let request: ChannelIngressRequest;
     try {
       request = buildNativeIngressRequest({ message: input, agentId, receivedAtMs: this.deps.now() });
-      ingress = await this.deps.accept(await this.deps.toResolved(request, result));
+      // The backend looks the message up by the canonical row the ledger wrote, never by the provider id: the neutral
+      // dispatch only knows the provider id, so the native path names the row here.
+      const canonical = { chatId: result.canonical.chatId, messageId: input.canonicalMessageId };
+      ingress = await this.deps.accept(await this.deps.toResolved(request, { ...result, canonical }));
     } catch (error) {
       log.warn("The channel backend did not take the message; it will be retried", {
         instance: input.instance,

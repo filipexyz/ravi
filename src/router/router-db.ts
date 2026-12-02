@@ -6318,6 +6318,12 @@ function selectChannelBackendIngressReceipt(
 }
 
 function channelBackendMessageWithSortKey(database: Database, messageId: string): ChatMessageWithSortKey {
+  const message = channelBackendMessageWithSortKeyOrNull(database, messageId);
+  if (!message) throw new Error(`Channel backend ingress message not found: ${messageId}`);
+  return message;
+}
+
+function channelBackendMessageWithSortKeyOrNull(database: Database, messageId: string): ChatMessageWithSortKey | null {
   const row = database
     .prepare(
       `
@@ -6328,8 +6334,7 @@ function channelBackendMessageWithSortKey(database: Database, messageId: string)
     `,
     )
     .get(messageId) as ChatMessageWithSortKeyRow | undefined;
-  if (!row) throw new Error(`Channel backend ingress message not found: ${messageId}`);
-  return rowToChatMessageWithSortKey(row);
+  return row ? rowToChatMessageWithSortKey(row) : null;
 }
 
 function normalizeChannelBackendSessionKey(value: string): string {
@@ -6381,7 +6386,17 @@ function acceptChannelBackendIngress(
   if (input.canonical) {
     chatId = normalizeCanonicalChatId(input.canonical.chatId);
     const messageId = normalizeOpaqueCanonicalId(input.canonical.messageId, "canonical.messageId");
-    message = channelBackendMessageWithSortKey(database, messageId);
+    const found = channelBackendMessageWithSortKeyOrNull(database, messageId);
+    if (!found) {
+      // Name the key that was not found, never the text or the sender: a provider id passed where a canonical row id
+      // belongs is the usual cause (a native line handed the WhatsApp message id).
+      throw new Error(
+        `Canonical Channel ingress Message not found: messageId=${messageId} chatId=${chatId} ` +
+          `channel=${input.external.channelKind} channelInstanceId=${channelInstanceId} ` +
+          "(canonical.messageId must be the chat_messages row id, not the provider message id)",
+      );
+    }
+    message = found;
     if (message.chatId !== chatId) {
       throw new Error("Canonical Channel ingress Message does not belong to its Chat");
     }
