@@ -129,6 +129,32 @@ function samePlanTarget(a: GrantRequestPlan, b: GrantRequestPlan): boolean {
   );
 }
 
+/** Same target, whatever the pinned profiles: the agent, or the contact in the chat. */
+function sameRequestTarget(a: GrantRequestPlan, b: GrantRequestPlan): boolean {
+  if (a.profile === "agent-full-access" || b.profile === "agent-full-access") {
+    return a.profile === "agent-full-access" && b.profile === "agent-full-access" && a.agentId === b.agentId;
+  }
+  return a.contactId === b.contactId && a.chatId === b.chatId;
+}
+
+/**
+ * The latest request for the same target that an approver rejected at or after
+ * `since`. Asking again right after a "no" only sends the owner another prompt.
+ */
+export function findRecentlyRejectedGrantRequest(plan: GrantRequestPlan, since: number): GrantRequestRecord | null {
+  ensureTables();
+  const rows = getDb()
+    .prepare(
+      "SELECT * FROM permission_grant_requests WHERE status = 'rejected' AND decided_at >= ? ORDER BY decided_at DESC",
+    )
+    .all(since) as GrantRequestRow[];
+  for (const row of rows) {
+    const candidate = rowToRecord(row);
+    if (sameRequestTarget(candidate.plan, plan)) return candidate;
+  }
+  return null;
+}
+
 /**
  * An identical ask that is still open: same contact, chat and profile. Asking
  * twice must not send the approver two prompts.

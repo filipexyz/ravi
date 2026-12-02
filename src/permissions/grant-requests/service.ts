@@ -14,6 +14,7 @@ import {
   expireGrantRequests,
   failGrantRequest,
   findOpenGrantRequest,
+  findRecentlyRejectedGrantRequest,
   getGrantRequest,
   listGrantRequestDeliveries,
   recordGrantRequestDelivery,
@@ -39,6 +40,13 @@ export const FULL_ACCESS_CAPABILITY = { permission: "admin", objectType: "system
 
 /** A request nobody answers in this long is gone; the asker has to ask again. */
 export const GRANT_REQUEST_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * After an approver says no, the same target cannot be asked again for this
+ * long: a "no" is not an invitation to insist (the owner is not sent a new
+ * prompt every window by an agent that keeps asking).
+ */
+export const GRANT_REQUEST_REJECTION_COOLDOWN_MS = 30 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
 // Adapter registry. Channels register at boot; the core never imports one.
@@ -66,7 +74,12 @@ export function resetGrantApprovalAdaptersForTest(): void {
 // Errors
 // ---------------------------------------------------------------------------
 
-export type GrantRequestErrorCode = "already_held" | "no_adapter" | "no_eligible_grantor" | "undeliverable";
+export type GrantRequestErrorCode =
+  | "already_held"
+  | "no_adapter"
+  | "no_eligible_grantor"
+  | "undeliverable"
+  | "recently_rejected";
 
 export class GrantRequestError extends Error {
   constructor(
@@ -87,6 +100,8 @@ export interface GrantRequestServiceDependencies {
   readonly now: () => number;
   readonly adapters: () => readonly GrantApprovalChannelAdapter[];
   readonly ttlMs: number;
+  /** How long a rejected target stays closed to new requests. */
+  readonly rejectionCooldownMs?: number;
   /** Best-effort notification of a decision, for whoever is watching. */
   readonly emit?: (topic: string, data: Record<string, unknown>) => Promise<unknown>;
 }
@@ -95,6 +110,7 @@ const defaultDependencies: GrantRequestServiceDependencies = {
   now: Date.now,
   adapters: listGrantApprovalAdapters,
   ttlMs: GRANT_REQUEST_TTL_MS,
+  rejectionCooldownMs: GRANT_REQUEST_REJECTION_COOLDOWN_MS,
 };
 
 // ---------------------------------------------------------------------------
@@ -143,7 +159,13 @@ export function contactHoldsFullAccessInChat(contactId: string, chatId: string):
 
 /** Contacts tagged `permission-owner`: the only approvers of a plan that widens an agent. */
 function ownerContactIds(): Set<string> {
-  return new Set(findContactsByTag("permission-owner").map((contact) => contact.id));
+  // A pending or blocked contact holds no capability, so it is no owner either (checked here
+  // too, not only through the admin gate, so the rule does not rest on another layer).
+  return new Set(
+    findContactsByTag("permission-owner")
+      .filter((contact) => contact.status === "allowed")
+      .map((contact) => contact.id),
+  );
 }
 
 /** The plan would change nothing: the contact already holds it there, or the agent is already full-access. */
@@ -277,6 +299,16 @@ export async function requestGrant(
       return { request: open, deliveries: listGrantRequestDeliveries(open.id), reused: true };
     }
     failGrantRequest(open.id, "no approver it was offered to is still the owner", now);
+  }
+
+  const cooldownMs = dependencies.rejectionCooldownMs ?? GRANT_REQUEST_REJECTION_COOLDOWN_MS;
+  const rejected = cooldownMs > 0 ? findRecentlyRejectedGrantRequest(input.plan, now - cooldownMs) : null;
+  if (rejected?.decidedAt) {
+    const minutes = Math.max(1, Math.ceil((rejected.decidedAt + cooldownMs - now) / 60_000));
+    throw new GrantRequestError(
+      "recently_rejected",
+      `This was rejected ${Math.max(0, Math.round((now - rejected.decidedAt) / 60_000))} min ago (request ${rejected.id}). Nobody was asked; the same target can be asked again in ${minutes} min.`,
+    );
   }
 
   const channelAdapters = dependencies.adapters();

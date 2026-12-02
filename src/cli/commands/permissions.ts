@@ -656,7 +656,15 @@ export class PermissionsCommands {
               profileSlug: FULL_ACCESS_PROFILE,
               scopeType: "chat",
               scopeId: plan.chatId,
-            }) !== null
+            }) !== null &&
+            // A plan that raised the executor is applied only if its ceiling holds admin too.
+            (plan.raiseExecutorCeiling !== true ||
+              canWithCapabilities(
+                materializeSubjectCapabilities("agent", plan.executorAgentId),
+                "admin",
+                "system",
+                "*",
+              ))
           : agentRuntimeProfileOf(plan.agentId) === "full-access"),
       deliveries: deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     };
@@ -1263,6 +1271,14 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
   };
   const mapGrantRequestError = (error: unknown): never => {
     if (!(error instanceof GrantRequestError)) throw error;
+    if (error.code === "recently_rejected") {
+      return policy(
+        "FULL_ACCESS_REQUEST_RECENTLY_REJECTED",
+        error.message,
+        "Nothing was requested. The approver said no; do not ask again until the window ends or something changed, and tell the person who asked.",
+        error,
+      );
+    }
     if (error.code === "already_held") {
       return policy(
         "FULL_ACCESS_ALREADY_HELD",
@@ -1388,6 +1404,14 @@ async function requestAgentFullAccessApproval(
     if (error.code === "already_held") {
       return fail.policy("FULL_ACCESS_ALREADY_HELD", error.message, "Nothing was requested.", error);
     }
+    if (error.code === "recently_rejected") {
+      return fail.policy(
+        "FULL_ACCESS_REQUEST_RECENTLY_REJECTED",
+        error.message,
+        "Nothing was requested. The owner said no; do not ask again until the window ends or something changed, and tell the person who asked.",
+        error,
+      );
+    }
     const code =
       error.code === "no_adapter"
         ? "FULL_ACCESS_APPROVAL_UNAVAILABLE"
@@ -1442,7 +1466,8 @@ async function requestAgentFullAccessApproval(
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
       `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
-      `After approval, lower it with: ravi agents permissions ${agentId} ${beforeProfile === "bootstrap" ? "none" : beforeProfile}`,
+      // The stored capabilities and settings are kept by the raise, so naming the profile back restores the config.
+      `After approval, revert with: ravi agents permissions ${agentId} ${beforeProfile}`,
     ],
   };
 }

@@ -364,6 +364,17 @@ Semantics:
   audited with the approver. No owner reachable: nobody is asked
   (`FULL_ACCESS_APPROVER_UNAVAILABLE`). The refusal of `agents permissions <other>
   full-access` from an agent turn names this request as the next step.
+- After an approver rejects a request, the same target (the agent, or the
+  contact in the chat) cannot be asked again for 30 minutes
+  (`FULL_ACCESS_REQUEST_RECENTLY_REJECTED`, nobody is asked): a "no" is not an
+  invitation to insist, and the owner is not sent a prompt every window. Another
+  target is not held by it. Owners are contacts with the tag AND status
+  `allowed` (a blocked or pending owner is offered nothing), checked again at
+  decision time. `request-status` reads back everything the plan wrote: for a
+  plan that raised the executor, `applied` also needs the executor's ceiling to
+  still hold admin. The revert hint of an agent request names the profile the
+  agent had; the raise keeps the stored capabilities, so running it restores the
+  config.
 - Prompts built from stored names MUST reduce contact names and chat titles to
   plain text (no markup characters), cap them, and show the stable ids
   (`contact:<id>`, `chat:<id>`). A remote `allow`/`resolve` blocked with
