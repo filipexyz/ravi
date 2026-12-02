@@ -1574,10 +1574,26 @@ function isBlockedRemotePlanStringKey(key: string): boolean {
   return segments.some((segment) => REMOTE_PLAN_BLOCKED_STRING_KEY_SEGMENTS.has(segment));
 }
 
+/**
+ * Commands whose handler names its own operation differently from the registry operation the CLI dispatches
+ * (`ravi update` raises its errors as "ravi update", the route is "daemon update"). The envelope is theirs.
+ */
+const REMOTE_ENVELOPE_OP_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  "daemon update": ["ravi update"],
+};
+
+function envelopeOpMatches(expectedOp: string, bodyOp: string): boolean {
+  return bodyOp === expectedOp || (REMOTE_ENVELOPE_OP_ALIASES[expectedOp]?.includes(bodyOp) ?? false);
+}
+
 function isCompleteContractErrorBody(value: unknown, expectedOp?: string): value is CompleteContractErrorBody {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const body = value as Record<string, unknown>;
-  if (body.success !== false || typeof body.op !== "string" || (expectedOp !== undefined && body.op !== expectedOp)) {
+  if (
+    body.success !== false ||
+    typeof body.op !== "string" ||
+    (expectedOp !== undefined && !envelopeOpMatches(expectedOp, body.op))
+  ) {
     return false;
   }
   if (body.exitCode !== 1 && body.exitCode !== 2 && body.exitCode !== 3) return false;
