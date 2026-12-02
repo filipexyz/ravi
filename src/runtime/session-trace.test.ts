@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRecentHistory, saveMessage, getChatDbPath } from "../db.js";
@@ -2557,10 +2558,8 @@ describe("runtime session trace instrumentation", () => {
     expect(error.outage.kind).toBe("usage_limit");
     expect(error.outage.since).toBe(failedAt);
     expect(error.outage.nextRecheckAt).toBe(resetAt);
-    // Chat text: kind and durations, never the label.
-    expect(error.publicMessage).toContain("reached its usage limit");
-    expect(error.publicMessage).toContain("for 20 min");
-    expect(error.publicMessage).toMatch(/frees up in (2 d 23 h|3 d)/);
+    // Chat text: Portuguese, the reason and when it comes back, never the label.
+    expect(error.publicMessage).toBe("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias.");
     expect(error.publicMessage).not.toContain("trace-secret-label");
   });
 
@@ -6359,9 +6358,7 @@ describe("runtime session trace instrumentation", () => {
     );
     expect(starts).toBe(2);
     expect(responses).toHaveLength(1);
-    expect(responses[0]?.data.response).toBe(
-      "Error: The agent could not respond right now. Send another message to try again.",
-    );
+    expect(responses[0]?.data.response).toBe(`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`);
     expect(dispatcher.stashedMessages.has(SESSION_KEY)).toBe(true);
     expect(alerts).toHaveLength(1);
     expect(runtimeEvents).toHaveLength(1);
@@ -6710,9 +6707,7 @@ describe("runtime session trace instrumentation", () => {
     }
 
     // The person in the chat gets the sentence; the path never reaches the chat.
-    expect(responses).toEqual([
-      "Error: The agent could not complete this request because of an internal runtime error. Please try again.",
-    ]);
+    expect(responses).toEqual([`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.internal}`]);
     expect(responses.join("\n")).not.toContain("/Users/luis");
     // Agents and the operator read the live state and the observer digest: they get the cause
     // (02/12/2026 error inventory, E4).

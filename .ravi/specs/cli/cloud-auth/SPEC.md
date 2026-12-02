@@ -206,6 +206,45 @@ the server returns an auth-expired response.
 If refresh fails with revoked, reused, or invalid credentials, the CLI MUST
 delete local credentials and require `ravi login`.
 
+### One Refresh Per Machine
+
+The Console rotates the refresh token on every use and revokes the whole CLI
+session when an already used token comes back after its two-minute race grace.
+Every local process (daemon, channel runner, apps, one-off commands) holds the
+same login, often in memory for hours, so a refresh MUST be single-flight per
+machine (`refreshCredentialsForStore`, `src/cloud-auth/client.ts`):
+
+- every refresh MUST run under the file lock `<state>/cloud-auth/refresh.lock`
+  (`withCloudRefreshLock`, `src/cloud-auth/refresh-lock.ts`), shared by all
+  local processes; a lock whose holder is gone or that is older than the stale
+  limit is broken without ever taking a live lock away;
+- under the lock the refresh MUST read the stored login again; when it is the
+  same login (installation and user) with a different refresh token, another
+  process already rotated it, and that login MUST be used as it is (or refreshed
+  from its newer token when its access token is about to expire). A process
+  MUST NOT send a refresh token the store has already replaced;
+- a refusal MUST delete the stored login only when the store still holds the
+  refused token; when the store holds a newer login, that login is returned and
+  nothing is deleted;
+- the Console's race answer (409 `AUTH_PENDING`) MUST reach the caller as
+  retryable, saying the newest stored login is used on retry;
+- a refusal that loses the login (`AUTH_EXPIRED`, `AUTH_REQUIRED`,
+  `INSTALLATION_REVOKED`, `CREDENTIALS_INVALID`) MUST say it is not retryable,
+  why the login was lost, the cause, and that only the operator's `ravi login`
+  fixes it.
+
+### Lost Login Notice
+
+When a refusal loses the login, the CLI MUST record it in
+`<state>/cloud-auth/login-lost.json` (code, time, user email, organization; no
+token). Any successful write of credentials (a new `ravi login`, a refresh)
+MUST remove the record. The daemon sweep (`runCloudLoginOwnerAlert`,
+`src/signals/watch/cloud-login-owner-alert.ts`) MUST tell the owner in their own
+direct chat once per recorded loss, whether signals are on or off, trying the
+owner's chats in order; an unconfirmed delivery is not marked, so the next
+sweep tries again. The core picks the owner's targets; channel adapters only
+deliver.
+
 ## Person Of The Turn
 
 Authenticated Console calls (`ConsoleApiClient.requestJson` with an access
