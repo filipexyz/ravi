@@ -26,7 +26,7 @@ const upsertContactCalls: Array<{ phone: string; name?: string | null }> = [];
 const platformIdentityAdds: Array<Record<string, unknown>> = [];
 const agentIdentityLinks: Array<Record<string, unknown>> = [];
 const platformIdentitiesById = new Map<string, Record<string, unknown>>();
-const agentIdentityUnlinks: Array<{ id: string; reason: string | null | undefined }> = [];
+const agentIdentityUnlinks: Array<{ id: string; reason: string | null | undefined; actor?: unknown }> = [];
 let unlinkContactIdentityError: Error | null = null;
 
 function pageRecords<T>(
@@ -189,11 +189,11 @@ mock.module("../../contacts.js", () => ({
     return null;
   },
   getPlatformIdentityById: (id: string) => platformIdentitiesById.get(id) ?? null,
-  unlinkAgentPlatformIdentity: (id: string, reason?: string | null) => {
+  unlinkAgentPlatformIdentity: (id: string, reason?: string | null, actor?: unknown) => {
     const identity = platformIdentitiesById.get(id);
     if (!identity) return { status: "not_found" };
     if (identity.ownerType !== "agent") return { status: "not_agent", identity };
-    agentIdentityUnlinks.push({ id, reason });
+    agentIdentityUnlinks.push({ id, reason, actor });
     platformIdentitiesById.delete(id);
     return { status: "unlinked", identity };
   },
@@ -316,8 +316,9 @@ mock.module("../../session-trace/session-trace-db.js", () => ({
   }),
 }));
 
+let scopeAgentForTests: string | undefined;
 mock.module("../../permissions/scope.js", () => ({
-  getScopeContext: () => undefined,
+  getScopeContext: () => (scopeAgentForTests ? { agentId: scopeAgentForTests } : undefined),
   isScopeEnforced: () => false,
   canAccessSession: () => true,
   canModifySession: () => true,
@@ -721,6 +722,7 @@ describe("contacts agent-first contract", () => {
     platformIdentitiesById.clear();
     agentIdentityUnlinks.length = 0;
     unlinkContactIdentityError = null;
+    scopeAgentForTests = undefined;
   });
 
   it("links a platform identity to an agent so bot senders resolve to an agent actor", () => {
@@ -771,7 +773,9 @@ describe("contacts agent-first contract", () => {
   it("unlinks an agent-owned identity by id and records the reason", () => {
     platformIdentitiesById.set("pi_agent1", agentIdentity("pi_agent1", "agent", "main"));
     const payload = new ContactsCommands().unlinkAgent("pi_agent1", "stale omni instance", true);
-    expect(agentIdentityUnlinks).toEqual([{ id: "pi_agent1", reason: "stale omni instance" }]);
+    expect(agentIdentityUnlinks).toMatchObject([{ id: "pi_agent1", reason: "stale omni instance" }]);
+    // The timeline names who unlinked it (the verified actor of the call), not a bare "system".
+    expect(agentIdentityUnlinks[0]!.actor).toMatchObject({ actorType: expect.any(String) });
     expect(payload).toMatchObject({
       status: "unlinked",
       agent: "main",
@@ -779,6 +783,21 @@ describe("contacts agent-first contract", () => {
       identity: { id: "pi_agent1", ownerType: "agent", linkReason: "omni_instance_connected" },
       changedCount: 1,
     });
+  });
+
+  it("refuses an agent turn, for another agent's identity and for its own", () => {
+    platformIdentitiesById.set("pi_agent1", agentIdentity("pi_agent1", "agent", "main"));
+    platformIdentitiesById.set("pi_self", agentIdentity("pi_self", "agent", "worker"));
+    scopeAgentForTests = "worker";
+    for (const id of ["pi_agent1", "pi_self"]) {
+      const error = expectContractError(() => new ContactsCommands().unlinkAgent(id, undefined, true));
+      expect(error.code).toBe("OPERATOR_TERMINAL_REQUIRED");
+      expect(error.exitCode).toBe(3);
+      expect(error.details.suggestedAction).toContain(`ravi contacts unlink-agent ${id}`);
+    }
+    expect(agentIdentityUnlinks).toHaveLength(0);
+    expect(platformIdentitiesById.has("pi_agent1")).toBe(true);
+    expect(platformIdentitiesById.has("pi_self")).toBe(true);
   });
 
   it("refuses a value instead of a pi_ id", () => {

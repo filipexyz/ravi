@@ -7752,6 +7752,7 @@ export type UnlinkAgentPlatformIdentityResult =
 export function unlinkAgentPlatformIdentity(
   platformIdentityId: string,
   reason?: string | null,
+  actor?: ContactPolicyActor | null,
 ): UnlinkAgentPlatformIdentityResult {
   const database = ensureDb();
   const row = database.prepare("SELECT * FROM platform_identities WHERE id = ?").get(platformIdentityId.trim()) as
@@ -7769,9 +7770,9 @@ export function unlinkAgentPlatformIdentity(
         `
         INSERT OR IGNORE INTO identity_link_events (
           id, event_type, source_owner_type, source_owner_id, platform_identity_id,
-          confidence, reason, actor_type, metadata_json
+          confidence, reason, actor_type, actor_id, metadata_json
         )
-        VALUES (?, 'unlink', 'agent', ?, ?, 1.0, ?, 'system', ?)
+        VALUES (?, 'unlink', 'agent', ?, ?, 1.0, ?, ?, ?, ?)
       `,
       )
       .run(
@@ -7779,11 +7780,16 @@ export function unlinkAgentPlatformIdentity(
         row.owner_id,
         row.id,
         unlinkReason,
+        actor?.actorType ?? "system",
+        actor?.actorId ?? null,
         metadataJson({
           source: "contacts_cli",
           channel: row.channel,
           instanceId: row.instance_id || null,
           linkReason: row.link_reason ?? null,
+          ...(actor?.sessionKey ? { sessionKey: actor.sessionKey } : {}),
+          ...(actor?.chatId ? { chatId: actor.chatId } : {}),
+          ...(actor?.evidence ? { actorEvidence: actor.evidence } : {}),
         }),
       );
   })();

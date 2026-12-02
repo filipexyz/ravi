@@ -2064,8 +2064,19 @@ describe("contacts identity graph schema", () => {
       const retired = listRetiredAgentPlatformIdentities();
       expect(retired.map((identity) => identity.instanceId)).toEqual([OLD_INSTANCE]);
 
-      const removed = unlinkAgentPlatformIdentity(retired[0]!.id, "stale omni instance");
+      const removed = unlinkAgentPlatformIdentity(retired[0]!.id, "stale omni instance", {
+        actorType: "user",
+        actorId: null,
+        evidence: { via: "terminal" },
+      });
       expect(removed.status).toBe("unlinked");
+      const event = new Database(join(stateDir!, "chat.db"), { readonly: true })
+        .prepare(
+          "SELECT actor_type, actor_id, metadata_json FROM identity_link_events WHERE event_type = 'unlink' AND platform_identity_id = ?",
+        )
+        .get(retired[0]!.id) as { actor_type: string; actor_id: string | null; metadata_json: string };
+      expect(event.actor_type).toBe("user");
+      expect(JSON.parse(event.metadata_json)).toMatchObject({ actorEvidence: { via: "terminal" } });
       expect(getPlatformIdentityById(retired[0]!.id)).toBeNull();
       expect(listRetiredAgentPlatformIdentities()).toHaveLength(0);
       expect(unlinkAgentPlatformIdentity(retired[0]!.id).status).toBe("not_found");

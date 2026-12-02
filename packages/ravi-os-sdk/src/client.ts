@@ -3171,7 +3171,7 @@ export class RaviClient {
         body: { platformIdentity, ...(options ?? {}) },
       });
     },
-    /** Remove an agent-owned platform identity (the number stops resolving as that agent) */
+    /** Remove an agent-owned platform identity (operator terminal only; the number stops resolving as that agent) */
     unlinkAgent: async (platformIdentity: string, options?: {
       reason?: string;
     }): Promise<ContactsUnlinkAgentReturn> => {

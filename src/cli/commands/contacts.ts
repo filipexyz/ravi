@@ -7,6 +7,7 @@ import "reflect-metadata";
 import { Group, Command, CommandAccess, Scope, Arg, Option } from "../decorators.js";
 import { fail } from "../context.js";
 import { resolveContactPolicyActor } from "../contact-policy-actor.js";
+import { callerIsAgentOrRemote } from "../../permissions/break-glass.js";
 import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { buildCliOffsetPagination, paginateCliItems, parseCliListLimit, parseCliListOffset } from "../pagination.js";
 import {
@@ -1942,7 +1943,8 @@ export class ContactsCommands {
   @Scope("writeContacts")
   @Command({
     name: "unlink-agent",
-    description: "Remove an agent-owned platform identity (the number stops resolving as that agent)",
+    description:
+      "Remove an agent-owned platform identity (operator terminal only; the number stops resolving as that agent)",
   })
   @CommandAccess({ kind: "mutate", resource: "contacts", action: "unlink-agent", risk: "medium" })
   unlinkAgent(
@@ -1959,6 +1961,24 @@ export class ContactsCommands {
         details: { suggestedAction: "Find the pi_ id with: ravi contacts info <contact> --json" },
         diagnostic,
       });
+    }
+    // Removing an agent identity turns that agent's loop and echo suppression
+    // off for the number: it is the operator's call, from a terminal. No agent
+    // turn (its own identity or another agent's) and no Console invocation.
+    if (callerIsAgentOrRemote()) {
+      contractFail(
+        op,
+        "OPERATOR_TERMINAL_REQUIRED",
+        "Removing an agent identity turns off that agent's loop and echo suppression for the number; only the operator terminal does it.",
+        {
+          asJson,
+          exitCode: 3,
+          details: {
+            suggestedAction: `Ask the operator to run, from a terminal: ravi contacts unlink-agent ${platformIdentityId.trim()}`,
+          },
+          diagnostic,
+        },
+      );
     }
     const notFound = (): never =>
       contractFail(op, "IDENTITY_NOT_FOUND", `Agent platform identity not found: ${platformIdentityId}`, {
@@ -1991,7 +2011,7 @@ export class ContactsCommands {
     if (!canSeeOwner(existing.ownerId)) notFound();
 
     const unlinkReason = reason?.trim() || "cli_unlink_agent";
-    const result = unlinkAgentPlatformIdentity(existing.id, unlinkReason);
+    const result = unlinkAgentPlatformIdentity(existing.id, unlinkReason, resolveContactPolicyActor());
     const identity: PlatformIdentity = result.status === "unlinked" ? result.identity : notFound();
     const payload = {
       status: "unlinked" as const,
