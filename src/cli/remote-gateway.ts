@@ -388,6 +388,7 @@ export function gatewayTransportFailureError(
   caughtError: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): ContractError {
+  if (caughtError instanceof GatewayResponseTimeoutError) return gatewayResponseTimeoutError(op, caughtError);
   const code = errorCodeOf(caughtError);
   // Inside a provider sandbox a connect that never opened is the sandbox, not a busy daemon:
   // say so, and do not ask for a retry that can only fail the same way.
@@ -402,6 +403,37 @@ export function gatewayTransportFailureError(
       mayHaveRun: true,
       suggestedAction:
         "The command may have run. Retry only a read-only command; for one that changes state, check the state first.",
+    },
+  });
+}
+
+/**
+ * The gateway accepted the request and did not answer within the client's wait. The command was sent, so the daemon
+ * may still be running it (an app operation, a publish): the outcome is unknown and the caller checks the state
+ * before repeating anything that changes state. Distinct from a refused connect, which is GATEWAY_REQUIRED.
+ */
+export class GatewayResponseTimeoutError extends Error {
+  readonly timeoutMs: number;
+  constructor(timeoutMs: number, options?: { cause?: unknown }) {
+    super(`The Ravi gateway did not answer within ${formatWait(timeoutMs)}.`, options);
+    this.name = "GatewayResponseTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+function formatWait(ms: number): string {
+  return ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`;
+}
+
+export function gatewayResponseTimeoutError(op: string, error: GatewayResponseTimeoutError): ContractError {
+  const message = `The Ravi gateway did not answer within ${formatWait(error.timeoutMs)}; the command may still be running.`;
+  return new ContractError(op, "GATEWAY_TIMEOUT", message, 1, {
+    ...errorDiagnostic(message, { operation: op }),
+    ...{
+      retryable: false,
+      mayHaveRun: true,
+      suggestedAction:
+        "Do not repeat it blindly: check the state the command changes (its log, list or show) before running it again.",
     },
   });
 }
@@ -1734,7 +1766,11 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     const fetchFn = input.fetchImpl ?? fetch;
     const response = await fetchFn(url, {
@@ -1745,6 +1781,9 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
       ...(socketPath ? { unix: socketPath } : {}),
     } as RequestInit);
     return await remoteResultFromResponse(response);
+  } catch (error) {
+    if (timedOut) throw new GatewayResponseTimeoutError(timeoutMs, { cause: error });
+    throw error;
   } finally {
     clearTimeout(timeout);
   }
@@ -1757,23 +1796,44 @@ async function fetchViaUnixSocket(input: {
   body: string;
   timeoutMs: number;
 }): Promise<RemoteDispatchResult> {
+  // Settles exactly once. Bun emits `timeout` but no `error` after `req.destroy(error)`, so a promise that waited for
+  // `error` never settled and the CLI exited 0 with no output while the daemon kept running the command (02/12, app
+  // operations longer than the 30 s default). The timer and every terminal event reject through `fail` themselves.
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      reject(error);
+    };
+    const succeed = (value: RemoteDispatchResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(value);
+    };
+    const deadline = setTimeout(() => {
+      const error = new GatewayResponseTimeoutError(input.timeoutMs);
+      fail(error);
+      req.destroy(error);
+    }, input.timeoutMs);
     const req = httpRequest(
       {
         socketPath: input.socketPath,
         path: input.path,
         method: "POST",
         headers: input.headers,
-        timeout: input.timeoutMs,
       },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk) => {
           chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         });
+        res.on("error", (error) => fail(error));
         res.on("end", () => {
           const bytes = new Uint8Array(Buffer.concat(chunks));
-          resolve({
+          succeed({
             status: res.statusCode ?? 500,
             ok: (res.statusCode ?? 500) >= 200 && (res.statusCode ?? 500) < 300,
             body: new TextDecoder().decode(bytes),
@@ -1784,10 +1844,7 @@ async function fetchViaUnixSocket(input: {
         });
       },
     );
-    req.on("error", reject);
-    req.on("timeout", () => {
-      req.destroy(new Error("Host CLI gateway request timed out"));
-    });
+    req.on("error", (error) => fail(error));
     req.write(input.body);
     req.end();
   });
