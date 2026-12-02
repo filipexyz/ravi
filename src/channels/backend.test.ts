@@ -871,6 +871,39 @@ describe("channel backend ingress from a native channel line", () => {
     expect(output).not.toContain('oi"');
   });
 
+  it("keeps the request id readable on the failure lines and never prints the session key built from the number (WA-4, WA-9)", async () => {
+    // The failure lines of the ingress carry the request id (so the operator can match the dispatcher's line to the
+    // backend's) and the session by a keyed reference, never by `agent:<agent>:dm:<number>`.
+    const resolved = nativeResolved({ messageInstance: "another-line" });
+    const stderr = captureStderr();
+    try {
+      await acceptResolvedChannelIngress(resolved, { publishPrompt: async () => {} });
+    } finally {
+      stderr.restore();
+    }
+    const failure = stderr.text();
+    expect(resolved.request.requestId).toMatch(/^whatsapp_request_[0-9a-f]{32}$/);
+    expect(failure).toContain(`requestId=${resolved.request.requestId}`);
+    expect(failure).not.toContain("[redacted:encoded-credential]");
+
+    // A resolved session whose name is not the stored one is refused before the receipt: the error line (which prints a short allowlist of fields) names neither the number nor the key.
+    const mismatched = resolved;
+    const mismatch = captureStderr();
+    try {
+      await acceptResolvedChannelIngress(
+        { ...mismatched, session: { ...mismatched.session, name: "another-session-name" } },
+        { publishPrompt: async () => {} },
+      );
+    } finally {
+      mismatch.restore();
+    }
+    const refused = mismatch.text();
+    expect(refused).toContain("resolved session does not match the request agent");
+    expect(refused).toContain(`requestId=${mismatched.request.requestId}`);
+    expect(refused).not.toContain("5511900000009");
+    expect(refused).not.toContain(mismatched.session.key);
+  });
+
   it("answers a busy database as retryable UNAVAILABLE, not as a final INTERNAL", async () => {
     const resolved = nativeResolved();
     const routerDb = await import("../router/router-db.js");

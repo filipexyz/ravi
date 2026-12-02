@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { PERSON_FAILURE_PREFIX } from "./person-failure-sentence.js";
 import { configStore } from "../config-store.js";
 import { nats } from "../nats.js";
 import { getOrCreateSession, updateSessionName } from "../router/sessions.js";
@@ -353,7 +354,7 @@ describe("runtime prompt intake failure", () => {
       {
         topic: "ravi.session.main.response",
         data: expect.objectContaining({
-          response: `Error: ${RUNTIME_PROMPT_INTAKE_FAILED_USER_MESSAGE}`,
+          response: `${PERSON_FAILURE_PREFIX}${RUNTIME_PROMPT_INTAKE_FAILED_USER_MESSAGE}`,
           target: source,
         }),
       },
