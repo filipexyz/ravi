@@ -62,6 +62,7 @@ import {
 } from "../../router/router-db.js";
 import { probeChannelRunnerHealth, type ChannelAdapterHealth } from "../../channels/health.js";
 import { inspectNativeChannelRuntime, type NativeChannelRuntimeSnapshot } from "../../channels/native-readiness.js";
+import { listRetiredAgentPlatformIdentities, type PlatformIdentity } from "../../contacts.js";
 import { inspectRuntimeCredentialPools, type RuntimeCredentialPoolInspection } from "../../runtime/credential-pool.js";
 import { classifyRejectedCredentialReason, formatDuration } from "../../runtime/credential-unavailable.js";
 import { describeRunnerRelease, inspectRunnerRelease } from "../../channels/runner-release-status.js";
@@ -313,6 +314,7 @@ type DoctorDeps = {
   inspectNativeChannelRuntime: () => NativeChannelRuntimeSnapshot;
   /** Each runtime provider's managed credential pool, read-only. */
   inspectRuntimeCredentialPools: () => RuntimeCredentialPoolInspection[];
+  listRetiredAgentPlatformIdentities: () => PlatformIdentity[];
   /** The daemon and the channel runner as PM2 and their boot receipts show them; null when PM2 is unavailable. */
   inspectManagedRuntime: () => Pick<ManagedRuntimeIdentity, "daemon" | "channels"> | null;
   /** The adapter health the runner with this PM2 PID reports over NATS; null when it does not answer. */
@@ -418,6 +420,7 @@ const DEFAULT_DEPS: DoctorDeps = {
       runnerStatus: () => (isPm2Available() ? (getPm2Process(CHANNELS_PM2_PROCESS_NAME)?.status ?? "missing") : null),
     }),
   inspectRuntimeCredentialPools: () => inspectRuntimeCredentialPools(),
+  listRetiredAgentPlatformIdentities: () => listRetiredAgentPlatformIdentities(),
   inspectManagedRuntime: () =>
     isPm2Available()
       ? buildManagedRuntimeIdentity(getPm2Processes({ strict: true }), process.env.RAVI_BUNDLE ?? process.argv[1])
@@ -686,6 +689,7 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
       return buildInstanceHealthMetadataCheck(instances);
     });
     addCheck(checks, () => buildInboundIdentityResolutionCheck(deps));
+    addCheck(checks, () => buildAgentIdentityHygieneCheck(deps));
     addCheck(checks, () => buildNativeChannelRuntimeCheck(deps.inspectNativeChannelRuntime()));
     addCheck(checks, () => buildRuntimeCredentialPoolsCheck(deps.inspectRuntimeCredentialPools()));
     addCheck(checks, () => {
@@ -2470,6 +2474,110 @@ function buildInstanceHealthMetadataCheck(instances: ReturnType<typeof dbListIns
     summary: `${enabled.length} enabled instance(s) expose provider instance ids`,
     data: { enabled: enabled.length },
   };
+}
+
+export interface AgentOriginDropRow {
+  account: string;
+  agent: string | null;
+  platformIdentityId: string | null;
+  drops: number;
+  lastAt: number;
+}
+
+/**
+ * An inbound message whose sender resolves to an agent identity is dropped as
+ * agent-origin before policy and route, and the person sees it read with no
+ * answer (02/12, native WhatsApp line). Show those drops, and the agent
+ * identities left behind by deleted instances that cause them.
+ */
+export function buildAgentIdentityHygieneReport(
+  retired: readonly PlatformIdentity[],
+  drops: readonly AgentOriginDropRow[],
+): LegacyDoctorCheck {
+  const base = {
+    id: "channels.agent_identity_hygiene",
+    domain: "channels",
+    title: "Agent identities and agent-origin drops",
+  } as const;
+  const retiredIds = new Set(retired.map((identity) => identity.id));
+  const totalDrops = drops.reduce((sum, row) => sum + row.drops, 0);
+  const details: string[] = [];
+  for (const row of drops) {
+    details.push(
+      `${row.drops} agent-origin drop(s) on account ${row.account || "-"} as agent ${row.agent ?? "-"} (identity ${
+        row.platformIdentityId ?? "-"
+      }), last at ${new Date(row.lastAt).toISOString()}`,
+    );
+  }
+  for (const identity of retired) {
+    details.push(
+      `agent ${identity.ownerId ?? "-"} still owns ${identity.channel} identity ${identity.id} from deleted instance ${
+        identity.instanceId
+      } (${identity.linkReason ?? "no reason"}): ravi contacts unlink-agent ${identity.id}`,
+    );
+  }
+  const data = { retiredAgentIdentities: retired.map((identity) => identity.id), drops };
+  const staleDrops = drops.filter((row) => row.platformIdentityId && retiredIds.has(row.platformIdentityId));
+  if (staleDrops.length > 0) {
+    return {
+      ...base,
+      status: "fail",
+      summary: `${staleDrops.reduce((sum, row) => sum + row.drops, 0)} message(s) in 24h dropped as agent-origin through an identity of a deleted instance`,
+      details,
+      fixHint:
+        "unlink the identities listed below with `ravi contacts unlink-agent <id>`, then ask the senders to write again",
+      data,
+    };
+  }
+  if (retired.length > 0) {
+    return {
+      ...base,
+      status: "warn",
+      summary: `${retired.length} agent identit${retired.length === 1 ? "y" : "ies"} left by deleted instances (ignored by routing; clean up)`,
+      details,
+      fixHint: "ravi contacts unlink-agent <id> for each identity listed below",
+      data,
+    };
+  }
+  return {
+    ...base,
+    status: "ok",
+    summary:
+      totalDrops > 0
+        ? `${totalDrops} message(s) in 24h dropped as agent-origin by live agent identities (expected for bot loops)`
+        : "no agent-origin drops in 24h and no agent identity left by a deleted instance",
+    ...(details.length > 0 ? { details } : {}),
+    data,
+  };
+}
+
+function buildAgentIdentityHygieneCheck(deps: DoctorDeps): LegacyDoctorCheck {
+  const since = deps.now().getTime() - 24 * 60 * 60 * 1000;
+  const drops = deps
+    .queryRows<{ account: string | null; agent: string | null; pi: string | null; drops: number; last_at: number }>(
+      `SELECT
+         COALESCE(source_account_id, '') AS account,
+         json_extract(payload_json, '$.actorAgentId') AS agent,
+         json_extract(payload_json, '$.platformIdentityId') AS pi,
+         COUNT(*) AS drops,
+         MAX(timestamp) AS last_at
+       FROM session_events
+       WHERE event_type = 'route.rejected'
+         AND json_extract(payload_json, '$.reason') = 'agent_actor_observed'
+         AND timestamp >= ?
+       GROUP BY 1, 2, 3
+       ORDER BY drops DESC
+       LIMIT 20`,
+      [since],
+    )
+    .map((row) => ({
+      account: row.account ?? "",
+      agent: row.agent,
+      platformIdentityId: row.pi,
+      drops: Number(row.drops ?? 0),
+      lastAt: Number(row.last_at ?? 0),
+    }));
+  return buildAgentIdentityHygieneReport(deps.listRetiredAgentPlatformIdentities(), drops);
 }
 
 function buildInboundIdentityResolutionCheck(deps: DoctorDeps): LegacyDoctorCheck {

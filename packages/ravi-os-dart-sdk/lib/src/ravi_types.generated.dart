@@ -10425,6 +10425,44 @@ typedef ContactsUnlinkReturn = Map<String, RaviJson>;
 
 ContactsUnlinkReturn contactsUnlinkReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
 
+class ContactsUnlinkAgentOptions {
+  const ContactsUnlinkAgentOptions({this.reason});
+
+  final String? reason;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (reason != null) {
+      into["reason"] = RaviJson.from(reason);
+    }
+  }
+}
+
+class ContactsUnlinkAgentReturn {
+  const ContactsUnlinkAgentReturn({required this.agent, required this.changedCount, required this.identity, required this.reason, required this.status});
+
+  final String agent;
+  final double changedCount;
+  final RaviJson identity;
+  final String reason;
+  final String status;
+
+  factory ContactsUnlinkAgentReturn.fromJson(Map<String, Object?> json) {
+    return ContactsUnlinkAgentReturn(
+      agent: raviJsonAsString(json["agent"]),
+      changedCount: raviJsonAsDouble(json["changedCount"]),
+      identity: RaviJson.from(json["identity"]),
+      reason: raviJsonAsString(json["reason"]),
+      status: raviJsonAsString(json["status"]),
+    );
+  }
+
+  static ContactsUnlinkAgentReturn fromJsonValue(Object? json) {
+    return ContactsUnlinkAgentReturn.fromJson(raviJsonObject(json, "ContactsUnlinkAgentReturn"));
+  }
+}
+
+ContactsUnlinkAgentReturn contactsUnlinkAgentReturnFromJson(Object? json) => ContactsUnlinkAgentReturn.fromJsonValue(json);
+
 typedef ContactsUntagReturn = Map<String, RaviJson>;
 
 ContactsUntagReturn contactsUntagReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);

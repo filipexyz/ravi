@@ -12434,6 +12434,48 @@ public struct ContactsUnlinkOptions: Codable, Sendable {
 
 public typealias ContactsUnlinkReturn = [String: RaviJSON]
 
+public struct ContactsUnlinkAgentOptions: Codable, Sendable {
+  public var reason: String?
+
+  public init(reason: String? = nil) {
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case reason = "reason"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ContactsUnlinkAgentReturn: Codable, Sendable {
+  public var agent: String
+  public var changedCount: Double
+  public var identity: RaviJSON
+  public var reason: String
+  public var status: String
+
+  public init(agent: String, changedCount: Double, identity: RaviJSON, reason: String, status: String) {
+    self.agent = agent
+    self.changedCount = changedCount
+    self.identity = identity
+    self.reason = reason
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case changedCount = "changedCount"
+    case identity = "identity"
+    case reason = "reason"
+    case status = "status"
+  }
+}
+
 public typealias ContactsUntagReturn = [String: RaviJSON]
 
 public struct ContextAuthorizeReturn: Codable, Sendable {

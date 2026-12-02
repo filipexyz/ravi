@@ -58968,6 +58968,110 @@ export const ContactsUnlinkReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `contacts.unlink-agent`. */
+export const ContactsUnlinkAgentInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "platformIdentity": {
+      "description": "Agent-owned platform identity ID (pi_...)",
+      "type": "string"
+    },
+    "reason": {
+      "description": "Reason for the unlink audit event",
+      "type": "string"
+    }
+  },
+  "required": [
+    "platformIdentity"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `contacts.unlink-agent`. */
+export const ContactsUnlinkAgentReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "changedCount": {
+      "type": "number"
+    },
+    "identity": {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "instanceId": {
+          "type": "string"
+        },
+        "linkReason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ownerId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ownerType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "platformUserId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "channel",
+        "instanceId",
+        "platformUserId",
+        "ownerType",
+        "ownerId",
+        "linkReason"
+      ],
+      "type": "object"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "status": {
+      "const": "unlinked",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "agent",
+    "reason",
+    "identity",
+    "changedCount"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `contacts.untag`. */
 export const ContactsUntagInputSchema = {
   "additionalProperties": false,

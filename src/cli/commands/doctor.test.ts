@@ -11,6 +11,7 @@ import { runnerReleaseGuardAdapter } from "../../channels/runner-release-status.
 import {
   buildChannelRunnerReleaseCheck,
   buildNativeChannelRuntimeCheck,
+  buildAgentIdentityHygieneReport,
   buildRuntimeCredentialPoolsCheck,
   inspectDoctor,
   probeDoctorRunnerAdapters,
@@ -264,6 +265,7 @@ function makeHealthyDeps() {
     listInboxSubscriptions: () => [{ id: "sub_1" }],
     inspectNativeChannelRuntime: () => ({ channels: [], runnerStatus: null }),
     inspectRuntimeCredentialPools: () => [],
+    listRetiredAgentPlatformIdentities: () => [],
     inspectManagedRuntime: () => null,
     probeChannelRunnerAdapters: async () => null,
   };
@@ -1893,6 +1895,49 @@ describe("mcp.native_unregistered", () => {
       );
       expect(other.checks.find((entry) => entry.id === "mcp.native_unregistered")).toMatchObject({ status: "pass" });
     }
+  });
+});
+
+describe("buildAgentIdentityHygieneReport", () => {
+  const retired = {
+    id: "pi_retired1",
+    ownerType: "agent",
+    ownerId: "generic",
+    channel: "whatsapp",
+    instanceId: "omni-deleted-uuid",
+    platformUserId: "5511900000001",
+    linkReason: "omni_instance_connected",
+  } as never;
+
+  it("is ok with no drop and no identity left by a deleted instance", () => {
+    const check = buildAgentIdentityHygieneReport([], []);
+    expect(check.id).toBe("channels.agent_identity_hygiene");
+    expect(check.status).toBe("ok");
+  });
+
+  it("stays ok, and shows the count, when only live agent identities dropped messages", () => {
+    const check = buildAgentIdentityHygieneReport(
+      [],
+      [{ account: "main", agent: "bot", platformIdentityId: "pi_live", drops: 3, lastAt: 1_000 }],
+    );
+    expect(check.status).toBe("ok");
+    expect(check.summary).toContain("3 message(s)");
+    expect(check.details?.[0]).toContain("pi_live");
+  });
+
+  it("warns with the cleanup command when a deleted instance left an agent identity", () => {
+    const check = buildAgentIdentityHygieneReport([retired], []);
+    expect(check.status).toBe("warn");
+    expect(check.details?.join("\n")).toContain("ravi contacts unlink-agent pi_retired1");
+  });
+
+  it("fails when such an identity swallowed messages", () => {
+    const check = buildAgentIdentityHygieneReport(
+      [retired],
+      [{ account: "hana", agent: "generic", platformIdentityId: "pi_retired1", drops: 2, lastAt: 1_000 }],
+    );
+    expect(check.status).toBe("fail");
+    expect(check.summary).toContain("2 message(s)");
   });
 });
 
