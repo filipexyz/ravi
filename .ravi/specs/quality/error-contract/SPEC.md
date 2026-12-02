@@ -16,6 +16,10 @@ applies_to:
   - src/utils/error-diagnostic.ts
   - src/utils/infrastructure-failure.ts
   - src/runtime/public-failure.ts
+  - src/runtime/person-failure-sentence.ts
+  - src/runtime/credential-unavailable.ts
+  - src/channels/runtime-events.ts
+  - src/channels/backend-text-sinks.ts
   - src/channels/slack/driver.ts
   - packages/ravi-os-sdk/src/diagnostic-redactor.ts
 owners:
@@ -51,7 +55,8 @@ A failure at a boundary MUST carry:
 - **Codes are not messages.** An error whose message is only a code or an internal diagnostic (`INTAKE_DENIED`, `TIMEOUT`, `terminated`, `[ede_diagnostic] ...`) MUST be wrapped in a sentence that says what happened.
 - **Network failures name the target.** A connection failure MUST name the host or service and the operation that was trying to reach it.
 - **Third parties keep their words.** A failure from GitHub, a model provider, Slack, WhatsApp or the Omni gateway MUST carry that party's name, status and sanitized message.
-- **Agent and operator see the whole cause.** What reaches a person outside the organization (a client in a chat) MAY be shorter. It MUST still say the class of failure, and when known how long until it recovers. It MUST NOT expose paths, credential names, secrets or internal identifiers. The exact wording for people outside the organization is pending the owner's decision (`dec_51454dff79b149eda3ea514ba4483c12`).
+- **Agent and operator see the whole cause; a person in a chat reads a sentence.** The agent and the operator read the redacted cause on their own surfaces (live state, observer digest, `sessions send --wait`, trace; see `runtime`). A person in a chat, including someone outside the organization, reads one Portuguese sentence with a friendly reason and, when Ravi knows it, how long until the service comes back (decision `dec_51454dff79b149eda3ea514ba4483c12`, 02/12/2026). The sentence MUST NOT carry a credential name, the provider's or the runtime's raw text, a path, an internal error or a request id. A failure the core cannot classify reads the generic sentence, never its raw text.
+- **The core picks the sentence; a channel delivers it.** The sentences and the reasons live in `src/runtime/person-failure-sentence.ts` and know no channel. A comeback time is shown only for a usage limit or a rate limit whose reset Ravi knows (from the provider or from the credential pool), as a relative time ("em cerca de 2 horas"), because a clock time depends on the reader's time zone. A channel-backend safe error carries the class as `reason` and the comeback time as `retryAt` (epoch ms), so every renderer, including an external backend through the SDK, shows the same sentence. The SDK keeps the same reason list.
 
 ## Enforcement
 

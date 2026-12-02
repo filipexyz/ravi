@@ -1,11 +1,12 @@
 import { isRuntimeProviderCapacityFailure } from "./credential-classifier.js";
 import type { RuntimeCredentialFailureSignal } from "./credential-types.js";
+import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 
 export const PROVIDER_CAPACITY_EXHAUSTED_REASON = "provider_capacity_exhausted";
-export const PROVIDER_CAPACITY_EXHAUSTED_MESSAGE =
-  "The model is temporarily at capacity. The retry limit was reached; your session is preserved. Please try again later.";
-export const PROVIDER_CAPACITY_UNSAFE_MESSAGE =
-  "The model is temporarily at capacity. Your session and completed work are preserved; this turn was not repeated to avoid duplicate actions.";
+// Person-facing notices (Portuguese, decision dec_51454dff79b149eda3ea514ba4483c12); the channel
+// projection also matches them to classify the failure (runtime-events).
+export const PROVIDER_CAPACITY_EXHAUSTED_MESSAGE: string = PERSON_FAILURE_SENTENCES.capacityExhausted;
+export const PROVIDER_CAPACITY_UNSAFE_MESSAGE: string = PERSON_FAILURE_SENTENCES.capacityUnsafe;
 
 export const PROVIDER_CAPACITY_MAX_RETRIES = 3;
 export const PROVIDER_CAPACITY_MAX_ELAPSED_MS = 30_000;

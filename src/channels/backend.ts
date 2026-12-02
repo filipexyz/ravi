@@ -1,4 +1,5 @@
 import { TrackedWorkDrain, type WorkDrainProof } from "../runtime/work-drain.js";
+import { PERSON_FAILURE_REASONS } from "../runtime/person-failure-sentence.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { publishSessionPrompt, type PublishSessionPromptOptions } from "../omni/session-stream.js";
@@ -76,6 +77,10 @@ export const ChannelSafeErrorSchema = z.object({
   retryable: z.boolean(),
   correlationId: ChannelBackendOpaqueIdSchema.optional(),
   retryAfterMs: z.number().int().positive().max(86_400_000).optional(),
+  // The reason a person reads and when the service comes back (epoch ms), computed in the core
+  // from the failure class; the provider's own text never crosses (person-failure-sentence.ts).
+  reason: z.enum(PERSON_FAILURE_REASONS).optional(),
+  retryAt: z.number().int().positive().optional(),
 });
 
 export const ChannelTextContentBlockSchema = z.object({
