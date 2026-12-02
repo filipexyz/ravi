@@ -12,6 +12,7 @@ import {
 import { inspectRuntimeCredentialPools } from "./credential-pool.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
+import { getRuntimeLiveState } from "./live-state.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import * as runtimeRequestBuilder from "./runtime-request-builder.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
@@ -127,6 +128,33 @@ describe("a session whose start finds the credential pool empty", () => {
     expect(sessionName).toBe("main");
     expect(resumePrompt._resumeStashedMessages).toBe(true);
     expect(resumePrompt.prompt).toContain("continua");
+    dispatcher.stopPoolReclaimer();
+  });
+
+  // Agents and the operator read the live state (`ravi sessions`): it used to repeat the chat notice
+  // (02/12/2026 error inventory, E4). It carries the start failure's cause now.
+  it("leaves the start failure's cause in the live state, not the chat notice", async () => {
+    exhaustedClaudeCredential();
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+
+    await dispatcher.handlePromptImmediate("main", { prompt: "continua", source: SOURCE });
+
+    expect(String(responses[0]?.response)).toContain("reached its usage limit");
+    const live = getRuntimeLiveState("main");
+    expect(live?.activity).toBe("blocked");
+    expect(live?.summary).toContain("No managed runtime credential could be resolved");
+    expect(live?.summary).not.toContain("reached its usage limit");
     dispatcher.stopPoolReclaimer();
   });
 
