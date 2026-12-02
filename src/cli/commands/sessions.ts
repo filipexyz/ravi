@@ -2742,12 +2742,28 @@ function describeRuntimeProbePhase(phase: RuntimeProbeResult["phase"]): string {
   }
 }
 
-/** What the operator does next after a rolled-back probe, by the step that failed. */
-function runtimeProbeFailureNextStep(probe: RuntimeProbeResult, agentId: string | undefined): string {
+/**
+ * What the operator does next after a rolled-back probe, by the step that failed.
+ * Like sessionRuntimeRestoreCommand, the preview command is only built from ids the
+ * envelope accepts: an id outside that format (a model such as `name[1m]`, a legacy
+ * agent id) could be refused by the validator or expand as a shell glob, so the
+ * step is then given in words, without a command.
+ */
+export function runtimeProbeFailureNextStep(
+  probe: Pick<RuntimeProbeResult, "phase" | "provider" | "model" | "upstreamProvider" | "timedOut">,
+  agentId: string | undefined,
+): string {
   if (probe.phase === "credential") {
+    const fix = "Fix that credential (model or agent allowlist, upstream, health) or add one";
+    const ids = [probe.provider, probe.model, probe.upstreamProvider, agentId].filter(
+      (value): value is string => typeof value === "string" && value.length > 0,
+    );
+    if (ids.some((value) => projectRuntimeUpdateAxisValue(value) === undefined)) {
+      return `No credential in the pool can serve this provider and model; each refusal and its reason is in the error. ${fix}, confirm with ravi runtime credentials select (provider, model, upstream and agent of this session; ${UNREPRESENTABLE_PROBE_ID}), then retry ravi sessions update`;
+    }
     const agent = agentId ? ` --agent ${agentId}` : "";
     const upstream = probe.upstreamProvider ? ` --upstream ${probe.upstreamProvider}` : "";
-    return `No credential in the pool can serve ${probe.provider}/${probe.model}; each refusal and its reason is in the error. Fix that credential (model or agent allowlist, upstream, health) or add one, confirm with ravi runtime credentials select --provider ${probe.provider} --model ${probe.model}${upstream}${agent} --json, then retry ravi sessions update`;
+    return `No credential in the pool can serve ${probe.provider}/${probe.model}; each refusal and its reason is in the error. ${fix}, confirm with ravi runtime credentials select --provider ${probe.provider} --model ${probe.model}${upstream}${agent} --json, then retry ravi sessions update`;
   }
   if (probe.timedOut) {
     return "The provider did not answer within the probe timeout; retry with a larger --probe-timeout or check the provider's health, then retry ravi sessions update";
@@ -2779,6 +2795,8 @@ function sessionRuntimeRestoreCommand(
   }
   return `ravi sessions update ${label} ${axes.join(" ")} --skip-probe`;
 }
+
+const UNREPRESENTABLE_PROBE_ID = "an id is outside the accepted format, so no command is built";
 
 const UNREPRESENTABLE_PREVIOUS_VALUE = "a previous value is outside the accepted id format";
 
