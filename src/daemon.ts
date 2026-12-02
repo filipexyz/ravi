@@ -25,7 +25,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { RaviBot } from "./bot.js";
 import { createGateway } from "./gateway.js";
-import { OmniSender, OmniConsumer, createStubOmniConsumer } from "./omni/index.js";
+import { createRecordingOmniSender, OmniSender, OmniConsumer, createStubOmniConsumer } from "./omni/index.js";
 
 import { loadConfig } from "./utils/config.js";
 import { connectNats, closeNats } from "./nats.js";
@@ -581,7 +581,7 @@ export async function startDaemon() {
 
   // Step 6: Set up omni sender + consumer + gateway
   if (omniApiUrl && omniApiKey) {
-    const sender = new OmniSender(omniApiUrl, omniApiKey);
+    const sender = createRecordingOmniSender(omniApiUrl, omniApiKey);
     omniConsumer = new OmniConsumer(sender, omniApiUrl, omniApiKey, {
       isRuntimeSessionActive: (sessionName) => bot?.isRuntimeSessionActive(sessionName) ?? false,
       abortRuntimeSession: (sessionName, provenance) => bot?.abortSession(sessionName, provenance) ?? false,
