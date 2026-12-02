@@ -213,6 +213,9 @@ describe("public runtime failures", () => {
     "account not found for contact c_123",
     "Organization acme is not defined for this account.",
     "organization policy denied the request",
+    // Ravi's own outcome codes look like provider error types; they are not (review N1 of #1231).
+    "usage_error: the command was called without its required argument",
+    "safe_error: the turn ended before a reply",
     "x".repeat(500),
   ])("never echoes the runtime's own text, and calls it an internal error: %s", (raw) => {
     const formatted = formatUserFacingTurnFailure(raw);
@@ -232,6 +235,9 @@ describe("public runtime failures", () => {
     ["502 bad gateway", 502],
     ["504 gateway timeout", 504],
     ["404 arquivos processados antes da falha", undefined],
+    // One common word after the number is not a reason phrase (review N2 of #1231).
+    ["404 not found in registry for agent main", undefined],
+    ["500 upstream failures recorded today", undefined],
     ["500 mensagens na fila", undefined],
   ])("reads the provider's HTTP status from its text: %s", (text, status) => {
     expect(providerFailureStatus(text)).toBe(status);

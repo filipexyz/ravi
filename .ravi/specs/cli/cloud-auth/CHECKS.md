@@ -107,3 +107,10 @@ Expected:
 - `src/signals/watch/cloud-login-owner-alert.test.ts`: with the approval still
   pending (a restarted daemon), a new link goes out once the first link's
   validity plus the margin has passed.
+- `src/cloud-auth/refresh-race.test.ts`: a stored login remembers its account;
+  a loss of a login stored without identity names the last known account.
+- `src/cloud-auth/chat-relogin.test.ts`: a restarted daemon resumes the pending
+  approval with the saved device login and restores the login; an expired or
+  foreign pending approval is not resumed.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: after a restart the sweep
+  waits on the sent link, sends no second link, and tells the owner the outcome.
