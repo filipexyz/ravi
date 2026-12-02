@@ -61,8 +61,9 @@ function liveJobsForContext(contextId: string): LiveJobRow[] {
     return getDb()
       .prepare("SELECT id, pid FROM jobs WHERE context_id = ? AND status IN ('pending','running') ORDER BY created_at")
       .all(contextId) as LiveJobRow[];
-  } catch {
+  } catch (error) {
     // Sem tabela de jobs (banco novo), não há job segurando nada.
+    log.debug("No jobs table to read held jobs from", { contextId, error });
     return [];
   }
 }
