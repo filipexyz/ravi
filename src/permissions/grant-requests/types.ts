@@ -168,7 +168,8 @@ export function planTargetKey(plan: GrantRequestPlan): string {
       return `${plan.profile}\u0000${plan.agentId}`;
     case "app-trust":
     case "app-install":
-      return `${plan.profile}\u0000${plan.appId}`;
+      // One target per app: after a no, asking again by the other route (install with --trust) is still insisting.
+      return `app\u0000${plan.appId}`;
   }
 }
 

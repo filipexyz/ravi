@@ -11464,6 +11464,189 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let AppsRequestInstallInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "allow": {
+        "description": "Comma-separated agents that see and run the app after install",
+        "type": "string"
+      },
+      "allowCode": {
+        "description": "Accept an app that runs commands other than ravi",
+        "type": "boolean"
+      },
+      "execute": {
+        "description": "Send the request to the owner. Without it, prints the plan and exits 3",
+        "type": "boolean"
+      },
+      "from": {
+        "description": "Absolute path of the app folder on the host (holds ravi.app.json)",
+        "type": "string"
+      },
+      "trust": {
+        "description": "Also trust the installed manifest for restricted turns",
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let AppsRequestInstallReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "app": {
+        "type": "string"
+      },
+      "deliveries": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "channel": {
+              "type": "string"
+            },
+            "contactId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "contactId",
+            "channel"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "expiresAt": {
+        "type": "number"
+      },
+      "hints": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "profile": {
+        "enum": [
+          "app-trust",
+          "app-install"
+        ],
+        "type": "string"
+      },
+      "requestId": {
+        "type": "string"
+      },
+      "reused": {
+        "type": "boolean"
+      },
+      "status": {
+        "const": "pending",
+        "type": "string"
+      }
+    },
+    "required": [
+      "status",
+      "requestId",
+      "reused",
+      "expiresAt",
+      "profile",
+      "app",
+      "deliveries",
+      "hints"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsRequestTrustInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "execute": {
+        "description": "Send the request to the owner. Without it, prints the plan and exits 3",
+        "type": "boolean"
+      },
+      "id": {
+        "description": "App id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+  """#
+
+  public static let AppsRequestTrustReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "app": {
+        "type": "string"
+      },
+      "deliveries": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "channel": {
+              "type": "string"
+            },
+            "contactId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "contactId",
+            "channel"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "expiresAt": {
+        "type": "number"
+      },
+      "hints": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "profile": {
+        "enum": [
+          "app-trust",
+          "app-install"
+        ],
+        "type": "string"
+      },
+      "requestId": {
+        "type": "string"
+      },
+      "reused": {
+        "type": "boolean"
+      },
+      "status": {
+        "const": "pending",
+        "type": "string"
+      }
+    },
+    "required": [
+      "status",
+      "requestId",
+      "reused",
+      "expiresAt",
+      "profile",
+      "app",
+      "deliveries",
+      "hints"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let AppsRunInputSchema = #"""
   {
     "additionalProperties": false,
@@ -102084,6 +102267,9 @@ public enum RaviSchemas {
       "agent": {
         "type": "string"
       },
+      "app": {
+        "type": "string"
+      },
       "applied": {
         "type": "boolean"
       },
@@ -102139,12 +102325,24 @@ public enum RaviSchemas {
         "enum": [
           "full-access",
           "agent-full-access",
-          "agent-contact-sandbox"
+          "agent-contact-sandbox",
+          "app-trust",
+          "app-install"
         ],
         "type": "string"
       },
       "raiseExecutorCeiling": {
         "type": "boolean"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "requestId": {
         "type": "string"

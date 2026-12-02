@@ -699,6 +699,19 @@ public struct AppsNamespace: Sendable {
     return try await transport.call(groupSegments: ["apps"], command: "refresh", body: requestBody, as: AppsRefreshReturn.self)
   }
 
+  public func requestInstall(_ options: AppsRequestInstallOptions = .init()) async throws -> AppsRequestInstallReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "request-install", body: requestBody, as: AppsRequestInstallReturn.self)
+  }
+
+  public func requestTrust(_ id: String, _ options: AppsRequestTrustOptions = .init()) async throws -> AppsRequestTrustReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "request-trust", body: requestBody, as: AppsRequestTrustReturn.self)
+  }
+
   public func run(_ id: String, _ operation: String? = nil, _ args: [String]? = nil, _ options: AppsRunOptions = .init()) async throws -> AppsRunReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)

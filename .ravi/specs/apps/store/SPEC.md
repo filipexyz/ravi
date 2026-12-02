@@ -79,6 +79,19 @@ can do without the operator's explicit, per-agent decision.
   reduce authority and act immediately. All of them, and `apps index *`, MUST
   refuse a runtime context (agent turn, gateway, or `RAVI_*` session env) with
   `APP_STORE_OPERATOR_ONLY`, exit 3.
+- A turn never runs `install` itself. It asks the installation owner with
+  `ravi apps request-install --from <absolute folder> [--allow <agents>]
+  [--trust] --execute`: the core records the exact plan (app, version, folder
+  tree hash, the version it replaces, the grants it adds or drops, the agents
+  that will see it, whether it is trusted) and offers it to the owner on the
+  channel that reaches them (card on Slack, "aprovo" on WhatsApp; the core does
+  not know the channel). Only a contact tagged `permission-owner` that holds
+  admin decides; an agent never does. The plan is used once, expires in 10
+  minutes, and a "no" closes the same app (trust or install) for 30 minutes.
+  At approval the folder is read again: a different tree hash, or an installed
+  version that is no longer the one the plan replaces, applies nothing and the
+  request reads `failed` with the reason. The in-turn refusal of `install`
+  (`CLI_ONLY_COMMAND`) names this command as its next step, not a terminal.
 - Installing MUST check the bundle's size and SHA-256 against the index, the
   tree hash, the manifest id and version, and that the derived class and grants
   equal the ones the index shows.
@@ -92,7 +105,8 @@ can do without the operator's explicit, per-agent decision.
 ### Exposure
 
 - Installing MUST expose the app to no agent. Only `ravi apps allow <id>
-  --agent <agent> --execute` exposes it.
+  --agent <agent> --execute` exposes it, or an owner-approved
+  `apps request-install --allow <agents>` plan that names those agents.
 - For an agent caller, a store app that is not exposed to that agent, or is
   quarantined, MUST be denied before any grant is consulted, including
   `full-access` and `use:app:*`.

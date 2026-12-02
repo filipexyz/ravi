@@ -258,6 +258,65 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(trustedManifestSha256("nba", env)).toBeNull();
     });
 
+    it("an install and a trust of the same app are different requests, and so are two installs that differ", async () => {
+      const install = await requestGrant(
+        {
+          plan: buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env),
+          requester,
+        },
+        deps([adapter]),
+      );
+      const trust: GrantRequestPlan = {
+        profile: "app-trust",
+        appId: "nba",
+        appLabel: "NBA query",
+        manifestPath: join(folder, "ravi.app.json"),
+        manifestSha256: "a".repeat(64),
+        trustedBeforeSha256: null,
+      };
+      const trustRequest = await requestGrant({ plan: trust, requester }, deps([adapter]));
+      expect(trustRequest.reused).toBe(false);
+      expect(trustRequest.request.id).not.toBe(install.request.id);
+      const withTrust = await requestGrant(
+        {
+          plan: buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: true, allowAgents: [] }, env),
+          requester,
+        },
+        deps([adapter]),
+      );
+      expect(withTrust.reused).toBe(false);
+      const same = await requestGrant(
+        {
+          plan: buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env),
+          requester,
+        },
+        deps([adapter]),
+      );
+      expect(same.reused).toBe(true);
+      expect(same.request.id).toBe(install.request.id);
+    }, 30_000);
+
+    it("after a no to trusting an app, installing it with trust is not asked either (no insisting by another route)", async () => {
+      const trust: GrantRequestPlan = {
+        profile: "app-trust",
+        appId: "nba",
+        appLabel: "NBA query",
+        manifestPath: join(folder, "ravi.app.json"),
+        manifestSha256: "a".repeat(64),
+        trustedBeforeSha256: null,
+      };
+      const { request } = await requestGrant({ plan: trust, requester }, deps([adapter]));
+      expect(decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id, "reject").kind).toBe("decided");
+      const install = requestGrant(
+        {
+          plan: buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: true, allowAgents: [] }, env),
+          requester,
+        },
+        deps([adapter]),
+      );
+      await expect(install).rejects.toMatchObject({ code: "recently_rejected" });
+    }, 30_000);
+
     it("refuses a relative folder before asking anyone", () => {
       expect(() =>
         buildAppInstallPlan(

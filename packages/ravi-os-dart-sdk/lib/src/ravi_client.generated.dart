@@ -649,6 +649,29 @@ class AppsNamespace {
     );
   }
 
+  Future<AppsRequestInstallReturn> requestInstall([AppsRequestInstallOptions options = const AppsRequestInstallOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "request-install",
+      body: requestBody,
+      decode: appsRequestInstallReturnFromJson,
+    );
+  }
+
+  Future<AppsRequestTrustReturn> requestTrust(String id, [AppsRequestTrustOptions options = const AppsRequestTrustOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "request-trust",
+      body: requestBody,
+      decode: appsRequestTrustReturnFromJson,
+    );
+  }
+
   Future<AppsRunReturn> run(String id, [String? operation, List<String>? args, AppsRunOptions options = const AppsRunOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);

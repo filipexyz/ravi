@@ -301,7 +301,12 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
     elements.push({
       type: "button",
       action_id: SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
-      text: { type: "plain_text", text: "Full access", emoji: true },
+      // An app plan is not full access: its button says what it does (same action, same gate).
+      text: {
+        type: "plain_text",
+        text: explicit && isDescribedGrantTarget(explicit) ? "Approve" : "Full access",
+        emoji: true,
+      },
       style: "primary",
       value: buildSlackGrantActionValue(input.requestId, scopesHaveSelection(input) ? selectedScope : undefined),
     });

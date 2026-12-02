@@ -538,6 +538,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/approval/": [
     // Grant requests: the channel-free core that the approval and channel code feed.
     "src/permissions/grant-requests/service.test.ts",
+    // App install and trust approved by the owner in the channel, never a terminal.
+    "src/permissions/grant-requests/app-requests.test.ts",
     "src/approval/service.test.ts",
     "src/approval/grantor.test.ts",
     "src/approval/decision.test.ts",
@@ -549,6 +551,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/apps/": [
     "src/apps/permissions.test.ts",
     "src/apps/restricted-turn.test.ts",
+    "src/permissions/grant-requests/app-requests.test.ts",
     "src/apps/router.test.ts",
     "src/apps/youtube/client.test.ts",
     "src/apps/youtube/credential-authority.test.ts",

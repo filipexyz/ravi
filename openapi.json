@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "a39a18e26cc9640d"
+    "version": "e3a06644a66935b5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -12681,6 +12681,241 @@
         },
         "security": [],
         "summary": "Fetch and verify the signed official index, keys and block list",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/v1/apps/request-install": {
+      "post": {
+        "operationId": "apps.request-install",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "allow": {
+                    "description": "Comma-separated agents that see and run the app after install",
+                    "type": "string"
+                  },
+                  "allowCode": {
+                    "description": "Accept an app that runs commands other than ravi",
+                    "type": "boolean"
+                  },
+                  "execute": {
+                    "description": "Send the request to the owner. Without it, prints the plan and exits 3",
+                    "type": "boolean"
+                  },
+                  "from": {
+                    "description": "Absolute path of the app folder on the host (holds ravi.app.json)",
+                    "type": "string"
+                  },
+                  "trust": {
+                    "description": "Also trust the installed manifest for restricted turns",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "app": {
+                      "type": "string"
+                    },
+                    "deliveries": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "channel": {
+                            "type": "string"
+                          },
+                          "contactId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "contactId",
+                          "channel"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "expiresAt": {
+                      "type": "number"
+                    },
+                    "hints": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "profile": {
+                      "enum": [
+                        "app-trust",
+                        "app-install"
+                      ],
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "reused": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "const": "pending",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "requestId",
+                    "reused",
+                    "expiresAt",
+                    "profile",
+                    "app",
+                    "deliveries",
+                    "hints"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [],
+        "summary": "Ask the installation owner, in the channel where they are, to install an app from a local folder (and optionally show it to agents and trust it)",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/v1/apps/request-trust": {
+      "post": {
+        "operationId": "apps.request-trust",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "execute": {
+                    "description": "Send the request to the owner. Without it, prints the plan and exits 3",
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "description": "App id",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "app": {
+                      "type": "string"
+                    },
+                    "deliveries": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "channel": {
+                            "type": "string"
+                          },
+                          "contactId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "contactId",
+                          "channel"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "expiresAt": {
+                      "type": "number"
+                    },
+                    "hints": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "profile": {
+                      "enum": [
+                        "app-trust",
+                        "app-install"
+                      ],
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "reused": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "const": "pending",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "requestId",
+                    "reused",
+                    "expiresAt",
+                    "profile",
+                    "app",
+                    "deliveries",
+                    "hints"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [],
+        "summary": "Ask the installation owner, in the channel where they are, to trust this app's exact manifest for restricted turns",
         "tags": [
           "apps"
         ]
@@ -113454,6 +113689,9 @@
                     "agent": {
                       "type": "string"
                     },
+                    "app": {
+                      "type": "string"
+                    },
                     "applied": {
                       "type": "boolean"
                     },
@@ -113509,12 +113747,24 @@
                       "enum": [
                         "full-access",
                         "agent-full-access",
-                        "agent-contact-sandbox"
+                        "agent-contact-sandbox",
+                        "app-trust",
+                        "app-install"
                       ],
                       "type": "string"
                     },
                     "raiseExecutorCeiling": {
                       "type": "boolean"
+                    },
+                    "reason": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "requestId": {
                       "type": "string"

@@ -2025,6 +2025,51 @@ export type AppsRefreshReturn = {
   source: string;
 };
 
+/** Input shape for `apps.request-install`. */
+export type AppsRequestInstallInput = {
+  allow?: string;
+  allowCode?: boolean;
+  execute?: boolean;
+  from?: string;
+  trust?: boolean;
+};
+
+/** Return shape for `apps.request-install`. */
+export type AppsRequestInstallReturn = {
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+};
+
+/** Input shape for `apps.request-trust`. */
+export type AppsRequestTrustInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.request-trust`. */
+export type AppsRequestTrustReturn = {
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+};
+
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -19077,6 +19122,7 @@ export type PermissionsRequestStatusInput = {
 /** Return shape for `permissions.request-status`. */
 export type PermissionsRequestStatusReturn = {
   agent: string;
+  app?: string;
   applied: boolean;
   chatId?: string;
   contactId?: string;
@@ -19087,8 +19133,9 @@ export type PermissionsRequestStatusReturn = {
     contactId: string;
   }>;
   expiresAt: number;
-  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox";
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox" | "app-trust" | "app-install";
   raiseExecutorCeiling?: boolean;
+  reason?: string | null;
   requestId: string;
   status: "pending" | "approved" | "rejected" | "expired" | "failed";
 };
