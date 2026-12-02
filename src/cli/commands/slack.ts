@@ -107,7 +107,7 @@ const slackMutationReturnSchema = z
   })
   .strict();
 
-const slackTopologyReturnSchema = z
+export const slackTopologyReturnSchema = z
   .object({
     ok: z.literal(true),
     provider: z.literal("slack"),
@@ -117,6 +117,8 @@ const slackTopologyReturnSchema = z
     channels: z.array(jsonValueSchema),
     ungroupedChannelIds: z.array(z.string()),
     capabilities: jsonObjectSchema,
+    // The Slack page the topology was built from; the next one starts at `nextCursor`.
+    pagination: slackPaginationReturnSchema,
   })
   .strict();
 
