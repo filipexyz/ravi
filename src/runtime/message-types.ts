@@ -318,6 +318,12 @@ export interface PromptMessage {
    */
   _knowledgePreamble?: boolean;
   /**
+   * The turn's answer is read by the operator alone: their own direct chat or the terminal, never a
+   * group. Set by the session dispatcher (`isOperatorPrivateReader`), which drops any value a
+   * producer sent. A failed turn then shows the operator the cause under the person sentence.
+   */
+  _operatorPrivateReader?: boolean;
+  /**
    * Operator CLI-only turn. Chat attach stays fail-closed; the waiting CLI is
    * the reply destination via this turn's assistant transcript.
    */

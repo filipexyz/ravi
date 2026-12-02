@@ -23,7 +23,13 @@ import { registerGrantorIdentityResolver, unregisterGrantorIdentityResolver } fr
 import { getGrantRequest, listGrantRequestDeliveries } from "../../permissions/grant-requests/store.js";
 import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { addContactTag } from "../../contacts.js";
-import { dbCreateAgent, dbUpsertChat, dbUpsertChatParticipant, dbUpsertInstance } from "../../router/router-db.js";
+import {
+  dbCreateAgent,
+  dbUpdateAgent,
+  dbUpsertChat,
+  dbUpsertChatParticipant,
+  dbUpsertInstance,
+} from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import {
   createWhatsAppGrantApprovalAdapter,
@@ -246,6 +252,7 @@ describe("whatsapp grant request adapter", () => {
     });
 
     it("asks the owner for an agent's contact sandbox and turns it on on 'aprovo'", async () => {
+      dbUpdateAgent("xone", { defaults: { runtimePermissions: { contactSandbox: "restricted" } } });
       addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
       const asked = await requestGrant(
         {
