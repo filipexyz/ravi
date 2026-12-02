@@ -12,8 +12,16 @@
  */
 
 export type TurnActingForVerification =
-  /** A message the person sent on a channel: the platform's verified sender. */
+  /**
+   * A message the person sent on a channel, resolved through a platform identity of that same
+   * contact (`actor.platformIdentityId` with the channel recorded): the platform's verified sender.
+   */
   | "channel_sender"
+  /**
+   * A contact the context resolved without a platform identity behind it (a producer that supplied
+   * the contact itself). The trace never calls that verified.
+   */
+  | "unverified"
   /** Work an agent handed over (send/ask/execute, thread bootstrap) from a turn of that person. */
   | "human_request"
   /** A relay made with the person's own credential (a paired device or a call): their turn. */
@@ -39,6 +47,7 @@ export interface TurnActingFor {
 const PRINCIPAL_PATTERN = /^(contact|agent|automation):\S+$/;
 const VERIFICATIONS = new Set<TurnActingForVerification>([
   "channel_sender",
+  "unverified",
   "human_request",
   "person_credential",
   "relay",
@@ -63,6 +72,9 @@ export function describeTurnActingFor(metadata: Record<string, unknown> | undefi
   // The context resolver makes a relayed turn act for a person in two cases
   // only: a verified human request, or the person's own credential. Any other
   // relay acts for the agent or automation that produced it.
+  // A contact turn that is not a relay is called a channel sender only when the context
+  // recorded the platform identity it was resolved through, for this same contact, on a channel.
+  // Anything else (a contact a producer supplied) is labeled unverified, never assumed.
   const verifiedBy: TurnActingForVerification = principal.startsWith("automation:")
     ? "automation"
     : !isContact
@@ -71,7 +83,9 @@ export function describeTurnActingFor(metadata: Record<string, unknown> | undefi
         ? "human_request"
         : relay
           ? "person_credential"
-          : "channel_sender";
+          : resolvedThroughPlatformIdentity(metadata.actor, principal.slice("contact:".length))
+            ? "channel_sender"
+            : "unverified";
 
   const displayName = stringField(metadata.actorDisplayName);
   const ownerAuthority = isContact && metadata.ownerAuthority === principal;
@@ -127,6 +141,17 @@ export function formatTurnActingFor(value: TurnActingFor): string {
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/** The context's actor names this contact and the platform identity and channel it came through. */
+function resolvedThroughPlatformIdentity(actor: unknown, contactId: string): boolean {
+  if (!isRecord(actor)) return false;
+  return (
+    actor.actorType === "contact" &&
+    stringField(actor.contactId) === contactId &&
+    Boolean(stringField(actor.platformIdentityId)) &&
+    Boolean(stringField(actor.channel) ?? stringField(actor.channelId))
+  );
 }
 
 function readRelay(value: unknown): TurnActingFor["relay"] | undefined {

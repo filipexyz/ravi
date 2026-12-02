@@ -3068,7 +3068,18 @@ describe("verified human work handoffs", () => {
   // investigation concluded the person had been lost in the relay. The trace now records it.
   it("tells the trace who a handed-over turn acts for, and never a person the relay did not verify", () => {
     const { caller, contact } = humanTurn();
+    // This fixture names the contact with no platform identity behind it: never called verified.
     expect(describeTurnActingFor(caller.metadata)).toMatchObject({
+      principal: `contact:${contact.id}`,
+      verifiedBy: "unverified",
+    });
+    // The same person through a platform identity is a channel sender.
+    const platformPrompt = promptForContact(contact.id, "Read the project database");
+    platformPrompt.source = { ...platformPrompt.source!, platformIdentityId: "pi_requester" };
+    platformPrompt.context = { ...platformPrompt.context!, platformIdentityId: "pi_requester" };
+    expect(
+      describeTurnActingFor(runtimeFor(platformPrompt, originAgent, "human-origin-platform").metadata),
+    ).toMatchObject({
       principal: `contact:${contact.id}`,
       verifiedBy: "channel_sender",
     });

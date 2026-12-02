@@ -67,14 +67,44 @@ describe("describeTurnActingFor", () => {
     expect(describeTurnActingFor({ actorPrincipal: "contact:", actorResolution: "resolved" })).toBeNull();
   });
 
-  it("reads automation and a channel sender", () => {
+  it("reads automation", () => {
     expect(
       describeTurnActingFor({ actorPrincipal: "automation:cron:j1", actorResolution: "resolved" })?.verifiedBy,
     ).toBe("automation");
-    expect(describeTurnActingFor({ actorPrincipal: "contact:c1", actorResolution: "resolved" })).toEqual({
-      principal: "contact:c1",
-      verifiedBy: "channel_sender",
-    });
+  });
+
+  it("calls a contact a channel sender only through a platform identity of that contact", () => {
+    const platformActor = {
+      actorType: "contact",
+      contactId: "c1",
+      channel: "slack",
+      platformIdentityId: "pi_c1",
+      identityProvenance: { source: "platform_identities" },
+    };
+    expect(
+      describeTurnActingFor({ actorPrincipal: "contact:c1", actorResolution: "resolved", actor: platformActor }),
+    ).toEqual({ principal: "contact:c1", verifiedBy: "channel_sender" });
+    // The same contact with no platform identity behind it (a producer supplied it): never "verified".
+    for (const actor of [
+      undefined,
+      { ...platformActor, platformIdentityId: undefined },
+      { ...platformActor, platformIdentityId: "  " },
+      { ...platformActor, channel: undefined },
+      { ...platformActor, contactId: "someone-else" },
+      { ...platformActor, actorType: "agent" },
+    ]) {
+      expect(
+        describeTurnActingFor({ actorPrincipal: "contact:c1", actorResolution: "resolved", actor })?.verifiedBy,
+      ).toBe("unverified");
+    }
+    // channelId (the context's own field) counts as the channel too.
+    expect(
+      describeTurnActingFor({
+        actorPrincipal: "contact:c1",
+        actorResolution: "resolved",
+        actor: { ...platformActor, channel: undefined, channelId: "whatsapp" },
+      })?.verifiedBy,
+    ).toBe("channel_sender");
   });
 });
 
@@ -90,6 +120,7 @@ describe("readTurnActingFor", () => {
     expect(readTurnActingFor(null)).toBeNull();
     expect(readTurnActingFor(undefined)).toBeNull();
     expect(readTurnActingFor({ principal: "contact:c1", verifiedBy: "trust_me" })).toBeNull();
+    expect(readTurnActingFor({ principal: "contact:c1", verifiedBy: "unverified" })?.verifiedBy).toBe("unverified");
     expect(readTurnActingFor({ principal: "someone", verifiedBy: "relay" })).toBeNull();
   });
 });
