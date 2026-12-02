@@ -570,6 +570,8 @@ describe("ConsoleApiClient", () => {
       await refreshCredentialsForStore({
         client,
         credentials: makeCredentials(),
+        // The store still holds the refused login, so the refusal removes it.
+        read: () => makeCredentials(),
         write: () => {
           wrote = true;
         },
@@ -598,6 +600,7 @@ describe("ConsoleApiClient", () => {
       await refreshCredentialsForStore({
         client,
         credentials: makeCredentials(),
+        read: () => makeCredentials(),
         write: () => {},
         delete: () => {
           deleted = true;
