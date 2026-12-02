@@ -221,7 +221,23 @@ class Logger {
     // Error-level metadata is an untrusted exception boundary. Keep only the
     // diagnostic plus typed instrumentation/correlation, never arbitrary data.
     let normalizedData: unknown;
-    if (level === "error" && data && typeof data === "object") {
+    const errorSource =
+      level === "error" && data && typeof data === "object" ? (data as Record<string, unknown>) : undefined;
+    // An error line without an exception (a slow query, a refusal) is operational data, not a failure to diagnose:
+    // projecting it as one printed "Error object has no message or cause" in every field and hid the line's own facts.
+    const carriesFailure =
+      errorSource !== undefined &&
+      (safeDiagnosticField(errorSource, "error") !== undefined ||
+        safeDiagnosticField(errorSource, "cause") !== undefined ||
+        typeof safeDiagnosticField(errorSource, "message") === "string");
+    if (errorSource !== undefined && !carriesFailure) {
+      const correlation: Record<string, unknown> = {};
+      for (const key of ["sessionKey", "agentId", "requestId", "command"] as const) {
+        const value = safeDiagnosticField(errorSource, key);
+        if (typeof value === "string") correlation[key] = redactDiagnosticText(value);
+      }
+      normalizedData = { ...projectOperationalLogData(errorSource), ...correlation };
+    } else if (level === "error" && data && typeof data === "object") {
       const source = data as Record<string, unknown>;
       const diagnostic = errorDiagnostic(
         safeDiagnosticField(source, "error") ?? safeDiagnosticField(source, "cause") ?? data,
