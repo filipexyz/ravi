@@ -11,6 +11,7 @@ import {
 import { getOrCreateSession } from "../../router/index.js";
 import { dbCreateAgent, dbDeleteAgent, dbListSkillGrants, dbListSkillGrantsForAgent } from "../../router/router-db.js";
 import { resolveAgentSkills } from "../../runtime/allowed-skills.js";
+import { skillInspectReturnSchema } from "./operational-return-schemas.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { createRuntimeHostServices } from "../../runtime/host-services.js";
 import { authorizePiToolCall } from "../../runtime/pi-tool-permissions.js";
@@ -271,6 +272,15 @@ describe("SkillsCommands — grant/revoke/who/inspect", () => {
       // Baseline is always included.
       expect(payload.allowlist).toContain("ravi-system-tasks");
       expect(payload.provenance.baseline.length).toBeGreaterThan(0);
+    });
+
+    // The gateway checks the result against the registered schema: an undeclared key turned a valid
+    // inspect into RETURN_SHAPE_ERROR (error inventory E3, `provenance.fromPins`).
+    it("returns a result its registered return schema accepts", () => {
+      const commands = new SkillsCommands();
+      const payload = withoutLogs(() => runWithContext({}, () => commands.inspect("main", true)));
+      expect(payload.provenance.fromPins).toBeArray();
+      expect(skillInspectReturnSchema.safeParse(payload).error?.issues ?? []).toEqual([]);
     });
 
     it("reflects a fresh grant in the next inspect call", () => {
