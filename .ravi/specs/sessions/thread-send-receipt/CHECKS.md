@@ -29,3 +29,17 @@ normative: false
   `queued`.
 - `src/cli/commands/sessions-create-thread-gateway.test.ts`: the real handler prints the `Receipt:` in text mode,
   with the caller's key and without the outbox key. Mutants killed: no print, and the outbox key passed as the caller key.
+- `src/omni/session-stream.test.ts` ("idempotent session prompt publish under a saturated daemon"): an ack
+  timeout repeats with the same id and reports `queued` once; a first-ack `duplicate` stays `duplicate`; the
+  attempt budget ends in `PROMPT_PUBLISH_TIMEOUT` with the message id; a publish without an id and a failure
+  that is not a timeout are not repeated; the retry fits the 30 s gateway budget. Mutants killed: no retry, the
+  duplicate verdict of a retry kept, every error retried.
+- `src/cli/commands/sessions.test.ts`: a prompt publish timeout reaches the caller as `THREAD_SEND_TIMEOUT` with
+  `retryable`, `transient` and `mayHaveRun`. Mutant killed: the mapping removed (back to `UNHANDLED_ERROR`).
+- `src/cli/remote-gateway.test.ts`: the same failure keeps its code and flags across the gateway round trip and
+  never says "failed internally"; an empty 2xx answer is `GATEWAY_EMPTY_RESPONSE`, while a JSON result, an error
+  status and a binary download are left alone. Mutants killed: `transient` dropped by the CLI projection, the
+  empty-body guard removed.
+- `src/utils/event-loop-lag.test.ts`: a loop on schedule logs nothing; a late loop logs its lag, CPU share and the
+  oldest work in flight; the log is rate-limited and carries the count and the worst lag; stop ends the timer.
+  Mutant killed: every tick counted as late.

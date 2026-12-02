@@ -4,8 +4,14 @@ import {
   ensureSessionPromptInfrastructure,
   ensureSessionPromptsStream,
   resetSessionPromptInfrastructureCacheForTests,
+  isSessionPromptPublishAckTimeout,
+  isSessionPromptPublishTimeoutError,
+  publishSessionPromptWithRetry,
   reportSessionPromptPublishAck,
   resolveSessionPromptPublishOptions,
+  SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS,
+  SESSION_PROMPT_PUBLISH_ATTEMPTS,
+  SessionPromptPublishTimeoutError,
 } from "./session-stream.js";
 import { publishSessionPromptPublication } from "./session-prompt-publication.js";
 import { inferDeliveryBarrier, requireDeliveryBarrier } from "../delivery-barriers.js";
@@ -362,3 +368,96 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 1000): Promise<vo
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
+
+/** nats.js rejects a publish whose ack never came back with code TIMEOUT. */
+function natsTimeout(): Error {
+  return Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT", name: "NatsError" });
+}
+
+describe("idempotent session prompt publish under a saturated daemon", () => {
+  const noDelay = async () => {};
+
+  it("repeats an ack timeout with the same message id and reports the prompt queued once", async () => {
+    const calls: Array<{ msgID?: string; timeout?: number } | undefined> = [];
+    const verdicts: boolean[] = [];
+    await publishSessionPromptWithRetry(
+      async (publishOptions) => {
+        calls.push(publishOptions);
+        // The first attempt reached the stream but its ack was lost: the retry is that copy.
+        if (calls.length === 1) throw natsTimeout();
+        return { duplicate: true };
+      },
+      { messageId: "slack-thread-send:r:k", onAck: (ack) => verdicts.push(ack.duplicate) },
+      { delay: noDelay },
+    );
+    expect(calls).toEqual([
+      { msgID: "slack-thread-send:r:k", timeout: SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS },
+      { msgID: "slack-thread-send:r:k", timeout: SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS },
+    ]);
+    // The duplicate is this call's own timed-out attempt, not an earlier send: queued, not duplicate.
+    expect(verdicts).toEqual([false]);
+  });
+
+  it("keeps the duplicate verdict when the first ack already says an earlier send queued it", async () => {
+    const verdicts: boolean[] = [];
+    await publishSessionPromptWithRetry(
+      async () => ({ duplicate: true }),
+      { messageId: "slack-thread-send:r:k", onAck: (ack) => verdicts.push(ack.duplicate) },
+      { delay: noDelay },
+    );
+    expect(verdicts).toEqual([true]);
+  });
+
+  it("gives up after the attempt budget with a typed timeout that names the message id", async () => {
+    let attempts = 0;
+    const retried: number[] = [];
+    const failure = await publishSessionPromptWithRetry(
+      async () => {
+        attempts++;
+        throw natsTimeout();
+      },
+      { messageId: "slack-thread-send:r:k" },
+      { delay: noDelay, onRetry: (attempt) => retried.push(attempt) },
+    ).catch((error: unknown) => error);
+    expect(attempts).toBe(SESSION_PROMPT_PUBLISH_ATTEMPTS);
+    expect(retried).toEqual([1, 2]);
+    expect(isSessionPromptPublishTimeoutError(failure)).toBe(true);
+    expect((failure as SessionPromptPublishTimeoutError).code).toBe("PROMPT_PUBLISH_TIMEOUT");
+    expect((failure as SessionPromptPublishTimeoutError).messageId).toBe("slack-thread-send:r:k");
+    expect((failure as SessionPromptPublishTimeoutError).attempts).toBe(SESSION_PROMPT_PUBLISH_ATTEMPTS);
+  });
+
+  it("never repeats a publish without a message id: a second copy could not be told apart", async () => {
+    let attempts = 0;
+    const failure = await publishSessionPromptWithRetry(
+      async (publishOptions) => {
+        attempts++;
+        expect(publishOptions).toBeUndefined();
+        throw natsTimeout();
+      },
+      {},
+      { delay: noDelay },
+    ).catch((error: unknown) => error);
+    expect(attempts).toBe(1);
+    expect(isSessionPromptPublishTimeoutError(failure)).toBe(false);
+    expect(isSessionPromptPublishAckTimeout(failure)).toBe(true);
+  });
+
+  it("does not retry a failure that is not an ack timeout", async () => {
+    let attempts = 0;
+    const failure = await publishSessionPromptWithRetry(
+      async () => {
+        attempts++;
+        throw new Error("stream not found");
+      },
+      { messageId: "slack-thread-send:r:k" },
+      { delay: noDelay },
+    ).catch((error: unknown) => error);
+    expect(attempts).toBe(1);
+    expect((failure as Error).message).toBe("stream not found");
+  });
+
+  it("keeps the whole retry inside the CLI gateway's 30 s budget", () => {
+    expect(SESSION_PROMPT_PUBLISH_ATTEMPTS * SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS).toBeLessThan(30_000 - 5_000);
+  });
+});

@@ -9,6 +9,7 @@ capabilities:
   - watch-windows
   - triage
   - ci-gates
+  - error-contract
 tags:
   - quality
   - observability
