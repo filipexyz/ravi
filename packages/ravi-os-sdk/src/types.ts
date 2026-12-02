@@ -19014,7 +19014,7 @@ export type PermissionsRequestReturn = {
   }>;
   expiresAt: number;
   hints: string[];
-  profile: "full-access" | "agent-full-access";
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox";
   raiseExecutorCeiling?: boolean;
   requestId: string;
   reused: boolean;
@@ -19039,7 +19039,7 @@ export type PermissionsRequestStatusReturn = {
     contactId: string;
   }>;
   expiresAt: number;
-  profile: "full-access" | "agent-full-access";
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox";
   raiseExecutorCeiling?: boolean;
   requestId: string;
   status: "pending" | "approved" | "rejected" | "expired" | "failed";

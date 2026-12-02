@@ -17,7 +17,7 @@ export type GrantRequestOutcome = "applied" | "failed";
  * `agent-full-access`: an agent's own runtime profile raised to full-access,
  * which reaches every chat that agent serves.
  */
-export type GrantRequestProfile = "full-access" | "agent-full-access";
+export type GrantRequestProfile = "full-access" | "agent-full-access" | "agent-contact-sandbox";
 
 export interface GrantRequestRequester {
   readonly agentId?: string;
@@ -29,7 +29,7 @@ export interface GrantRequestRequester {
 }
 
 /** The exact plan an approver is asked to approve. */
-export type GrantRequestPlan = ContactChatGrantPlan | AgentFullAccessGrantPlan;
+export type GrantRequestPlan = ContactChatGrantPlan | AgentFullAccessGrantPlan | AgentContactSandboxGrantPlan;
 
 /** Full access for one contact in one chat. */
 export interface ContactChatGrantPlan {
@@ -68,13 +68,35 @@ export interface AgentFullAccessGrantPlan {
   readonly beforeProfile: string;
 }
 
+/**
+ * `contactSandbox: "agent"` on one agent: the people who talk to it run in the
+ * agent's own sandbox, so the agent's disk becomes theirs. The plan pins the
+ * sandbox mode it had when asked (`restricted` when unset): if it changed before the
+ * approval, nothing is applied.
+ */
+export interface AgentContactSandboxGrantPlan {
+  readonly profile: "agent-contact-sandbox";
+  readonly agentId: string;
+  readonly agentLabel: string;
+  readonly beforeContactSandbox: string;
+}
+
+export function isAgentContactSandboxGrantPlan(plan: GrantRequestPlan): plan is AgentContactSandboxGrantPlan {
+  return plan.profile === "agent-contact-sandbox";
+}
+
+export function isAgentFullAccessGrantPlan(plan: GrantRequestPlan): plan is AgentFullAccessGrantPlan {
+  return plan.profile === "agent-full-access";
+}
+
 export function isContactChatGrantPlan(plan: GrantRequestPlan): plan is ContactChatGrantPlan {
   return plan.profile === "full-access";
 }
 
 /** Plans only the installation owner may approve: anything that widens an agent. */
 export function planNeedsOwner(plan: GrantRequestPlan): boolean {
-  return plan.profile === "agent-full-access" || plan.raiseExecutorCeiling === true;
+  if (plan.profile === "agent-full-access" || plan.profile === "agent-contact-sandbox") return true;
+  return plan.raiseExecutorCeiling === true;
 }
 
 export interface GrantRequestRecord {

@@ -15,7 +15,9 @@ import {
   connectorNotLinkedError,
 } from "../link/connectors.js";
 import { cloudErrorToContractError } from "./cloud-error-contract.js";
-import { ContractError } from "./agent-contract.js";
+import { ContractError, expectedErrorToContractError } from "./agent-contract.js";
+import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
+import { threadSendPublishTimeoutError } from "../sessions/thread-send-timeout.js";
 import { presentationProfile, withPresentationContract } from "./library-contract.js";
 import { LibraryCommandError } from "../library/service.js";
 import {
@@ -40,6 +42,7 @@ import {
   cliOnlyCommandError,
   gatewayTransportFailureError,
   dispatchRemote,
+  emptyRemoteSuccessError,
   gatewayRequiredError,
   isProviderSandboxBlockingGateway,
   resolveAutoHostCliGateway,
@@ -3566,5 +3569,57 @@ describe("Ravi app CLI failures over the gateway", () => {
       const dropped = await relayed("apps run", local, (body) => (body.error.appReported = bad));
       expect(dropped?.details).not.toHaveProperty("appReported");
     }
+  });
+});
+
+describe("thread-send under a saturated daemon", () => {
+  it("turns a prompt publish that never got its ack into a typed, retryable, may-have-run failure", async () => {
+    const op = "sessions thread-send";
+    const timeout = new SessionPromptPublishTimeoutError(3, "slack-thread-send:r:k", new Error("TIMEOUT"));
+    const contract = expectedErrorToContractError(op, threadSendPublishTimeoutError(timeout));
+    expect(contract).not.toBeNull();
+    // What the agent in the turn sees after the gateway round-trip.
+    const response = contractErrorResponse(contract!);
+    const result: RemoteDispatchResult = {
+      status: response.status,
+      ok: response.ok,
+      body: await response.text(),
+      contentType: response.headers.get("content-type"),
+      requestId: response.headers.get("x-request-id") ?? undefined,
+    };
+    const remote = remoteGatewayErrorToContractError(op, result);
+    expect(remote?.code).toBe("THREAD_SEND_TIMEOUT");
+    const envelope = remote!.envelope();
+    expect(envelope.error.message).not.toContain("failed internally");
+    expect(envelope.error.retryable).toBe(true);
+    expect(envelope.error.transient).toBe(true);
+    expect(envelope.error.mayHaveRun).toBe(true);
+    expect(envelope.error.suggestedAction).toContain("Repeat the exact same command");
+  });
+});
+
+describe("a 2xx gateway answer with no body", () => {
+  const base = { status: 200, ok: true, contentType: "application/json", requestId: "req-1" };
+
+  it("is a typed, retryable failure that says the command may have run, never an empty exit 0", () => {
+    const error = emptyRemoteSuccessError("sessions thread-send", { ...base, body: "" });
+    expect(error?.code).toBe("GATEWAY_EMPTY_RESPONSE");
+    expect(error?.exitCode).toBe(1);
+    const envelope = error!.envelope();
+    expect(envelope.error.retryable).toBe(true);
+    expect(envelope.error.mayHaveRun).toBe(true);
+  });
+
+  it("leaves a JSON result, an error status and a binary download alone", () => {
+    expect(emptyRemoteSuccessError("op", { ...base, body: "{}" })).toBeNull();
+    expect(emptyRemoteSuccessError("op", { ...base, status: 500, ok: false, body: "" })).toBeNull();
+    expect(
+      emptyRemoteSuccessError("op", {
+        ...base,
+        body: "",
+        contentType: "application/octet-stream",
+        bodyBytes: new Uint8Array(),
+      }),
+    ).toBeNull();
   });
 });

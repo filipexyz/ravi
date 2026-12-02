@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   closeRouterDb,
@@ -48,6 +51,13 @@ import {
 } from "./whatsapp/neutral-dispatcher.js";
 import type { WhatsAppInboundDispatchInput } from "./whatsapp/inbound.js";
 import { recordInboundLedger } from "./whatsapp/semantics/inbound-ledger.js";
+import { createWhatsAppNativeChannelDriver } from "./whatsapp/driver.js";
+import { FakeWhatsAppTransport } from "./whatsapp/transport/fake.js";
+import { createNativeChannelDriverHostLease } from "./native/host.js";
+import type { NativeChannelDriverRuntime } from "./native/driver.js";
+import { processChannelOutboundJob } from "./outbound-consumer.js";
+import type { ChannelOutboundJob } from "./outbound-stream.js";
+import { formatInboundContent, processInboundMedia } from "./whatsapp/semantics/inbound-media.js";
 import { logger } from "../utils/logger.js";
 
 let stateDir: string | null = null;
@@ -1108,4 +1118,427 @@ describe("native WhatsApp direct message, ledger to backend", () => {
     expect(log).toContain("channel=whatsapp channelInstanceId=hana");
     expect(log).not.toContain("5511900000011");
   });
+});
+
+describe("native WhatsApp direct message, agent reply back to the chat", () => {
+  // Fake ids only (public repo). The line is a native channel line with no Omni instance.
+  const LINE = "main";
+  const LID = "100000000000003@lid";
+  const at = Date.parse("2026-12-02T13:51:00.000Z");
+
+  async function startNativeLine(options: { readonly connectionId?: string } = {}) {
+    dbCreateAgent({ id: "native-agent", name: "Native Agent", cwd: "/tmp/ravi-native-agent" });
+    const chat = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: LINE,
+      platformChatId: LID,
+      chatType: "dm",
+      seenAt: at,
+    });
+    const session = getOrCreateSession("agent:native-agent:dm:000003", "native-agent", "/tmp/ravi-native-agent", {
+      name: "native-agent-dm-000003",
+    });
+    const sessionName = session.name ?? "native-agent-dm-000003";
+    const prompts: Array<Record<string, unknown>> = [];
+    setChannelBackendPromptPublisherForTests(async (_sessionName, payload) => {
+      prompts.push(payload as Record<string, unknown>);
+    });
+    const jobs: ChannelOutboundJob[] = [];
+    const fake = new FakeWhatsAppTransport({ now: () => at });
+    const lease = createNativeChannelDriverHostLease({
+      channel: { name: LINE, provider: "whatsapp", createdAt: 0, updatedAt: 0 },
+      provider: "whatsapp",
+    });
+    const host = options.connectionId
+      ? {
+          ...lease.host,
+          registerOutputSink: (_target: never, sink: never) =>
+            lease.host.registerOutputSink({ channelKind: "whatsapp", connectionId: options.connectionId! }, sink),
+          registerRuntimeEventSink: (_target: never, sink: never) =>
+            lease.host.registerRuntimeEventSink({ channelKind: "whatsapp", connectionId: options.connectionId! }, sink),
+        }
+      : lease.host;
+    const driver = createWhatsAppNativeChannelDriver({
+      createTransport: () => fake,
+      stateDir: stateDir!,
+      now: () => at,
+      readChannel: () => ({ name: LINE, provider: "whatsapp", mode: "active", createdAt: 0, updatedAt: 0 }) as never,
+      inbound: {
+        deps: {
+          resolveInboundChat: (() => ({
+            canonicalChat: { id: chat.id },
+            senderPlatformIdentity: null,
+            senderContact: null,
+          })) as never,
+        },
+        guardEffects: { answerLinkingDm: async () => false, interceptCloudChat: async () => false },
+        neutralDispatch: {
+          readConfig: () => ({}) as never,
+          // Route resolution is not under test: the line's route sends this chat to the agent's session.
+          dispatch: (async () => ({
+            kind: "publish",
+            delivery: "active",
+            session: { key: session.sessionKey, name: sessionName },
+            canonical: { chatId: chat.id, messageId: "unused" },
+            source: { channel: "whatsapp", accountId: LINE, chatId: LID },
+            replyAnnouncement: null,
+            payload: { prompt: "oi", source: { channel: "whatsapp", accountId: LINE, chatId: LID }, context: {} },
+          })) as never,
+          sessionAgentId: async () => "native-agent",
+        },
+      },
+      output: {
+        publishOutbound: async (job) => {
+          jobs.push(job);
+          return undefined;
+        },
+      },
+    });
+    const runtime = (await driver.createRuntime({
+      channel: { name: LINE, provider: "whatsapp", mode: "active" },
+      host: host as never,
+    })) as NativeChannelDriverRuntime;
+    await runtime.start();
+    return { fake, runtime, lease, prompts, jobs, sessionName };
+  }
+
+  async function sendDirectMessage(fake: FakeWhatsAppTransport) {
+    return fake.emit("message", {
+      chat: LID,
+      messageId: "3EB0NATIVE03",
+      timestamp: at,
+      sender: { jid: LID },
+      isGroup: false,
+      isFromMe: false,
+      addressingMode: "lid",
+      ingestMode: "realtime",
+      body: { type: "text", text: "oi" },
+    });
+  }
+
+  function deliver(job: ChannelOutboundJob, runtime: NativeChannelDriverRuntime) {
+    return processChannelOutboundJob(job, {
+      deliveries: [runtime.delivery!],
+      flushNats: async () => {},
+      emitEvent: (async () => {}) as never,
+      recordDeliveryTrace: () => null,
+      knowledgeGuard: () => null,
+    });
+  }
+
+  it("the agent's answer to a native direct message is delivered by the line's own transport to the chat it came from", async () => {
+    const line = await startNativeLine();
+    try {
+      await sendDirectMessage(line.fake);
+      expect(line.prompts).toHaveLength(1);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      // The turn runs: progress and status events reach the line's runtime-event sink (dropped, not failed), then the
+      // final answer reaches its output sink.
+      await projectChannelRuntimeEvent({ metadata, event: { type: "text.delta", text: "Olá" }, occurredAt: at + 1 });
+      await projectChannelRuntimeEvent({
+        metadata,
+        event: { type: "turn.complete" } as never,
+        responseText: "Olá! Recebi sua mensagem.",
+        occurredAt: at + 2,
+      });
+
+      expect(line.jobs).toHaveLength(1);
+      const job = line.jobs[0]!;
+      expect(job.request).toMatchObject({
+        channelId: "whatsapp",
+        accountId: LINE,
+        targetChatId: LID,
+        origin: { sessionName: line.sessionName, responsePhase: "final_answer" },
+        content: { type: "text", text: "Olá! Recebi sua mensagem." },
+      });
+      expect(job.request.target.canonicalChatId).toBe(metadata.binding.chatId);
+
+      const result = await deliver(job, line.runtime);
+      expect(result).toMatchObject({ status: "delivered" });
+      const sent = line.fake.sent.filter((entry) => entry.op === "sendText");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.args).toMatchObject({ to: LID, text: "Olá! Recebi sua mensagem." });
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
+  });
+
+  it("sends the final answer only: the narration between tool calls never reaches the chat", async () => {
+    const line = await startNativeLine();
+    try {
+      await sendDirectMessage(line.fake);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      await projectChannelRuntimeEvent({
+        metadata,
+        event: {
+          type: "assistant.message",
+          text: "Vou olhar o histórico primeiro.",
+          metadata: { item: { id: "commentary-1", phase: "commentary" } },
+        } as never,
+        occurredAt: at + 1,
+      });
+      expect(line.jobs).toHaveLength(0);
+      await projectChannelRuntimeEvent({
+        metadata,
+        event: { type: "turn.complete" } as never,
+        responseText: "Pronto.",
+        occurredAt: at + 2,
+      });
+      expect(line.jobs.map((job) => job.request.origin.responsePhase)).toEqual(["final_answer"]);
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
+  });
+
+  it("a failed turn tells the chat with the safe error, through the same sink", async () => {
+    const line = await startNativeLine();
+    try {
+      await sendDirectMessage(line.fake);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      await projectChannelRuntimeEvent({
+        metadata,
+        event: {
+          type: "turn.failed",
+          error: "provider exploded with a secret-looking detail",
+          recoverable: true,
+        } as never,
+        occurredAt: at + 2,
+      });
+      expect(line.jobs).toHaveLength(1);
+      expect(line.jobs[0]!.request).toMatchObject({ targetChatId: LID, origin: { responsePhase: "safe_error" } });
+      const text = (line.jobs[0]!.request.content as { text: string }).text;
+      expect(text).not.toContain("secret-looking");
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
+  });
+
+  it("finds no sink once the line stops: its answer is not handed to a dead transport", async () => {
+    const line = await startNativeLine();
+    try {
+      await sendDirectMessage(line.fake);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      // Stopping the runtime alone unregisters its sinks: the host lease is still alive here.
+      await line.runtime.stop();
+      await expect(
+        projectChannelRuntimeEvent({
+          metadata,
+          event: { type: "turn.complete" } as never,
+          responseText: "tarde",
+          occurredAt: at + 3,
+        }),
+      ).rejects.toThrow("sink is unavailable");
+      expect(line.jobs).toHaveLength(0);
+    } finally {
+      try {
+        await line.runtime.stop();
+      } finally {
+        line.lease.dispose();
+      }
+    }
+  });
+
+  it("refuses, before anything is queued, a destination that does not decode to a WhatsApp chat", async () => {
+    const line = await startNativeLine();
+    try {
+      await sendDirectMessage(line.fake);
+      const accepted = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      // A shortened (digested) conversation id decodes to itself, which is not a chat id.
+      const metadata = {
+        ...accepted,
+        target: { ...accepted.target, conversationId: `${"a".repeat(95)}_${"0".repeat(32)}` },
+      };
+      await expect(
+        projectChannelRuntimeEvent({
+          metadata,
+          event: { type: "turn.complete" } as never,
+          responseText: "Olá",
+          occurredAt: at + 2,
+        }),
+      ).rejects.toThrow();
+      expect(line.jobs).toHaveLength(0);
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
+  });
+
+  it("a sink registered under another connection id is the production failure: SINK_UNAVAILABLE, nothing queued", async () => {
+    const line = await startNativeLine({ connectionId: "another-line" });
+    try {
+      await sendDirectMessage(line.fake);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      await expect(
+        projectChannelRuntimeEvent({ metadata, event: { type: "text.delta", text: "Olá" }, occurredAt: at + 1 }),
+      ).rejects.toThrow("sink is unavailable");
+      expect(line.jobs).toHaveLength(0);
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
+  });
+});
+
+describe("native WhatsApp media with no caption, ledger to backend to agent", () => {
+  // Fake ids only (public repo). A voice note, an audio or a sticker never has a caption; most photos have none.
+  const lid = "100000000000003@lid";
+  const at = Date.parse("2026-12-02T14:00:00.000Z");
+  const KINDS = [
+    { kind: "voice note", content: { type: "audio", mimeType: "audio/ogg", isVoiceNote: true }, named: "[Audio]" },
+    { kind: "audio", content: { type: "audio", mimeType: "audio/mpeg" }, named: "[Audio]" },
+    { kind: "image", content: { type: "image", mimeType: "image/jpeg" }, named: "[Image]" },
+    { kind: "video", content: { type: "video", mimeType: "video/mp4" }, named: "[Video]" },
+    { kind: "document", content: { type: "document", mimeType: "application/pdf" }, named: "[Document]" },
+    { kind: "sticker", content: { type: "sticker", mimeType: "image/webp" }, named: "[Sticker]" },
+  ] as const;
+
+  for (const [index, { kind, content, named }] of KINDS.entries()) {
+    it(`a ${kind} reaches the agent once, described, and a redelivery is not a second turn`, async () => {
+      const agentCwd = mkdtempSync(join(tmpdir(), "ravi-native-media-agent-"));
+      const savedKeys = { groq: process.env.GROQ_API_KEY, openai: process.env.OPENAI_API_KEY };
+      // The transcription is unavailable, as on a machine with no key: the audio must still reach the agent.
+      delete process.env.GROQ_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      try {
+        const providerId = `3EB0MEDIA0${index}`;
+        dbCreateAgent({ id: "native-agent", name: "Native Agent", cwd: agentCwd });
+        const chat = dbUpsertChat({
+          channel: "whatsapp",
+          instanceId: "hana",
+          platformChatId: lid,
+          chatType: "dm",
+          seenAt: at,
+        });
+        const session = getOrCreateSession("agent:native-agent:dm:5511900000020", "native-agent", agentCwd, {
+          name: "native-agent-dm-000020",
+        });
+        const ledgerInput = {
+          canonicalChatId: chat.id,
+          channel: "whatsapp",
+          instanceId: "hana",
+          accountId: "hana",
+          chatJid: lid,
+          isGroup: false,
+          from: lid,
+          externalId: providerId,
+          content,
+          replyToId: undefined,
+          editInfo: null,
+          editOriginalMessageMessageId: null,
+          rawPayload: {},
+          resolvedSenderPhone: "5511900000020",
+          actor: {
+            actorType: "unknown",
+            actorAgentId: undefined,
+            contactId: undefined,
+            platformIdentityId: undefined,
+            rawSenderId: "100000000000003",
+            normalizedSenderId: "100000000000003",
+          },
+          msgTs: at,
+          provenance: {
+            source: "whatsapp.native.message.received",
+            eventId: `evt-media-${index}`,
+            subject: "whatsapp.native",
+            channelType: "whatsapp",
+            ingestMode: "realtime",
+          },
+        } as Parameters<typeof recordInboundLedger>[0];
+        // The message was first seen before the fix (its ledger row exists, the backend refused it), and comes back
+        // on the redelivery the WhatsApp does at reconnection.
+        const firstSeen = recordInboundLedger(ledgerInput);
+        const ledger = recordInboundLedger(ledgerInput);
+        expect(ledger.canonicalMessageId).toBe(firstSeen.canonicalMessageId);
+
+        // What the agent reads: the real media block over the downloaded bytes, the prompt words of the Omni path.
+        const media = await processInboundMedia({
+          content: { ...content, mediaUrl: "ref-1" },
+          externalId: providerId,
+          agentCwd,
+          loadBuffer: async () => Buffer.from(`${kind} bytes`),
+        });
+        const agentText = formatInboundContent(content, media);
+
+        const published: Array<{ sessionName: string; prompt: unknown }> = [];
+        setChannelBackendPromptPublisherForTests(async (sessionName, payload) => {
+          published.push({ sessionName, prompt: payload.prompt });
+        });
+        const sessionName = session.name ?? "native-agent-dm-000020";
+        const dispatcher = new NeutralInboundDispatcher(
+          directMessagePorts(async () => {}),
+          {
+            readConfig: () => ({}) as never,
+            dispatch: (async () => ({
+              kind: "publish",
+              delivery: "active",
+              session: { key: session.sessionKey, name: sessionName },
+              canonical: { chatId: chat.id, messageId: providerId },
+              source: { channel: "whatsapp", accountId: "hana", chatId: lid },
+              replyAnnouncement: null,
+              payload: {
+                prompt: agentText,
+                source: { channel: "whatsapp", accountId: "hana", chatId: lid },
+                context: {},
+              },
+            })) as never,
+            sessionAgentId: async () => "native-agent",
+          },
+        );
+        const message = {
+          instance: "hana",
+          accountId: "hana",
+          chatJid: lid,
+          canonicalChatId: chat.id,
+          canonicalMessageId: ledger.canonicalMessageId,
+          externalId: providerId,
+          dedupKey: `hana:${lid}:${providerId}`,
+          from: lid,
+          senderPhone: "5511900000020",
+          resolvedSenderPhone: "5511900000020",
+          routePhone: "5511900000020",
+          text: undefined,
+          content,
+          mediaRef: "ref-1",
+          replyToId: undefined,
+          msgTs: at,
+          actor: { actorType: "unknown", rawSenderId: "100000000000003", normalizedSenderId: "100000000000003" },
+          actorMetadata: { actorType: "unknown" },
+          providerSelfEcho: false,
+          rawPayload: {},
+          provenance: { source: "whatsapp.native.message.received", eventId: `evt-media-${index}` },
+          announcedQuoteReply: false,
+        } as unknown as WhatsAppInboundDispatchInput;
+
+        expect(await dispatcher.dispatch(message)).toEqual({ status: "accepted" });
+        expect(dispatcher.heldIngressRefusal()).toBeUndefined();
+        expect(published).toEqual([{ sessionName, prompt: agentText }]);
+        if (content.type === "audio") {
+          // No transcript without a key: the agent gets the audio file to work with.
+          expect(media?.transcript).toBeUndefined();
+          expect(agentText).toBe(`[Audio]\nfile: ${media?.localPath}`);
+        } else {
+          expect(agentText).toBe(`${named.slice(0, -1)}: ${media?.localPath}]`);
+        }
+        const request = buildNativeIngressRequest({ message, agentId: "native-agent", receivedAtMs: at });
+        expect(request.content).toEqual([{ type: "text", text: named }]);
+        expect(dbGetChannelBackendIngressReceipt("hana", request.idempotencyKey)).toMatchObject({
+          state: "published",
+          messageId: ledger.canonicalMessageId,
+        });
+
+        // The WhatsApp redelivers it again (the ack was lost): the same request, no second turn.
+        expect(await dispatcher.dispatch(message)).toEqual({ status: "accepted" });
+        expect(published).toHaveLength(1);
+      } finally {
+        if (savedKeys.groq === undefined) delete process.env.GROQ_API_KEY;
+        else process.env.GROQ_API_KEY = savedKeys.groq;
+        if (savedKeys.openai === undefined) delete process.env.OPENAI_API_KEY;
+        else process.env.OPENAI_API_KEY = savedKeys.openai;
+        rmSync(agentCwd, { recursive: true, force: true });
+      }
+    });
+  }
 });

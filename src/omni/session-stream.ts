@@ -63,6 +63,76 @@ export function resolveSessionPromptPublishOptions(
   return options.messageId ? { msgID: options.messageId } : undefined;
 }
 
+/**
+ * The stream's ack for an idempotent prompt (one with a `messageId`) may not arrive in time when the daemon or
+ * NATS is saturated, even though the stream stored the prompt. The publish is repeated with the same id: the
+ * stream's duplicate window drops a second copy, so a retry never queues the prompt twice. A publish without an
+ * id is never repeated (it could double the prompt). The whole retry fits inside the CLI gateway's 30 s budget.
+ */
+export const SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS = 7_000;
+export const SESSION_PROMPT_PUBLISH_ATTEMPTS = 3;
+export const SESSION_PROMPT_PUBLISH_RETRY_DELAY_MS = 250;
+
+/** The stream never acknowledged an idempotent prompt, after every retry: it may or may not be queued. */
+export class SessionPromptPublishTimeoutError extends Error {
+  readonly code = "PROMPT_PUBLISH_TIMEOUT";
+  readonly attempts: number;
+  readonly messageId: string | undefined;
+  constructor(attempts: number, messageId: string | undefined, cause: unknown) {
+    super(`The session prompt stream did not acknowledge the publish after ${attempts} attempt(s)`, { cause });
+    this.name = "SessionPromptPublishTimeoutError";
+    this.attempts = attempts;
+    this.messageId = messageId;
+  }
+}
+
+export function isSessionPromptPublishTimeoutError(error: unknown): error is SessionPromptPublishTimeoutError {
+  return error instanceof SessionPromptPublishTimeoutError;
+}
+
+/** @internal A JetStream publish whose ack did not come back in time (nats.js reports it as TIMEOUT). */
+export function isSessionPromptPublishAckTimeout(error: unknown): boolean {
+  const value = error as { code?: unknown; message?: unknown; name?: unknown } | undefined;
+  const code = typeof value?.code === "string" ? value.code.toUpperCase() : "";
+  const name = typeof value?.name === "string" ? value.name.toUpperCase() : "";
+  const message = typeof value?.message === "string" ? value.message.toUpperCase() : String(error).toUpperCase();
+  return code === "TIMEOUT" || name === "TIMEOUT" || message === "TIMEOUT";
+}
+
+/**
+ * @internal Publish once or, for an idempotent prompt, retry the ack timeout with the same id. The verdict handed
+ * to `onAck` is `duplicate` only when the first ack says so: a duplicate after this call's own timed-out attempt
+ * is that attempt's copy, and the prompt is queued exactly once either way.
+ */
+export async function publishSessionPromptWithRetry(
+  publish: (publishOptions: { msgID?: string; timeout?: number } | undefined) => Promise<{ duplicate?: boolean }>,
+  options: PublishSessionPromptOptions,
+  hooks: { delay?: (ms: number) => Promise<void>; onRetry?: (attempt: number, error: unknown) => void } = {},
+): Promise<void> {
+  const base = resolveSessionPromptPublishOptions(options);
+  if (!base) {
+    const ack = await publish(undefined);
+    reportSessionPromptPublishAck(options, ack);
+    return;
+  }
+  const wait = hooks.delay ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= SESSION_PROMPT_PUBLISH_ATTEMPTS; attempt++) {
+    try {
+      const ack = await publish({ ...base, timeout: SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS });
+      reportSessionPromptPublishAck(options, { duplicate: attempt === 1 && ack?.duplicate === true });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!isSessionPromptPublishAckTimeout(error)) throw error;
+      if (attempt === SESSION_PROMPT_PUBLISH_ATTEMPTS) break;
+      hooks.onRetry?.(attempt, error);
+      await wait(SESSION_PROMPT_PUBLISH_RETRY_DELAY_MS);
+    }
+  }
+  throw new SessionPromptPublishTimeoutError(SESSION_PROMPT_PUBLISH_ATTEMPTS, options.messageId, lastError);
+}
+
 export function getConsumerName(): string {
   return CONSUMER_NAME;
 }
@@ -254,11 +324,16 @@ export async function publishSessionPrompt(
   const nc = await ensureConnected();
   await ensureSessionPromptInfrastructure();
   const js = nc.jetstream();
-  const publishPrompt = async (subject: string, encodedPayload: Uint8Array) => {
-    const ack = await js.publish(subject, encodedPayload, resolveSessionPromptPublishOptions(options));
-    reportSessionPromptPublishAck(options, ack);
-    return ack;
-  };
+  const publishPrompt = (subject: string, encodedPayload: Uint8Array) =>
+    publishSessionPromptWithRetry((publishOptions) => js.publish(subject, encodedPayload, publishOptions), options, {
+      onRetry: (attempt, error) =>
+        log.warn("SESSION_PROMPTS publish ack timed out; retrying with idempotent msgID", {
+          sessionName,
+          attempt,
+          maxAttempts: SESSION_PROMPT_PUBLISH_ATTEMPTS,
+          error,
+        }),
+    });
   const explicitDeliveryBarrier = typeof payload.deliveryBarrier === "string" ? payload.deliveryBarrier : undefined;
   const hasExplicitBarrier = Boolean(explicitDeliveryBarrier?.trim());
   const deliveryBarrier = hasExplicitBarrier
