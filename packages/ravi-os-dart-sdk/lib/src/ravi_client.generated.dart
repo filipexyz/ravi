@@ -56,6 +56,7 @@ class RaviClient {
   MeetingsNamespace get meetings => MeetingsNamespace(_transport);
   MetricsNamespace get metrics => MetricsNamespace(_transport);
   ObserversNamespace get observers => ObserversNamespace(_transport);
+  OwnerNamespace get owner => OwnerNamespace(_transport);
   PagesNamespace get pages => PagesNamespace(_transport);
   PermissionsNamespace get permissions => PermissionsNamespace(_transport);
   PrNamespace get pr => PrNamespace(_transport);
@@ -6975,6 +6976,23 @@ class ObserversRulesNamespace {
       command: "validate",
       body: requestBody,
       decode: observersRulesValidateReturnFromJson,
+    );
+  }
+}
+
+class OwnerNamespace {
+  const OwnerNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<OwnerClaimReturn> claim([OwnerClaimOptions options = const OwnerClaimOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["owner"],
+      command: "claim",
+      body: requestBody,
+      decode: ownerClaimReturnFromJson,
     );
   }
 }

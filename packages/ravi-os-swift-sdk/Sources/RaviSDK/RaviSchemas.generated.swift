@@ -97206,6 +97206,73 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let OwnerClaimInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "execute": {
+        "description": "Create the code. Without it, prints the plan and exits 3",
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let OwnerClaimReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "boundToContactId": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "code": {
+        "type": "string"
+      },
+      "codeId": {
+        "type": "string"
+      },
+      "expiresAt": {
+        "type": "string"
+      },
+      "hints": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "issuedBy": {
+        "enum": [
+          "operator-terminal",
+          "contact"
+        ],
+        "type": "string"
+      },
+      "status": {
+        "const": "issued",
+        "type": "string"
+      }
+    },
+    "required": [
+      "status",
+      "codeId",
+      "code",
+      "expiresAt",
+      "boundToContactId",
+      "issuedBy",
+      "hints"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let PagesAccessInputSchema = #"""
   {
     "additionalProperties": false,

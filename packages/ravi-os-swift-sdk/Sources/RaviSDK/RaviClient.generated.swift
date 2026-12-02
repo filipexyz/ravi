@@ -191,6 +191,10 @@ public final class RaviClient {
     ObserversNamespace(transport: transport)
   }
 
+  public var owner: OwnerNamespace {
+    OwnerNamespace(transport: transport)
+  }
+
   public var pages: PagesNamespace {
     PagesNamespace(transport: transport)
   }
@@ -4945,6 +4949,20 @@ public struct ObserversRulesNamespace: Sendable {
   public func validate() async throws -> ObserversRulesValidateReturn {
     let requestBody: [String: RaviJSON] = [:]
     return try await transport.call(groupSegments: ["observers","rules"], command: "validate", body: requestBody, as: ObserversRulesValidateReturn.self)
+  }
+}
+
+public struct OwnerNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func claim(_ options: OwnerClaimOptions = .init()) async throws -> OwnerClaimReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["owner"], command: "claim", body: requestBody, as: OwnerClaimReturn.self)
   }
 }
 
