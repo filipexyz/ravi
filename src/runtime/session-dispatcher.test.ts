@@ -5954,6 +5954,8 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       const heartbeat = dispatcher.handlePromptImmediate("knowledge-heartbeat", {
         prompt: "check HEARTBEAT.md",
         _heartbeat: true,
+        // A producer cannot claim the operator reads alone: the dispatcher decides.
+        _operatorPrivateReader: true,
       });
       await new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -5973,6 +5975,9 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       expect(heartbeatPrompt._runtimePrompt).toContain(`${KNOWLEDGE_AUDIENCE_LINES.none}\ncheck HEARTBEAT.md`);
       expect(heartbeatPrompt._runtimePrompt).not.toContain("audience=operator");
       expect(heartbeatPrompt._runtimePrompt?.split("[knowledge]")).toHaveLength(2);
+      // Who reads a failed turn's cause is decided by the dispatcher, never by the producer.
+      expect(cliPrompt._operatorPrivateReader).toBe(true);
+      expect(heartbeatPrompt._operatorPrivateReader).toBeUndefined();
 
       dispatcher.shutdownAll();
       await Promise.all([cli, heartbeat]);

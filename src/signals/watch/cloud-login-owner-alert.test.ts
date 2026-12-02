@@ -199,4 +199,25 @@ describe("owner notice of a lost Console login", () => {
     expect(lostTick.watchers).toContainEqual({ id: "signals.watch.cloud_login.owner", raised: true, resolved: false });
     expect(sent.filter((text) => text.includes("login do Console"))).toHaveLength(1);
   });
+
+  test("a restart that drops the pending approval holds the next link only for the link's validity", async () => {
+    const sent: string[] = [];
+    const now = Date.now();
+    const input = {
+      execute: true,
+      readLost: () => lost,
+      // Never settles: the daemon that waited on it is gone.
+      startRelogin: async () => relogin(new Promise<ChatReloginOutcome>(() => {})),
+      notifyOwner: async (text: string) => {
+        sent.push(text);
+        return true;
+      },
+    };
+    await runCloudLoginOwnerAlert({ ...input, now });
+    const whileValid = await runCloudLoginOwnerAlert({ ...input, now: now + 10 * 60_000 });
+    expect(whileValid.skipped).toBe("already_notified");
+    const afterExpiry = await runCloudLoginOwnerAlert({ ...input, now: now + 21 * 60_000 });
+    expect(afterExpiry.notified).toBe(true);
+    expect(sent.filter((text) => text.includes("device?code=ABCD"))).toHaveLength(2);
+  });
 });

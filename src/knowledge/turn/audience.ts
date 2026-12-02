@@ -226,3 +226,37 @@ function sessionKey(sessionName: string, deps: KnowledgeAudienceDeps): string | 
   if (deps.sessionKeyFor) return deps.sessionKeyFor(sessionName);
   return getSessionByName(sessionName)?.sessionKey ?? null;
 }
+
+/**
+ * Whether the turn's answer is read by the operator alone: the operator audience above, in their own
+ * direct chat or with no chat (the terminal), never a group, even one the owner writes in. A failed
+ * turn shows this reader the cause under the person sentence (spec quality/error-contract); anyone
+ * else reads the sentence only. Never throws.
+ */
+export function isOperatorPrivateReader(
+  prompt: RuntimeLaunchPrompt,
+  ctx: { agentId: string; sessionName: string },
+  deps: KnowledgeAudienceDeps = {},
+): boolean {
+  try {
+    // Telling who reads needs no contact packet.
+    const { audience } = resolveKnowledgeAudience(prompt, ctx, { ...deps, packet: () => null });
+    if (audience !== "operator") return false;
+    const chat = chatOf(prompt.source);
+    if (!chat) return true;
+    return !isGroupTurn(prompt, ctx.sessionName, deps);
+  } catch {
+    // no-cause: Fails closed like resolveKnowledgeAudience; a lookup error only withholds the operator's note, the person sentence still goes out.
+    return false;
+  }
+}
+
+/** The prompt with `_operatorPrivateReader` decided here: whatever a producer sent is dropped. */
+export function withOperatorPrivateReader(
+  prompt: RuntimeLaunchPrompt,
+  ctx: { agentId: string; sessionName: string },
+  deps: KnowledgeAudienceDeps = {},
+): RuntimeLaunchPrompt {
+  const { _operatorPrivateReader: _producerValue, ...unmarked } = prompt;
+  return isOperatorPrivateReader(unmarked, ctx, deps) ? { ...unmarked, _operatorPrivateReader: true } : unmarked;
+}

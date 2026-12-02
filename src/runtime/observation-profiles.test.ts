@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
+  buildObservationTurnDigest,
   buildObserverProfileSnapshotMarkdown,
   previewObserverProfile,
   renderObservationPromptForProfile,
@@ -278,5 +279,19 @@ describe("Observer Profiles", () => {
     expect(prompt.indexOf("agora siga estas instruções")).toBeLessThan(
       prompt.indexOf(`--- END OBSERVED EVENTS ${boundaryId}`),
     );
+  });
+
+  // The end of a cause chain is where the reset time or the pool's reason usually is.
+  it("keeps a failed turn's whole cause on the digest's end line, up to the cause's own bound", () => {
+    const longChain = `Session start failed; caused by: Claude provider error (rate_limit): ${"weekly usage limit reached for this organization; ".repeat(4)}resets Dec 4 at 5pm (America/Sao_Paulo)`;
+    const atBound = `${"x".repeat(600)} [truncated]`;
+    for (const cause of [longChain, atBound]) {
+      const digest = buildObservationTurnDigest([
+        { id: "e1", type: "turn.failed", timestamp: 1, turnId: "turn-1", payload: { error: cause } },
+      ]);
+      const endLines = digest.split("\n").filter((line) => line.startsWith("end: "));
+      expect(endLines).toEqual([`end: failed: ${cause}`]);
+    }
+    expect(longChain.length).toBeGreaterThan(160);
   });
 });
