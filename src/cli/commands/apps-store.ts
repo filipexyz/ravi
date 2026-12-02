@@ -84,8 +84,10 @@ function auditTurnUninstall(id: string, version: string): void {
         timestamp: new Date().toISOString(),
       }),
     )
-    .catch(() => {
-      console.error("[audit] app uninstall event could not be emitted");
+    .catch((error: unknown) => {
+      console.error(
+        `[audit] app uninstall event could not be emitted: ${error instanceof Error ? error.message : String(error)}`,
+      );
     });
 }
 
