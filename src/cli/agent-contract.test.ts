@@ -10,6 +10,7 @@ import {
   mapExecutionErrorToContractError,
   publicContractMessage,
   sanitizePublicContractMessage,
+  unhandledFailureMessage,
 } from "./agent-contract.js";
 import { CliExpectedError } from "./expected-error.js";
 
@@ -921,5 +922,109 @@ describe("argsForUsageContract", () => {
     expect(input).toEqual(["task", "--help"]);
     const untouched = ["tasks", "list", "--help"];
     expect(argsForUsageContract(untouched, program)).not.toBe(untouched);
+  });
+});
+
+/** The shape nats.js v2 throws (`NatsError`): a stable `code`, the code repeated as message. */
+function natsError(code: string): Error {
+  return Object.assign(new Error(code), { name: "NatsError", code });
+}
+
+describe("unexplained failures state their cause (02/12/2026 inventory, E1/E2)", () => {
+  it("puts the redacted cause in the headline of an unclassified failure", () => {
+    const contract = mapExecutionErrorToContractError(
+      "sessions trace",
+      new Error("Invalid trace time: 12:00. Use an ISO timestamp, epoch ms, or duration like 30m/2h/1d."),
+    );
+    expect(contract.code).toBe("UNHANDLED_ERROR");
+    expect(contract.envelope().error.message).toBe(
+      "sessions trace failed: Invalid trace time: 12:00. Use an ISO timestamp, epoch ms, or duration like 30m/2h/1d.",
+    );
+    expect(contract.envelope().error.message).not.toContain("failed internally");
+  });
+
+  it("keeps the cause chain on one line", () => {
+    const contract = mapExecutionErrorToContractError(
+      "slack channels-list",
+      new Error("Slack credential resolution failed.", { cause: new Error("broker unreachable") }),
+    );
+    expect(contract.envelope().error.message).toBe(
+      "slack channels-list failed: Slack credential resolution failed.; caused by: broker unreachable",
+    );
+  });
+
+  it("never puts a secret in the headline", () => {
+    const message = mapExecutionErrorToContractError(
+      "demo boom",
+      new Error("provider returned 401; token=PRIVATE_PROVIDER_DETAIL_8K2R"),
+    ).envelope().error.message;
+    expect(message).toBe("demo boom failed: provider returned 401; token=[redacted:token]");
+    expect(message).not.toContain("PRIVATE_PROVIDER_DETAIL_8K2R");
+  });
+
+  it("keeps the generic headline only when there is no usable cause", () => {
+    expect(unhandledFailureMessage("demo boom", "No error cause was supplied")).toBe(
+      "demo boom failed internally. Report the operation to the operator before retrying.",
+    );
+    expect(unhandledFailureMessage("demo boom", "Error object has no message or cause", "requestId")).toBe(
+      "demo boom failed internally. Report the requestId to the operator before retrying.",
+    );
+    expect(unhandledFailureMessage("demo boom", undefined)).toContain("failed internally");
+    expect(unhandledFailureMessage("demo boom", "   ")).toContain("failed internally");
+  });
+
+  it("bounds a long cause", () => {
+    const message = unhandledFailureMessage("demo boom", `x${"y".repeat(2000)}`);
+    expect(message.endsWith(" [truncated]")).toBe(true);
+    expect(message.length).toBeLessThan(450);
+  });
+
+  it("reads a NATS request timeout as a transient bus timeout that may have run", () => {
+    const contract = mapExecutionErrorToContractError(
+      "sessions report",
+      new Error("report failed", { cause: natsError("TIMEOUT") }),
+    );
+    expect(contract).toMatchObject({
+      code: "BUS_TIMEOUT",
+      exitCode: 1,
+      details: { retryable: true, transient: true, mayHaveRun: true, context: { code: "TIMEOUT" } },
+    });
+    const error = contract.envelope().error;
+    expect(error.message).toContain("sessions report did not get an answer");
+    expect(error.message).toContain("may still have been handled");
+    expect(String(error.suggestedAction)).toContain("check whether it already happened");
+  });
+
+  it("reads no responders as nothing run", () => {
+    const contract = mapExecutionErrorToContractError("sessions send", natsError("503"));
+    expect(contract).toMatchObject({
+      code: "BUS_UNAVAILABLE",
+      details: { retryable: true, transient: true, mayHaveRun: false },
+    });
+    expect(contract.envelope().error.message).toContain("nothing was run");
+  });
+
+  it("reads a dropped bus link as possibly run", () => {
+    const contract = mapExecutionErrorToContractError("sessions send", natsError("CONNECTION_CLOSED"));
+    expect(contract).toMatchObject({ code: "BUS_UNAVAILABLE", details: { mayHaveRun: true } });
+  });
+
+  it("reads a full disk as DISK_FULL with the next step, also behind a wrapper", () => {
+    for (const error of [
+      new Error("database or disk is full"),
+      new Error("artifact list failed", { cause: Object.assign(new Error("SQLITE_FULL"), { code: "SQLITE_FULL" }) }),
+      Object.assign(new Error("write failed"), { code: "ENOSPC" }),
+    ]) {
+      const contract = mapExecutionErrorToContractError("artifacts list", error);
+      expect(contract).toMatchObject({ code: "DISK_FULL", details: { retryable: false, mayHaveRun: true } });
+      expect(contract.envelope().error.message).toContain("the host disk is full");
+      expect(String(contract.envelope().error.suggestedAction)).toContain("ravi doctor");
+    }
+  });
+
+  it("keeps memory exhaustion as SQLITE_CAPACITY", () => {
+    expect(mapExecutionErrorToContractError("sessions send", new Error("SQLiteError: out of memory")).code).toBe(
+      "SQLITE_CAPACITY",
+    );
   });
 });
