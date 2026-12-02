@@ -1,4 +1,5 @@
 import { runtimeCommandSource } from "../../runtime/context-source.js";
+import { trackInFlightWork } from "../../utils/event-loop-lag.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 /**
  * Generic dispatcher for the SDK gateway.
@@ -110,6 +111,8 @@ export async function dispatch(
   opts: DispatchOptions = {},
 ): Promise<DispatchResult> {
   return withGatewayRequest(commandOperation(cmd.groupSegments.join("_"), cmd.command), async () => {
+    // Named in the event-loop lag report: which commands were running when the daemon fell behind.
+    const release = trackInFlightWork(`gateway:${commandOperation(cmd.groupSegments.join("_"), cmd.command)}`);
     try {
       return await dispatchCommand(cmd, body, scopeContext, opts);
     } catch (error) {
@@ -120,6 +123,8 @@ export async function dispatch(
       const status = error instanceof ContractError ? undefined : 500;
       if (status === 500) logGatewayFailure(error, contract.code);
       return { response: contractErrorResponse(contract, status), audit: null };
+    } finally {
+      release();
     }
   });
 }

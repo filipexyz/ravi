@@ -50,6 +50,7 @@ import {
   remoteGatewayErrorToContractError,
   remoteNextStepLine,
   remoteGatewayExitCode,
+  emptyRemoteSuccessError,
   remoteDispatchOutput,
   resolveContextKeyForRemote,
   cliOnlyCommandError,
@@ -493,6 +494,11 @@ async function dispatchRemoteCommand(input: DispatchRemoteCommandInput): Promise
     const next = input.input.json === true ? null : remoteNextStepLine(remoteError);
     if (next) console.error(next);
     process.exit(remoteError.exitCode);
+  }
+  const emptySuccess = emptyRemoteSuccessError(op, result);
+  if (emptySuccess) {
+    renderContractError(emptySuccess, input.input.json === true);
+    process.exit(emptySuccess.exitCode);
   }
   printRemoteResponse(result);
   if (!result.ok) {
