@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
+import { clearCloudLoginLost } from "./login-lost.js";
 import {
   CLOUD_AUTH_BACKEND_ENV,
   getCloudUserCredentialsPath,
@@ -90,6 +91,7 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
       writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
       maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
+      clearCloudLoginLost(env);
       return;
     }
     throw error;
@@ -98,6 +100,8 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
   writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
   maybeDeletePromotedLegacy(userId, previousActive, env);
   removeLegacyCredentialsFile(env);
+  // A working login is stored again: the loss the owner was warned about is over.
+  clearCloudLoginLost(env);
 }
 
 export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): void {

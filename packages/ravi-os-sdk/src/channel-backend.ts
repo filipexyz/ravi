@@ -25,6 +25,22 @@ export const ChannelBackendWireKindSchema = boundedUtf8String(96, "kind").regex(
   "must be a lowercase namespaced kind",
 );
 
+/** Failure reasons the runtime may attach to a safe error (mirrors the core list). */
+export const CHANNEL_SAFE_ERROR_REASONS = [
+  "usage_limit",
+  "rate_limited",
+  "provider_unavailable",
+  "no_credit",
+  "access_blocked",
+  "access_unavailable",
+  "account_problem",
+  "model_unavailable",
+  "runtime_unavailable",
+  "invalid_request",
+  "internal",
+  "unknown",
+] as const;
+
 export const ChannelSafeErrorSchema = z.object({
   code: z.enum([
     "INVALID_REQUEST",
@@ -49,6 +65,10 @@ export const ChannelSafeErrorSchema = z.object({
   retryable: z.boolean(),
   correlationId: ChannelBackendOpaqueIdSchema.optional(),
   retryAfterMs: z.number().int().positive().max(86_400_000).optional(),
+  // The reason a person reads and when the service comes back (epoch ms), computed by the runtime
+  // from the failure class; the provider's own text never crosses.
+  reason: z.enum(CHANNEL_SAFE_ERROR_REASONS).optional(),
+  retryAt: z.number().int().positive().optional(),
 });
 
 export const ChannelTextContentBlockSchema = z.object({
