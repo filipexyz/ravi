@@ -8,7 +8,8 @@ import {
 } from "../../approval/test-support.js";
 import { materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
-import { agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
+import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
+import { runApprovedBreakGlassGrant } from "../../permissions/break-glass.js";
 import { addContactTag, blockContact, removeContactTag } from "../../contacts.js";
 import { dbGetContactChatGrant, dbListContactChatGrants } from "../../permissions/contact-chat-grants.js";
 import { setPermissionAuditPublisherForTest } from "../../permissions/denials.js";
@@ -512,5 +513,89 @@ describe("permissions request: the owner approves widening an agent", () => {
         scopeId: chatId,
       }),
     ).not.toBeNull();
+  });
+  it("turns on an agent's contact sandbox on the owner's approval only, from the mode it had when asked", async () => {
+    const preview = await ask({ profile: "contact-sandbox", to: "agent:plain", execute: false });
+    expect((preview as { details: { plan: Record<string, unknown> } }).details.plan).toMatchObject({
+      profile: "agent-contact-sandbox",
+      agentId: "plain",
+      beforeContactSandbox: "restricted",
+      afterContactSandbox: "agent",
+      approverMode: "owner",
+      approvers: 1,
+    });
+    const asked = (await ask({ profile: "contact-sandbox", to: "agent:plain" })) as { requestId: string };
+    expect(asked).toMatchObject({ status: "pending", profile: "agent-contact-sandbox", agent: "plain" });
+    expect(delivered.map((entry) => entry.contactId)).toEqual([owner.id]);
+    // Another admin cannot decide it; nothing changes until the owner approves.
+    expect(decide(asked.requestId, admin, APPROVAL_TEST_SLACK_OWNER_PHONE)).toMatchObject({ reason: "not_grantor" });
+    expect(agentContactSandboxOf("plain")).toBe("restricted");
+    // Applied even where an agent scope is live: the owner's approval of this exact plan is what opens it.
+    expect(
+      runWithContext({ agentId: "main", sessionName: "main", suppressCliOutput: true }, () =>
+        decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE),
+      ),
+    ).toMatchObject({
+      request: { status: "approved", outcome: "applied" },
+    });
+    expect(agentContactSandboxOf("plain")).toBe("agent");
+    // The profile is untouched: only the sandbox mode was approved.
+    expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
+    const status = runWithContext({ suppressCliOutput: true }, () =>
+      new PermissionsCommands().requestStatus(asked.requestId, true),
+    );
+    expect(status).toMatchObject({ applied: true, profile: "agent-contact-sandbox" });
+    expect(await ask({ profile: "contact-sandbox", to: "agent:plain" })).toMatchObject({
+      code: "CONTACT_SANDBOX_ALREADY_HELD",
+    });
+  });
+
+  it("writes nothing when the sandbox was turned on by other means before the approval", async () => {
+    const asked = (await ask({ profile: "contact-sandbox", to: "agent:plain" })) as { requestId: string };
+    dbUpdateAgent("plain", { defaults: { runtimePermissions: { profile: "bootstrap", contactSandbox: "agent" } } });
+    expect(agentContactSandboxOf("plain")).toBe("agent");
+    expect(decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE)).toMatchObject({
+      request: { outcome: "applied" },
+    });
+    expect(agentContactSandboxOf("plain")).toBe("agent");
+    expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
+  });
+
+  it("asks only for one agent, and the full-access request does not turn the sandbox on", async () => {
+    expect(await ask({ profile: "contact-sandbox", to: `contact:${grantee.id}`, chat: chatId })).toMatchObject({
+      code: "USAGE_ERROR",
+    });
+    expect(await ask({ profile: "contact-sandbox", to: "agent:plain", chat: chatId })).toMatchObject({
+      code: "USAGE_ERROR",
+    });
+    const asked = (await ask({ to: "agent:plain" })) as { requestId: string };
+    decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE);
+    expect(agentRuntimeProfileOf("plain")).toBe("full-access");
+    expect(agentContactSandboxOf("plain")).toBe("restricted");
+  });
+
+  it("an agent turn still cannot turn the sandbox on, even inside another approval, and is told to ask the owner", async () => {
+    const attempt = () =>
+      runWithContext({ agentId: "main", sessionName: "main", suppressCliOutput: true }, () =>
+        new AgentsCommands().permissions("plain", undefined, undefined, true, undefined, "agent", true),
+      );
+    let refusal: unknown;
+    try {
+      attempt();
+    } catch (error) {
+      refusal = error;
+    }
+    expect(String((refusal as { suggestedAction?: string })?.suggestedAction ?? refusal)).toContain(
+      "ravi permissions request contact-sandbox --to agent:plain",
+    );
+    // A full-access approval scope does not open the contact-sandbox guard.
+    let insideOther: unknown;
+    try {
+      runApprovedBreakGlassGrant("pgr_full_access_scope", () => attempt());
+    } catch (error) {
+      insideOther = error;
+    }
+    expect(insideOther).toBeDefined();
+    expect(agentContactSandboxOf("plain")).toBe("restricted");
   });
 });

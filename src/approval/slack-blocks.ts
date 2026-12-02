@@ -119,7 +119,10 @@ export interface SlackExplicitContactGrantTarget {
 export interface SlackExplicitAgentGrantTarget {
   readonly agentId: string;
   readonly agentLabel: string;
+  /** For a contact-sandbox request: the agent's sandbox mode when asked. */
   readonly beforeProfile: string;
+  /** Set: the plan turns on `contactSandbox: agent` instead of raising the profile. */
+  readonly contactSandbox?: true;
 }
 
 function isAgentGrantTarget(target: SlackExplicitGrantTarget): target is SlackExplicitAgentGrantTarget {
@@ -156,14 +159,26 @@ const GRANT_SCOPE_LABELS: Record<string, string> = {
  */
 export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMessageInput): SlackBlockKitMessagePayload {
   const explicit = input.explicit;
-  const title = explicit ? "Full access requested" : "Permission needed";
+  const title = explicit
+    ? isAgentGrantTarget(explicit) && explicit.contactSandbox
+      ? "Contact sandbox requested"
+      : "Full access requested"
+    : "Permission needed";
   const selectedScope = resolveSelectedScope(input);
   const bodyLines: string[] = [];
   const mentions = input.adminUserIds.map((id) => slackMention(id)).filter((id): id is string => Boolean(id));
   const requester = slackMention(input.requesterUserId);
   const who = requester ?? "someone";
   const mentionPrefix = mentions.length > 0 ? `${mentions.slice(0, 5).join(" ")} — ` : "";
-  if (explicit && isAgentGrantTarget(explicit)) {
+  if (explicit && isAgentGrantTarget(explicit) && explicit.contactSandbox) {
+    const asker = input.agentId ? `agent \`${safeId(input.agentId)}\`` : "an agent";
+    bodyLines.push(
+      `${mentionPrefix}${asker} asks to let the people who talk to agent *${explicit.agentLabel}* (\`agent:${safeId(explicit.agentId)}\`) run in the agent's own sandbox (\`contactSandbox: agent\`); today it is \`${safeId(explicit.beforeProfile)}\`.`,
+    );
+    bodyLines.push(
+      "They get *the agent's disk*, in *every chat* it serves. If its sandbox mode changes before you approve, nothing is applied.",
+    );
+  } else if (explicit && isAgentGrantTarget(explicit)) {
     const asker = input.agentId ? `agent \`${safeId(input.agentId)}\`` : "an agent";
     bodyLines.push(
       `${mentionPrefix}${asker} asks to raise agent *${explicit.agentLabel}* (\`agent:${safeId(explicit.agentId)}\`) to *full-access*; today it is \`${safeId(explicit.beforeProfile)}\`.`,

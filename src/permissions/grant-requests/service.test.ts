@@ -158,6 +158,35 @@ describe("grant requests (core, no channel)", () => {
       }
     });
 
+    it("offers an agent contact-sandbox plan only to the owner, and a plan for another mode is a new request", async () => {
+      const { addContactTag } = await import("../../contacts.js");
+      addContactTag(admin.id, "permission-owner");
+      const adapter = fakeAdapter("chan-a", [
+        { contactId: admin.id, address: {} },
+        { contactId: secondAdmin.id, address: {} },
+      ]);
+      const sandboxPlan = {
+        profile: "agent-contact-sandbox" as const,
+        agentId: "xone",
+        agentLabel: "xone",
+        beforeContactSandbox: "restricted",
+      };
+      const first = await requestGrant({ plan: sandboxPlan, requester }, deps([adapter]));
+      expect(first.request.grantorContactIds).toEqual([admin.id]);
+      const again = await requestGrant({ plan: sandboxPlan, requester }, deps([adapter]));
+      expect(again.reused).toBe(true);
+      // A full-access plan for the same agent is not the same request.
+      const raise = await requestGrant(
+        {
+          plan: { profile: "agent-full-access", agentId: "xone", agentLabel: "xone", beforeProfile: "bootstrap" },
+          requester,
+        },
+        deps([adapter]),
+      );
+      expect(raise.reused).toBe(false);
+      expect(raise.request.id).not.toBe(first.request.id);
+    });
+
     it("reuses an identical open request instead of asking again", async () => {
       const adapter = fakeAdapter("chan-a", [{ contactId: admin.id, address: {} }]);
       const first = await requestGrant({ plan, requester }, deps([adapter]));

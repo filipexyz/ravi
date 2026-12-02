@@ -120,12 +120,21 @@ function buildRequestText(request: GrantRequestRecord): string {
           ? `Executor: ${plan.executorAgentId}${plan.executorBeforeProfile ? ` (hoje ${plan.executorBeforeProfile})` : ""}. Ele não tem admin, então aprovar também dá admin a ele em *todos* os chats que ele atende.`
           : `Executor: ${plan.executorAgentId} (as permissões dele não mudam).`,
       ]
-    : [
-        `${asker} pede para o agente *${plan.agentLabel}* (agent:${plan.agentId}) virar *full-access*: hoje ${plan.beforeProfile}.`,
-        "Isso vale em *todos* os chats que ele atende. Se o perfil dele mudar antes da aprovação, nada é aplicado.",
-      ];
+    : plan.profile === "agent-contact-sandbox"
+      ? [
+          `${asker} pede para as pessoas que falam com o agente *${plan.agentLabel}* (agent:${plan.agentId}) rodarem na sandbox do próprio agente (contactSandbox: agent): hoje ${plan.beforeContactSandbox}.`,
+          "Elas passam a usar o *disco do agente*, em *todos* os chats que ele atende. Se o modo mudar antes da aprovação, nada é aplicado.",
+        ]
+      : [
+          `${asker} pede para o agente *${plan.agentLabel}* (agent:${plan.agentId}) virar *full-access*: hoje ${plan.beforeProfile}.`,
+          "Isso vale em *todos* os chats que ele atende. Se o perfil dele mudar antes da aprovação, nada é aplicado.",
+        ];
   return [
-    isContactChatGrantPlan(plan) ? "*Pedido de acesso total*" : "*Pedido de acesso total para um agente*",
+    isContactChatGrantPlan(plan)
+      ? "*Pedido de acesso total*"
+      : plan.profile === "agent-contact-sandbox"
+        ? "*Pedido de sandbox de contato para um agente*"
+        : "*Pedido de acesso total para um agente*",
     ...body,
     "",
     "Responda a *esta mensagem* com *aprovo* ou *nego*. Nada muda até alguém aprovar.",
@@ -241,7 +250,9 @@ export async function handleWhatsAppGrantRequestReply(
       ? "Aprovado, mas o acesso não pôde ser aplicado. Nada foi concedido."
       : isContactChatGrantPlan(request.plan)
         ? `Aprovado. ${request.plan.contactLabel} agora tem acesso total em ${request.plan.chatLabel}.`
-        : `Aprovado. O agente ${request.plan.agentLabel} agora é full-access.`,
+        : request.plan.profile === "agent-contact-sandbox"
+          ? `Aprovado. As pessoas que falam com o agente ${request.plan.agentLabel} agora rodam na sandbox dele.`
+          : `Aprovado. O agente ${request.plan.agentLabel} agora é full-access.`,
   );
   return { handled: true, result: "approved" };
 }

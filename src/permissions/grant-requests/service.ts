@@ -7,7 +7,12 @@ import { resolveContactChatOverlay } from "../contact-policy-permissions-provide
 import { emitPermissionGrantAudit } from "../denials.js";
 import { materializeSubjectCapabilities } from "../provider-runtime.js";
 import { findContactsByTag } from "../../contacts.js";
-import { agentRuntimeProfileOf, applyAgentFullAccessPlan } from "./apply-agent.js";
+import {
+  agentContactSandboxOf,
+  agentRuntimeProfileOf,
+  applyAgentContactSandboxPlan,
+  applyAgentFullAccessPlan,
+} from "./apply-agent.js";
 import {
   claimGrantRequest,
   createGrantRequest,
@@ -31,7 +36,7 @@ import type {
   ReachableContact,
   VerifiedActor,
 } from "./types.js";
-import { isContactChatGrantPlan, planNeedsOwner } from "./types.js";
+import { isAgentContactSandboxGrantPlan, isContactChatGrantPlan, planNeedsOwner } from "./types.js";
 
 const log = logger.child("permissions:grant-requests");
 
@@ -175,6 +180,7 @@ function planAlreadyHeld(plan: GrantRequestPlan): boolean {
     // A plan that also raises the executor still has that to do.
     return plan.raiseExecutorCeiling !== true;
   }
+  if (isAgentContactSandboxGrantPlan(plan)) return agentContactSandboxOf(plan.agentId) === "agent";
   return agentRuntimeProfileOf(plan.agentId) === "full-access";
 }
 
@@ -232,6 +238,12 @@ export function previewGrantRequest(
 function alreadyHeldError(plan: GrantRequestPlan, closedOpenRequest = false): GrantRequestError {
   // Only a real request closes anything: the plan writes nothing, so it never says it closed a request.
   const closed = closedOpenRequest ? " An open identical request was closed." : "";
+  if (isAgentContactSandboxGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `Agent ${plan.agentId} already runs its contacts in its own sandbox: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
   if (!isContactChatGrantPlan(plan)) {
     return new GrantRequestError(
       "already_held",
@@ -474,6 +486,9 @@ function applyApproved(
   now: number,
 ): GrantRequestRecord {
   const plan = request.plan;
+  if (isAgentContactSandboxGrantPlan(plan)) {
+    return applyApprovedContactSandboxPlan(request, plan, actor, approverContactId, now);
+  }
   if (!isContactChatGrantPlan(plan)) return applyApprovedAgentPlan(request, plan, actor, approverContactId, now);
   let applied: ReturnType<typeof applyPermissionGrant> | null = null;
   let errorText: string | undefined;
@@ -562,6 +577,51 @@ function applyApprovedAgentPlan(
     profile: "full-access",
     capabilities: [],
     agentCeiling: { agentId: plan.agentId, changed: applied?.changed ?? false, beforeProfile: plan.beforeProfile },
+    changed: applied?.changed ?? false,
+    replay: false,
+    applied: Boolean(applied),
+    resolvedDenials: 0,
+    operations: [],
+    ...(errorText ? { error: errorText } : {}),
+    timestamp: new Date(now).toISOString(),
+  });
+  return (
+    recordGrantRequestOutcome(request.id, applied ? "applied" : "failed", applied ? undefined : "failed") ?? request
+  );
+}
+
+function applyApprovedContactSandboxPlan(
+  request: GrantRequestRecord,
+  plan: Extract<GrantRequestPlan, { profile: "agent-contact-sandbox" }>,
+  actor: VerifiedActor,
+  approverContactId: string,
+  now: number,
+): GrantRequestRecord {
+  let applied: ReturnType<typeof applyAgentContactSandboxPlan> | null = null;
+  let errorText: string | undefined;
+  try {
+    applied = applyAgentContactSandboxPlan(request.id, plan);
+  } catch (error) {
+    errorText = error instanceof Error ? error.message : String(error);
+    log.warn("Approved agent contact-sandbox request could not be applied", {
+      requestId: request.id,
+      error: errorText,
+    });
+  }
+  emitPermissionGrantAudit({
+    agentId: request.requester.agentId ?? "unknown",
+    requestId: request.id,
+    capability: "contact-sandbox:agent",
+    intent: "contact-sandbox",
+    scope: "agent",
+    clicker: { channel: actor.channel, userId: actor.senderId, actorId: approverContactId },
+    profile: null,
+    capabilities: [],
+    agentCeiling: {
+      agentId: plan.agentId,
+      changed: applied?.changed ?? false,
+      beforeProfile: plan.beforeContactSandbox,
+    },
     changed: applied?.changed ?? false,
     replay: false,
     applied: Boolean(applied),
