@@ -47,6 +47,7 @@ export const AGENT_CONTRACT_DOMAINS = [
   "meetings",
   "metrics",
   "observers",
+  "owner",
   "pages",
   "pr",
   "projects",
