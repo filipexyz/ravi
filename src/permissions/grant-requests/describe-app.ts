@@ -10,7 +10,7 @@
  * crafted path can never pass for a line the core wrote.
  */
 import { safeId } from "./labels.js";
-import type { AppAllowGrantPlan, AppInstallGrantPlan, AppTrustGrantPlan } from "./types.js";
+import type { AppAllowGrantPlan, AppInstallGrantPlan, AppTrustGrantPlan, GrantRequestRequester } from "./types.js";
 
 export type GrantPlanLanguage = "en" | "pt";
 
@@ -64,14 +64,29 @@ function operationsLine(plan: AppTrustGrantPlan | AppAllowGrantPlan, pt: boolean
   return pt ? `Operações liberadas: ${list(items, "nenhuma")}.` : `Operations allowed: ${list(items, "none")}.`;
 }
 
+/**
+ * A request with no agent behind it (a contact's turn, an automation) still
+ * says where it came from, so the owner can tell who is asking.
+ */
+function askerWithoutAgent(requester: GrantRequestRequester, pt: boolean): string {
+  const parts = [
+    requester.sessionName ? `${pt ? "sessão" : "session"} ${shown(requester.sessionName, 60)}` : "",
+    requester.channel ? `${pt ? "canal" : "channel"} ${shown(requester.channel, 30)}` : "",
+    requester.contactId ? `${pt ? "contato" : "contact"} ${safeId(requester.contactId)}` : "",
+  ].filter(Boolean);
+  const origin = parts.length > 0 ? parts.join(", ") : pt ? "origem desconhecida" : "unknown origin";
+  return pt ? `Um pedido sem agente (${origin})` : `A request with no agent (${origin})`;
+}
+
 export function describeAppPlan(
   plan: AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan,
-  asker: string | undefined,
+  asker: string | GrantRequestRequester | undefined,
   language: GrantPlanLanguage,
 ): AppPlanDescription {
   const pt = language === "pt";
-  const agent = asker ? safeId(asker) : "";
-  const who = agent ? (pt ? `O agente ${agent}` : `Agent ${agent}`) : pt ? "Um agente" : "An agent";
+  const requester = typeof asker === "string" ? { agentId: asker } : (asker ?? {});
+  const agent = requester.agentId ? safeId(requester.agentId) : "";
+  const who = agent ? (pt ? `O agente ${agent}` : `Agent ${agent}`) : askerWithoutAgent(requester, pt);
   const appId = safeId(plan.appId);
   if (plan.profile === "app-allow") {
     const target = safeId(plan.agentId);
@@ -139,40 +154,81 @@ export function describeAppPlan(
         };
   }
   const from = plan.from;
+  const origin = plan.origin ?? "folder";
   const code = plan.appClass === "code";
   const version = shown(plan.version, 40);
   const fromVersion = from ? shown(from.version, 40) : "";
   const folder = shown(plan.sourceDir);
   const allowAgents = plan.allowAgents.map((entry) => safeId(entry));
+  const dropped = (plan.exposureDropped ?? []).map((entry) => safeId(entry));
+  const rollback = origin === "rollback";
+  const verbPt = rollback ? "voltar" : from ? "atualizar" : "instalar";
+  const verbEn = rollback ? "roll back" : from ? "update" : "install";
+  const sourcePt =
+    origin === "official"
+      ? `Origem: índice oficial assinado, baixado e conferido no pedido (árvore ${short(plan.treeHash)}).`
+      : rollback
+        ? `Origem: a cópia da versão anterior que a loja guardou (árvore ${short(plan.treeHash)}).`
+        : `Pasta (informada pelo agente): ${folder} (árvore ${short(plan.treeHash)}).`;
+  const sourceEn =
+    origin === "official"
+      ? `Source: the signed official index, downloaded and checked when asked (tree ${short(plan.treeHash)}).`
+      : rollback
+        ? `Source: the earlier version's copy the store kept (tree ${short(plan.treeHash)}).`
+        : `Folder (given by the agent): ${folder} (tree ${short(plan.treeHash)}).`;
+  const titlePt = rollback
+    ? "Pedido para voltar um app à versão anterior"
+    : from
+      ? "Pedido para atualizar um app"
+      : "Pedido para instalar um app";
+  const titleEn = rollback ? "App rollback requested" : from ? "App update requested" : "App install requested";
   return pt
     ? {
-        title: from ? "Pedido para atualizar um app" : "Pedido para instalar um app",
+        title: titlePt,
         lines: [
-          `${who} pede para ${from ? "atualizar" : "instalar"} o app ${plan.appLabel} (app:${appId}) ${version}${from ? ` (hoje ${fromVersion})` : ""}.`,
-          `Pasta (informada pelo agente): ${folder} (árvore ${short(plan.treeHash)}).`,
+          rollback
+            ? `${who} pede para voltar o app ${plan.appLabel} (app:${appId}) de ${fromVersion} para ${version}.`
+            : `${who} pede para ${verbPt} o app ${plan.appLabel} (app:${appId}) ${version}${from ? ` (hoje ${fromVersion})` : ""}.`,
+          sourcePt,
           `Passa a poder: ${list(plan.grantsAdded, "nada novo")}. Deixa de poder: ${list(plan.grantsRemoved, "nada")}.`,
           ...(code ? ["Atenção: este app roda comandos próprios (não só ravi), com a autoridade do operador."] : []),
+          ...(plan.skipCooldown ? ["Atenção: pula a espera de 24 h depois da publicação desta versão."] : []),
+          ...(dropped.length > 0
+            ? [`As permissões mudam: deixa de estar visível para ${dropped.join(", ")} até um novo pedido.`]
+            : []),
           allowAgents.length > 0
             ? `Fica visível para: ${allowAgents.join(", ")}.`
             : "Nenhum agente novo passa a vê-lo.",
           ...(plan.trust ? ["Também passa a ser confiável em turnos restritos (DMs de contatos)."] : []),
-          "Se a pasta ou o app instalado mudar antes da aprovação, nada é aplicado.",
+          origin === "folder"
+            ? "Se a pasta ou o app instalado mudar antes da aprovação, nada é aplicado."
+            : "Se o app instalado mudar antes da aprovação, nada é aplicado.",
         ],
         scope: `Escopo: app ${appId}`,
-        applied: `O app ${plan.appLabel} ${version} está instalado${plan.trust ? " e é confiável em turnos restritos" : ""}.`,
+        applied: rollback
+          ? `O app ${plan.appLabel} voltou para ${version}.`
+          : `O app ${plan.appLabel} ${version} está instalado${plan.trust ? " e é confiável em turnos restritos" : ""}.`,
       }
     : {
-        title: from ? "App update requested" : "App install requested",
+        title: titleEn,
         lines: [
-          `${who} asks to ${from ? "update" : "install"} app ${plan.appLabel} (app:${appId}) ${version}${from ? ` (today ${fromVersion})` : ""}.`,
-          `Folder (given by the agent): ${folder} (tree ${short(plan.treeHash)}).`,
+          rollback
+            ? `${who} asks to roll back app ${plan.appLabel} (app:${appId}) from ${fromVersion} to ${version}.`
+            : `${who} asks to ${verbEn} app ${plan.appLabel} (app:${appId}) ${version}${from ? ` (today ${fromVersion})` : ""}.`,
+          sourceEn,
           `Gains: ${list(plan.grantsAdded, "nothing new")}. Loses: ${list(plan.grantsRemoved, "nothing")}.`,
           ...(code ? ["Warning: this app runs its own commands (not only ravi), with the operator's authority."] : []),
+          ...(plan.skipCooldown ? ["Warning: skips the 24-hour wait after this version was published."] : []),
+          ...(dropped.length > 0 ? [`Its grants change: ${dropped.join(", ")} stop seeing it until asked again.`] : []),
           allowAgents.length > 0 ? `Visible to: ${allowAgents.join(", ")}.` : "No new agent sees it.",
           ...(plan.trust ? ["It is also trusted in restricted turns (contacts' DMs)."] : []),
-          "If the folder or the installed app changes before you approve, nothing is applied.",
+          origin === "folder"
+            ? "If the folder or the installed app changes before you approve, nothing is applied."
+            : "If the installed app changes before you approve, nothing is applied.",
         ],
         scope: `Scope: app ${appId}`,
-        applied: `App ${plan.appLabel} ${version} is installed${plan.trust ? " and trusted in restricted turns" : ""}.`,
+        applied: rollback
+          ? `App ${plan.appLabel} is back on ${version}.`
+          : `App ${plan.appLabel} ${version} is installed${plan.trust ? " and trusted in restricted turns" : ""}.`,
       };
 }

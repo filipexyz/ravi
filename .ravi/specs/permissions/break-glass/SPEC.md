@@ -280,6 +280,8 @@ and agents may run, so it follows the same owner request as raising an agent:
 - Request identity is a key per profile and every pinned field
   (`planExactKey`); the cooldown after a "no" is per app (`planTargetKey`), so a
   refused trust cannot be asked again through `install --trust`.
-- Not covered here (follow-ups, design in the PR): official-index install,
-  `apps allow`, `update`, `rollback` through the same owner request; ending
-  `CLI_ONLY_COMMAND` for every other command.
+- `apps allow` (`app-allow`), official-index install and `update`
+  (`app-install`, `origin: official`) and `rollback` (`app-install`, `origin:
+  rollback`) go through the same owner request (spec apps/store).
+- Not covered here (follow-ups, design in the PR): ending `CLI_ONLY_COMMAND`
+  for every other command.

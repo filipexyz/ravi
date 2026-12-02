@@ -266,7 +266,7 @@ function alreadyHeldError(plan: GrantRequestPlan, closedOpenRequest = false): Gr
   if (isAppInstallGrantPlan(plan)) {
     return new GrantRequestError(
       "already_held",
-      `App ${plan.appId} ${plan.version} is already installed from this exact folder${plan.allowAgents.length ? `, visible to ${plan.allowAgents.join(", ")}` : ""}${plan.trust ? " and trusted" : ""}: there is nothing to approve and nobody was asked.${closed}`,
+      `App ${plan.appId} ${plan.version} is already installed with this exact tree${plan.allowAgents.length ? `, visible to ${plan.allowAgents.join(", ")}` : ""}${plan.trust ? " and trusted" : ""}: there is nothing to approve and nobody was asked.${closed}`,
     );
   }
   if (isAppAllowGrantPlan(plan)) {
@@ -305,7 +305,7 @@ function noEligibleGrantorError(plan?: GrantRequestPlan): GrantRequestError {
     return new GrantRequestError(
       "no_eligible_grantor",
       plan && isAppGrantPlan(plan)
-        ? "Installing, trusting or showing an app to an agent is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
+        ? "Installing, updating, rolling back, trusting or showing an app to an agent is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
         : "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
     );
   }

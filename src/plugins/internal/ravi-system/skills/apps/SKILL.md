@@ -65,24 +65,31 @@ testando o router.
 
 Apps de terceiros chegam pela loja oficial (indice assinado em
 `filipexyz/ravi-apps`). Instalar e confiar sao decisoes do dono, mas ninguem
-precisa de terminal: de um turno, `ravi apps install --from <pasta absoluta>
-[--allow <agente>] [--trust] --execute`, `ravi apps trust <id> --execute` e
-`ravi apps allow <id> --agent <agente> --execute` pedem ao dono no canal dele
+precisa de terminal. De um turno, estes comandos pedem ao dono no canal dele
 (cartao no Slack, "aprovo" no WhatsApp) e devolvem `pending` com o id do
-pedido; acompanhe com `ravi permissions request-status <id>`. `uninstall`,
-`revoke` e `untrust` so tiram poder e rodam direto do turno; atencao:
-`uninstall` tira o app de todos os agentes (vai para a lixeira da loja, so o
-operador restaura) e deixa um evento de auditoria com quem fez, sem avisar
-ninguem; avise o dono voce mesmo. `update` e `rollback` ainda saem
-`APP_STORE_OPERATOR_ONLY` (exit 3) ate ganharem o mesmo pedido ao dono. O
-agente pode procurar e conferir:
+pedido; acompanhe com `ravi permissions request-status <id>`:
+
+- `ravi apps install <id> [--allow <agente>] --execute` (indice oficial: a
+  versao e baixada e conferida no pedido, e a aprovacao aplica exatamente ela)
+- `ravi apps install --from <pasta absoluta> [--allow <agente>] [--trust] --execute`
+- `ravi apps update <id> [--version <v>] [--now] --execute` (`--now` pula a
+  espera de 24 h e aparece no cartao do dono)
+- `ravi apps rollback <id> --execute` (volta para a versao anterior guardada)
+- `ravi apps trust <id> --execute`
+- `ravi apps allow <id> --agent <agente> --execute` (o agente tem que existir)
+
+Sem `--execute` voce ve o plano e quem seria perguntado, e ninguem e
+perguntado. `uninstall`, `revoke` e `untrust` so tiram poder e rodam direto do
+turno; atencao: `uninstall` tira o app de todos os agentes (vai para a lixeira
+da loja, so o operador restaura) e deixa um evento de auditoria com quem fez,
+sem avisar ninguem; avise o dono voce mesmo. O agente pode procurar e conferir:
 
 ```bash
 ravi apps search [texto] --json
 ravi apps verify [app-id] --json
 ```
 
-O operador instala e escolhe quem ve:
+Do terminal do operador os mesmos comandos aplicam direto:
 
 ```bash
 ravi apps install <app-id>                 # plano, exit 3

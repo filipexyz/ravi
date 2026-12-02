@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   APPROVAL_TEST_LEAD_PHONE,
@@ -8,7 +9,26 @@ import {
   seedApprovalContact,
 } from "../../approval/test-support.js";
 import { addContactTag } from "../../contacts.js";
-import { buildAppAllowPlan, buildAppInstallPlan, buildAppTrustPlan } from "../../apps/owner-request.js";
+import {
+  AppRequestPlanError,
+  buildAppAllowPlan,
+  buildAppInstallPlan,
+  buildAppRollbackPlan,
+  buildAppTrustPlan,
+  buildOfficialAppPlan,
+} from "../../apps/owner-request.js";
+import { addBlock, buildIndex, signFile, writeKeysFile } from "../../apps/store/index-build.js";
+import {
+  commitChange,
+  prepareOfficialInstall,
+  setExposure,
+  type StoreOperationContext,
+  uninstallApp,
+} from "../../apps/store/install.js";
+import { ed25519PublicKeyFromPrivatePem } from "../../apps/store/trust.js";
+import { AppStoreError } from "../../apps/store/types.js";
+import { dbCreateAgent } from "../../router/router-db.js";
+import { setAppStoreSourceForTest } from "./apply-app.js";
 import { getAppManifest } from "../../apps/service.js";
 import { readReceipt } from "../../apps/store/receipts.js";
 import { isAppTrusted, trustedManifestSha256 } from "../../apps/trust.js";
@@ -95,6 +115,8 @@ describe("app install and trust approved by the owner in the channel", () => {
       tags: ["permission.admin"],
     });
     lead = seedApprovalContact({ phone: APPROVAL_TEST_LEAD_PHONE, name: "Lead", tags: ["lead"] });
+    dbCreateAgent({ id: "nba", cwd: stateDir });
+    dbCreateAgent({ id: "sales", cwd: stateDir });
     adapter = fakeAdapter([
       { contactId: owner.id, address: {} },
       { contactId: otherAdmin.id, address: {} },
@@ -107,6 +129,7 @@ describe("app install and trust approved by the owner in the channel", () => {
     if (oldStateDir === undefined) delete process.env.RAVI_STATE_DIR;
     else process.env.RAVI_STATE_DIR = oldStateDir;
     setPermissionAuditPublisherForTest();
+    setAppStoreSourceForTest();
     await cleanupIsolatedRaviState(stateDir);
   });
 
@@ -261,8 +284,9 @@ describe("app install and trust approved by the owner in the channel", () => {
       const trust = await requestGrant({ plan: buildAppTrustPlan("nba", env), requester }, deps([adapter]));
       const sandbox: GrantRequestPlan = {
         profile: "agent-contact-sandbox",
-        agentId: "nba",
-        agentLabel: "nba",
+        // An agent row that does not exist here: its sandbox is not already "agent", so nothing is held.
+        agentId: "nba-other",
+        agentLabel: "nba-other",
         beforeContactSandbox: "restricted",
       };
       const other = await requestGrant({ plan: sandbox, requester }, deps([adapter]));
@@ -534,5 +558,213 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(pt.lines.join("\n")).toContain("Operações liberadas: nba.read.");
       expect(describeAppPlan(plan, "nba", "en").scope).toBe("Scope: app nba, agent nba");
     });
+  });
+  describe("review follow-ups of #1244", () => {
+    let plan: ReturnType<typeof buildAppAllowPlan>;
+    beforeEach(async () => {
+      const folder = join(stateDir, "incoming/nba-1244");
+      writeApp(folder, manifest("nba"));
+      const install = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      const { request } = await requestGrant({ plan: install, requester }, deps([adapter]));
+      decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      plan = buildAppAllowPlan("nba", "sales", env);
+    }, 30_000);
+
+    it("N1: an agent that does not exist is refused before anyone is asked (allow and install --allow)", () => {
+      expect(() => buildAppAllowPlan("nba", "ghost", env)).toThrow(AppRequestPlanError);
+      expect(() => buildAppAllowPlan("nba", "ghost", env)).toThrow(/no agent "ghost"/);
+      const folder = join(stateDir, "incoming/nba-1244");
+      expect(() =>
+        buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: ["ghost"] }, env),
+      ).toThrow(/no agent "ghost"/);
+      expect(adapter.delivered).toEqual([owner.id]);
+    });
+
+    it("N2: the exposure write itself refuses a tree that is not the approved one", () => {
+      const receipt = readReceipt("nba", env);
+      if (!receipt) throw new Error("not installed");
+      expect(() => setExposure("nba", "sales", true, { env, expectedTreeHash: "0".repeat(64) })).toThrow(AppStoreError);
+      expect(readReceipt("nba", env)?.exposedTo).toEqual([]);
+      expect(setExposure("nba", "sales", true, { env, expectedTreeHash: receipt.treeHash }).changed).toBe(true);
+    });
+
+    it("N3: a request with no agent says where it came from", () => {
+      const origin = { sessionName: "dm-michael", channel: "whatsapp", contactId: "c0ffee" };
+      const pt = describeAppPlan(plan, origin, "pt").lines[0] ?? "";
+      expect(pt).toStartWith("Um pedido sem agente (sessão dm-michael, canal whatsapp, contato c0ffee)");
+      const en = describeAppPlan(plan, {}, "en").lines[0] ?? "";
+      expect(en).toStartWith("A request with no agent (unknown origin)");
+      expect(describeAppPlan(plan, { agentId: "nba", sessionName: "x" }, "en").lines[0]).toStartWith("Agent nba");
+    });
+  });
+
+  describe("official index and rollback, approved by the owner", () => {
+    let repo: string;
+    let store: StoreOperationContext;
+    let clock: Date;
+    let signing: { root: string; rootPub: string; publish: string; block: string };
+
+    const pem = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const publishRepo = () => {
+      buildIndex({ repoDir: repo, now: clock });
+      signFile(join(repo, "index.json"), signing.publish);
+      if (!existsSync(join(repo, "blocklist.json.sig"))) {
+        addBlock({ repoDir: repo, id: "", reason: "", now: clock });
+        signFile(join(repo, "blocklist.json"), signing.block);
+      }
+    };
+    const officialApp = (version: string, extra: Record<string, unknown> = {}) => {
+      const { sandbox: _sandbox, ...base } = manifest("blog", extra);
+      writeApp(join(repo, "apps", "blog"), { ...base, name: "Blog", version });
+    };
+
+    beforeEach(() => {
+      repo = join(stateDir, "index-repo");
+      clock = new Date("2026-11-25T12:00:00Z");
+      signing = { root: pem(), rootPub: "", publish: pem(), block: pem() };
+      signing.rootPub = ed25519PublicKeyFromPrivatePem(signing.root);
+      officialApp("0.1.0");
+      writeKeysFile({
+        repoDir: repo,
+        publish: [ed25519PublicKeyFromPrivatePem(signing.publish)],
+        block: [ed25519PublicKeyFromPrivatePem(signing.block)],
+        now: clock,
+      });
+      signFile(join(repo, "keys.json"), signing.root);
+      publishRepo();
+      const source = { id: "official", baseUrl: "https://apps.test/", rootKeys: [signing.rootPub], minSerial: 0 };
+      const fetcher = async (url: string) => {
+        const path = join(repo, url.replace("https://apps.test/", ""));
+        if (!existsSync(path)) throw new AppStoreError("APP_STORE_FETCH_FAILED", `404 ${url}`);
+        return new Uint8Array(readFileSync(path));
+      };
+      store = { env, source, fetcher, now: () => clock };
+      setAppStoreSourceForTest({ source, fetcher, now: () => clock });
+    });
+
+    it("an official install is downloaded and verified when asked; the approval installs exactly that copy", async () => {
+      const plan = await buildOfficialAppPlan({ id: "blog", allowAgents: ["nba"], trust: false }, store);
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      expect(plan.origin).toBe("official");
+      expect(plan.from).toBeNull();
+      expect(existsSync(plan.sourceDir)).toBe(true);
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      expect(request.grantorContactIds).toEqual([owner.id]);
+      expect(readReceipt("blog", env)).toBeNull();
+      const pt = describeAppPlan(plan, "nba", "pt").lines.join("\n");
+      expect(pt).toContain("índice oficial assinado");
+      expect(pt).not.toContain("informada pelo agente");
+
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("applied");
+      const receipt = readReceipt("blog", env);
+      expect(receipt?.source).toBe("official");
+      expect(receipt?.treeHash).toBe(plan.treeHash);
+      expect(receipt?.exposedTo).toEqual(["nba"]);
+      expect(existsSync(plan.sourceDir)).toBe(false);
+    }, 30_000);
+
+    it("an official plan applies only from the store's staging folder, never from another path", async () => {
+      const plan = await buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false }, store);
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      const elsewhere = join(stateDir, "elsewhere-copy");
+      cpSync(plan.sourceDir, elsewhere, { recursive: true });
+      const forged = { ...plan, sourceDir: elsewhere };
+      const { request } = await requestGrant({ plan: forged, requester }, deps([adapter]));
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("failed");
+      expect(decided.request.reason).toContain("not a staged copy");
+      expect(readReceipt("blog", env)).toBeNull();
+    }, 30_000);
+
+    it("a dry-run plan stages nothing", async () => {
+      const plan = await buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false, dryRun: true }, store);
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      expect(existsSync(plan.sourceDir)).toBe(false);
+    });
+
+    it("an edit of the staged copy after the ask applies nothing", async () => {
+      const plan = await buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false }, store);
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      writeFileSync(join(plan.sourceDir, "ravi.app.json"), "{}\n");
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("failed");
+      expect(decided.request.reason).toContain("changed after the request");
+      expect(readReceipt("blog", env)).toBeNull();
+    }, 30_000);
+
+    it("a version blocked after the ask applies nothing", async () => {
+      const plan = await buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false }, store);
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      addBlock({ repoDir: repo, id: "blog", version: "0.1.0", reason: "pulled", now: clock });
+      signFile(join(repo, "blocklist.json"), signing.block);
+      await prepareOfficialInstall("blog", { persist: true }, store).catch((error: unknown) => {
+        // Refreshing the source saves the new blocklist; the blocked version itself is refused.
+        expect((error as AppStoreError).code).toBeDefined();
+      });
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("failed");
+      expect(decided.request.reason).toContain("blocked");
+      expect(readReceipt("blog", env)).toBeNull();
+    }, 30_000);
+
+    it("an update keeps the 24-hour wait, says when it is skipped, and is applied from the staged copy", async () => {
+      const first = await prepareOfficialInstall("blog", {}, store);
+      commitChange(first, store);
+      officialApp("0.1.1", { description: "second" });
+      publishRepo();
+      await expect(buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false }, store)).rejects.toMatchObject({
+        code: "APP_UPDATE_COOLDOWN",
+      });
+      const plan = await buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false, skipCooldown: true }, store);
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      expect(plan.from?.version).toBe("0.1.0");
+      expect(plan.skipCooldown).toBe(true);
+      expect(describeAppPlan(plan, "nba", "en").lines.join("\n")).toContain("skips the 24-hour wait");
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("applied");
+      expect(readReceipt("blog", env)?.version).toBe("0.1.1");
+    }, 30_000);
+
+    it("a rollback goes back to the kept copy once the owner approves, and not if the app moved", async () => {
+      commitChange(await prepareOfficialInstall("blog", {}, store), store);
+      officialApp("0.1.1", { description: "second" });
+      publishRepo();
+      clock = new Date(clock.getTime() + 25 * 60 * 60 * 1000);
+      const update = await buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false }, store);
+      if ("upToDate" in update) throw new Error("expected a plan");
+      const updated = await requestGrant({ plan: update, requester }, deps([adapter]));
+      decide(updated.request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      expect(readReceipt("blog", env)?.version).toBe("0.1.1");
+
+      const plan = buildAppRollbackPlan("blog", store);
+      expect(plan.origin).toBe("rollback");
+      expect(plan.version).toBe("0.1.0");
+      expect(describeAppPlan(plan, "nba", "pt").title).toBe("Pedido para voltar um app à versão anterior");
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      expect(readReceipt("blog", env)?.version).toBe("0.1.1");
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("applied");
+      expect(readReceipt("blog", env)?.version).toBe("0.1.0");
+
+      // Asked again (it would go back to 0.1.1), but the app is uninstalled before the approval.
+      const again = buildAppRollbackPlan("blog", store);
+      const second = await requestGrant({ plan: again, requester }, deps([adapter]));
+      uninstallApp("blog", store);
+      const refused = decide(second.request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (refused.kind !== "decided") throw new Error("not decided");
+      expect(refused.request.outcome).toBe("failed");
+      expect(refused.request.reason).toContain("changed after the request");
+      expect(readReceipt("blog", env)).toBeNull();
+    }, 60_000);
   });
 });

@@ -54,9 +54,9 @@ const APP_REQUEST_NEXT_STEP: Record<GrantRequestError["code"], string> = {
   recently_rejected:
     "Nothing was requested. The owner said no; do not ask again until the window ends or something changed, and tell the person who asked.",
   no_adapter:
-    "Nothing was requested. No channel that reaches the owner is connected to this runtime; the operator can still run `ravi apps trust|install|allow` from a terminal.",
+    "Nothing was requested. No channel that reaches the owner is connected to this runtime; the operator can still run `ravi apps <command>` from a terminal.",
   no_eligible_grantor:
-    "Nothing was requested. The installation needs an owner (a contact tagged permission-owner that holds admin) reachable on a connected channel; the operator can still run `ravi apps trust|install|allow` from a terminal.",
+    "Nothing was requested. The installation needs an owner (a contact tagged permission-owner that holds admin) reachable on a connected channel; the operator can still run `ravi apps <command>` from a terminal.",
   undeliverable: "Nothing was requested. The owner exists but the message did not go out; retry in a minute.",
 };
 

@@ -121,8 +121,23 @@ export interface AppInstallGrantPlan {
   readonly profile: "app-install";
   readonly appId: string;
   readonly appLabel: string;
-  /** Absolute folder path on the host that serves the approval. */
+  /**
+   * Where the version comes from. `folder` (also when absent, plans stored
+   * before this field): a folder the agent named. `official`: the signed index,
+   * downloaded and verified when asked and kept in the store's staging folder.
+   * `rollback`: the earlier version the store kept.
+   */
+  readonly origin?: "folder" | "official" | "rollback";
+  /**
+   * Absolute folder path on the host that serves the approval: the agent's
+   * folder, the store's staged copy (`official`), or the kept package
+   * (`rollback`).
+   */
   readonly sourceDir: string;
+  /** `official` update only: the 24-hour wait after publication was skipped on request. */
+  readonly skipCooldown?: boolean;
+  /** Agents that see the app today and stop seeing it because its grants change. */
+  readonly exposureDropped?: readonly string[];
   readonly version: string;
   readonly treeHash: string;
   /** `code`: the app runs commands other than ravi, with the operator's authority. */
@@ -237,6 +252,7 @@ export function planExactKey(plan: GrantRequestPlan): string {
     case "app-install":
       return JSON.stringify([
         plan.profile,
+        plan.origin ?? "folder",
         plan.appId,
         plan.sourceDir,
         plan.treeHash,
