@@ -2028,7 +2028,7 @@ function buildListHints(input: {
             ? `--chat ${grant.scope.chatId}`
             : `--chat-tag ${grant.scope.chatTag}`;
       hints.push(
-        `contact:${grant.contactId} holds break-glass (${reasons.join(", ")}) through ${grant.profile} in ${formatContactGrantScope(grant.scope)}; while it does, an agent cannot approve, allow or link this contact. Revoke it with: ravi permissions deny ${grant.profile} --to contact:${grant.contactId} ${scopeFlag} --apply`,
+        `contact:${grant.contactId} holds break-glass (${reasons.join(", ")}) through ${grant.profile} in ${formatContactGrantScope(grant.scope)}; while it does, an agent cannot approve, allow or link this contact. Removing it is the decision of the person responsible for this access; only if they ask, run: ravi permissions deny ${grant.profile} --to contact:${grant.contactId} ${scopeFlag} --apply (if it is the last contact grant in that scope, revoking it widens access there).`,
       );
     }
   }

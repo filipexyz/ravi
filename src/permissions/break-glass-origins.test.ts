@@ -130,10 +130,27 @@ describe("the break-glass refusal says where the power is", () => {
     const revoke = `ravi permissions deny permission-global-admin --to contact:${contact.id} --chat ${devGroup.id} --apply`;
     expect(String(error.message)).toContain(`grant ${adminGrantId}: permission-global-admin in chat:${devGroup.id}`);
     expect(String(error.message)).toContain("admin:system:*");
-    expect(String(error.suggestedAction)).toContain(revoke);
-    expect(String(error.suggestedAction)).toContain("Operator-like");
-    const details = error.details as { suggestions: string[]; refusal: { origins: Array<Record<string, unknown>> } };
+    const advice = String(error.suggestedAction);
+    expect(advice).toContain(revoke);
+    // Revoking is a person's decision, never a retry step (review N1 on #1188).
+    expect(advice).toContain("Do not revoke this on your own");
+    expect(advice).toContain("Ask them first. Only if they explicitly want that power removed");
+    // The grant is the only one in the dev group: revoking it widens access there.
+    expect(advice).toContain(`last contact grant in chat:${devGroup.id}`);
+    expect(advice).toContain("WIDENS access");
+    // The owner's identity stays out of the free text (review N2 on #1188).
+    const owner = getContact("5511900008199")!;
+    for (const text of [String(error.message), advice]) {
+      expect(text).not.toContain("Operator-like");
+      expect(text).not.toContain(owner.id);
+    }
+    const details = error.details as {
+      suggestions: string[];
+      refusal: { origins: Array<Record<string, unknown>>; ownerContacts?: string[]; revokeNeedsDecision?: boolean };
+    };
     expect(details.suggestions).toEqual([revoke]);
+    expect(details.refusal.ownerContacts).toEqual([`contact:${owner.id}`]);
+    expect(details.refusal.revokeNeedsDecision).toBe(true);
     expect(details.refusal.origins).toEqual([
       {
         contact: `contact:${contact.id}`,
@@ -142,10 +159,29 @@ describe("the break-glass refusal says where the power is", () => {
         scope: `chat:${devGroup.id}`,
         grantId: adminGrantId,
         reasons: ["admin:system:*"],
+        widensChatAccess: true,
       },
     ]);
     // The grant without break-glass is not an origin.
     expect(contactBreakGlassOrigins(contact.id)).toHaveLength(1);
+  });
+
+  it("does not warn about widening when another contact grant still governs the chat", () => {
+    const { contact, devGroup } = seedNbaCase();
+    upsertContact("5511900008104", "Other member");
+    allowContact("5511900008104");
+    dbEnsureContactChatGrant({
+      contactId: getContact("5511900008104")!.id,
+      profileSlug: "permission-diretoria",
+      scopeType: "chat",
+      scopeId: devGroup.id,
+    });
+    const error = runWithContext(ADMIN_AGENT, () =>
+      caught(() => new ContactsCommands().approve(contact.id, undefined, undefined, true)),
+    );
+    expect(String(error.suggestedAction)).not.toContain("WIDENS access");
+    const origins = (error.details as { refusal: { origins: Array<Record<string, unknown>> } }).refusal.origins;
+    expect(origins[0]?.widensChatAccess).toBeUndefined();
   });
 
   it("the revoke it names is what unblocks the approval, and nothing else changed", () => {
@@ -235,9 +271,11 @@ describe("the diagnostics the refusal points at show the grant", () => {
     );
     expect(payload.scopes.map((scope) => scope.label).sort()).toEqual([`chat:${dm.id}`, `chat:${devGroup.id}`].sort());
     expect(payload.confirmation.message).toContain("in every scope");
-    expect(payload.hints.join("\n")).toContain(
+    const hints = payload.hints.join("\n");
+    expect(hints).toContain(
       `ravi permissions deny permission-global-admin --to contact:${contact.id} --chat ${devGroup.id} --apply`,
     );
+    expect(hints).toContain("decision of the person responsible");
   });
 
   it("permissions list --chat <dm> still shows one chat, and no --to keeps the scope required", () => {

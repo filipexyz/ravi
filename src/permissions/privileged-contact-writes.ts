@@ -10,6 +10,7 @@
  */
 import { CliExpectedError } from "../cli/expected-error.js";
 import { findContactsByTag } from "../contacts.js";
+import { canonicalTagSlugsForAsset } from "../tags/helpers.js";
 import { dbGetTagDefinition } from "../tags/tag-db.js";
 import type { TagDefinition } from "../tags/types.js";
 import { readPermissionTagCapabilities } from "./authorization-guidance.js";
@@ -20,7 +21,7 @@ import {
   isPermissionProfileDefinition,
   tagDefinitionBreakGlassReasons,
 } from "./break-glass.js";
-import { dbListContactChatGrants } from "./contact-chat-grants.js";
+import { dbListContactChatGrants, dbListContactChatGrantsCoveringChat } from "./contact-chat-grants.js";
 import { contactPermissionPolicyTags } from "./contact-policy-permissions-provider.js";
 import { isPermissionPolicyTag, normalizePermissionTag } from "./permission-tags.js";
 import { getScopeContext, isScopeEnforced } from "./scope.js";
@@ -143,8 +144,14 @@ export interface ContactBreakGlassOrigin {
   grantId?: string;
   /** The break-glass power this origin carries (`admin:system:*`, `<slug> (admin profile)`, ...). */
   reasons: string[];
-  /** Removes exactly this origin (reducing power; it never needs approval). */
+  /** Removes exactly this origin. Revoking is a person's decision, never a retry step. */
   revokeCommand: string;
+  /**
+   * The grant is the only one in its chat or chat tag: revoking it leaves that
+   * scope with no contact grant, so turns there use the agent identity, which
+   * WIDENS access there (spec permissions/user-overlay).
+   */
+  widensChatAccess?: boolean;
 }
 
 /**
@@ -172,8 +179,17 @@ export function contactBreakGlassOrigins(contactId: string): ContactBreakGlassOr
     const reasons = tagDefinitionBreakGlassReasons(grant.profileSlug, dbGetTagDefinition(grant.profileSlug));
     if (reasons.length === 0) return [];
     const scopeFlag = grant.scopeType === "chat" ? `--chat ${grant.scopeId}` : `--chat-tag ${grant.scopeId}`;
+    // A chat stays governed while any contact grant covers it (its own or one on a tag it carries).
+    const lastInScope =
+      grant.scopeType === "chat"
+        ? dbListContactChatGrantsCoveringChat({
+            chatId: grant.scopeId,
+            chatTags: canonicalTagSlugsForAsset("chat", grant.scopeId),
+          }).length === 1
+        : dbListContactChatGrants({ scopeType: grant.scopeType, scopeId: grant.scopeId }).length === 1;
     return [
       {
+        ...(lastInScope ? { widensChatAccess: true } : {}),
         contactId,
         source: "contact-chat-grant",
         profile: grant.profileSlug,
@@ -204,19 +220,22 @@ function describeOrigin(origin: ContactBreakGlassOrigin): string {
   return `contact:${origin.contactId} ${where} carries ${origin.reasons.join(", ")}`;
 }
 
-/** Who can run the refused command with the power kept: the operator, named by the owner tag when there is one. */
-function operatorDescription(): string {
-  let owners: Array<{ id: string; name: string | null }> = [];
+/**
+ * The owner contacts (`permission-owner`), as ids only, for the structured
+ * refusal. The free text never carries an owner's name or id: it can reach a
+ * chat whose people may not see that identity (review N2 on #1188).
+ */
+function ownerContactRefs(): string[] {
   try {
-    owners = findContactsByTag("permission-owner").map((contact) => ({ id: contact.id, name: contact.name }));
+    return findContactsByTag("permission-owner").map((contact) => `contact:${contact.id}`);
   } catch (error) {
     // The refusal must still say what to do; it names the operator without the owner.
     privilegedWritesLog.warn("Owner lookup failed while explaining a break-glass refusal", { error });
+    return [];
   }
-  if (owners.length === 0) return "the operator, at a terminal on the host that runs this Ravi";
-  const names = owners.map((owner) => (owner.name ? `${owner.name} (contact:${owner.id})` : `contact:${owner.id}`));
-  return `the operator (owner: ${names.join(", ")}), at a terminal on the host that runs this Ravi`;
 }
+
+const OPERATOR_TEXT = "the operator of this installation, at a terminal on the host that runs this Ravi";
 
 /**
  * Refuse, from an agent turn or a Console invocation, any write that makes an
@@ -236,14 +255,19 @@ export function assertNoBreakGlassContactChange(action: string, contactIds: read
   const reasons = [...new Set(origins.flatMap((origin) => origin.reasons))];
   if (reasons.length === 0) return;
   const revokeCommands = [...new Set(origins.map((origin) => origin.revokeCommand))];
-  const operator = operatorDescription();
+  const widening = origins.filter((origin) => origin.widensChatAccess).map((origin) => origin.scope);
+  const owners = ownerContactRefs();
   throw new CliExpectedError(
     `${action}: the contact holds break-glass power (${reasons.join(", ")}); an agent never changes its identities or activates it. ` +
       `Where it comes from: ${origins.map(describeOrigin).join("; ")}.`,
     "FULL_ACCESS_APPROVAL_REQUIRED",
     3,
-    `If the contact should NOT keep that power, revoke it and retry: ${revokeCommands.join(" ; ")}. ` +
-      `If it should keep it, only ${operator} can run this same command; no agent can. ` +
+    "Do not revoke this on your own to get past the refusal: removing a person's power is a decision for the person responsible for this access (the operator or whoever asked). " +
+      `Ask them first. Only if they explicitly want that power removed, run exactly: ${revokeCommands.join(" ; ")}; then retry. ` +
+      (widening.length > 0
+        ? `Warning: that is the last contact grant in ${widening.join(", ")}; revoking it makes that scope ungoverned, so turns there use the agent identity, which WIDENS access there. `
+        : "") +
+      `If the contact should keep the power, only ${OPERATOR_TEXT} can run this same command; no agent can. ` +
       `To give full access in one conversation later, use: ${BREAK_GLASS_REQUEST_COMMAND}`,
     {
       suggestions: revokeCommands,
@@ -258,8 +282,11 @@ export function assertNoBreakGlassContactChange(action: string, contactIds: read
           scope: origin.scope,
           ...(origin.grantId ? { grantId: origin.grantId } : {}),
           reasons: origin.reasons,
+          ...(origin.widensChatAccess ? { widensChatAccess: true } : {}),
         })),
-        keepPowerBy: operator,
+        revokeNeedsDecision: true,
+        keepPowerBy: "operator-terminal",
+        ...(owners.length > 0 ? { ownerContacts: owners } : {}),
       },
     },
   );

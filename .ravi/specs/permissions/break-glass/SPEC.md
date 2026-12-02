@@ -166,10 +166,15 @@ was: three agents and a person tried for about four hours.
   chat:<id>|chat-tag:<tag>`), with the break-glass each carries. It gives the
   exact revoke of each origin (`ravi permissions deny <profile> --to
   contact:<id> --chat <chat>|--chat-tag <tag>|--force --apply`, also in
-  `details.suggestions`), and says that keeping the power is for the operator at
-  the host terminal, named by the `permission-owner` contact when there is one.
-  `details.refusal.origins` carries the same list. What is refused does not
-  change: the reasons are the union of the origins, read as before.
+  `details.suggestions`). Revoking is a decision for the person responsible for
+  that access, never a retry step: the text says to ask first and run the revoke
+  only if they want the power removed, and warns when the grant is the last
+  contact grant governing its chat (revoking it widens access there; the origin
+  carries `widensChatAccess`). Keeping the power is for the operator at the host
+  terminal. The free text never carries the owner's name or id; the structured
+  `details.refusal` carries `ownerContacts` (ids only), `revokeNeedsDecision` and
+  the same `origins` list. What is refused does not change: the reasons are the
+  union of the origins, read as before.
 - `ravi permissions list --to contact:<id>` with no scope flag lists that
   contact's grants in every scope (global tags, every chat, every chat tag),
   blocked or pending included, with `everyScope: true` and a revoke hint for each

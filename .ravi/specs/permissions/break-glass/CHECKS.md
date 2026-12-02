@@ -28,3 +28,4 @@
 - A contact with no break-glass origin MUST NOT be refused (the guard refuses exactly what the reasons-only guard refused).
 - `permissions list --to contact:<id>` with no scope MUST list grants in every scope of a blocked contact; `list` with no `--to` and no scope MUST still fail with `CHAT_SCOPE_REQUIRED`.
 - `permissions materialize --subject-type contact` MUST return `chatGrants` with the break-glass each grant carries; for an agent it MUST NOT.
+- The refusal MUST NOT present revoking as a retry step: it MUST say to ask the person responsible first, MUST warn when the grant is the last one governing its chat (`widensChatAccess`), and MUST NOT warn when another contact grant still governs it. Its free text MUST NOT contain the owner's name or contact id; `details.refusal.ownerContacts` carries the ids.
