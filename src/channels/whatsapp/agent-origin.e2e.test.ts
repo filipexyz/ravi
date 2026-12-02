@@ -13,6 +13,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { setChannelBackendPromptPublisherForTests } from "../backend.js";
 import { createWhatsAppInboundHandler, type WhatsAppInboundDeps } from "./inbound.js";
 import { directMessagePorts, NeutralInboundDispatcher } from "./neutral-dispatcher.js";
+import { resolveInboundChat } from "./semantics/inbound-ledger.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
 
 /**
@@ -211,5 +212,41 @@ describe("WA-3: a person's number that another live instance registered as an ag
     });
     expect(promptsWith("m-wa3-plain")).toHaveLength(1);
     expect(waits).toEqual([]);
+  });
+});
+
+describe("WA-3: where the number alone still decides", () => {
+  const chatInput = (isGroup: boolean) => ({
+    channel: "whatsapp",
+    instanceId: LINE,
+    accountId: LINE,
+    chatJid: isGroup ? "120363000000000301@g.us" : OWNER,
+    isGroup,
+    isNonDmChannel: false,
+    from: OWNER,
+    externalId: "3EB0WA3GROUP1",
+    rawPayload: {},
+    senderPhone: OWNER_PN,
+    resolvedSenderPhone: OWNER_PN,
+    normalizedSenderId: OWNER_PN,
+    providerSelfEcho: false,
+    msgTs: Date.now(),
+    provenance: {
+      source: "whatsapp.native.message.received",
+      eventId: "evt-wa3",
+      subject: "whatsapp.native",
+      channelType: "whatsapp",
+    },
+    intakeMode: "off" as const,
+    defaultContactTags: null,
+    foreignAgentProof: () => false,
+  });
+
+  it("keeps a group with the agent account's number: sibling accounts of Ravi in a group never answer each other", () => {
+    expect(resolveInboundChat(chatInput(true)).senderPlatformIdentity?.ownerType).toBe("agent");
+  });
+
+  it("reads the proof in a direct chat", () => {
+    expect(resolveInboundChat(chatInput(false)).senderPlatformIdentity?.ownerType).not.toBe("agent");
   });
 });
