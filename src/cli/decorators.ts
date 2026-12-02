@@ -16,6 +16,7 @@ const COMMAND_ACCESS_KEY = Symbol("cli:commandAccess");
 const RETURNS_KEY = Symbol("cli:returns");
 const RETURNS_BINARY_KEY = Symbol("cli:returns:binary");
 const CLI_ONLY_KEY = Symbol("cli:cliOnly");
+const CLI_ONLY_IN_TURN_KEY = Symbol("cli:cliOnlyInTurn");
 
 // Types
 
@@ -229,11 +230,28 @@ Returns.binary = () => (target: object, propertyKey: string, _descriptor: Proper
  * it. When a streaming consumer eventually needs over-the-wire access, design
  * a dedicated SSE endpoint instead of forcing the request/response dispatcher.
  */
-export function CliOnly() {
+export interface CliOnlyOptions {
+  /**
+   * What a turn does instead, when the same result is reachable from a turn
+   * through another command (for example: ask the owner to approve it in their
+   * channel). Shown as the refusal's next step instead of "use a terminal".
+   */
+  readonly inTurn?: { readonly message: string; readonly suggestedAction: string };
+}
+
+export function CliOnly(options: CliOnlyOptions = {}) {
   return (target: object, propertyKey: string, _descriptor: PropertyDescriptor) => {
     const set: Set<string> = Reflect.getMetadata(CLI_ONLY_KEY, target.constructor) || new Set();
     set.add(propertyKey);
     Reflect.defineMetadata(CLI_ONLY_KEY, set, target.constructor);
+    if (options.inTurn) {
+      const hints: Map<string, NonNullable<CliOnlyOptions["inTurn"]>> = Reflect.getMetadata(
+        CLI_ONLY_IN_TURN_KEY,
+        target.constructor,
+      ) || new Map();
+      hints.set(propertyKey, options.inTurn);
+      Reflect.defineMetadata(CLI_ONLY_IN_TURN_KEY, hints, target.constructor);
+    }
   };
 }
 
@@ -274,4 +292,9 @@ export function getReturnsBinaryMetadata(target: Function): Set<string> {
 
 export function getCliOnlyMetadata(target: Function): Set<string> {
   return Reflect.getMetadata(CLI_ONLY_KEY, target) || new Set();
+}
+
+/** The in-turn alternative a `@CliOnly({ inTurn })` command names, by method. */
+export function getCliOnlyInTurnMetadata(target: Function): Map<string, NonNullable<CliOnlyOptions["inTurn"]>> {
+  return Reflect.getMetadata(CLI_ONLY_IN_TURN_KEY, target) || new Map();
 }

@@ -65,6 +65,14 @@ function requireOperatorTerminal(op: string, asJson?: boolean): void {
     asJson,
     exitCode: CONTRACT_EXIT_POLICY,
     diagnostic: errorDiagnostic(message, { operation: op }),
+    ...(op === "apps install"
+      ? {
+          details: {
+            suggestedAction:
+              "From a turn: ravi apps request-install --from <absolute folder> --allow <agent> --trust --execute (drop --allow or --trust when not needed); the owner approves it on Slack or WhatsApp.",
+          },
+        }
+      : {}),
   });
 }
 
@@ -242,7 +250,13 @@ export class AppsStoreCommands {
 
   @Command({ name: "install", description: "Install an app from the official index, or from a folder with --from" })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "install", risk: "high", requiresConfirmation: true })
-  @CliOnly()
+  @CliOnly({
+    inTurn: {
+      message: "From a turn, ask the installation owner to approve a folder install in their channel instead.",
+      suggestedAction:
+        "ravi apps request-install --from <absolute folder> --allow <agent> --trust --execute (drop --allow or --trust when not needed; the owner approves on Slack or WhatsApp, and nothing changes until then)",
+    },
+  })
   async install(
     @Arg("id", { required: false, description: "App id in the index (omit with --from)" }) id?: string,
     @Option({ flags: "--version <version>", description: "Exact version (default: newest installable)" })

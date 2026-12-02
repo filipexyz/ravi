@@ -13,6 +13,7 @@ import {
   applyAgentContactSandboxPlan,
   applyAgentFullAccessPlan,
 } from "./apply-agent.js";
+import { appInstallHeld, applyAppInstallPlan, applyAppTrustPlan, appTrustHeld } from "./apply-app.js";
 import {
   claimGrantRequest,
   createGrantRequest,
@@ -36,7 +37,14 @@ import type {
   ReachableContact,
   VerifiedActor,
 } from "./types.js";
-import { isAgentContactSandboxGrantPlan, isContactChatGrantPlan, planNeedsOwner } from "./types.js";
+import {
+  isAgentContactSandboxGrantPlan,
+  isAppGrantPlan,
+  isAppInstallGrantPlan,
+  isAppTrustGrantPlan,
+  isContactChatGrantPlan,
+  planNeedsOwner,
+} from "./types.js";
 
 const log = logger.child("permissions:grant-requests");
 
@@ -181,6 +189,8 @@ function planAlreadyHeld(plan: GrantRequestPlan): boolean {
     return plan.raiseExecutorCeiling !== true;
   }
   if (isAgentContactSandboxGrantPlan(plan)) return agentContactSandboxOf(plan.agentId) === "agent";
+  if (isAppTrustGrantPlan(plan)) return appTrustHeld(plan);
+  if (isAppInstallGrantPlan(plan)) return appInstallHeld(plan);
   return agentRuntimeProfileOf(plan.agentId) === "full-access";
 }
 
@@ -238,6 +248,18 @@ export function previewGrantRequest(
 function alreadyHeldError(plan: GrantRequestPlan, closedOpenRequest = false): GrantRequestError {
   // Only a real request closes anything: the plan writes nothing, so it never says it closed a request.
   const closed = closedOpenRequest ? " An open identical request was closed." : "";
+  if (isAppTrustGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `App ${plan.appId} is already trusted for restricted turns with this exact manifest: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
+  if (isAppInstallGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `App ${plan.appId} ${plan.version} is already installed from this exact folder${plan.allowAgents.length ? `, visible to ${plan.allowAgents.join(", ")}` : ""}${plan.trust ? " and trusted" : ""}: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
   if (isAgentContactSandboxGrantPlan(plan)) {
     return new GrantRequestError(
       "already_held",
@@ -267,7 +289,9 @@ function noEligibleGrantorError(plan?: GrantRequestPlan): GrantRequestError {
   if (plan && planNeedsOwner(plan)) {
     return new GrantRequestError(
       "no_eligible_grantor",
-      "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
+      plan && isAppGrantPlan(plan)
+        ? "Installing or trusting an app is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
+        : "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
     );
   }
   return new GrantRequestError(
@@ -299,7 +323,7 @@ export async function requestGrant(
     // An open identical request asks for access the contact now holds: close it, so its prompts
     // can no longer write a grant (approving it would turn the chat governed for nothing).
     const open = findOpenGrantRequest(input.plan, now);
-    if (open) failGrantRequest(open.id, "the contact already holds full access in that chat", now);
+    if (open) failGrantRequest(open.id, "what the plan asks for is already in place", now);
     throw alreadyHeldError(input.plan, open !== null);
   }
 
@@ -486,6 +510,7 @@ function applyApproved(
   now: number,
 ): GrantRequestRecord {
   const plan = request.plan;
+  if (isAppGrantPlan(plan)) return applyApprovedAppPlan(request, plan, actor, approverContactId, now);
   if (isAgentContactSandboxGrantPlan(plan)) {
     return applyApprovedContactSandboxPlan(request, plan, actor, approverContactId, now);
   }
@@ -632,6 +657,48 @@ function applyApprovedContactSandboxPlan(
   });
   return (
     recordGrantRequestOutcome(request.id, applied ? "applied" : "failed", applied ? undefined : "failed") ?? request
+  );
+}
+
+function applyApprovedAppPlan(
+  request: GrantRequestRecord,
+  plan: Extract<GrantRequestPlan, { profile: "app-trust" | "app-install" }>,
+  actor: VerifiedActor,
+  approverContactId: string,
+  now: number,
+): GrantRequestRecord {
+  let changed = false;
+  let errorText: string | undefined;
+  try {
+    changed = isAppTrustGrantPlan(plan) ? applyAppTrustPlan(plan).changed : applyAppInstallPlan(plan).changed;
+  } catch (error) {
+    errorText = error instanceof Error ? error.message : String(error);
+    log.warn("Approved app request could not be applied", { requestId: request.id, error: errorText });
+  }
+  emitPermissionGrantAudit({
+    agentId: request.requester.agentId ?? "unknown",
+    requestId: request.id,
+    capability: `${plan.profile}:${plan.appId}`,
+    intent: plan.profile,
+    scope: "app",
+    clicker: { channel: actor.channel, userId: actor.senderId, actorId: approverContactId },
+    profile: null,
+    capabilities: [],
+    changed,
+    replay: false,
+    applied: errorText === undefined,
+    resolvedDenials: 0,
+    operations: [],
+    ...(errorText ? { error: errorText } : {}),
+    timestamp: new Date(now).toISOString(),
+  });
+  return (
+    recordGrantRequestOutcome(
+      request.id,
+      errorText === undefined ? "applied" : "failed",
+      errorText === undefined ? undefined : "failed",
+      errorText === undefined ? undefined : errorText.slice(0, 500),
+    ) ?? request
   );
 }
 

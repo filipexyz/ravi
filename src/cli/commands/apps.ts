@@ -23,16 +23,38 @@ import {
   type RaviAppManifestRecord,
 } from "../../apps/index.js";
 
-import { contractDryRun, contractFail, errorDiagnostic } from "../agent-contract.js";
+import {
+  CONTRACT_EXIT_POLICY,
+  CONTRACT_EXIT_USAGE,
+  contractDryRun,
+  contractFail,
+  errorDiagnostic,
+} from "../agent-contract.js";
+import { AppRequestPlanError, buildAppInstallPlan, buildAppTrustPlan } from "../../apps/owner-request.js";
+import { AppStoreError } from "../../apps/store/types.js";
+import { GrantRequestError, previewGrantRequest, requestGrant } from "../../permissions/grant-requests/service.js";
+import type { AppInstallGrantPlan, AppTrustGrantPlan } from "../../permissions/grant-requests/types.js";
+import { grantRequester } from "../grant-requester.js";
 import { trustApp, untrustApp } from "../../apps/trust.js";
 
 function requireTrustOperator(op: string, asJson?: boolean): void {
   if (hasRuntimeInvocationContext()) {
-    contractFail(op, "APP_TRUST_OPERATOR_ONLY", "App trust is managed only in the operator's local terminal.", {
-      asJson,
-      exitCode: 3,
-      diagnostic: errorDiagnostic("Runtime invocations cannot manage app trust", { operation: op }),
-    });
+    contractFail(
+      op,
+      "APP_TRUST_OPERATOR_ONLY",
+      "App trust is written directly only from the operator's local terminal; a turn asks the installation owner instead.",
+      {
+        asJson,
+        exitCode: 3,
+        diagnostic: errorDiagnostic("Runtime invocations cannot manage app trust", { operation: op }),
+        details: {
+          suggestedAction:
+            op === "apps trust"
+              ? "ravi apps request-trust <id> --execute: the owner approves it on Slack or WhatsApp; nothing changes until then."
+              : "Revoking trust stays with the operator's terminal; tell the owner which app to untrust.",
+        },
+      },
+    );
   }
 }
 
@@ -348,6 +370,111 @@ function toDetail(record: RaviAppManifestRecord): z.infer<typeof appDetailSchema
   };
 }
 
+const appsOwnerRequestReturnSchema = z.object({
+  status: z.literal("pending"),
+  requestId: z.string(),
+  reused: z.boolean(),
+  expiresAt: z.number(),
+  profile: z.enum(["app-trust", "app-install"]),
+  app: z.string(),
+  deliveries: z.array(z.object({ contactId: z.string(), channel: z.string() })),
+  hints: z.array(z.string()),
+});
+
+function failAppRequestPlan(op: string, error: AppRequestPlanError, asJson?: boolean): never {
+  return contractFail(op, error.code, error.message, {
+    asJson,
+    exitCode: error.code === "APP_TRUST_NOT_REQUESTED" ? CONTRACT_EXIT_POLICY : CONTRACT_EXIT_USAGE,
+    diagnostic: errorDiagnostic(error, { operation: op }),
+    details: { suggestedAction: error.suggestedAction },
+  });
+}
+
+const APP_REQUEST_ERROR_CODES: Record<GrantRequestError["code"], string> = {
+  already_held: "APP_REQUEST_ALREADY_HELD",
+  recently_rejected: "APP_REQUEST_RECENTLY_REJECTED",
+  no_adapter: "APP_APPROVAL_UNAVAILABLE",
+  no_eligible_grantor: "APP_APPROVER_UNAVAILABLE",
+  undeliverable: "APP_APPROVER_UNREACHABLE",
+};
+
+const APP_REQUEST_NEXT_STEP: Record<GrantRequestError["code"], string> = {
+  already_held: "Nothing was requested: it is already in place. Use the app.",
+  recently_rejected:
+    "Nothing was requested. The owner said no; do not ask again until the window ends or something changed, and tell the person who asked.",
+  no_adapter:
+    "Nothing was requested. No channel that reaches the owner is connected to this runtime; the operator can still run `ravi apps trust|install` from a terminal.",
+  no_eligible_grantor:
+    "Nothing was requested. The installation needs an owner (a contact tagged permission-owner that holds admin) reachable on a connected channel; the operator can still run `ravi apps trust|install` from a terminal.",
+  undeliverable: "Nothing was requested. The owner exists but the message did not go out; retry in a minute.",
+};
+
+/** Offer an app plan to the owner (or show the plan without --execute). */
+async function sendAppOwnerRequest(
+  op: string,
+  plan: AppTrustGrantPlan | AppInstallGrantPlan,
+  options: { asJson?: boolean; execute: boolean },
+) {
+  const mapError = (error: unknown): never => {
+    if (!(error instanceof GrantRequestError)) throw error;
+    return contractFail(op, APP_REQUEST_ERROR_CODES[error.code], error.message, {
+      asJson: options.asJson,
+      exitCode: error.code === "undeliverable" ? 1 : CONTRACT_EXIT_POLICY,
+      diagnostic: errorDiagnostic(error, { operation: op }),
+      details: {
+        suggestedAction: APP_REQUEST_NEXT_STEP[error.code],
+        retryable: error.code === "undeliverable",
+      },
+    });
+  };
+  if (!options.execute) {
+    let preview: ReturnType<typeof previewGrantRequest>;
+    try {
+      preview = previewGrantRequest(plan);
+    } catch (error) {
+      return mapError(error);
+    }
+    contractDryRun(
+      op,
+      {
+        ...plan,
+        approverMode: "owner",
+        approvers: preview.grantors.length,
+        channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
+        effect:
+          "The owner is asked on the channel where they can be reached (a card on Slack, a reply 'aprovo' on WhatsApp). Nothing changes unless they approve this exact plan, once, within 10 minutes.",
+      },
+      { asJson: options.asJson },
+    );
+  }
+  let result: Awaited<ReturnType<typeof requestGrant>>;
+  try {
+    result = await requestGrant({ plan, requester: grantRequester() });
+  } catch (error) {
+    return mapError(error);
+  }
+  const payload = {
+    status: "pending" as const,
+    requestId: result.request.id,
+    reused: result.reused,
+    expiresAt: result.request.expiresAt,
+    profile: plan.profile,
+    app: plan.appId,
+    deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
+    hints: [
+      `Asked the owner on ${[...new Set(result.deliveries.map((delivery) => delivery.channel))].join(", ")}. Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+    ],
+  };
+  if (options.asJson) printJson(payload);
+  else {
+    console.log(
+      `${payload.reused ? "already pending" : "requested"}: ${plan.profile} for app:${plan.appId}, request ${payload.requestId}`,
+    );
+    for (const hint of payload.hints) console.log(hint);
+  }
+  return payload;
+}
+
 function printAppLine(record: z.infer<typeof appSummarySchema>): void {
   const status = record.valid ? "ok" : "invalid";
   const interfaces = record.interfaceNames.length > 0 ? record.interfaceNames.join(",") : "none";
@@ -362,9 +489,16 @@ function printAppLine(record: z.infer<typeof appSummarySchema>): void {
 export class AppsCommands {
   @Command({
     name: "trust",
-    description: "Trust this exact app manifest for restricted turns (operator terminal only)",
+    description:
+      "Trust this exact app manifest for restricted turns (operator terminal; from a turn use `apps request-trust`)",
   })
-  @CliOnly()
+  @CliOnly({
+    inTurn: {
+      message: "From a turn, ask the installation owner to approve it in their channel instead.",
+      suggestedAction:
+        "ravi apps request-trust <id> --execute (the owner approves on Slack or WhatsApp; nothing changes until then)",
+    },
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "trust", risk: "high", requiresConfirmation: true })
   @Returns(z.object({ id: z.string(), trusted: z.boolean(), changed: z.boolean() }))
   trust(
@@ -412,6 +546,93 @@ export class AppsCommands {
     if (asJson) printJson(result);
     else console.log(`Revoked trust for ${id}.`);
     return result;
+  }
+
+  @Command({
+    name: "request-trust",
+    description:
+      "Ask the installation owner, in the channel where they are, to trust this app's exact manifest for restricted turns",
+  })
+  @CommandAccess({ kind: "mutate", resource: "apps", action: "request", risk: "medium", requiresConfirmation: true })
+  @Returns(appsOwnerRequestReturnSchema)
+  async requestTrust(
+    @Arg("id", { description: "App id" }) id: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({
+      flags: "--execute",
+      description: "Send the request to the owner. Without it, prints the plan and exits 3",
+    })
+    execute?: boolean,
+  ) {
+    const op = "apps request-trust";
+    let plan: AppTrustGrantPlan;
+    try {
+      plan = buildAppTrustPlan(id);
+    } catch (error) {
+      if (error instanceof AppRequestPlanError) failAppRequestPlan(op, error, asJson);
+      failAppsCommand(op, error, asJson);
+    }
+    return sendAppOwnerRequest(op, plan, { asJson, execute: execute === true });
+  }
+
+  @Command({
+    name: "request-install",
+    description:
+      "Ask the installation owner, in the channel where they are, to install an app from a local folder (and optionally show it to agents and trust it)",
+  })
+  @CommandAccess({ kind: "mutate", resource: "apps", action: "request", risk: "medium", requiresConfirmation: true })
+  @Returns(appsOwnerRequestReturnSchema)
+  async requestInstall(
+    @Option({ flags: "--from <dir>", description: "Absolute path of the app folder on the host (holds ravi.app.json)" })
+    from?: string,
+    @Option({ flags: "--allow <agents>", description: "Comma-separated agents that see and run the app after install" })
+    allow?: string,
+    @Option({ flags: "--trust", description: "Also trust the installed manifest for restricted turns" })
+    trust?: boolean,
+    @Option({ flags: "--allow-code", description: "Accept an app that runs commands other than ravi" })
+    allowCode?: boolean,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({
+      flags: "--execute",
+      description: "Send the request to the owner. Without it, prints the plan and exits 3",
+    })
+    execute?: boolean,
+  ) {
+    const op = "apps request-install";
+    if (!from?.trim()) {
+      contractFail(op, "USAGE_ERROR", "--from <dir> is required.", {
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        diagnostic: errorDiagnostic("--from <dir> is required.", { operation: op }),
+        details: { suggestedAction: "Pass the absolute path of the app folder, the one that holds ravi.app.json." },
+      });
+    }
+    let plan: AppInstallGrantPlan;
+    try {
+      plan = buildAppInstallPlan({
+        sourceDir: from.trim(),
+        allowCode: allowCode === true,
+        trust: trust === true,
+        allowAgents: (allow ?? "").split(","),
+      });
+    } catch (error) {
+      if (error instanceof AppRequestPlanError) failAppRequestPlan(op, error, asJson);
+      if (error instanceof AppStoreError) {
+        contractFail(op, error.code, error.message, {
+          asJson,
+          exitCode: error.exitCode === 3 ? CONTRACT_EXIT_POLICY : error.exitCode === 2 ? CONTRACT_EXIT_USAGE : 1,
+          diagnostic: errorDiagnostic(error, { operation: op }),
+          details: {
+            suggestedAction:
+              error.code === "APP_CODE_REQUIRES_OPT_IN"
+                ? "If the owner should be asked anyway, repeat with --allow-code; the request says the app runs its own code."
+                : "Fix the app folder and ask again; nothing was requested.",
+          },
+        });
+      }
+      failAppsCommand(op, error, asJson);
+    }
+    return sendAppOwnerRequest(op, plan, { asJson, execute: execute === true });
   }
 
   @Command({ name: "list", description: "List discovered Ravi apps" })

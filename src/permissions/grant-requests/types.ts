@@ -17,7 +17,12 @@ export type GrantRequestOutcome = "applied" | "failed";
  * `agent-full-access`: an agent's own runtime profile raised to full-access,
  * which reaches every chat that agent serves.
  */
-export type GrantRequestProfile = "full-access" | "agent-full-access" | "agent-contact-sandbox";
+export type GrantRequestProfile =
+  | "full-access"
+  | "agent-full-access"
+  | "agent-contact-sandbox"
+  | "app-trust"
+  | "app-install";
 
 export interface GrantRequestRequester {
   readonly agentId?: string;
@@ -29,7 +34,12 @@ export interface GrantRequestRequester {
 }
 
 /** The exact plan an approver is asked to approve. */
-export type GrantRequestPlan = ContactChatGrantPlan | AgentFullAccessGrantPlan | AgentContactSandboxGrantPlan;
+export type GrantRequestPlan =
+  | ContactChatGrantPlan
+  | AgentFullAccessGrantPlan
+  | AgentContactSandboxGrantPlan
+  | AppTrustGrantPlan
+  | AppInstallGrantPlan;
 
 /** Full access for one contact in one chat. */
 export interface ContactChatGrantPlan {
@@ -81,6 +91,125 @@ export interface AgentContactSandboxGrantPlan {
   readonly beforeContactSandbox: string;
 }
 
+/**
+ * Trust one installed app's exact manifest for restricted turns
+ * (`sandbox.callableFromRestrictedTurns`): people whose turns run restricted
+ * (contacts in their DMs) may then call it. The plan pins the manifest file and
+ * its sha256: if either changed before the approval, nothing is applied.
+ */
+export interface AppTrustGrantPlan {
+  readonly profile: "app-trust";
+  readonly appId: string;
+  readonly appLabel: string;
+  readonly manifestPath: string;
+  readonly manifestSha256: string;
+  /** The manifest sha256 trusted when asked, or null when the app was not trusted. */
+  readonly trustedBeforeSha256: string | null;
+}
+
+/**
+ * Install (or update) an app from a local folder into the store, and optionally
+ * trust the installed manifest for restricted turns in the same approval. The
+ * plan pins the folder's tree hash and the version it replaces: if the folder
+ * or the installed app changed before the approval, nothing is applied.
+ */
+export interface AppInstallGrantPlan {
+  readonly profile: "app-install";
+  readonly appId: string;
+  readonly appLabel: string;
+  /** Absolute folder path on the host that serves the approval. */
+  readonly sourceDir: string;
+  readonly version: string;
+  readonly treeHash: string;
+  /** `code`: the app runs commands other than ravi, with the operator's authority. */
+  readonly appClass: string;
+  readonly allowCode: boolean;
+  /** The installed version this replaces, or null for a first install. */
+  readonly from: { readonly version: string; readonly treeHash: string } | null;
+  /** What the new version may do that the installed one could not, as the store computed it. */
+  readonly grantsAdded: readonly string[];
+  readonly grantsRemoved: readonly string[];
+  /** Agents that will see and run it after the install (sorted, unique). */
+  readonly allowAgents: readonly string[];
+  /** Set: the same approval also trusts the installed manifest for restricted turns. */
+  readonly trust: boolean;
+}
+
+export function isAppTrustGrantPlan(plan: GrantRequestPlan): plan is AppTrustGrantPlan {
+  return plan.profile === "app-trust";
+}
+
+export function isAppInstallGrantPlan(plan: GrantRequestPlan): plan is AppInstallGrantPlan {
+  return plan.profile === "app-install";
+}
+
+export function isAppGrantPlan(plan: GrantRequestPlan): plan is AppTrustGrantPlan | AppInstallGrantPlan {
+  return plan.profile === "app-trust" || plan.profile === "app-install";
+}
+
+/** Plans about one agent (its profile or its contact sandbox). */
+export function isAgentGrantPlan(
+  plan: GrantRequestPlan,
+): plan is AgentFullAccessGrantPlan | AgentContactSandboxGrantPlan {
+  return plan.profile === "agent-full-access" || plan.profile === "agent-contact-sandbox";
+}
+
+/**
+ * What a request is about, whatever it pinned: a rejection of one target closes
+ * new requests for that target. Every profile has its own namespace, so two
+ * plans of different profiles are never the same target.
+ */
+export function planTargetKey(plan: GrantRequestPlan): string {
+  switch (plan.profile) {
+    case "full-access":
+      return `full-access\u0000${plan.contactId}\u0000${plan.chatId}`;
+    case "agent-full-access":
+    case "agent-contact-sandbox":
+      return `${plan.profile}\u0000${plan.agentId}`;
+    case "app-trust":
+    case "app-install":
+      return `${plan.profile}\u0000${plan.appId}`;
+  }
+}
+
+/** Every field the approver sees: equal keys are the same request; anything else is a new one. */
+export function planExactKey(plan: GrantRequestPlan): string {
+  switch (plan.profile) {
+    case "full-access":
+      return JSON.stringify([
+        plan.profile,
+        plan.contactId,
+        plan.chatId,
+        plan.executorAgentId,
+        plan.raiseExecutorCeiling === true,
+        plan.executorBeforeProfile ?? null,
+      ]);
+    case "agent-full-access":
+      return JSON.stringify([plan.profile, plan.agentId, plan.beforeProfile]);
+    case "agent-contact-sandbox":
+      return JSON.stringify([plan.profile, plan.agentId, plan.beforeContactSandbox]);
+    case "app-trust":
+      return JSON.stringify([
+        plan.profile,
+        plan.appId,
+        plan.manifestPath,
+        plan.manifestSha256,
+        plan.trustedBeforeSha256,
+      ]);
+    case "app-install":
+      return JSON.stringify([
+        plan.profile,
+        plan.appId,
+        plan.sourceDir,
+        plan.treeHash,
+        plan.allowCode,
+        plan.from?.treeHash ?? null,
+        plan.allowAgents,
+        plan.trust,
+      ]);
+  }
+}
+
 export function isAgentContactSandboxGrantPlan(plan: GrantRequestPlan): plan is AgentContactSandboxGrantPlan {
   return plan.profile === "agent-contact-sandbox";
 }
@@ -95,7 +224,7 @@ export function isContactChatGrantPlan(plan: GrantRequestPlan): plan is ContactC
 
 /** Plans only the installation owner may approve: anything that widens an agent. */
 export function planNeedsOwner(plan: GrantRequestPlan): boolean {
-  if (plan.profile === "agent-full-access" || plan.profile === "agent-contact-sandbox") return true;
+  if (!isContactChatGrantPlan(plan)) return true;
   return plan.raiseExecutorCeiling === true;
 }
 

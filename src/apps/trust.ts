@@ -92,3 +92,8 @@ export function untrustApp(id: string, env: NodeJS.ProcessEnv = process.env): { 
     throw error;
   }
 }
+
+/** The manifest sha256 the operator trusted for this app, or null when it is not trusted. */
+export function trustedManifestSha256(id: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  return readAppTrust(id, env)?.manifestSha256 ?? null;
+}

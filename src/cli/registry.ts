@@ -13,6 +13,7 @@ import {
   getArgsMetadata,
   getOptionsMetadata,
   getScopeMetadata,
+  getCliOnlyInTurnMetadata,
   getCliOnlyMetadata,
   type CommandAccessOptions,
   type CommandMetadata,
@@ -206,6 +207,7 @@ function registerCommand(
   // `@CliOnly()` excludes the command from the gateway route table, so a remote
   // dispatch can only ever answer 404 there. The flag has to be consulted here.
   const cliOnly = getCliOnlyMetadata(instance.constructor as Function).has(cmdMeta.method);
+  const cliOnlyInTurn = getCliOnlyInTurnMetadata(instance.constructor as Function).get(cmdMeta.method);
 
   // Set up the action handler
   sub.action(async (...commanderArgs: unknown[]) => {
@@ -284,7 +286,7 @@ function registerCommand(
     // transport outage. It has no remote-call semantics: refuse it with the real
     // reason instead of sending it to a route table that excludes it by design.
     if (cliOnly && (remoteConfig || requiresRemoteGateway(process.env))) {
-      const error = cliOnlyCommandError(commandOperation(groupName, cmdMeta.name));
+      const error = cliOnlyCommandError(commandOperation(groupName, cmdMeta.name), cliOnlyInTurn);
       renderContractError(error, input.json === true);
       process.exit(error.exitCode);
     }

@@ -1,0 +1,85 @@
+/**
+ * Plans for asking the installation owner to install or trust an app, built
+ * from what is on disk now. Channel-free: the request goes through the grant
+ * request core, which offers it to the owner on whatever channel reaches them.
+ */
+import { isAbsolute } from "node:path";
+import { getAppManifest } from "./service.js";
+import { prepareLocalInstall } from "./store/install.js";
+import { readReceipt } from "./store/receipts.js";
+import { manifestFileSha256, trustedManifestSha256 } from "./trust.js";
+import { describeGrantsDiff } from "../permissions/grant-requests/apply-app.js";
+import { safeLabel } from "../permissions/grant-requests/labels.js";
+import type { AppInstallGrantPlan, AppTrustGrantPlan } from "../permissions/grant-requests/types.js";
+
+export class AppRequestPlanError extends Error {
+  constructor(
+    readonly code: "APP_TRUST_NOT_REQUESTED" | "APP_SOURCE_NOT_ABSOLUTE" | "APP_ALLOW_AGENT_INVALID",
+    message: string,
+    readonly suggestedAction: string,
+  ) {
+    super(message);
+    this.name = "AppRequestPlanError";
+  }
+}
+
+export function buildAppTrustPlan(appId: string, env: NodeJS.ProcessEnv = process.env): AppTrustGrantPlan {
+  const record = getAppManifest(appId, { env });
+  if (!record.valid || record.manifest?.sandbox?.callableFromRestrictedTurns !== true) {
+    throw new AppRequestPlanError(
+      "APP_TRUST_NOT_REQUESTED",
+      `App ${record.id} has no valid manifest requesting sandbox.callableFromRestrictedTurns, so there is nothing to trust.`,
+      `Fix the manifest (${record.path}) to request sandbox.callableFromRestrictedTurns, or install the revised folder with: ravi apps request-install --from <absolute folder> --trust --execute`,
+    );
+  }
+  const id = record.manifest.id;
+  return {
+    profile: "app-trust",
+    appId: id,
+    appLabel: safeLabel(record.manifest.name ?? id, id),
+    manifestPath: record.path,
+    manifestSha256: manifestFileSha256(record.path),
+    trustedBeforeSha256: trustedManifestSha256(id, env),
+  };
+}
+
+export function buildAppInstallPlan(
+  input: { sourceDir: string; allowCode: boolean; trust: boolean; allowAgents: readonly string[] },
+  env: NodeJS.ProcessEnv = process.env,
+): AppInstallGrantPlan {
+  if (!isAbsolute(input.sourceDir)) {
+    throw new AppRequestPlanError(
+      "APP_SOURCE_NOT_ABSOLUTE",
+      `--from must be an absolute folder path on the host (got ${input.sourceDir}): the install runs in the daemon, not in your working directory.`,
+      "Pass the absolute path of the app folder, the one that holds ravi.app.json.",
+    );
+  }
+  const allowAgents = [...new Set(input.allowAgents.map((agent) => agent.trim()).filter(Boolean))].sort();
+  for (const agent of allowAgents) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(agent)) {
+      throw new AppRequestPlanError(
+        "APP_ALLOW_AGENT_INVALID",
+        `--allow names an invalid agent id: ${agent}.`,
+        "Pass agent ids, comma-separated, as `ravi agents list` shows them.",
+      );
+    }
+  }
+  const prepared = prepareLocalInstall(input.sourceDir, { allowCode: input.allowCode }, { env });
+  const installed = readReceipt(prepared.plan.id, env);
+  const diff = describeGrantsDiff(prepared.plan.grantsDiff);
+  return {
+    profile: "app-install",
+    appId: prepared.plan.id,
+    appLabel: safeLabel(prepared.plan.id, prepared.plan.id),
+    sourceDir: input.sourceDir,
+    version: prepared.plan.version,
+    treeHash: prepared.plan.treeHash,
+    appClass: prepared.plan.class,
+    allowCode: input.allowCode,
+    from: installed ? { version: installed.version, treeHash: installed.treeHash } : null,
+    grantsAdded: diff.added,
+    grantsRemoved: diff.removed,
+    allowAgents,
+    trust: input.trust,
+  };
+}
