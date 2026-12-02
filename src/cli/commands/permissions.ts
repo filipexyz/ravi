@@ -84,7 +84,7 @@ import {
 import { safeLabel } from "../../permissions/grant-requests/labels.js";
 import type { GrantRequestPlan } from "../../permissions/grant-requests/types.js";
 import { isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
-import { agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
+import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
@@ -288,7 +288,7 @@ const permissionsRequestReturnSchema = z.object({
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
-  profile: z.enum(["full-access", "agent-full-access"]),
+  profile: z.enum(["full-access", "agent-full-access", "agent-contact-sandbox"]),
   contactId: z.string().optional(),
   chatId: z.string().optional(),
   agent: z.string(),
@@ -300,7 +300,7 @@ const permissionsRequestReturnSchema = z.object({
 const permissionsRequestStatusReturnSchema = z.object({
   requestId: z.string(),
   status: z.enum(["pending", "approved", "rejected", "expired", "failed"]),
-  profile: z.enum(["full-access", "agent-full-access"]),
+  profile: z.enum(["full-access", "agent-full-access", "agent-contact-sandbox"]),
   contactId: z.string().optional(),
   chatId: z.string().optional(),
   agent: z.string(),
@@ -573,7 +573,10 @@ export class PermissionsCommands {
   })
   @Returns(permissionsRequestReturnSchema)
   async request(
-    @Arg("profile", { description: "Only full-access is supported; other profiles use `permissions allow`" })
+    @Arg("profile", {
+      description:
+        "full-access (a contact in one chat, or an agent) or contact-sandbox (an agent); other profiles use `permissions allow`",
+    })
     profile: string,
     @Option({
       flags: "--to <subject>",
@@ -605,9 +608,11 @@ export class PermissionsCommands {
       return payload;
     }
     console.log(
-      payload.profile === "agent-full-access"
-        ? `${payload.reused ? "already pending" : "requested"}: full-access profile for agent:${payload.agent}, request ${payload.requestId}`
-        : `${payload.reused ? "already pending" : "requested"}: full access for contact:${payload.contactId} in chat:${payload.chatId} (executor ${payload.agent}), request ${payload.requestId}`,
+      payload.profile === "agent-contact-sandbox"
+        ? `${payload.reused ? "already pending" : "requested"}: contact sandbox for agent:${payload.agent}, request ${payload.requestId}`
+        : payload.profile === "agent-full-access"
+          ? `${payload.reused ? "already pending" : "requested"}: full-access profile for agent:${payload.agent}, request ${payload.requestId}`
+          : `${payload.reused ? "already pending" : "requested"}: full access for contact:${payload.contactId} in chat:${payload.chatId} (executor ${payload.agent}), request ${payload.requestId}`,
     );
     for (const hint of payload.hints) console.log(hint);
     return payload;
@@ -665,7 +670,9 @@ export class PermissionsCommands {
                 "system",
                 "*",
               ))
-          : agentRuntimeProfileOf(plan.agentId) === "full-access"),
+          : plan.profile === "agent-contact-sandbox"
+            ? agentContactSandboxOf(plan.agentId) === "agent"
+            : agentRuntimeProfileOf(plan.agentId) === "full-access"),
       deliveries: deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     };
     if (asJson) {
@@ -675,7 +682,9 @@ export class PermissionsCommands {
     console.log(
       isContactChatGrantPlan(plan)
         ? `${payload.status}: full access for contact:${plan.contactId} in chat:${plan.chatId}`
-        : `${payload.status}: full-access profile for agent:${plan.agentId}`,
+        : plan.profile === "agent-contact-sandbox"
+          ? `${payload.status}: contact sandbox for agent:${plan.agentId}`
+          : `${payload.status}: full-access profile for agent:${plan.agentId}`,
     );
     if (payload.decidedByContactId)
       console.log(`decided by contact:${payload.decidedByContactId} via ${payload.decidedVia}`);
@@ -1182,13 +1191,23 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
       diagnostic: errorDiagnostic(caught ?? message, { operation: op }),
     });
 
-  if (normalizePermissionTagSlug(input.profile) !== "permission-full-access") {
+  const contactSandbox = input.profile.trim().toLowerCase() === "contact-sandbox";
+  if (!contactSandbox && normalizePermissionTagSlug(input.profile) !== "permission-full-access") {
     usage(
-      "permissions request only supports the full-access profile.",
+      "permissions request supports full-access (a contact in one chat, or an agent) and contact-sandbox (an agent).",
       "Other profiles do not need an operator approval: use `ravi permissions allow <profile> ...`.",
     );
   }
   const targets = parseSubjectRefs(input.to);
+  if (contactSandbox) {
+    if (targets.length !== 1 || targets[0].type !== "agent") {
+      usage(
+        "contact-sandbox is asked for one agent: --to agent:<id>.",
+        "Find the agent id with `ravi agents list --json`.",
+      );
+    }
+    return requestAgentContactSandboxApproval(input, targets[0].id, { usage, policy });
+  }
   if (targets.length === 1 && targets[0].type === "agent") {
     return requestAgentFullAccessApproval(input, targets[0].id, { usage, policy });
   }
@@ -1468,6 +1487,106 @@ async function requestAgentFullAccessApproval(
       `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
       // The stored capabilities and settings are kept by the raise, so naming the profile back restores the config.
       `After approval, revert with: ravi agents permissions ${agentId} ${beforeProfile}`,
+    ],
+  };
+}
+
+/**
+ * `permissions request contact-sandbox --to agent:<id>`: ask the installation
+ * owner, in the channel where they are, to let one agent run its contacts in
+ * the agent's own sandbox (`contactSandbox: "agent"`), which gives them the
+ * agent's disk. Nothing changes until the owner approves that exact plan (the
+ * agent and the sandbox mode it has now), once, within the request window.
+ */
+async function requestAgentContactSandboxApproval(
+  input: FullAccessRequestInput,
+  agentId: string,
+  fail: {
+    usage: (message: string, suggestedAction: string) => never;
+    policy: (code: string, message: string, suggestedAction: string, caught?: unknown) => never;
+  },
+) {
+  const op = "permissions request";
+  if (input.chat?.trim()) {
+    fail.usage("--chat does not apply: an agent's contact sandbox covers every chat it serves.", "Drop --chat.");
+  }
+  const agent = dbGetAgent(agentId);
+  if (!agent) fail.usage(`Agent not found: ${agentId}`, "List agents with `ravi agents list --json`.");
+  const beforeContactSandbox = agentContactSandboxOf(agentId) ?? "restricted";
+  const plan: GrantRequestPlan = {
+    profile: "agent-contact-sandbox",
+    agentId,
+    agentLabel: safeLabel(agent?.name ?? agentId, "agent"),
+    beforeContactSandbox,
+  };
+  const mapError = (error: unknown): never => {
+    if (!(error instanceof GrantRequestError)) throw error;
+    if (error.code === "already_held") {
+      return fail.policy("CONTACT_SANDBOX_ALREADY_HELD", error.message, "Nothing was requested.", error);
+    }
+    if (error.code === "recently_rejected") {
+      return fail.policy(
+        "FULL_ACCESS_REQUEST_RECENTLY_REJECTED",
+        error.message,
+        "Nothing was requested. The owner said no; do not ask again until the window ends or something changed, and tell the person who asked.",
+        error,
+      );
+    }
+    const code =
+      error.code === "no_adapter"
+        ? "FULL_ACCESS_APPROVAL_UNAVAILABLE"
+        : error.code === "no_eligible_grantor"
+          ? "FULL_ACCESS_APPROVER_UNAVAILABLE"
+          : "FULL_ACCESS_APPROVER_UNREACHABLE";
+    return fail.policy(
+      code,
+      error.message,
+      "Nothing was requested. An agent's contact sandbox needs the owner: a contact tagged permission-owner, holding admin, that a connected channel can reach.",
+      error,
+    );
+  };
+
+  if (input.execute !== true) {
+    let preview: ReturnType<typeof previewGrantRequest>;
+    try {
+      preview = previewGrantRequest(plan);
+    } catch (error) {
+      return mapError(error);
+    }
+    contractDryRun(
+      op,
+      {
+        profile: "agent-contact-sandbox",
+        agentId,
+        beforeContactSandbox,
+        afterContactSandbox: "agent",
+        approverMode: "owner",
+        approvers: preview.grantors.length,
+        channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
+        effect:
+          "The owner is asked on the channel where they can be reached; only if they approve, the people who talk to this agent run in its own sandbox, with its disk.",
+      },
+      { asJson: input.asJson },
+    );
+  }
+
+  let result: Awaited<ReturnType<typeof requestGrant>>;
+  try {
+    result = await requestGrant({ plan, requester: grantRequester() });
+  } catch (error) {
+    return mapError(error);
+  }
+  return {
+    status: "pending" as const,
+    requestId: result.request.id,
+    reused: result.reused,
+    expiresAt: result.request.expiresAt,
+    profile: "agent-contact-sandbox" as const,
+    agent: agentId,
+    deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
+    hints: [
+      `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      `After approval, turn it off with: ravi agents permissions ${agentId} --contact-sandbox restricted --execute`,
     ],
   };
 }

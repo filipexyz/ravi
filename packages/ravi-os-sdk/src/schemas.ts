@@ -5479,7 +5479,7 @@ export const AgentsPermissionsInputSchema = {
       "type": "boolean"
     },
     "contactSandbox": {
-      "description": "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: operator terminal only",
+      "description": "How a contact turn runs on codex: restricted (default, read-only sandbox) or agent (the agent's own sandbox; the contact gets the agent's disk write power). Setting agent is break-glass: the owner approves it in the channel (`ravi permissions request contact-sandbox --to agent:<id>`), or the operator terminal sets it",
       "type": "string"
     },
     "execute": {
@@ -100650,7 +100650,7 @@ export const PermissionsRequestInputSchema = {
           "type": "boolean"
         },
         "profile": {
-          "description": "Only full-access is supported; other profiles use `permissions allow`",
+          "description": "full-access (a contact in one chat, or an agent) or contact-sandbox (an agent); other profiles use `permissions allow`",
           "type": "string"
         },
         "to": {
@@ -100680,7 +100680,7 @@ export const PermissionsRequestInputSchema = {
           "type": "boolean"
         },
         "profile": {
-          "description": "Only full-access is supported; other profiles use `permissions allow`",
+          "description": "full-access (a contact in one chat, or an agent) or contact-sandbox (an agent); other profiles use `permissions allow`",
           "type": "string"
         },
         "to": {
@@ -100710,7 +100710,7 @@ export const PermissionsRequestInputSchema = {
           "type": "boolean"
         },
         "profile": {
-          "description": "Only full-access is supported; other profiles use `permissions allow`",
+          "description": "full-access (a contact in one chat, or an agent) or contact-sandbox (an agent); other profiles use `permissions allow`",
           "type": "string"
         },
         "to": {
@@ -100739,7 +100739,7 @@ export const PermissionsRequestInputSchema = {
       "type": "boolean"
     },
     "profile": {
-      "description": "Only full-access is supported; other profiles use `permissions allow`",
+      "description": "full-access (a contact in one chat, or an agent) or contact-sandbox (an agent); other profiles use `permissions allow`",
       "type": "string"
     },
     "to": {
@@ -100797,7 +100797,8 @@ export const PermissionsRequestReturnSchema = {
     "profile": {
       "enum": [
         "full-access",
-        "agent-full-access"
+        "agent-full-access",
+        "agent-contact-sandbox"
       ],
       "type": "string"
     },
@@ -100904,7 +100905,8 @@ export const PermissionsRequestStatusReturnSchema = {
     "profile": {
       "enum": [
         "full-access",
-        "agent-full-access"
+        "agent-full-access",
+        "agent-contact-sandbox"
       ],
       "type": "string"
     },
