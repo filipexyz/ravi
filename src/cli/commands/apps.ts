@@ -17,6 +17,7 @@ import {
   scaffoldApp,
   printAppRunResult,
   runAppOperation,
+  APPS_RUN_REMOTE_TIMEOUT_MS,
   assertCanUseApp,
   filterVisibleAppChecks,
   filterVisibleAppManifests,
@@ -546,7 +547,13 @@ export class AppsCommands {
     }
   }
 
-  @Command({ name: "run", description: "Run a Ravi app operation through the runtime app router" })
+  @Command({
+    name: "run",
+    description: "Run a Ravi app operation through the runtime app router",
+    // App CLI operations have no time bound of their own (a blog publish renders, ships a Page and waits on GitHub).
+    // The gateway's 30 s default cut the wait while the app kept running; see APPS_RUN_REMOTE_TIMEOUT_MS.
+    remoteTimeoutMs: APPS_RUN_REMOTE_TIMEOUT_MS,
+  })
   @CommandAccess({
     kind: "mutate",
     resource: "apps",
