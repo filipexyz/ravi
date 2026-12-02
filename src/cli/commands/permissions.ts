@@ -1500,7 +1500,7 @@ async function requestAgentFullAccessApproval(
 }
 
 /**
- * `permissions request contact-sandbox --to agent:<id>`: ask the installation
+ * `permissions request contact-sandbox --to agent:<id> --execute`: ask the installation
  * owner, in the channel where they are, to let one agent run its contacts in
  * the agent's own sandbox (`contactSandbox: "agent"`), which gives them the
  * agent's disk. Nothing changes until the owner approves that exact plan (the
