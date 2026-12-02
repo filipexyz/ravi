@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { ChannelHeldMessageRegistry, type ChannelHeldMessageStore } from "../held-messages.js";
 import type { MessageTarget } from "../../runtime/message-types.js";
 import type { NativeChannelDriverRuntime } from "../native/driver.js";
 import type { NativeChannelDriverHostLease } from "../native/host.js";
@@ -199,6 +200,27 @@ const lease: NativeChannelDriverHostLease = {
   dispose() {},
 };
 
+/**
+ * The held-message registry of the driver under test, kept in memory. The default registry writes to the shared test
+ * database, and a message these tests hold (`dispatch_unavailable`) would then show up as `held.count` 1 in the first
+ * health read of any later file in the same process (the order of files changes from run to run).
+ */
+function memoryHeldStore(): ChannelHeldMessageStore {
+  const rows = new Map<string, { reason: string; heldAt: number }>();
+  return {
+    record: (input) => void rows.set(input.messageRef, { reason: input.reason, heldAt: input.heldAt }),
+    clear: (_instance, ref) => rows.delete(ref),
+    prune: () => 0,
+    summarize: (channelInstance) => ({
+      channelInstance,
+      count: rows.size,
+      oldestHeldAt: rows.size ? Math.min(...[...rows.values()].map((row) => row.heldAt)) : null,
+      lastHeldAt: rows.size ? Math.max(...[...rows.values()].map((row) => row.heldAt)) : null,
+      reasons: [...rows.values()].length ? [{ reason: [...rows.values()][0]!.reason, count: rows.size }] : [],
+    }),
+  };
+}
+
 let ledgerWrites = 0;
 const stubDeps: Partial<WhatsAppInboundDeps> = {
   resolveInboundChat: (() => ({
@@ -235,6 +257,7 @@ async function driverRuntime(defaults: Record<string, unknown> | undefined) {
   const driver = createWhatsAppNativeChannelDriver({
     createTransport: () => fake,
     inbound: {
+      heldMessages: new ChannelHeldMessageRegistry("main", { store: memoryHeldStore() }),
       legacyBridge: {
         readConfig: () => MAPPED,
         publishDurable: async (event) => {
