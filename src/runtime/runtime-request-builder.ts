@@ -120,7 +120,9 @@ import {
   buildRuntimeCredentialProfileEnv,
   formatRuntimeCredentialResolutionFailure,
 } from "./credential-profile-env.js";
+import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.js";
 export { buildRuntimeCredentialProfileEnv, formatRuntimeCredentialResolutionFailure };
+export { resolveRuntimeCredentialUpstreamProvider };
 import { logger } from "../utils/logger.js";
 import type {
   RuntimeApprovalResult,
@@ -710,7 +712,10 @@ async function buildRuntimeStartRequestInternal(
   if (!credentialResolution.attemptBinding && credentialResolution.managedPoolConfigured) {
     const now = Date.now();
     throw new RuntimeCredentialUnavailableError({
-      message: formatRuntimeCredentialResolutionFailure(runtimeProviderId, model, credentialResolution.rejected),
+      message: formatRuntimeCredentialResolutionFailure(runtimeProviderId, model, credentialResolution.rejected, {
+        ...(upstreamProvider ? { upstreamProvider } : {}),
+        agentId: agent.id,
+      }),
       selection: {
         runtimeProvider: runtimeProviderId,
         ...(upstreamProvider ? { upstreamProvider } : {}),
@@ -1680,32 +1685,6 @@ function resolveRuntimeProviderEnvKeys(
       (key) => key !== "RAVI_BIN" && !(key in raviEnv) && resolvedRuntimeEnv[key] !== undefined,
     ),
   );
-}
-
-export function resolveRuntimeCredentialUpstreamProvider(
-  runtimeProviderId: RuntimeProviderId,
-  model: string | undefined,
-): string | undefined {
-  const selector = model?.trim();
-  const slashIndex = selector?.indexOf("/") ?? -1;
-  if (selector && slashIndex > 0 && slashIndex < selector.length - 1) {
-    return selector.slice(0, slashIndex);
-  }
-  if (runtimeProviderId === "pi") {
-    return process.env.RAVI_PI_PROVIDER?.trim() || process.env.PI_PROVIDER?.trim() || "openai";
-  }
-  if (runtimeProviderId === "codex") {
-    return process.env.RAVI_CODEX_PROVIDER?.trim() || process.env.CODEX_PROVIDER?.trim() || "openai";
-  }
-  if (runtimeProviderId === "claude") {
-    return (
-      process.env.RAVI_CLAUDE_UPSTREAM_PROVIDER?.trim() ||
-      process.env.CLAUDE_CODE_PROVIDER?.trim() ||
-      process.env.ANTHROPIC_PROVIDER?.trim() ||
-      "anthropic"
-    );
-  }
-  return undefined;
 }
 
 function assertModelBrokerAttemptBinding(binding: RuntimeCredentialAttemptBinding | null): void {

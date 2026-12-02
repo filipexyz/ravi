@@ -336,6 +336,52 @@ function projectRuntimeUpdateControl(value: unknown): Record<string, unknown> | 
   };
 }
 
+const RUNTIME_PROBE_PHASES = new Set(["provider", "credential", "session-start", "turn"]);
+const RUNTIME_PROBE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/@+-]{0,127}$/;
+const RUNTIME_PROBE_MAX_REJECTED = 10;
+
+/**
+ * Where a failed `sessions update` probe stopped and, at the credential step,
+ * each refused pool entry with its reason code and plain cause. Labels and
+ * codes are operator ids; the cause is redacted text. Anything off-format is
+ * dropped, never echoed.
+ */
+function projectRuntimeProbeControl(value: unknown): Record<string, unknown> | undefined {
+  const phase = safeDiagnosticField(value, "phase");
+  if (phase !== null && !(typeof phase === "string" && RUNTIME_PROBE_PHASES.has(phase))) return undefined;
+  const projected: Record<string, unknown> = { phase };
+  for (const key of ["provider", "model", "upstreamProvider"] as const) {
+    const field = safeDiagnosticField(value, key);
+    projected[key] = typeof field === "string" && RUNTIME_PROBE_ID_PATTERN.test(field) ? field : null;
+  }
+  const rejected = safeDiagnosticField(value, "rejectedCredentials");
+  projected.rejectedCredentials = Array.isArray(rejected)
+    ? rejected
+        .slice(0, RUNTIME_PROBE_MAX_REJECTED)
+        .map((item) => {
+          const label = safeDiagnosticField(item, "label");
+          const rawReason = safeDiagnosticField(item, "reason");
+          if (typeof label !== "string" || !RUNTIME_PROBE_ID_PATTERN.test(label)) return null;
+          if (typeof rawReason !== "string") return null;
+          // A structured code (`status:exhausted`, `missing_secret:env:...`) passes whole;
+          // a code carrying free text (`secret_shape_mismatch: <message>`) keeps only its code,
+          // the cause travels in `detail`.
+          const reason = /^[a-z][a-z0-9_]{0,63}(?::[A-Za-z0-9_.*[\]-]{1,64}){0,3}$/.test(rawReason)
+            ? rawReason
+            : /^[a-z][a-z0-9_]{0,63}/.exec(rawReason)?.[0];
+          if (!reason) return null;
+          const detail = safeDiagnosticField(item, "detail");
+          return {
+            label,
+            reason,
+            ...(typeof detail === "string" ? { detail: redactDiagnosticText(detail).slice(0, 240) } : {}),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+  return projected;
+}
+
 const APPS_RUN_OP = "apps run";
 const APP_REPORTED_MAX_CHARS = 300;
 const APP_REPORTED_TRUNCATION = " [truncated]";
@@ -399,6 +445,8 @@ function projectOperationalControls(details: unknown, op: string): Record<string
   if (objectType === "blob" || objectType === "tree" || objectType === "commit") controls.objectType = objectType;
   const runtimeUpdate = projectRuntimeUpdateControl(read("runtimeUpdate"));
   if (runtimeUpdate) controls.runtimeUpdate = runtimeUpdate;
+  const runtimeProbe = projectRuntimeProbeControl(read("runtimeProbe"));
+  if (runtimeProbe) controls.runtimeProbe = runtimeProbe;
   const candidates = projectCandidateControls(read("candidates"));
   if (candidates) controls.candidates = candidates;
   const drift = projectDriftControls(read("drift"));

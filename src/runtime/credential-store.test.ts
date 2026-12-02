@@ -165,6 +165,7 @@ describe("runtime credential store and pool", () => {
       credentialId: "rcred_high",
       label: "OpenAI high",
       reason: "status:cooldown",
+      detail: "credential health is cooldown",
     });
   });
 
@@ -191,6 +192,7 @@ describe("runtime credential store and pool", () => {
         credentialId: "rcred_weekly",
         label: "Claude weekly",
         reason: "status:exhausted",
+        detail: "credential health is exhausted",
       });
     }
   });
