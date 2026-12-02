@@ -1,5 +1,5 @@
 /** Single versioned redactor used by diagnostic egress, including the standalone TS SDK. */
-export const DIAGNOSTIC_REDACTOR_VERSION = 2;
+export const DIAGNOSTIC_REDACTOR_VERSION = 3;
 export interface DiagnosticRedactionOptions {
   secrets?: readonly string[];
 }
@@ -9,6 +9,14 @@ const TRUNCATION_MARKER = " [truncated]";
 const MAX_SEGMENT = 2048;
 const IDENTIFIER = /^[A-Za-z0-9_][A-Za-z0-9_.:/ -]{0,159}$/;
 const MARKER = /^\[redacted(?::[a-z0-9_.-]+)?\]$/i;
+// Pool refusal reasons are a closed vocabulary (credential-pool.ts and
+// credential-resolver.ts). Entry ids are pool labels, never secret values.
+const CREDENTIAL_REFUSAL_REASON =
+  "(?:disabled|cooldown|upstream_mismatch|model_not_allowed|model_denied|agent_not_allowed|task_profile_not_allowed|model_broker_requires_route_lease|status:(?:cooldown|exhausted|invalid|needs_reauth|disabled|unknown)|unsupported_secret_source:[a-z_-]{1,32}:[a-z_-]{1,32}|missing_secret:env:[A-Z0-9]{1,32}(?:_[A-Z0-9]{1,32})?(?:_\\[redacted\\])?)";
+const CREDENTIAL_REFUSAL_ENTRY = `(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}|\\[redacted:[a-z0-9_.-]+\\])\\s*:\\s*${CREDENTIAL_REFUSAL_REASON}`;
+const CREDENTIAL_REFUSAL_LIST = new RegExp(
+  `^${CREDENTIAL_REFUSAL_ENTRY}(?:\\s*[;,]\\s*${CREDENTIAL_REFUSAL_ENTRY})*\\s*\\.?\\s*$`,
+);
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -129,6 +137,12 @@ function normalizeAssignments(text: string): string {
         const valueStart = match.index! + match[0].length;
         const tail = line.slice(valueStart);
         if (MARKER.test(tail.trim())) continue;
+        // "Rejected credentials: tf-1: status:exhausted; b: cooldown" names
+        // pool entries and why each was refused: no secret value, and the only
+        // explanation the operator gets. Keep it when the whole tail is that
+        // list; any other value under a credential label stays one opaque
+        // segment. Later passes still redact token signatures inside it.
+        if (/^credentials?$/.test(compact) && CREDENTIAL_REFUSAL_LIST.test(tail)) return line;
         const marker = compact.endsWith("cookie") ? "cookie" : lower;
         // An unquoted credential/header is one opaque segment. '#' and ';' may
         // be part of its value, so a token-only regex would leak its tail.

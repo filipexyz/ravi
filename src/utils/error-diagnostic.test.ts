@@ -116,6 +116,33 @@ describe("error diagnostics", () => {
   });
 
   it.each([
+    [
+      "No managed runtime credential could be resolved for provider claude model opus. Rejected credentials: tf-1: status:exhausted; claude-oauth-luis: status:exhausted.",
+    ],
+    ["Rejected credentials: claude-opus-shared: upstream_mismatch"],
+    ["Rejected credentials: a: cooldown, b: model_not_allowed; c: agent_not_allowed"],
+    ["Rejected credentials: tf-1: missing_secret:env:ANTHROPIC_API_[redacted]"],
+    ["Rejected credentials: tf-1: unsupported_secret_source:keychain:env"],
+  ])("keeps a credential pool refusal list, which names entries and reasons, not secrets: %s", (source) => {
+    expect(redactDiagnosticText(source)).toBe(source);
+  });
+
+  it.each([
+    ["credentials: hunter2-fixture", "credentials: [redacted:credentials]"],
+    ["credential=fixture-value", "credential=[redacted:credential]"],
+    [
+      "Rejected credentials: tf-1: status:exhausted; token=fixture-value",
+      "Rejected credentials: [redacted:credentials]",
+    ],
+    ["Rejected credentials: tf-1: disabled because fixture-value", "Rejected credentials: [redacted:credentials]"],
+    ["Rejected credentials: tf-1: status:fixture-value", "Rejected credentials: [redacted:credentials]"],
+    ["Rejected credentials: sk-abcdefghijklmnop: disabled", "Rejected credentials: [redacted:credential]: disabled"],
+  ])("still redacts any other value under a credential label: %s", (source, expected) => {
+    expect(redactDiagnosticText(source)).toBe(expected);
+    expect(redactDiagnosticText(expected)).toBe(expected);
+  });
+
+  it.each([
     "ravi crm board [options]",
     "ravi crm opportunity show [options] <opportunity>",
     "missing argument\nusage: ravi crm opportunity show [options] <opportunity>",

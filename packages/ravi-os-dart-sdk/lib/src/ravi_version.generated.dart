@@ -3,5 +3,5 @@
 // Drift is detected by `ravi sdk dart check`.
 
 const raviSdkVersion = "0.1.0";
-const raviRegistryHash = "sha256:0e4b7f043efc254881cd768bfa98d3b6b73cd7d284af665f302026bcaac87d33";
-const raviGitSha = "e86a1480847e";
+const raviRegistryHash = "sha256:959916100786de97bff81564d95bdd0a00d4b0f44b6c52cffcf57e22ddd9962d";
+const raviGitSha = "016b389d6600";

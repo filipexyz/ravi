@@ -97,8 +97,35 @@ It does NOT own:
 - The probe runs out-of-band: scratch cwd, no tools (`allowedTools: []`), no
   chat delivery, no writes to the target session's provider continuity, and
   managed credentials resolved through the same pool as real turns.
+- The probe asks the credential pool exactly what a real turn asks: the same
+  normalized request (`normalizeRuntimeCredentialSelectionRequest`), including
+  the upstream a real turn derives from provider and model
+  (`src/runtime/credential-upstream.ts`). A request without an upstream never
+  means "any upstream": a credential pinned to `anthropic` is refused for it as
+  `upstream_mismatch`. Omitting the upstream made the probe refuse, and roll
+  back, a selection the next real turn would have run (NBA, 02/12).
+- `ravi runtime credentials select` is the read-only twin of that resolution
+  (`previewRuntimeCredentialResolution`): same normalized request, same pool
+  filter, same per-candidate secret checks, no refresh, no reserved attempt. It
+  reports the request it evaluated (`request.upstreamProvider`,
+  `upstreamSource: requested|derived|none`). When the preview selects a
+  credential the probe binds it; when it does not, each refusal says why.
 - A probe failure leaves the session byte-identical on the four axes and the
-  command exits with `RUNTIME_PROBE_FAILED`, carrying the probe error.
+  command exits with `RUNTIME_PROBE_FAILED`, carrying the probe error. The
+  error is never generic: the message names the step that failed (loading the
+  provider, choosing a managed credential, starting the provider session,
+  running the test turn), and the typed envelope control `error.runtimeProbe`
+  carries `phase`, `provider`, `model`, `upstreamProvider` and, at the
+  credential step, every refused pool entry as `{label, reason, detail}`. The
+  `detail` names the credential's configured value and what the request asked
+  (never a secret). `suggestedAction` for the credential step names the
+  `runtime credentials select` command that reproduces the verdict.
+- Text that crosses the CLI or gateway envelope passes the diagnostic redactor.
+  A word containing credential/secret/token followed by `:` or `=` reads as a
+  secret assignment and the redactor drops the rest of the line, so the pool
+  verdict is written without that shape ("Pool refused N entries - <label>
+  refused (<code>) because ..."). The old "Rejected credentials: ..." wording
+  reached the customer as `[redacted:credentials]`.
 - `--skip-probe` applies without proof and says so; it exists for offline or
   bulk-administrative flows, not as the default.
 - The model-changed live notification (`ravi.session.model.changed`) is only
