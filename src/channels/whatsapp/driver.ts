@@ -5,6 +5,14 @@ import { dbGetChannel, type ChannelConfig } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
 import { getRaviStateDir } from "../../utils/paths.js";
 import { channelOwnsMessageAt } from "../account-resolution.js";
+import type { ChannelOutputEnvelope } from "../backend.js";
+import {
+  registerChannelBackendTextSinks,
+  renderChannelBackendOutput,
+  resolveChannelBackendCanonicalMessageId,
+} from "../backend-text-sinks.js";
+import { publishChannelOutboundJobDurably, type ChannelOutboundPublishResult } from "../outbound-publish-outbox.js";
+import type { ChannelOutboundJob } from "../outbound-stream.js";
 import {
   NATIVE_CHANNEL_DRIVER_PROTOCOL,
   NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
@@ -31,8 +39,10 @@ import {
   type LegacyOmniBridgeDeps,
 } from "./legacy-omni-bridge.js";
 import {
+  decodeOpaqueBackendId,
   directMessagePorts,
   isNeutralDispatchEnabled,
+  opaqueBackendId,
   type NeutralDispatcherDeps,
   NeutralInboundDispatcher,
 } from "./neutral-dispatcher.js";
@@ -117,6 +127,14 @@ export interface WhatsAppNativeChannelDriverOptions {
   readonly readChannel?: (name: string) => ChannelConfig | null | undefined;
   /** Clock for a message without a trustworthy instant. Tests inject it. */
   readonly now?: () => number;
+  /**
+   * The answer of a backend turn. Production publishes to the durable outbox and reads the turn's assistant row from the
+   * router database; tests inject both.
+   */
+  readonly output?: {
+    readonly publishOutbound?: (job: ChannelOutboundJob) => Promise<ChannelOutboundPublishResult | undefined>;
+    readonly resolveCanonicalMessageId?: (envelope: ChannelOutputEnvelope) => string | undefined;
+  };
 }
 
 /**
@@ -208,6 +226,33 @@ export function createWhatsAppNativeChannelDriver(
       sweepStalePairingSecrets(stateDir);
       const pairing = new WhatsAppPairingSession({ instance, stateDir, transport });
       pairing.attach();
+      // The answer of a turn the channel backend accepted (every native direct message): its final text or safe error
+      // becomes a CHANNEL_OUTBOUND text job for this instance, delivered by `delivery` below in the chat's send lane.
+      // The sinks are found by the `connectionId` the inbound puts in `external`, and the chat comes back from the
+      // accepted request's conversation id, never from the reply text.
+      const disposeBackendSinks = registerChannelBackendTextSinks(context.host, {
+        provider: WHATSAPP_NATIVE_PROVIDER,
+        connectionId: opaqueBackendId(instance),
+        accountId: instance,
+        decodeDestination: (conversationId) => {
+          const chatJid = decodeOpaqueBackendId(conversationId);
+          // Refused before anything is queued: an id that is not a WhatsApp chat never becomes a job.
+          if (!chatJid || !isTransportChatJid(chatJid)) {
+            throw new NativeChannelDriverContractError("runtime_surface_mismatch");
+          }
+          return { chatId: chatJid };
+        },
+        renderOutput: renderChannelBackendOutput,
+        // No `renderCommentary`: a WhatsApp chat gets the final answer only, never the narration between tool calls.
+        resolveCanonicalMessageId: options.output?.resolveCanonicalMessageId ?? resolveChannelBackendCanonicalMessageId,
+        publishOutbound: options.output?.publishOutbound ?? ((job) => publishChannelOutboundJobDurably(job)),
+        onDeferred: (result) =>
+          log.warn("WhatsApp outbound publish deferred; durable retry remains pending", {
+            jobId: result.record.jobId,
+            attemptCount: result.record.attemptCount,
+            nextAttemptAt: result.nextAttemptAt,
+          }),
+      });
       return {
         descriptor: runtimeDescriptor,
         controls: createWhatsAppControlHandler({ transport, pairing }),
@@ -223,6 +268,7 @@ export function createWhatsAppNativeChannelDriver(
         presence: createWhatsAppPresenceDelivery(instance, transport),
         start: () => transport.start(),
         async stop() {
+          disposeBackendSinks();
           unregisterInbound();
           pairing.dispose();
           lanes.close();
@@ -303,6 +349,16 @@ function sweepStalePairingSecrets(stateDir: string): void {
 // ---------------------------------------------------------------------------------------------------------------------
 // Delivery
 // ---------------------------------------------------------------------------------------------------------------------
+
+function isTransportChatJid(chatId: string): boolean {
+  try {
+    toTransportChatJid(chatId);
+    return true;
+  } catch {
+    // no-cause: the answer is the boolean; the id itself is never logged (it can be a phone number).
+    return false;
+  }
+}
 
 function supportsTarget(target: MessageTarget, instance: string): boolean {
   return target.channel === WHATSAPP_NATIVE_PROVIDER && target.accountId === instance;
