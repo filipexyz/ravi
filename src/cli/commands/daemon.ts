@@ -37,7 +37,7 @@ import {
 } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { Group, Command, CommandAccess, CliOnly, Option, Returns } from "../decorators.js";
+import { Command, CommandAccess, Entrypoint, Group, Option, Returns } from "../decorators.js";
 import { getContext, hasRuntimeInvocationContext, fail } from "../context.js";
 import { CONTRACT_EXIT_POLICY, CONTRACT_EXIT_USAGE, contractDryRun, contractFail } from "../agent-contract.js";
 import {
@@ -1151,7 +1151,7 @@ export class DaemonCommands {
 
   @Command({ name: "run", description: "Run daemon in foreground (used by PM2)" })
   @CommandAccess({ kind: "mutate", resource: "daemon", action: "run", risk: "high" })
-  @CliOnly()
+  @Entrypoint({ control: "ravi daemon status, ravi daemon restart -m <reason>" })
   async run() {
     maybeNeuterDaemonStdin();
     const { startDaemon } = await import("../../daemon.js");
@@ -1160,7 +1160,7 @@ export class DaemonCommands {
 
   @Command({ name: "dev", description: "Run daemon in dev mode with auto-rebuild on file changes" })
   @CommandAccess({ kind: "mutate", resource: "daemon", action: "dev", risk: "high" })
-  @CliOnly()
+  @Entrypoint({ control: "ravi daemon status, ravi daemon restart -m <reason>" })
   async dev() {
     const projectRoot = this.requireSourceProjectRoot();
 

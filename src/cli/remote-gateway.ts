@@ -462,6 +462,19 @@ export function cliOnlyCommandError(op: string): ContractError {
   );
 }
 
+/**
+ * An `@Entrypoint` command from a runtime session: it is a process, not a
+ * call, so there is nothing to run remotely. The refusal names the control
+ * operation that is a gateway and SDK command (never "use a terminal").
+ */
+export function entrypointCommandError(op: string, control: string): ContractError {
+  const message = `\`ravi ${op}\` starts a process on the host (it is an entry point, not a call). From a turn or the SDK, use \`${control}\`.`;
+  return new ContractError(op, "ENTRYPOINT_COMMAND", message, 2, {
+    ...errorDiagnostic(message, { operation: op }),
+    ...{ retryable: false, suggestedAction: control },
+  });
+}
+
 export function parseUnixGatewayUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith("unix:")) return null;
