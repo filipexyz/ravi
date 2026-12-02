@@ -243,6 +243,14 @@ describe("public runtime failures", () => {
     ["403 forbidden: the token lacks the scope", 403],
     ["529 overloaded", 529],
     ["402 payment required.", 402],
+    // ...also at the end of its line or before a JSON body, as a stack or a body follows it (review N1 of #1236).
+    ["401 unauthorized\n    at fetch (x.js:1)", 401],
+    ['401 unauthorized {"error":1}', 401],
+    ["529 overloaded\nretry later", 529],
+    ["403 forbidden\r\nVia: proxy", 403],
+    ["401 unauthorized - invalid key", 401],
+    // A hyphen joined to the word makes another word (review N2 of #1236).
+    ["403 forbidden-by-policy rule broke", undefined],
     ["403 forbidden words in text", undefined],
     ["529 overloaded queue drained before the retry", undefined],
     ["500 upstream failures recorded today", undefined],

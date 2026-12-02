@@ -117,10 +117,12 @@ export function hasProviderTextSignature(text: string): boolean {
 // single common word ("not found", "upstream") is not enough: "404 not found in registry" is text.
 const LOWERCASE_STATUS_PHRASE =
   /(?:bad gateway|bad request|service unavailable|gateway time-?out|upstream connect error|upstream request timeout|too many requests|internal server error|request time-?out|unprocessable entity)\b/;
-// Ordinary words that are also reason phrases count only as the whole reason: at the end of the text or
-// before a separator ("401 unauthorized", "403 forbidden: scope"), never inside a sentence ("403 forbidden
-// words in text").
-const LOWERCASE_STATUS_WORD = /(?:unauthorized|forbidden|overloaded|payment required)(?=\s*(?:$|[:.,;!()[\]-]))/;
+// Ordinary words that are also reason phrases count only as the whole reason: at the end of the text or of
+// its line, or before a separator, a JSON body or " - " ("401 unauthorized", "403 forbidden: scope",
+// "401 unauthorized\n    at ...", "401 unauthorized {...}"), never inside a sentence ("403 forbidden words in
+// text") or a hyphenated word ("403 forbidden-by-policy").
+const LOWERCASE_STATUS_WORD =
+  /(?:unauthorized|forbidden|overloaded|payment required)(?=[ \t]*(?:$|[\r\n{:.,;!()[\]])|[ \t]+-\s)/;
 const LEADING_STATUS_REASON = new RegExp(
   `^(?:[A-Z{]|status code\\b|${LOWERCASE_STATUS_PHRASE.source}|${LOWERCASE_STATUS_WORD.source})`,
 );
