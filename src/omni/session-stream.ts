@@ -45,7 +45,18 @@ export interface PublishSessionPromptOptions {
    * Receives the stream's verdict on the publish: `duplicate` is true when an earlier publish with the
    * same `messageId` inside the stream's duplicate window already holds this prompt, so nothing new was queued.
    */
-  onAck?: (ack: { duplicate: boolean }) => void;
+  onAck?: (ack: { duplicate: boolean; confirmedAfterTimeout?: boolean }) => void;
+  /**
+   * Epoch ms by which the publish must be done (the caller's remaining budget). Without it the retry uses its
+   * fixed attempt count; with it no attempt waits past the deadline.
+   */
+  deadlineAt?: number;
+  /**
+   * True only when repeating the caller's whole command reuses this same `messageId` (the id is derived from the
+   * content or the caller's key, never random). The stream retries inside one call with the id either way; this
+   * flag only decides whether a timeout may tell the caller "repeat the command, it never queues twice".
+   */
+  repeatable?: boolean;
 }
 
 /** @internal Hands the stream's verdict on a publish to the caller that asked for it. */
@@ -67,22 +78,58 @@ export function resolveSessionPromptPublishOptions(
  * The stream's ack for an idempotent prompt (one with a `messageId`) may not arrive in time when the daemon or
  * NATS is saturated, even though the stream stored the prompt. The publish is repeated with the same id: the
  * stream's duplicate window drops a second copy, so a retry never queues the prompt twice. A publish without an
- * id is never repeated (it could double the prompt). The whole retry fits inside the CLI gateway's 30 s budget.
+ * id is never repeated (it could double the prompt). With a `deadlineAt` (the caller's remaining budget, e.g.
+ * the CLI gateway's 30 s) each attempt waits only what is left, and no attempt starts without `MIN_ATTEMPT_MS`.
  */
 export const SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS = 7_000;
 export const SESSION_PROMPT_PUBLISH_ATTEMPTS = 3;
 export const SESSION_PROMPT_PUBLISH_RETRY_DELAY_MS = 250;
+export const SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS = 1_000;
 
-/** The stream never acknowledged an idempotent prompt, after every retry: it may or may not be queued. */
+/**
+ * Where the publish stopped. `connect`, `infrastructure` and `budget` (no time left in the caller's budget) stop
+ * before anything is sent, so the prompt is not queued; only `publish` may have reached the stream.
+ */
+export type SessionPromptPublishPhase = "connect" | "infrastructure" | "budget" | "publish";
+
+/** The prompt stream never confirmed the prompt in time. Carries what a caller needs to explain it. */
 export class SessionPromptPublishTimeoutError extends Error {
   readonly code = "PROMPT_PUBLISH_TIMEOUT";
+  readonly phase: SessionPromptPublishPhase;
   readonly attempts: number;
   readonly messageId: string | undefined;
-  constructor(attempts: number, messageId: string | undefined, cause: unknown) {
-    super(`The session prompt stream did not acknowledge the publish after ${attempts} attempt(s)`, { cause });
+  readonly waitedMs: number;
+  /** True only when the prompt may already be queued (the publish was sent). */
+  readonly mayHaveRun: boolean;
+  /**
+   * True when repeating the caller's command cannot queue the prompt twice: it has a message id AND the caller
+   * declared the id stable across runs (`repeatable`). A random id per run makes a repeat a second prompt.
+   */
+  readonly idempotent: boolean;
+  constructor(input: {
+    phase: SessionPromptPublishPhase;
+    attempts: number;
+    messageId: string | undefined;
+    repeatable?: boolean;
+    waitedMs: number;
+    cause: unknown;
+  }) {
+    const where =
+      input.phase === "publish"
+        ? `the session prompt stream did not confirm the prompt after ${input.attempts} attempt(s) in ${Math.round(input.waitedMs / 1000)} s`
+        : input.phase === "connect"
+          ? "the connection to NATS did not answer in time, so nothing was sent"
+          : input.phase === "budget"
+            ? "the earlier steps used up the time budget before the publish, so nothing was sent"
+            : "the session prompt stream did not answer its setup check in time, so nothing was sent";
+    super(`Could not queue the session prompt: ${where}.`, { cause: input.cause });
     this.name = "SessionPromptPublishTimeoutError";
-    this.attempts = attempts;
-    this.messageId = messageId;
+    this.phase = input.phase;
+    this.attempts = input.attempts;
+    this.messageId = input.messageId;
+    this.waitedMs = input.waitedMs;
+    this.mayHaveRun = input.phase === "publish";
+    this.idempotent = Boolean(input.messageId) && input.repeatable === true;
   }
 }
 
@@ -90,7 +137,7 @@ export function isSessionPromptPublishTimeoutError(error: unknown): error is Ses
   return error instanceof SessionPromptPublishTimeoutError;
 }
 
-/** @internal A JetStream publish whose ack did not come back in time (nats.js reports it as TIMEOUT). */
+/** @internal A JetStream publish or NATS request whose answer did not come back in time (nats.js: TIMEOUT). */
 export function isSessionPromptPublishAckTimeout(error: unknown): boolean {
   const value = error as { code?: unknown; message?: unknown; name?: unknown } | undefined;
   const code = typeof value?.code === "string" ? value.code.toUpperCase() : "";
@@ -99,38 +146,98 @@ export function isSessionPromptPublishAckTimeout(error: unknown): boolean {
   return code === "TIMEOUT" || name === "TIMEOUT" || message === "TIMEOUT";
 }
 
+/** @internal Runs a step before the publish; its timeout becomes a typed failure that says nothing was sent. */
+export async function runSessionPromptPrePublishStep<T>(
+  phase: "connect" | "infrastructure",
+  options: Pick<PublishSessionPromptOptions, "messageId" | "repeatable">,
+  step: () => Promise<T>,
+  now: () => number = Date.now,
+): Promise<T> {
+  const startedAt = now();
+  try {
+    return await step();
+  } catch (error) {
+    if (!isSessionPromptPublishAckTimeout(error)) throw error;
+    throw new SessionPromptPublishTimeoutError({
+      phase,
+      attempts: 0,
+      messageId: options.messageId,
+      repeatable: options.repeatable,
+      waitedMs: now() - startedAt,
+      cause: error,
+    });
+  }
+}
+
 /**
  * @internal Publish once or, for an idempotent prompt, retry the ack timeout with the same id. The verdict handed
- * to `onAck` is `duplicate` only when the first ack says so: a duplicate after this call's own timed-out attempt
- * is that attempt's copy, and the prompt is queued exactly once either way.
+ * to `onAck` is `duplicate` only when the first ack says so. A duplicate after this call's own timed-out attempt is
+ * reported as queued with `confirmedAfterTimeout`: the stream holds the prompt once, but it cannot say whether the
+ * copy is this call's lost attempt or an identical send inside the window.
  */
 export async function publishSessionPromptWithRetry(
   publish: (publishOptions: { msgID?: string; timeout?: number } | undefined) => Promise<{ duplicate?: boolean }>,
   options: PublishSessionPromptOptions,
-  hooks: { delay?: (ms: number) => Promise<void>; onRetry?: (attempt: number, error: unknown) => void } = {},
+  hooks: {
+    delay?: (ms: number) => Promise<void>;
+    onRetry?: (attempt: number, error: unknown) => void;
+    now?: () => number;
+  } = {},
 ): Promise<void> {
+  const now = hooks.now ?? Date.now;
+  const startedAt = now();
   const base = resolveSessionPromptPublishOptions(options);
   if (!base) {
-    const ack = await publish(undefined);
-    reportSessionPromptPublishAck(options, ack);
-    return;
+    try {
+      const ack = await publish(undefined);
+      reportSessionPromptPublishAck(options, ack);
+      return;
+    } catch (error) {
+      if (!isSessionPromptPublishAckTimeout(error)) throw error;
+      // Not repeated: without a message id a second publish could queue the prompt twice.
+      throw new SessionPromptPublishTimeoutError({
+        phase: "publish",
+        attempts: 1,
+        messageId: undefined,
+        waitedMs: now() - startedAt,
+        cause: error,
+      });
+    }
   }
   const wait = hooks.delay ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   let lastError: unknown;
+  let attempts = 0;
   for (let attempt = 1; attempt <= SESSION_PROMPT_PUBLISH_ATTEMPTS; attempt++) {
+    const remaining = options.deadlineAt === undefined ? Number.POSITIVE_INFINITY : options.deadlineAt - now();
+    if (remaining < SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS) break;
+    attempts = attempt;
     try {
-      const ack = await publish({ ...base, timeout: SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS });
-      reportSessionPromptPublishAck(options, { duplicate: attempt === 1 && ack?.duplicate === true });
+      const ack = await publish({ ...base, timeout: Math.min(SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS, remaining) });
+      const duplicate = ack?.duplicate === true;
+      options.onAck?.({
+        duplicate: attempt === 1 && duplicate,
+        ...(attempt > 1 && duplicate ? { confirmedAfterTimeout: true } : {}),
+      });
       return;
     } catch (error) {
       lastError = error;
       if (!isSessionPromptPublishAckTimeout(error)) throw error;
       if (attempt === SESSION_PROMPT_PUBLISH_ATTEMPTS) break;
+      // No pause before an attempt there is no time left for.
+      const left = options.deadlineAt === undefined ? Number.POSITIVE_INFINITY : options.deadlineAt - now();
+      if (left - SESSION_PROMPT_PUBLISH_RETRY_DELAY_MS < SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS) break;
       hooks.onRetry?.(attempt, error);
       await wait(SESSION_PROMPT_PUBLISH_RETRY_DELAY_MS);
     }
   }
-  throw new SessionPromptPublishTimeoutError(SESSION_PROMPT_PUBLISH_ATTEMPTS, options.messageId, lastError);
+  throw new SessionPromptPublishTimeoutError({
+    phase: attempts === 0 ? "budget" : "publish",
+    attempts,
+    messageId: options.messageId,
+    repeatable: options.repeatable,
+    waitedMs: now() - startedAt,
+    cause: lastError ?? new Error("no time left in the caller's budget to publish"),
+  });
 }
 
 export function getConsumerName(): string {
@@ -321,8 +428,8 @@ export async function publishSessionPrompt(
   payload: Record<string, unknown>,
   options: PublishSessionPromptOptions = {},
 ): Promise<void> {
-  const nc = await ensureConnected();
-  await ensureSessionPromptInfrastructure();
+  const nc = await runSessionPromptPrePublishStep("connect", options, () => ensureConnected());
+  await runSessionPromptPrePublishStep("infrastructure", options, () => ensureSessionPromptInfrastructure());
   const js = nc.jetstream();
   const publishPrompt = (subject: string, encodedPayload: Uint8Array) =>
     publishSessionPromptWithRetry((publishOptions) => js.publish(subject, encodedPayload, publishOptions), options, {

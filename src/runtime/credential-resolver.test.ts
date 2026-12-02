@@ -74,6 +74,8 @@ describe("runtime credential resolver", () => {
       credentialId: "rcred_missing",
       label: "Missing secret",
       reason: "missing_secret:env:RAVI_TEST_[redacted]",
+      detail:
+        "environment variable RAVI_TEST_* is not set in the process that resolves the credential (the daemon reads it from its .env file)",
     });
     expect(result.managedPoolConfigured).toBe(true);
 
@@ -215,6 +217,8 @@ describe("runtime credential resolver", () => {
       credentialId: "rcred_missing_only",
       label: "Missing only",
       reason: "missing_secret:env:RAVI_TEST_[redacted]",
+      detail:
+        "environment variable RAVI_TEST_* is not set in the process that resolves the credential (the daemon reads it from its .env file)",
     });
   });
 
