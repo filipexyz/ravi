@@ -112,6 +112,14 @@ export function getGrantRequest(id: string): GrantRequestRecord | null {
  * plan pinned. A different plan is a different request, never a reuse.
  */
 function samePlanTarget(a: GrantRequestPlan, b: GrantRequestPlan): boolean {
+  if (a.profile === "agent-contact-sandbox" || b.profile === "agent-contact-sandbox") {
+    return (
+      a.profile === "agent-contact-sandbox" &&
+      b.profile === "agent-contact-sandbox" &&
+      a.agentId === b.agentId &&
+      a.beforeContactSandbox === b.beforeContactSandbox
+    );
+  }
   if (a.profile === "agent-full-access" || b.profile === "agent-full-access") {
     return (
       a.profile === "agent-full-access" &&
@@ -131,6 +139,9 @@ function samePlanTarget(a: GrantRequestPlan, b: GrantRequestPlan): boolean {
 
 /** Same target, whatever the pinned profiles: the agent, or the contact in the chat. */
 function sameRequestTarget(a: GrantRequestPlan, b: GrantRequestPlan): boolean {
+  if (a.profile === "agent-contact-sandbox" || b.profile === "agent-contact-sandbox") {
+    return a.profile === "agent-contact-sandbox" && b.profile === "agent-contact-sandbox" && a.agentId === b.agentId;
+  }
   if (a.profile === "agent-full-access" || b.profile === "agent-full-access") {
     return a.profile === "agent-full-access" && b.profile === "agent-full-access" && a.agentId === b.agentId;
   }

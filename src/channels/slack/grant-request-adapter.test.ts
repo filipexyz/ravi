@@ -18,7 +18,7 @@ import {
 import { dbGetContactChatGrant, dbListContactChatGrants } from "../../permissions/contact-chat-grants.js";
 import { setPermissionAuditPublisherForTest } from "../../permissions/denials.js";
 import { getGrantRequest } from "../../permissions/grant-requests/store.js";
-import { agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
+import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { addContactTag } from "../../contacts.js";
 import {
   GRANT_REQUEST_TTL_MS,
@@ -208,6 +208,35 @@ describe("slack grant request adapter", () => {
       expect(getGrantRequest(request.id)).toMatchObject({ status: "approved", outcome: "applied" });
       expect(agentRuntimeProfileOf("xone")).toBe("full-access");
       expect(JSON.stringify(responses.at(-1)?.payload)).toContain("is now full-access");
+    });
+
+    it("sends the owner a contact-sandbox card for an agent and turns it on on their click", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const { request } = await requestGrant(
+        {
+          plan: {
+            profile: "agent-contact-sandbox",
+            agentId: "xone",
+            agentLabel: "xone",
+            beforeContactSandbox: "restricted",
+          },
+          requester: { agentId: "main", channel: "whatsapp" },
+        },
+        serviceDeps(),
+      );
+      const card = JSON.stringify(sentRequests.at(-1)?.data.blocks);
+      expect(card).toContain("agent:xone");
+      expect(card).toContain("contactSandbox: agent");
+      expect(card).toContain("the agent's disk");
+      expect(card).toContain("Contact sandbox requested");
+      expect(card).not.toContain("to *full-access*");
+
+      const outcome = await handleSlackGrantRequestInteraction(click(request.id), slackDeps);
+      expect(outcome).toEqual({ handled: true, result: "approved" });
+      expect(getGrantRequest(request.id)).toMatchObject({ status: "approved", outcome: "applied" });
+      expect(agentContactSandboxOf("xone")).toBe("agent");
+      expect(agentRuntimeProfileOf("xone")).not.toBe("full-access");
+      expect(JSON.stringify(responses.at(-1)?.payload)).toContain("runs its contacts in its own sandbox");
     });
 
     it("says the executor gets admin in every chat when the contact request widens it", async () => {

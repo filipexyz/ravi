@@ -14,21 +14,18 @@ import { readdir } from "node:fs/promises";
 import { transcribeAudio } from "../../../transcribe/openai.js";
 import { MAX_AUDIO_BYTES, saveToAgentAttachments } from "../../../utils/media.js";
 import { logger } from "../../../utils/logger.js";
+import { isInboundAudio, type InboundMediaContent, type InboundMediaResult } from "./inbound-media-format.js";
 
 const log = logger.child("whatsapp:inbound-media");
 
-export interface InboundMediaContent {
-  type?: string;
-  text?: string;
-  mediaUrl?: string;
-  mimeType?: string;
-}
-
-/** What was recovered from the media: the saved file and, for audio, its transcript. */
-export interface InboundMediaResult {
-  localPath?: string;
-  transcript?: string;
-}
+// The pure description lives in a module without the transcription client, so the native dispatcher (loaded by the CLI
+// registry) can name a media message with the same words the prompt uses.
+export {
+  formatInboundContent,
+  isInboundAudio,
+  type InboundMediaContent,
+  type InboundMediaResult,
+} from "./inbound-media-format.js";
 
 /** What the transport is asked for: the bytes, capped for audio. */
 export interface InboundMediaRequest {
@@ -43,8 +40,6 @@ export interface ProcessInboundMediaInput {
   /** Transport hook that returns the media bytes, or null when they are not available. */
   loadBuffer: (request: InboundMediaRequest) => Promise<Buffer | null>;
 }
-
-export const isInboundAudio = (type: string | undefined): boolean => type === "audio" || type === "voice";
 
 /**
  * Process media: obtain the bytes from the transport, save them to the agent
@@ -102,53 +97,6 @@ export function inboundMediaMetadata(
     mediaPath: mediaResult?.localPath,
     mediaType: mediaResult?.transcript || mediaResult?.localPath ? content.type : undefined,
   };
-}
-
-/**
- * Format message content as text for the prompt.
- * mediaResult comes from processInboundMedia() — undefined for text-only messages.
- */
-export function formatInboundContent(content: InboundMediaContent, mediaResult?: InboundMediaResult | null): string {
-  if (content.type === "text" || !content.type) {
-    return content.text ?? "[message]";
-  }
-
-  if (content.type === "edit") {
-    return `[Message edited]\n${content.text ?? "[message]"}`;
-  }
-
-  const isAudio = isInboundAudio(content.type);
-
-  // Audio with transcript
-  if (isAudio && mediaResult?.transcript) {
-    const fileLine = mediaResult.localPath ? `\nfile: ${mediaResult.localPath}` : "";
-    return `[Audio]\nTranscript:\n${mediaResult.transcript}${fileLine}`;
-  }
-
-  // Audio without transcript but with file
-  if (isAudio && mediaResult?.localPath) {
-    return `[Audio]\nfile: ${mediaResult.localPath}`;
-  }
-
-  if (isAudio) {
-    return "[Audio]";
-  }
-
-  // Other media (image, video, document, sticker)
-  const parts: string[] = [];
-  const label = content.type.charAt(0).toUpperCase() + content.type.slice(1);
-
-  if (mediaResult?.localPath) {
-    parts.push(`[${label}: ${mediaResult.localPath}]`);
-  } else {
-    parts.push(`[${label}]`);
-  }
-
-  if (content.text) {
-    parts.push(content.text);
-  }
-
-  return parts.join("\n");
 }
 
 /**
