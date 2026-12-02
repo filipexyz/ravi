@@ -1498,6 +1498,8 @@ describe("Slack thread orchestration", () => {
       lostAckDependencies,
     );
     expect(seen[0]?.deadlineAt).toBe(123_456);
+    // The id is derived from the content: a timeout may tell the caller that repeating the command is safe.
+    expect(seen[0]?.repeatable).toBe(true);
     expect(sent).toMatchObject({ duplicate: false, confirmedAfterTimeout: true });
 
     // Without a deadline the publish keeps its fixed attempts.

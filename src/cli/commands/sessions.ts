@@ -876,6 +876,9 @@ export const sessionThreadSendReturnSchema = z
         deduplicatedBy: z.enum(["key", "content"]),
         idempotencyKey: z.string().nullable(),
         dedupeWindowSeconds: z.number().int().positive(),
+        // Present (true) only when the first publish timed out and the retry found the instruction already in the
+        // stream: queued once, from that lost attempt or from an identical send inside the window.
+        confirmedAfterTimeout: z.literal(true).optional(),
       })
       .strict()
       .optional(),
@@ -9287,6 +9290,7 @@ export class SessionCommands {
         deduplicatedBy: result.deduplicatedBy,
         idempotencyKey: idempotencyKey?.trim() || null,
         dedupeWindowSeconds: THREAD_SEND_DEDUPE_WINDOW_SECONDS,
+        ...(result.confirmedAfterTimeout ? { confirmedAfterTimeout: true as const } : {}),
       },
       ...(openDecisionWaits.length ? { openDecisionWaits } : {}),
     };

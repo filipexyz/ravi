@@ -417,7 +417,7 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
         attempts++;
         throw natsTimeout();
       },
-      { messageId: "slack-thread-send:r:k" },
+      { messageId: "slack-thread-send:r:k", repeatable: true },
       { delay: noDelay, onRetry: (attempt) => retried.push(attempt) },
     ).catch((error: unknown) => error);
     expect(attempts).toBe(SESSION_PROMPT_PUBLISH_ATTEMPTS);
@@ -430,6 +430,25 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(timeout.attempts).toBe(SESSION_PROMPT_PUBLISH_ATTEMPTS);
     expect(timeout.mayHaveRun).toBe(true);
     expect(timeout.idempotent).toBe(true);
+  });
+
+  it("retries with a random per-call id but never calls repeating the command safe", async () => {
+    // `sessions report`: a new id on every run (`...:${randomUUID()}`). The id still collapses this call's own
+    // retries, but a second run of the command is a second prompt, so the timeout must not promise otherwise.
+    let attempts = 0;
+    const failure = await publishSessionPromptWithRetry(
+      async () => {
+        attempts++;
+        throw natsTimeout();
+      },
+      { messageId: "automation-run-report:run:9b1f" },
+      { delay: noDelay },
+    ).catch((error: unknown) => error);
+    expect(attempts).toBe(SESSION_PROMPT_PUBLISH_ATTEMPTS);
+    const timeout = failure as SessionPromptPublishTimeoutError;
+    expect(timeout.messageId).toBe("automation-run-report:run:9b1f");
+    expect(timeout.mayHaveRun).toBe(true);
+    expect(timeout.idempotent).toBe(false);
   });
 
   it("never repeats a publish without a message id, and still answers a typed timeout, not a bare TIMEOUT", async () => {
@@ -503,7 +522,7 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
   });
 
   it("turns a timeout before the publish into a typed failure that says nothing was sent", async () => {
-    const failure = await runSessionPromptPrePublishStep("infrastructure", "m", async () => {
+    const failure = await runSessionPromptPrePublishStep("infrastructure", { messageId: "m" }, async () => {
       throw natsTimeout();
     }).catch((error: unknown) => error);
     const timeout = failure as SessionPromptPublishTimeoutError;
@@ -512,7 +531,7 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(timeout.mayHaveRun).toBe(false);
     expect(timeout.message).toContain("nothing was sent");
     // Any other failure is left as it was.
-    const other = await runSessionPromptPrePublishStep("connect", "m", async () => {
+    const other = await runSessionPromptPrePublishStep("connect", { messageId: "m" }, async () => {
       throw new Error("auth failed");
     }).catch((error: unknown) => error);
     expect((other as Error).message).toBe("auth failed");

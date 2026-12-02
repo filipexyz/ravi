@@ -4183,6 +4183,20 @@ describe("SessionCommands attach hints", () => {
     }
     expect(afterTimeout.some((l) => l.startsWith("Receipt: queued."))).toBe(true);
     expect(afterTimeout.some((l) => l.startsWith("The first attempt timed out and the retry found"))).toBe(true);
+
+    // The same caveat reaches a --json caller (an agent through the gateway), and the return schema accepts it.
+    console.log = () => {};
+    let lostAck: Awaited<ReturnType<InstanceType<typeof SessionCommands>["threadSend"]>>;
+    let plain: Awaited<ReturnType<InstanceType<typeof SessionCommands>["threadSend"]>>;
+    try {
+      lostAck = await new SessionCommands().threadSend(threadRef, "lost ack", undefined, true);
+      plain = await new SessionCommands().threadSend(threadRef, "plain", undefined, true);
+    } finally {
+      console.log = original;
+    }
+    expect(lostAck!.receipt).toMatchObject({ state: "queued", confirmedAfterTimeout: true });
+    expect(sessionThreadSendReturnSchema.safeParse(lostAck).success).toBe(true);
+    expect(plain!.receipt).not.toHaveProperty("confirmedAfterTimeout");
   });
 
   it("returns a result the thread-send return schema registered with the gateway accepts", async () => {

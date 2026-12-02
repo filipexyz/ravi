@@ -51,6 +51,12 @@ export interface PublishSessionPromptOptions {
    * fixed attempt count; with it no attempt waits past the deadline.
    */
   deadlineAt?: number;
+  /**
+   * True only when repeating the caller's whole command reuses this same `messageId` (the id is derived from the
+   * content or the caller's key, never random). The stream retries inside one call with the id either way; this
+   * flag only decides whether a timeout may tell the caller "repeat the command, it never queues twice".
+   */
+  repeatable?: boolean;
 }
 
 /** @internal Hands the stream's verdict on a publish to the caller that asked for it. */
@@ -95,12 +101,16 @@ export class SessionPromptPublishTimeoutError extends Error {
   readonly waitedMs: number;
   /** True only when the prompt may already be queued (the publish was sent). */
   readonly mayHaveRun: boolean;
-  /** True when repeating the same publish cannot queue it twice (it has a message id). */
+  /**
+   * True when repeating the caller's command cannot queue the prompt twice: it has a message id AND the caller
+   * declared the id stable across runs (`repeatable`). A random id per run makes a repeat a second prompt.
+   */
   readonly idempotent: boolean;
   constructor(input: {
     phase: SessionPromptPublishPhase;
     attempts: number;
     messageId: string | undefined;
+    repeatable?: boolean;
     waitedMs: number;
     cause: unknown;
   }) {
@@ -119,7 +129,7 @@ export class SessionPromptPublishTimeoutError extends Error {
     this.messageId = input.messageId;
     this.waitedMs = input.waitedMs;
     this.mayHaveRun = input.phase === "publish";
-    this.idempotent = Boolean(input.messageId);
+    this.idempotent = Boolean(input.messageId) && input.repeatable === true;
   }
 }
 
@@ -139,7 +149,7 @@ export function isSessionPromptPublishAckTimeout(error: unknown): boolean {
 /** @internal Runs a step before the publish; its timeout becomes a typed failure that says nothing was sent. */
 export async function runSessionPromptPrePublishStep<T>(
   phase: "connect" | "infrastructure",
-  messageId: string | undefined,
+  options: Pick<PublishSessionPromptOptions, "messageId" | "repeatable">,
   step: () => Promise<T>,
   now: () => number = Date.now,
 ): Promise<T> {
@@ -151,7 +161,8 @@ export async function runSessionPromptPrePublishStep<T>(
     throw new SessionPromptPublishTimeoutError({
       phase,
       attempts: 0,
-      messageId,
+      messageId: options.messageId,
+      repeatable: options.repeatable,
       waitedMs: now() - startedAt,
       cause: error,
     });
@@ -223,6 +234,7 @@ export async function publishSessionPromptWithRetry(
     phase: attempts === 0 ? "budget" : "publish",
     attempts,
     messageId: options.messageId,
+    repeatable: options.repeatable,
     waitedMs: now() - startedAt,
     cause: lastError ?? new Error("no time left in the caller's budget to publish"),
   });
@@ -416,8 +428,8 @@ export async function publishSessionPrompt(
   payload: Record<string, unknown>,
   options: PublishSessionPromptOptions = {},
 ): Promise<void> {
-  const nc = await runSessionPromptPrePublishStep("connect", options.messageId, () => ensureConnected());
-  await runSessionPromptPrePublishStep("infrastructure", options.messageId, () => ensureSessionPromptInfrastructure());
+  const nc = await runSessionPromptPrePublishStep("connect", options, () => ensureConnected());
+  await runSessionPromptPrePublishStep("infrastructure", options, () => ensureSessionPromptInfrastructure());
   const js = nc.jetstream();
   const publishPrompt = (subject: string, encodedPayload: Uint8Array) =>
     publishSessionPromptWithRetry((publishOptions) => js.publish(subject, encodedPayload, publishOptions), options, {

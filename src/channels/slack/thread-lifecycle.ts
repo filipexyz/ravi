@@ -1788,6 +1788,8 @@ export async function sendSlackThreadMessage(
     },
     {
       messageId,
+      // The id comes from the key or the content: the same command repeated carries it again.
+      repeatable: true,
       ...(input.deadlineAt !== undefined ? { deadlineAt: input.deadlineAt } : {}),
       onAck: (ack) => {
         duplicate = ack.duplicate;
@@ -1795,6 +1797,9 @@ export async function sendSlackThreadMessage(
       },
     },
   );
+  // Outside `deadlineAt` on purpose: best effort, only on a reopen, after the instruction is already queued. A
+  // publish that used most of the budget leaves this the gateway's remaining few seconds; its failure never fails
+  // the send.
   if (reopened) await updateSlackThreadCard(record, { status: "reopened" }, dependencies);
   return {
     record,

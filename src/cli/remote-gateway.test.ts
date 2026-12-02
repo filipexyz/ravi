@@ -3653,6 +3653,32 @@ describe("any command whose session prompt was not confirmed in time", () => {
     expect(wire.error.suggestedAction).toContain("check the session's history");
   });
 
+  it("does not call a repeat safe when the command's id is new on every run, and does when it is stable", () => {
+    // `sessions report` publishes `automation-run-report:<run>:<random>`: a repeat is a second report.
+    const random = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "automation-run-report:run:9b1f",
+      waitedMs: 21_000,
+      cause: new Error("TIMEOUT"),
+    });
+    const randomAdvice = mapExecutionErrorToContractError("sessions report", random).envelope().error.suggestedAction;
+    expect(randomAdvice).toContain("check the session's history");
+    expect(randomAdvice).not.toContain("never queues twice");
+    // An id derived from the content or the caller's key: the same command repeated carries it again.
+    const stable = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "automation-run-return:run",
+      repeatable: true,
+      waitedMs: 21_000,
+      cause: new Error("TIMEOUT"),
+    });
+    const stableAdvice = mapExecutionErrorToContractError("sessions close-thread", stable).envelope().error
+      .suggestedAction;
+    expect(stableAdvice).toContain("never queues twice");
+  });
+
   it("says nothing was queued when it stopped before the publish", () => {
     const timeout = new SessionPromptPublishTimeoutError({
       phase: "infrastructure",
