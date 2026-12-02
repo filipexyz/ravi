@@ -615,8 +615,12 @@ describe("identity: a number that is also an agent's on another instance", () =>
           linkedBy: "omni_instance_connected",
         });
       });
-      await sendDm(loop, "texto m-1191-live");
+      const sent = await sendDm(loop, "texto m-1191-live");
+      expect(sent.ack.status).toBe("accepted");
       await waitForPrompt(loop, "m-1191-live", 8_000);
+      // One turn, as the person: the agent sees the message exactly once.
+      await quietFor(1_000);
+      expect(promptsWith(loop, "m-1191-live")).toHaveLength(1);
     } finally {
       await loop.stop();
     }
