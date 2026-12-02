@@ -9,12 +9,18 @@ import type { WhatsAppInboundDeps } from "./inbound.js";
 import { FakeWhatsAppTransport } from "./transport/fake.js";
 import { InboundMediaLoadError } from "./inbound-media-loader.js";
 import { WhatsAppTransportError, type DownloadMediaArgs, type DownloadMediaResult } from "./transport/port.js";
-import { ResolvedChannelIngressRequestSchema, type ChannelIngressResult } from "../backend.js";
+import {
+  ChannelIngressRequestSchema,
+  ResolvedChannelIngressRequestSchema,
+  type ChannelIngressResult,
+} from "../backend.js";
 import type { WhatsAppInboundDispatchInput } from "./inbound.js";
 import {
   buildNativeIngressRequest,
   directMessagePorts,
+  dispatchFailureCause,
   isNeutralDispatchEnabled,
+  nativeIngressText,
   NeutralInboundDispatcher,
   opaqueBackendId,
   type NeutralDispatcherDeps,
@@ -751,6 +757,29 @@ describe("native dispatcher: picked by the channel row, through the driver", () 
       }
     });
 
+    it("accepts a voice note with no caption: the backend gets a request its schema takes, named as the prompt names it", async () => {
+      const { fake, runtime, accepts, loaded, stateDir } = await mediaRuntime();
+      try {
+        fake.behavior = async (args) => {
+          await writeFile(args.destPath, "ogg bytes");
+          return { path: args.destPath, bytes: 9, mimeType: "audio/ogg" };
+        };
+        const voiceNote = wire({
+          messageId: "3EB0VOICE01",
+          body: { type: "media", kind: "voice", mimeType: "audio/ogg; codecs=opus", durationSec: 4, mediaRef: "ref-9" },
+        });
+        expect(await fake.emit("message", voiceNote)).toEqual({ status: "accepted" });
+        expect(loaded).toHaveLength(1);
+        expect(accepts).toHaveLength(1);
+        // Before the fix the text block was empty and this parse threw: the message was held for good.
+        const resolved = ResolvedChannelIngressRequestSchema.parse(accepts[0]);
+        expect(resolved.request.content).toEqual([{ type: "text", text: "[Audio]" }]);
+      } finally {
+        await runtime.stop();
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
     it("starts the sidecar with the media directory it may read from and write to", () => {
       expect(sidecarArgsFor("/state", "main")).toEqual([
         "--device-db",
@@ -759,5 +788,156 @@ describe("native dispatcher: picked by the channel row, through the driver", () 
         "/state/channels/whatsapp/main/media",
       ]);
     });
+  });
+});
+
+describe("native dispatcher: a media message with no caption is never an empty request", () => {
+  const SERVED = [
+    { kind: "image", content: { type: "image", mimeType: "image/jpeg" }, named: "[Image]" },
+    { kind: "video", content: { type: "video", mimeType: "video/mp4" }, named: "[Video]" },
+    { kind: "audio", content: { type: "audio", mimeType: "audio/mpeg" }, named: "[Audio]" },
+    {
+      kind: "voice note",
+      content: { type: "audio", mimeType: "audio/ogg", isVoiceNote: true },
+      named: "[Audio]",
+    },
+    { kind: "document", content: { type: "document", mimeType: "application/pdf" }, named: "[Document]" },
+    { kind: "sticker", content: { type: "sticker", mimeType: "image/webp" }, named: "[Sticker]" },
+  ] as const;
+
+  for (const { kind, content, named } of SERVED) {
+    for (const caption of [undefined, "olha isso"]) {
+      for (const downloaded of [true, false]) {
+        it(`${kind}, ${caption ? "with" : "without"} a caption, ${downloaded ? "downloaded" : "not downloaded"}: a request the schema takes`, () => {
+          const message = input({
+            text: caption,
+            content: { ...content, ...(caption ? { text: caption } : {}) },
+            ...(downloaded ? { mediaRef: "ref-1" } : {}),
+          });
+          const request = buildNativeIngressRequest({ message, agentId: "main", receivedAtMs: 1 });
+          expect(() => ChannelIngressRequestSchema.parse(request)).not.toThrow();
+          // A caption is kept as it is; without one, the media is named with the prompt's own words.
+          expect(request.content).toEqual([{ type: "text", text: caption ?? named }]);
+        });
+      }
+    }
+  }
+
+  it("names it from the message alone: a redelivery gives the same request, whatever the download did", () => {
+    const voice = input({ text: undefined, content: { type: "audio", mimeType: "audio/ogg", isVoiceNote: true } });
+    const first = buildNativeIngressRequest({ message: voice, agentId: "main", receivedAtMs: 1 });
+    const again = buildNativeIngressRequest({
+      message: { ...voice, mediaRef: "ref-2" },
+      agentId: "main",
+      receivedAtMs: 1,
+    });
+    expect(again).toEqual(first);
+  });
+
+  it("never yields an empty text, not even for a text message with no text", () => {
+    expect(nativeIngressText({ text: "", content: { type: "text", text: "" } })).toBe("[message]");
+    expect(nativeIngressText({ text: undefined, content: {} })).toBe("[message]");
+    expect(nativeIngressText({ text: "oi", content: { type: "text", text: "oi" } })).toBe("oi");
+  });
+
+  it("publishes a caption-less image through a backend that parses with the real schema, and accepts it", async () => {
+    const h = harness(publishResult(), {
+      accept: async (request) => {
+        ResolvedChannelIngressRequestSchema.parse(request);
+        return accepted;
+      },
+    });
+    const image = input({ text: undefined, content: { type: "image", mimeType: "image/jpeg" }, mediaRef: "ref-1" });
+    expect(await h.dispatcher.dispatch(image)).toEqual({ status: "accepted" });
+  });
+});
+
+describe("native dispatcher: a failure logs its stable cause, never the message or the sender", () => {
+  function schemaRefusal(): Error {
+    const empty = { ...buildNativeIngressRequest({ message: input(), agentId: "main", receivedAtMs: 1 }) };
+    try {
+      ChannelIngressRequestSchema.parse({ ...empty, content: [{ type: "text", text: "" }] });
+    } catch (error) {
+      return error as Error;
+    }
+    throw new Error("the schema took an empty text block");
+  }
+
+  function sqliteError(): Error {
+    return Object.assign(
+      new Error("UNIQUE constraint failed: chat_messages.platform_message_id for 5511900000002@s.whatsapp.net"),
+      { name: "SQLiteError", code: "SQLITE_CONSTRAINT_UNIQUE" },
+    );
+  }
+
+  it("names the field and the issue of a schema refusal", () => {
+    expect(dispatchFailureCause(schemaRefusal())).toEqual({
+      errorKind: "ZodError",
+      issues: [{ code: "custom", path: "content.0.text", message: "channel text block must not be empty" }],
+    });
+  });
+
+  it("gives an SQLite failure its code and message, with addresses and numbers masked", () => {
+    const cause = dispatchFailureCause(sqliteError());
+    expect(cause).toMatchObject({ errorKind: "SQLiteError", code: "SQLITE_CONSTRAINT_UNIQUE" });
+    expect(String(cause.cause)).toContain("UNIQUE constraint failed: chat_messages.platform_message_id");
+    // The shared redactor already masks a JID as an address-like token; the dispatcher masks what is left.
+    expect(String(cause.cause)).toMatch(/\[redacted:(address|email)\]/);
+    expect(JSON.stringify(cause)).not.toContain("5511900000002");
+    expect(JSON.stringify(dispatchFailureCause(new Error("lid 100000000000002@lid and 5511900000002")))).not.toMatch(
+      /100000000000002|5511900000002/,
+    );
+  });
+
+  it("logs the cause on each held path: the dispatch, the backend and the sentinel publication", async () => {
+    const secret = input({
+      text: "segredo do cliente 4242",
+      content: { type: "text", text: "segredo do cliente 4242" },
+    });
+
+    const dispatchWarnings: Array<Record<string, unknown>> = [];
+    const throwing = harness(
+      () => {
+        throw sqliteError();
+      },
+      { warn: (_message, fields) => dispatchWarnings.push(fields) },
+    );
+    expect(await throwing.dispatcher.dispatch(secret)).toEqual({ status: "retry", reason: "dispatch_failed" });
+    expect(dispatchWarnings).toEqual([
+      expect.objectContaining({ instance: "main", errorKind: "SQLiteError", code: "SQLITE_CONSTRAINT_UNIQUE" }),
+    ]);
+
+    const backendWarnings: Array<Record<string, unknown>> = [];
+    const refusing = harness(publishResult(), {
+      accept: async () => {
+        throw schemaRefusal();
+      },
+      warn: (_message, fields) => backendWarnings.push(fields),
+    });
+    expect(await refusing.dispatcher.dispatch(secret)).toEqual({ status: "retry", reason: "ingress_failed" });
+    expect(backendWarnings).toEqual([
+      {
+        instance: "main",
+        errorKind: "ZodError",
+        issues: [{ code: "custom", path: "content.0.text", message: "channel text block must not be empty" }],
+      },
+    ]);
+
+    const sentinelWarnings: Array<Record<string, unknown>> = [];
+    const sentinel = harness(publishResult({ delivery: "sentinel" }), {
+      publishSentinel: async () => {
+        throw sqliteError();
+      },
+      warn: (_message, fields) => sentinelWarnings.push(fields),
+    });
+    expect(await sentinel.dispatcher.dispatch(secret)).toEqual({ status: "retry", reason: "publish_failed" });
+    expect(sentinelWarnings).toEqual([
+      expect.objectContaining({ errorKind: "SQLiteError", code: "SQLITE_CONSTRAINT_UNIQUE" }),
+    ]);
+
+    const logged = JSON.stringify([...dispatchWarnings, ...backendWarnings, ...sentinelWarnings]);
+    expect(logged).not.toContain("segredo");
+    expect(logged).not.toContain("5511900000002");
+    expect(logged).not.toContain("Contact Two");
   });
 });
