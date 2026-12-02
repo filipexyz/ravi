@@ -195,9 +195,10 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
   never the result. The plan carries `approvalRequired: true` and
   `approvalMode` (flat, typed keys the remote relay keeps): `owner-request`
   when the owner can approve it in their own channel (raising an agent:
-  `ravi permissions request full-access --to agent:<id>`), `operator-terminal`
-  when only the host terminal applies it today (`contactSandbox agent`, a
-  break-glass contact merge). The message and `suggestedAction` say who applies
+  `ravi permissions request full-access --to agent:<id>`; turning on an
+  agent's `contactSandbox agent`: `ravi permissions request contact-sandbox
+  --to agent:<id>`), `operator-terminal` when only the host terminal applies it
+  today (a break-glass contact merge). The message and `suggestedAction` say who applies
   it and how, not "re-run with --execute". Today: `agents permissions`
   and `contacts merge` (`previewBreakGlassRefusal`, `breakGlassPreviewPlanFields`).
 - The write path is unchanged: `--execute` from an agent turn is still refused
@@ -226,3 +227,22 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
 - A caller that already runs arbitrary host commands (`execute:executable:*`)
   can write the database directly. This rule governs the command surface; it
   does not make a full-access agent less than root.
+
+## The owner approves an agent's contact sandbox (02/12/2026)
+
+`contactSandbox: "agent"` gives the people who talk to an agent that agent's
+disk. It is turned on by the operator terminal, or by the owner's approval of
+that exact change in their own channel:
+
+- `ravi permissions request contact-sandbox --to agent:<id>` records a plan
+  `agent-contact-sandbox` (agent, sandbox mode when asked) and offers it only to
+  the owner (`planNeedsOwner`), checked again at the decision; another admin
+  cannot decide it. TTL, single use, cooldown after a rejection and the audit
+  event (`intent: contact-sandbox`) are the ones of every grant request.
+- The write runs inside an approval scope whose id starts with
+  `agent-contact-sandbox:`. Only that scope opens the contact-sandbox guard
+  (`assertContactSandboxChangeAllowed`); a full-access approval, a denial card or
+  any other approval does not. An agent turn alone is still refused, and told to
+  ask the owner.
+- If the agent's sandbox mode changed between the request and the approval,
+  nothing is applied; if it is already on, nothing is written.

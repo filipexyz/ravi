@@ -12,6 +12,10 @@ import {
   recordApprovalGrantOutcome,
 } from "./approval/store.js";
 import type { ChannelOutboundJob } from "./channels/outbound-stream.js";
+import type { NativeChannelDriverRuntime } from "./channels/native/driver.js";
+import { processChannelOutboundJobAndCleanUp } from "./channels/outbound-consumer.js";
+import { createWhatsAppNativeChannelDriver, sidecarArgsFor } from "./channels/whatsapp/driver.js";
+import { FakeWhatsAppTransport } from "./channels/whatsapp/transport/fake.js";
 import type { SlackTextSendInput } from "./channels/slack/text-send.js";
 import * as slackTextSend from "./channels/slack/text-send.js";
 import type { ResponseMessage } from "./runtime/message-types.js";
@@ -1411,6 +1415,78 @@ describe("Gateway media producers route by the account's owner", () => {
       status: "queued",
       reason: "native_channel_outbound",
     });
+  });
+
+  it("a native line with no Omni instance: the media of a channel-backend turn reaches the line's sendMedia in the chat it came from", async () => {
+    // Fake ids only (public repo). A native direct message's turn: the runtime defers its text to the channel backend
+    // (empty `response`) and emits only the generated media, to the target the native dispatch put in the prompt.
+    const LID = "100000000000005@lid";
+    dbUpsertChannel({ name: "main", provider: "whatsapp", mode: "active" });
+    configStore.refresh();
+    const file = generatedFile("generated.png", "PNG-BACKEND-TURN");
+    const { gateway } = await createGateway();
+
+    await handleResponse(gateway, "native-agent-dm-000005", {
+      _emitId: "media-backend-turn",
+      response: "",
+      content: [
+        {
+          type: "media",
+          media: {
+            type: "image",
+            filePath: file,
+            filename: "generated.png",
+            mimeType: "image/png",
+            source: "runtime.generated_media",
+            idempotencyKey: "runtime.generated_media:session:item:backend-turn",
+          },
+        },
+      ],
+      target: { channel: "whatsapp", accountId: "main", chatId: LID },
+    } as ResponseMessage);
+
+    const mediaJobs = publishedJobs.filter((job) => job.request.content.type === "media");
+    expect(mediaJobs).toHaveLength(1);
+    expect(publishedJobs.filter((job) => job.request.content.type === "text")).toHaveLength(0);
+
+    const stateDir = process.env.RAVI_STATE_DIR as string;
+    const args = sidecarArgsFor(stateDir, "main");
+    const fake = new FakeWhatsAppTransport({ now: () => 2_000, mediaDir: args[args.indexOf("--media-dir") + 1]! });
+    const runtime = (await createWhatsAppNativeChannelDriver({ createTransport: () => fake, stateDir }).createRuntime({
+      channel: { name: "main", provider: "whatsapp" },
+      host: {
+        ingress: async () => {
+          throw new Error("unused");
+        },
+        interrupt: async () => {
+          throw new Error("unused");
+        },
+        readback: async () => {
+          throw new Error("unused");
+        },
+        registerOutputSink: () => () => {},
+        registerRuntimeEventSink: () => () => {},
+      },
+    })) as NativeChannelDriverRuntime;
+    await runtime.start();
+    try {
+      const result = await processChannelOutboundJobAndCleanUp(mediaJobs[0]!, {
+        deliveries: [],
+        mediaDeliveries: [runtime.media!],
+        persistDelivery: false,
+        outboundMediaRoot: join(stateDir, "channels", "outbound-media"),
+        flushNats: async () => {},
+        emitEvent: (async () => {}) as never,
+        recordDeliveryTrace: () => null,
+        knowledgeGuard: () => null,
+      });
+      expect(result).toMatchObject({ status: "delivered" });
+      const sent = fake.sent.filter((entry) => entry.op === "sendMedia");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.args).toMatchObject({ to: LID, kind: "image", mimeType: "image/png" });
+    } finally {
+      await runtime.stop();
+    }
   });
 
   it("copies the generated file into the outbound area BEFORE deleting it", async () => {

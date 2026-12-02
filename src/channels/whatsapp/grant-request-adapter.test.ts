@@ -16,7 +16,7 @@ import {
 } from "../../permissions/grant-requests/service.js";
 import { registerGrantorIdentityResolver, unregisterGrantorIdentityResolver } from "../../approval/grantor.js";
 import { getGrantRequest, listGrantRequestDeliveries } from "../../permissions/grant-requests/store.js";
-import { agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
+import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { addContactTag } from "../../contacts.js";
 import { dbCreateAgent, dbUpsertChat, dbUpsertChatParticipant, dbUpsertInstance } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -187,6 +187,36 @@ describe("whatsapp grant request adapter", () => {
       expect(getGrantRequest(asked.request.id)).toMatchObject({ status: "approved", outcome: "applied" });
       expect(agentRuntimeProfileOf("xone")).toBe("full-access");
       expect(String(sent.at(-1)?.data.text)).toContain("agora é full-access");
+    });
+
+    it("asks the owner for an agent's contact sandbox and turns it on on 'aprovo'", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const asked = await requestGrant(
+        {
+          plan: {
+            profile: "agent-contact-sandbox",
+            agentId: "xone",
+            agentLabel: "xone",
+            beforeContactSandbox: "restricted",
+          },
+          requester: { agentId: "main", channel: "slack" },
+        },
+        serviceDeps(),
+      );
+      const text = String(sent.at(-1)?.data.text);
+      expect(text).toContain("agent:xone");
+      expect(text).toContain("contactSandbox: agent");
+      expect(text).toContain("disco do agente");
+      expect(text).not.toContain("virar *full-access*");
+
+      const outcome = await handleWhatsAppGrantRequestReply(
+        reply("wamid-1", "aprovo", APPROVAL_TEST_SLACK_OWNER_PHONE),
+        deps,
+      );
+      expect(outcome).toEqual({ handled: true, result: "approved" });
+      expect(getGrantRequest(asked.request.id)).toMatchObject({ status: "approved", outcome: "applied" });
+      expect(agentContactSandboxOf("xone")).toBe("agent");
+      expect(String(sent.at(-1)?.data.text)).toContain("rodam na sandbox dele");
     });
 
     it("says the executor is raised too when the contact request widens it", async () => {
