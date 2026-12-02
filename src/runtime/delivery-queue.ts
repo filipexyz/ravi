@@ -96,6 +96,7 @@ export type RuntimeTurnAuthorityEnvelope = Pick<
   | "_sessionFollowupCadenceId"
   | "_sessionFollowupRunId"
   | "_mcpCall"
+  | "_operatorPrivateReader"
 >;
 
 /**
@@ -131,6 +132,8 @@ export function pickRuntimeTurnAuthorityEnvelope(
     if (prompt._sessionFollowupRunId) envelope._sessionFollowupRunId = prompt._sessionFollowupRunId;
   }
   if (prompt._mcpCall) envelope._mcpCall = { ...prompt._mcpCall };
+  // Who reads the answer: the operator alone sees a failed turn's cause (set only by the dispatcher).
+  if (prompt._operatorPrivateReader === true) envelope._operatorPrivateReader = true;
   return envelope;
 }
 

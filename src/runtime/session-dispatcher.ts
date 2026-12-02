@@ -27,6 +27,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { nats } from "../nats.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
+import { withOperatorPrivateReader } from "../knowledge/turn/audience.js";
 import { withKnowledgePreamble } from "../knowledge/turn/preamble.js";
 import {
   dbGetDaemonRestartPendingMessages,
@@ -1273,6 +1274,9 @@ export class RuntimeSessionDispatcher {
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
     prompt = withKnowledgePreamble(prompt, { agentId: agent.id, sessionName });
+    // Who reads the answer is decided here, never by a producer: the operator alone, in their own
+    // direct chat or the terminal, sees a failed turn's cause (spec quality/error-contract).
+    prompt = withOperatorPrivateReader(prompt, { agentId: agent.id, sessionName });
     const sessionRuntimeProviderOverride =
       prompt._observation && prompt._runtimeProviderId ? undefined : sessionEntry?.runtimeProviderOverride;
     let modelBrokerPlan: RuntimeModelBrokerPlan | undefined;
