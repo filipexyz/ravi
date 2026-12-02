@@ -76,10 +76,11 @@ can do without the operator's explicit, per-agent decision.
 
 - `install`, `update`, `rollback`, `allow` are dry-run by default (exit 3) and
   act only with `--execute`. `uninstall` and `revoke` reduce authority and act
-  immediately. `update`, `rollback`, `allow`, `uninstall`, `revoke` and `apps
-  index *` are still `@CliOnly` and refuse a runtime context with
-  `APP_STORE_OPERATOR_ONLY`, exit 3, until they get an owner plan (see
-  `install`).
+  immediately; they are gateway and SDK commands, and a turn runs them
+  directly (nothing to approve when power only goes down). `update`,
+  `rollback`, `allow` and `apps index *` are still `@CliOnly` and refuse a
+  runtime context with `APP_STORE_OPERATOR_ONLY`, exit 3, until they get an
+  owner plan (see `install`).
 - `install` is not CLI-only: it is a gateway and SDK command. From a turn it
   never installs by itself and is never refused or sent to a terminal: `ravi
   apps install --from <absolute folder> [--allow <agents>] [--trust] --execute`

@@ -712,6 +712,13 @@ public struct AppsNamespace: Sendable {
     return try await transport.call(groupSegments: ["apps"], command: "refresh", body: requestBody, as: AppsRefreshReturn.self)
   }
 
+  public func revoke(_ id: String, _ options: AppsRevokeOptions = .init()) async throws -> AppsRevokeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "revoke", body: requestBody, as: AppsRevokeReturn.self)
+  }
+
   public func run(_ id: String, _ operation: String? = nil, _ args: [String]? = nil, _ options: AppsRunOptions = .init()) async throws -> AppsRunReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
@@ -752,6 +759,18 @@ public struct AppsNamespace: Sendable {
     requestBody["id"] = try RaviJSON.fromEncodable(id)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["apps"], command: "trust", body: requestBody, as: AppsTrustReturn.self)
+  }
+
+  public func uninstall(_ id: String) async throws -> AppsUninstallReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["apps"], command: "uninstall", body: requestBody, as: AppsUninstallReturn.self)
+  }
+
+  public func untrust(_ id: String) async throws -> AppsUntrustReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["apps"], command: "untrust", body: requestBody, as: AppsUntrustReturn.self)
   }
 
   public func verify(_ id: String? = nil) async throws -> AppsVerifyReturn {

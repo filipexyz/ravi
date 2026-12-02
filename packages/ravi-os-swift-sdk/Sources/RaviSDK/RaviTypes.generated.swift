@@ -1992,6 +1992,45 @@ public struct AppsRefreshReturn: Codable, Sendable {
   }
 }
 
+public struct AppsRevokeOptions: Codable, Sendable {
+  public var agent: String?
+
+  public init(agent: String? = nil) {
+    self.agent = agent
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AppsRevokeReturn: Codable, Sendable {
+  public var agent: String
+  public var changed: Bool
+  public var exposedTo: [String]
+  public var id: String
+
+  public init(agent: String, changed: Bool, exposedTo: [String], id: String) {
+    self.agent = agent
+    self.changed = changed
+    self.exposedTo = exposedTo
+    self.id = id
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case changed = "changed"
+    case exposedTo = "exposedTo"
+    case id = "id"
+  }
+}
+
 public struct AppsRunOptions: Codable, Sendable {
   public var execute: Bool?
 
@@ -2269,6 +2308,45 @@ public struct AppsTrustOptions: Codable, Sendable {
 }
 
 public typealias AppsTrustReturn = RaviJSON
+
+public struct AppsUninstallReturn: Codable, Sendable {
+  public var id: String
+  public var trash: String
+  public var uninstalled: Bool
+  public var version: String
+
+  public init(id: String, trash: String, uninstalled: Bool, version: String) {
+    self.id = id
+    self.trash = trash
+    self.uninstalled = uninstalled
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id = "id"
+    case trash = "trash"
+    case uninstalled = "uninstalled"
+    case version = "version"
+  }
+}
+
+public struct AppsUntrustReturn: Codable, Sendable {
+  public var changed: Bool
+  public var id: String
+  public var trusted: Bool
+
+  public init(changed: Bool, id: String, trusted: Bool) {
+    self.changed = changed
+    self.id = id
+    self.trusted = trusted
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case id = "id"
+    case trusted = "trusted"
+  }
+}
 
 public struct AppsVerifyReturn: Codable, Sendable {
   public var apps: [RaviJSON]

@@ -62,6 +62,13 @@ function failStore(op: string, error: unknown, asJson?: boolean): never {
  * A process launched by an agent turn or the gateway is refused, even when
  * its grants would cover the command (spec apps/store, "Who installs").
  */
+const exposureReturnSchema = z.object({
+  id: z.string(),
+  agent: z.string(),
+  changed: z.boolean(),
+  exposedTo: z.array(z.string()),
+});
+
 function requireOperatorTerminal(op: string, asJson?: boolean): void {
   if (!hasRuntimeInvocationContext()) return;
   const message = `${op} runs only in the operator's own terminal, not from an agent turn or the gateway.`;
@@ -447,15 +454,17 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "uninstall", description: "Remove a store app (kept in the store's trash)" })
+  @Command({
+    name: "uninstall",
+    description: "Remove a store app (kept in the store's trash). It only takes power away, so a turn may run it too",
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "uninstall", risk: "medium" })
-  @CliOnly()
+  @Returns(z.object({ uninstalled: z.literal(true), id: z.string(), version: z.string(), trash: z.string() }))
   async uninstall(
     @Arg("id", { description: "Installed app id" }) id: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     const op = "apps uninstall";
-    requireOperatorTerminal(op, asJson);
     try {
       const result = uninstallApp(appId(op, id, asJson));
       const payload = { uninstalled: true, ...result };
@@ -509,16 +518,18 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "revoke", description: "Hide a store app from one agent" })
+  @Command({
+    name: "revoke",
+    description: "Hide a store app from one agent. It only takes power away, so a turn may run it too",
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "revoke", risk: "low" })
-  @CliOnly()
+  @Returns(exposureReturnSchema)
   async revoke(
     @Arg("id", { description: "Installed app id" }) id: string,
     @Option({ flags: "--agent <agent>", description: "Agent id" }) agent?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     const op = "apps revoke";
-    requireOperatorTerminal(op, asJson);
     if (!agent) {
       contractFail(op, "USAGE_ERROR", "--agent is required.", {
         asJson,

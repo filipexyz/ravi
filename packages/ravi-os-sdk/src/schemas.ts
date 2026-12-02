@@ -11527,6 +11527,54 @@ export const AppsRefreshReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `apps.revoke`. */
+export const AppsRevokeInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Agent id",
+      "type": "string"
+    },
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `apps.revoke`. */
+export const AppsRevokeReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "exposedTo": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "agent",
+    "changed",
+    "exposedTo"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `apps.run`. */
 export const AppsRunInputSchema = {
   "additionalProperties": false,
@@ -12653,6 +12701,85 @@ export const AppsTrustReturnSchema = {
       "type": "object"
     }
   ]
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `apps.uninstall`. */
+export const AppsUninstallInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `apps.uninstall`. */
+export const AppsUninstallReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "trash": {
+      "type": "string"
+    },
+    "uninstalled": {
+      "const": true,
+      "type": "boolean"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "uninstalled",
+    "id",
+    "version",
+    "trash"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `apps.untrust`. */
+export const AppsUntrustInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "App id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `apps.untrust`. */
+export const AppsUntrustReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string"
+    },
+    "trusted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "trusted",
+    "changed"
+  ],
+  "type": "object"
 } as const satisfies SdkJsonSchema;
 
 /** JSON Schema for the input body of `apps.verify`. */

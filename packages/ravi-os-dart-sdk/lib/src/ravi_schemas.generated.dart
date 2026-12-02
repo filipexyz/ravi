@@ -11608,6 +11608,56 @@ class RaviSchemas {
 }
 ''';
 
+  static const appsRevokeInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Agent id",
+      "type": "string"
+    },
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsRevokeReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "exposedTo": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "agent",
+    "changed",
+    "exposedTo"
+  ],
+  "type": "object"
+}
+''';
+
   static const appsRunInputSchema = r'''
 {
   "additionalProperties": false,
@@ -12743,6 +12793,89 @@ class RaviSchemas {
       "type": "object"
     }
   ]
+}
+''';
+
+  static const appsUninstallInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsUninstallReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "trash": {
+      "type": "string"
+    },
+    "uninstalled": {
+      "const": true,
+      "type": "boolean"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "uninstalled",
+    "id",
+    "version",
+    "trash"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsUntrustInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "App id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsUntrustReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string"
+    },
+    "trusted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "trusted",
+    "changed"
+  ],
+  "type": "object"
 }
 ''';
 

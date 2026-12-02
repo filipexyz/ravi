@@ -56,13 +56,16 @@ describe("apps trust and install are no longer CLI-only", () => {
   it("both are gateway routes, so the SDK and every turn reach them", () => {
     const registry = getRegistry();
     const table = buildRouteTable(registry);
-    for (const name of ["apps.trust", "apps.install"]) {
+    for (const name of ["apps.trust", "apps.install", "apps.untrust", "apps.uninstall", "apps.revoke"]) {
       const command = registry.commands.find((entry) => entry.fullName === name);
       expect(command?.cliOnly).not.toBe(true);
       expect(command?.returns).toBeDefined();
     }
     expect(table.byPath.has("/api/v1/apps/trust")).toBe(true);
     expect(table.byPath.has("/api/v1/apps/install")).toBe(true);
+    expect(table.byPath.has("/api/v1/apps/untrust")).toBe(true);
+    expect(table.byPath.has("/api/v1/apps/uninstall")).toBe(true);
+    expect(table.byPath.has("/api/v1/apps/revoke")).toBe(true);
   });
 });
 
@@ -132,6 +135,22 @@ describe("from a turn, apps trust and install ask the owner instead of refusing"
     expect(getGrantRequest(result.requestId)).toMatchObject({ status: "approved", outcome: "applied" });
     expect(readReceipt("nba")?.exposedTo).toEqual(["nba"]);
     expect(isAppTrusted(getAppManifest("nba"))).toBe(true);
+  }, 30_000);
+
+  it("revoke and uninstall only take power away: a turn runs them directly, nobody is asked", async () => {
+    const folder = join(stateDir, "incoming/nba-reduce");
+    writeApp(folder, "nba");
+    await new AppsStoreCommands().install(undefined, undefined, folder, false, "nba", false, true, true);
+    expect(readReceipt("nba")?.exposedTo).toEqual(["nba"]);
+    const store = new AppsStoreCommands();
+    expect(await inTurn(() => store.revoke("nba", "nba", true))).toMatchObject({
+      id: "nba",
+      changed: true,
+      exposedTo: [],
+    });
+    expect(await inTurn(() => store.uninstall("nba", true))).toMatchObject({ uninstalled: true, id: "nba" });
+    expect(readReceipt("nba")).toBeNull();
+    expect(delivered).toEqual([]);
   }, 30_000);
 
   it("without --execute a turn sees the plan and who would be asked, and nobody is asked", async () => {
