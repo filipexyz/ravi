@@ -4740,7 +4740,7 @@ function parseAgentDefaultsRecord(value: string | null): Record<string, unknown>
 function runtimePermissionsForBreakGlass(value: unknown): {
   profile?: string;
   capabilities?: Array<string | Record<string, string>>;
-  contactSandbox?: string;
+  contactSandbox?: unknown;
 } {
   if (typeof value === "string") return { profile: value };
   const record = parseAgentRuntimePermissionsRecord(value);
@@ -4749,7 +4749,8 @@ function runtimePermissionsForBreakGlass(value: unknown): {
     ...(Array.isArray(record.capabilities)
       ? { capabilities: record.capabilities as Array<string | Record<string, string>> }
       : {}),
-    ...(typeof record.contactSandbox === "string" ? { contactSandbox: record.contactSandbox } : {}),
+    // Raw, any type: the guard reads it with the runtime's rule, so an unknown value counts as restricted.
+    ...(record.contactSandbox !== undefined ? { contactSandbox: record.contactSandbox } : {}),
   };
 }
 

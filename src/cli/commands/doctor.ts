@@ -26,6 +26,7 @@ import {
   getAgentRuntimePermissionsConfigFromDefaults,
   isToolOrExecCapability,
 } from "../../permissions/agent-default-capabilities-provider.js";
+import { isUnknownContactSandboxValue } from "../../permissions/contact-sandbox-mode.js";
 import type { AgentConfig } from "../../router/types.js";
 import { resolveAgentRuntimeDefaultProvider } from "../../runtime/agent-session-runtime-sync.js";
 import {
@@ -2047,37 +2048,62 @@ function buildRegisteredAgentsCheck(agents: ReturnType<typeof dbListAgents>): Le
  */
 export function buildContactSandboxCheck(
   agents: ReadonlyArray<Pick<AgentConfig, "id" | "provider" | "model" | "modelPresetId" | "defaults">>,
+  resolveProvider: (
+    agent: Pick<AgentConfig, "provider" | "model" | "modelPresetId">,
+  ) => string = resolveAgentRuntimeDefaultProvider,
 ): LegacyDoctorCheck {
   const unresolved: string[] = [];
   const codex = agents.filter((agent) => {
     try {
-      return resolveAgentRuntimeDefaultProvider(agent) === "codex";
+      return resolveProvider(agent) === "codex";
     } catch (error) {
       // The provider could not be resolved (defaults unreadable, bad preset): fall back to the stored
-      // provider and say so in the check, instead of hiding the agent.
-      unresolved.push(`${agent.id}: ${error instanceof Error ? error.message : String(error)}`);
+      // provider and say so in the check, instead of hiding the agent. Only the error name and a short
+      // message: no stack, no paths beyond what the message itself carries.
+      const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      unresolved.push(`${agent.id}: ${reason.slice(0, 200)}`);
       return agent.provider === "codex";
     }
+  });
+  // A stored value nobody understands keeps the sandbox on (fail closed); the operator should find it.
+  const unknownValue = codex.filter((agent) => {
+    const permissions = agent.defaults?.runtimePermissions;
+    const raw =
+      permissions && typeof permissions === "object" && !Array.isArray(permissions)
+        ? (permissions as Record<string, unknown>).contactSandbox
+        : undefined;
+    return isUnknownContactSandboxValue(raw);
   });
   const open = codex.filter(
     (agent) =>
       agentContactSandboxMode(getAgentRuntimePermissionsConfigFromDefaults(agent.defaults ?? null)) === "agent",
   );
   const restricted = codex.length - open.length;
+  const extraDetails = [
+    ...unknownValue.map(
+      (agent) => `unknown contactSandbox value kept as restricted (fail closed): ${agent.id}; set agent or restricted`,
+    ),
+    ...unresolved.map((line) => `provider unresolved, used stored value: ${line}`),
+  ];
+  const data = {
+    codexAgents: codex.length,
+    openAgents: open.map((agent) => agent.id),
+    restrictedAgents: restricted,
+    unknownValueAgents: unknownValue.map((agent) => agent.id),
+    unresolved,
+  };
   if (open.length === 0) {
     return {
       id: "agents.contact_sandbox",
       domain: "permissions",
       title: "Codex contact sandbox",
       status: "ok",
+      ...(extraDetails.length ? { severity: "info" as const, details: extraDetails } : {}),
       summary:
         codex.length === 0
           ? "no codex agents"
           : `all ${codex.length} codex agent(s) run their contacts in the restricted sandbox`,
-      ...(unresolved.length
-        ? { details: unresolved.map((line) => `provider unresolved, used stored value: ${line}`) }
-        : {}),
-      data: { codexAgents: codex.length, openAgents: [], restrictedAgents: restricted, unresolved },
+      data,
     };
   }
   return {
@@ -2087,18 +2113,10 @@ export function buildContactSandboxCheck(
     status: "ok",
     severity: "info",
     summary: `${open.length} codex agent(s) run their contacts in the agent's own sandbox (contact sandbox off by default since 02/12): ${open.map((agent) => agent.id).join(", ")}`,
-    details: [
-      ...open.map((agent) => agent.id),
-      ...unresolved.map((line) => `provider unresolved, used stored value: ${line}`),
-    ],
+    details: [...open.map((agent) => agent.id), ...extraDetails],
     fixHint:
       "to keep a contact read-only and without network on an agent: ravi agents permissions <id> --contact-sandbox restricted --execute",
-    data: {
-      codexAgents: codex.length,
-      openAgents: open.map((agent) => agent.id),
-      restrictedAgents: restricted,
-      unresolved,
-    },
+    data,
   };
 }
 
