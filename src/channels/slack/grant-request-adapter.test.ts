@@ -18,6 +18,8 @@ import {
 import { dbGetContactChatGrant, dbListContactChatGrants } from "../../permissions/contact-chat-grants.js";
 import { setPermissionAuditPublisherForTest } from "../../permissions/denials.js";
 import { getGrantRequest } from "../../permissions/grant-requests/store.js";
+import { agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
+import { addContactTag } from "../../contacts.js";
 import {
   GRANT_REQUEST_TTL_MS,
   requestGrant,
@@ -182,6 +184,45 @@ describe("slack grant request adapter", () => {
       // Only the intent that was asked for is on the card.
       expect(card).not.toContain(SLACK_PERMISSION_GRANT_ACTION_EXACT);
       expect(card).not.toContain("static_select");
+    });
+  });
+
+  describe("widening an agent (owner only)", () => {
+    it("sends the owner a card to raise an agent and applies it on their click", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const { request } = await requestGrant(
+        {
+          plan: { profile: "agent-full-access", agentId: "xone", agentLabel: "xone", beforeProfile: "bootstrap" },
+          requester: { agentId: "main", channel: "whatsapp" },
+        },
+        serviceDeps(),
+      );
+      const card = JSON.stringify(sentRequests.at(-1)?.data.blocks);
+      expect(card).toContain("agent:xone");
+      expect(card).toContain("full-access");
+      expect(card).toContain("every chat");
+      expect(card).not.toContain("contact:");
+
+      const outcome = await handleSlackGrantRequestInteraction(click(request.id), slackDeps);
+      expect(outcome).toEqual({ handled: true, result: "approved" });
+      expect(getGrantRequest(request.id)).toMatchObject({ status: "approved", outcome: "applied" });
+      expect(agentRuntimeProfileOf("xone")).toBe("full-access");
+      expect(JSON.stringify(responses.at(-1)?.payload)).toContain("is now full-access");
+    });
+
+    it("says the executor gets admin in every chat when the contact request widens it", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      await requestGrant(
+        {
+          plan: { ...plan(), raiseExecutorCeiling: true as const },
+          requester: { agentId: "main", channel: "whatsapp" },
+        },
+        serviceDeps(),
+      );
+      const card = JSON.stringify(sentRequests.at(-1)?.data.blocks);
+      expect(card).toContain("Breno");
+      expect(card).toContain("every chat");
+      expect(card).not.toContain("its own permissions are not changed");
     });
   });
 
