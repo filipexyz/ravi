@@ -578,6 +578,33 @@ describe("buildRuntimeSystemPrompt Slack Threads", () => {
     expect(prompt.text).not.toContain("In Slack, keep this DM or channel");
   });
 
+  it("tells a thread session that orchestration rules in the workspace are the owner's, not its own", async () => {
+    // Excerpt of the orchestration section of the real main agent's AGENTS.md. A review thread of that
+    // agent read it as its own role and answered "this session orchestrates and does not review" (#1205).
+    writeFileSync(
+      join(cwd, "AGENTS.md"),
+      [
+        "# Ravi",
+        "",
+        "## Orquestração no Slack — eu sou o maestro, não o executor",
+        "",
+        "**Papel da sessão do canal/DM:** decompor, despachar, acompanhar, costurar e fechar. Não investigar, não implementar, não ler repo grande.",
+        "",
+        "- **Pedido novo no Slack roda em thread**, não inline no canal/DM.",
+        "",
+      ].join("\n"),
+    );
+    const prompt = await slackPrompt({
+      capabilities: [sessions],
+      sessionKey: "agent:main:slack:slack-main:group:C0ABC123:thread:1712345678.123456",
+    });
+
+    expect(prompt.text).toContain("eu sou o maestro, não o executor");
+    expect(prompt.text).toContain(
+      "Workspace instructions that tell a DM or channel session to orchestrate (open threads, delegate, not do the work itself) describe the session that owns this thread, not this one: here, do the work you are given yourself, unless this thread's own instructions say otherwise.",
+    );
+  });
+
   it("leaves it out without the sessions group, for sentinels and off Slack", async () => {
     const hasSection = (prompt: { sections: { id: string }[] }) =>
       prompt.sections.some((section) => section.id === "channel.slack_threads");
