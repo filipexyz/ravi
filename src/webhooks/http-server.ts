@@ -363,6 +363,7 @@ export function startWebhookHttpServer(config: WebhookHttpServerConfig): Webhook
       hostname: config.host,
       port: config.port,
       fetch: (request) => handleRequest(request, config, gatewayCtx),
+      allowRequestIdleExtension: Boolean(gatewayCtx),
     }),
   ) as ServeLike;
 
