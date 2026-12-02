@@ -154,7 +154,14 @@ function buildGrantRequestCard(request: GrantRequestRecord, userId: string) {
           ...(plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
           ...(plan.executorBeforeProfile ? { executorBeforeProfile: plan.executorBeforeProfile } : {}),
         }
-      : { agentId: plan.agentId, agentLabel: plan.agentLabel, beforeProfile: plan.beforeProfile },
+      : plan.profile === "agent-contact-sandbox"
+        ? {
+            agentId: plan.agentId,
+            agentLabel: plan.agentLabel,
+            beforeProfile: plan.beforeContactSandbox,
+            contactSandbox: true as const,
+          }
+        : { agentId: plan.agentId, agentLabel: plan.agentLabel, beforeProfile: plan.beforeProfile },
   });
 }
 
@@ -236,7 +243,9 @@ export async function handleSlackGrantRequestInteraction(
       ? "grant failed"
       : isContactChatGrantPlan(request.plan)
         ? `Full access for ${request.plan.contactLabel} in ${request.plan.chatLabel}`
-        : `Agent ${request.plan.agentLabel} is now full-access`;
+        : request.plan.profile === "agent-contact-sandbox"
+          ? `Agent ${request.plan.agentLabel} now runs its contacts in its own sandbox`
+          : `Agent ${request.plan.agentLabel} is now full-access`;
   const final = buildSlackApprovalFinalMessage({
     type: "permission",
     outcome: approved ? "approved" : "rejected",
