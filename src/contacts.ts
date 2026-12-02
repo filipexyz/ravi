@@ -25,7 +25,11 @@ import { isPermissionPolicyTag, normalizePermissionTag } from "./permissions/per
 import { detachTagFromSelector, searchTagBindingsForSelector } from "./tags/service.js";
 import { buildSqlWhereClause, countRows, normalizeLimitOffsetPage, type ListPage } from "./utils/pagination.js";
 import { nats } from "./nats.js";
-import { dbCanonicalizeDmChatForContact, dbDetachChatParticipantIdentity } from "./router/router-db.js";
+import {
+  dbCanonicalizeDmChatForContact,
+  dbDetachChatParticipantIdentity,
+  dbIsRetiredInstanceId,
+} from "./router/router-db.js";
 
 // Re-export shared phone helpers.
 export {
@@ -7631,13 +7635,19 @@ export function listOwnedPlatformIdentities(input: {
 export function resolveAgentPlatformIdentity(input: {
   channel: string;
   platformUserId: string;
+  /**
+   * Instance ids whose agent identities no longer count. Defaults to the
+   * soft-deleted instances: an agent stops owning a number when the instance
+   * that registered it is deleted (`omni_instance_connected` rows outlive it).
+   */
+  isRetiredInstanceId?: (instanceId: string) => boolean;
 }): PlatformIdentity | null {
   const database = ensureDb();
   const channel = normalizePlatformIdentityChannel(input.channel);
   const normalized = normalizeIdentityForChannel(channel, input.platformUserId);
   if (!channel || !normalized) return null;
 
-  const rows = database
+  const allRows = database
     .prepare(
       `
       SELECT * FROM platform_identities
@@ -7649,6 +7659,8 @@ export function resolveAgentPlatformIdentity(input: {
     )
     .all(channel, normalized) as PlatformIdentityRow[];
 
+  const isRetired = input.isRetiredInstanceId ?? dbIsRetiredInstanceId;
+  const rows = allRows.filter((row) => !(row.instance_id && isRetired(row.instance_id)));
   if (rows.length === 0) return null;
 
   const ownerIds = new Set(rows.map((row) => row.owner_id).filter((ownerId): ownerId is string => Boolean(ownerId)));
@@ -7839,7 +7851,7 @@ function findSoleAgentPlatformIdentity(
 ): PlatformIdentityRow | "ambiguous" | null {
   const normalized = normalizeIdentityForChannel(channel, platformUserId);
   if (!normalized) return null;
-  const rows = database
+  const allRows = database
     .prepare(
       `
       SELECT * FROM platform_identities
@@ -7850,6 +7862,9 @@ function findSoleAgentPlatformIdentity(
     `,
     )
     .all(channel, normalized) as PlatformIdentityRow[];
+  // An agent identity registered by a since-deleted instance no longer owns
+  // the number (same rule as resolveAgentPlatformIdentity).
+  const rows = allRows.filter((row) => !(row.instance_id && dbIsRetiredInstanceId(row.instance_id)));
   if (rows.length === 0) return null;
   const ownerIds = new Set(rows.map((row) => row.owner_id).filter((ownerId): ownerId is string => Boolean(ownerId)));
   if (ownerIds.size !== 1) return "ambiguous";

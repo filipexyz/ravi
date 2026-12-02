@@ -370,6 +370,7 @@ Raw transport caches such as `omni_group_metadata` MAY remain after migration, b
 
 - A single person with phone, WhatsApp, Telegram, email, and other active channel identities resolves to one contact.
 - A Ravi agent with a WhatsApp, Telegram, or other active channel identity resolves as an agent-owned platform identity, not a human contact.
+- An agent-owned platform identity registered by an instance that was later deleted (for example an `omni_instance_connected` row) MUST NOT make that number agent-origin anywhere: once every instance row carrying its `instance_id` is soft-deleted, sender resolution and inbound intake ignore it, and the number resolves as a person again. An `instance_id` no instance row knows is not proof of retirement and keeps counting. Restoring the instance makes the identity count again.
 - A WhatsApp group does not appear as a human contact.
 - A group or shared session can have multiple contact participants without overwriting session identity.
 - Messages/events in multi-contact sessions preserve the actor that produced each message.
