@@ -29,7 +29,6 @@ const STRANGER = `${STRANGER_PN}@s.whatsapp.net`;
 
 /**
  * Known defects, by the id the audit report gives them (research note 2026-12-02, "auditoria whatsapp nativo").
- * WA-1 (fixed in #1202): the answer of a native turn went to the backend egress, which had no sink for WhatsApp.
  * WA-2: an inbound media without a caption becomes an empty text block the backend schema refuses; held forever.
  * WA-3: an agent identity on another LIVE instance makes the owner's own DM "agent-origin": acked and dropped.
  * WA-4: routing and runtime logs carry the sender's number, the LID and the start of the agent's answer.
@@ -154,7 +153,7 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     expect(sessions).toHaveLength(1);
   });
 
-  it("the agent's answer reaches sendText once, in the chat it came from (WA-1)", async () => {
+  it("the agent's answer reaches sendText once, in the chat it came from", async () => {
     await sendDm(loop(), "texto m-text-2");
     await waitForPrompt(loop(), "m-text-2");
     await loop().server.waitFor("the answer to m-text-2", () =>
@@ -163,18 +162,17 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     await quietFor(1_000);
     const answers = loop().server.sent.filter((message) => String(message.args.text ?? "").includes("m-text-2"));
     expect(answers).toHaveLength(1);
+    expect(answers[0]!.op).toBe("sendText");
     expect(answers[0]!.args.to).toBe(OWNER);
   });
 
-  it("the egress finds the line's sinks: no SINK_UNAVAILABLE and no failed projection for a native turn (WA-1)", async () => {
+  it("the turn's events project: no missing sink for the answer (turn.complete) nor for the working state (status)", async () => {
     await sendDm(loop(), "texto m-text-3");
     await waitForPrompt(loop(), "m-text-3");
     await loop().server.waitFor("the answer to m-text-3", () =>
       loop().server.sent.some((message) => String(message.args.text ?? "").includes("m-text-3")),
     );
-    await quietFor(1_000);
-    // The live symptom had both halves: the answer (`turn.complete`, output sink) and the working state (`status`,
-    // runtime event sink). The WhatsApp driver now registers both sinks on its host lease.
+    await quietFor(500);
     expect(loop().logLinesWith("SINK_UNAVAILABLE")).toEqual([]);
     expect(loop().logLinesWith("Channel runtime event projection failed")).toEqual([]);
   });

@@ -212,6 +212,8 @@ export class FullLoop {
     await ensureSessionPromptsStream();
     await ensureRaviEventsStream();
     setChannelBackendEgressRequesterForRuntime(createChannelBackendEgressRequester());
+    // `startRefresh` only schedules refreshes: a process that booted another loop before still holds that loop's config.
+    configStore.refresh();
     await configStore.startRefresh();
     this.bot = new RaviBot({ config: loadConfig(), onFatalRuntimeError: (error) => this.fatalErrors.push(error) });
     await this.bot.start();
