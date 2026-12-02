@@ -33,7 +33,13 @@ import {
   PROVIDER_CAPACITY_EXHAUSTED_MESSAGE,
   PROVIDER_CAPACITY_UNSAFE_MESSAGE,
 } from "../runtime/provider-capacity-retry.js";
-import { isRuntimeCredentialResolutionFailure } from "../runtime/public-failure.js";
+import {
+  classifyCredentialResolutionFailureText,
+  classifyPersonFailureText,
+  isRuntimeCredentialResolutionFailure,
+  providerFailureStatus,
+} from "../runtime/public-failure.js";
+import type { PersonFailure } from "../runtime/person-failure-sentence.js";
 import type { RuntimeEvent } from "../runtime/types.js";
 import { logger } from "../utils/logger.js";
 import type { ChannelBackendEgressRequester } from "./backend-egress.js";
@@ -1100,9 +1106,24 @@ function safeRuntimeError(correlationId: string, retryable: boolean, errorText?:
   });
 }
 
-type ChannelRuntimeFailureClass = Pick<ChannelSafeError, "code" | "category" | "retryable">;
+type ChannelRuntimeFailureClass = Pick<ChannelSafeError, "code" | "category" | "retryable" | "reason" | "retryAt">;
 
-export function classifyChannelRuntimeFailure(errorText: string, recoverable: boolean): ChannelRuntimeFailureClass {
+function withPersonReason(base: ChannelRuntimeFailureClass, person: PersonFailure | null): ChannelRuntimeFailureClass {
+  if (!person) return base;
+  return {
+    ...base,
+    reason: person.reason,
+    ...(person.retryAt !== undefined && Number.isSafeInteger(Math.round(person.retryAt)) && person.retryAt > 0
+      ? { retryAt: Math.round(person.retryAt) }
+      : {}),
+  };
+}
+
+export function classifyChannelRuntimeFailure(
+  errorText: string,
+  recoverable: boolean,
+  now = Date.now(),
+): ChannelRuntimeFailureClass {
   const text = errorText.trim();
   if (text === PROVIDER_CAPACITY_UNSAFE_MESSAGE) {
     return { code: "OVERLOADED", category: "capacity", retryable: false };
@@ -1111,7 +1132,10 @@ export function classifyChannelRuntimeFailure(errorText: string, recoverable: bo
     return { code: "OVERLOADED", category: "capacity", retryable: true };
   }
   if (isRuntimeCredentialResolutionFailure(text)) {
-    return { code: "UNAVAILABLE", category: "availability", retryable: false };
+    return withPersonReason(
+      { code: "UNAVAILABLE", category: "availability", retryable: false },
+      classifyCredentialResolutionFailureText(text),
+    );
   }
   const httpStatus = providerFailureStatus(text);
   const providerCode = /provider error \(([a-z0-9_]+)\)/i.exec(text)?.[1];
@@ -1125,19 +1149,20 @@ export function classifyChannelRuntimeFailure(errorText: string, recoverable: bo
     ...(httpStatus !== undefined ? { httpStatus } : {}),
     ...(providerCode ? { providerCode } : {}),
   });
+  const person = classifyPersonFailureText(text, now);
   switch (kind) {
     case "rate_limited":
-      return { code: "RATE_LIMITED", category: "capacity", retryable: true };
+      return withPersonReason({ code: "RATE_LIMITED", category: "capacity", retryable: true }, person);
     case "provider_overloaded":
-      return { code: "OVERLOADED", category: "capacity", retryable: true };
+      return withPersonReason({ code: "OVERLOADED", category: "capacity", retryable: true }, person);
     case "network_transient":
-      return { code: "UNAVAILABLE", category: "availability", retryable: true };
+      return withPersonReason({ code: "UNAVAILABLE", category: "availability", retryable: true }, person);
     case "billing_blocked":
     case "quota_exhausted":
     case "auth_invalid":
     case "permission_denied":
       // The operator's provider account has to change; retrying will not help.
-      return { code: "UNAVAILABLE", category: "availability", retryable: false };
+      return withPersonReason({ code: "UNAVAILABLE", category: "availability", retryable: false }, person);
     default:
       return { code: "INTERNAL", category: "internal", retryable: recoverable };
   }
@@ -1145,16 +1170,6 @@ export function classifyChannelRuntimeFailure(errorText: string, recoverable: bo
 
 // Provider failures the classifier recognizes from text alone, with no status.
 const PROVIDER_FAILURE_TEXT = /\b(?:insufficient (?:balance|credits)|out of extra usage|overloaded)\b/i;
-
-// Provider SDKs put the HTTP status in the message: OpenAI-compatible clients
-// (pi) as "402 Insufficient Balance", claude-provider as "(http_402)".
-function providerFailureStatus(text: string): number | undefined {
-  const match =
-    /^(?:Error:\s*)?([45]\d\d)\s/.exec(text) ??
-    /\bhttp_([45]\d\d)\b/i.exec(text) ??
-    /\b(?:HTTP|status(?: code)?)[\s:=]+([45]\d\d)\b/i.exec(text);
-  return match ? Number(match[1]) : undefined;
-}
 
 function channelAssistantPhase(metadata: RuntimeEvent["metadata"]): "commentary" | "final_answer" | "unknown" {
   const phase = metadata?.item?.phase;

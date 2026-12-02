@@ -47,6 +47,19 @@ Expected:
 - original command retries after refresh;
 - revoked/invalid refresh deletes local credentials and asks the user to login.
 
+## Login Lost Debug
+
+Symptom: Console commands answer `AUTH_REQUIRED`/`AUTH_EXPIRED` and
+`ravi cloud scope show` has no organization.
+
+- `cat ~/.ravi/cloud-auth/login-lost.json` names when and with which code the
+  login was lost (no token in it);
+- a daemon log line "CLI credentials were already refreshed by another local
+  process" is the Console's race answer: two processes refreshed at once;
+- `~/.ravi/cloud-auth/refresh.lock` exists only while a refresh runs; a lock
+  older than two minutes or whose pid is gone is broken by the next refresh;
+- only the operator's `ravi login` brings the login back; agents report it.
+
 ## Publish Debug
 
 ```bash

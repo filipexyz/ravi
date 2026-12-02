@@ -1,4 +1,9 @@
 import { describe, expect, it, mock } from "bun:test";
+import { renderChannelBackendSafeError } from "../backend-text-sinks.js";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "../../runtime/person-failure-sentence.js";
+
+const S = PERSON_FAILURE_SENTENCES;
+const notice = (sentence: string) => `${PERSON_FAILURE_PREFIX}${sentence}`;
 import type { ChannelOutputEnvelope, ChannelOutputSink } from "../backend.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
 import {
@@ -65,39 +70,64 @@ describe("renderSlackBackendOutput", () => {
         error: { code: "INTERNAL", category: "internal", retryable: false },
         emittedAt: "2026-09-22T12:00:00.000Z",
       }),
-    ).toBe("The agent could not complete this request because of an internal error.");
+    ).toBe(notice(S.internalFinal));
   });
 });
 
 describe("renderSlackSafeError", () => {
   it("warns about completed work for replay-unsafe capacity without inviting a retry", () => {
     const rendered = renderSlackSafeError({ code: "OVERLOADED", category: "capacity", retryable: false });
-    expect(rendered).toBe(
-      "The agent's model provider is overloaded right now. Your session and completed work are preserved; this turn was not repeated to avoid duplicate actions.",
-    );
-    expect(rendered).not.toContain("try again");
+    expect(rendered).toBe(notice(S.capacityUnsafe));
+    expect(rendered).not.toContain("Tente de novo");
     expect(renderSlackSafeError({ code: "OVERLOADED", category: "capacity", retryable: true })).toBe(
-      "The agent's model provider is overloaded right now. Please try again shortly.",
+      notice(S.providerUnavailable),
     );
   });
 
+  // Portuguese, a friendly reason and when it comes back (decision dec_51454dff79b149eda3ea514ba4483c12).
   it("renders a readable sentence per code", () => {
     expect(renderSlackSafeError({ code: "UNAVAILABLE", category: "availability", retryable: false })).toBe(
-      "The agent is unavailable because of a problem with its model provider account. Please contact the operator.",
+      notice(S.accountProblem),
     );
     expect(renderSlackSafeError({ code: "UNAVAILABLE", category: "availability", retryable: true })).toBe(
-      "The agent is temporarily unavailable. Please try again later.",
+      notice(S.providerUnavailable),
     );
-    expect(renderSlackSafeError({ code: "RATE_LIMITED", category: "capacity", retryable: true })).toContain(
-      "rate limiting",
+    expect(renderSlackSafeError({ code: "RATE_LIMITED", category: "capacity", retryable: true })).toBe(
+      notice(S.rateLimited),
     );
-    expect(renderSlackSafeError({ code: "OVERLOADED", category: "capacity", retryable: true })).toContain("overloaded");
-    expect(renderSlackSafeError({ code: "INTERNAL", category: "internal", retryable: true })).toBe(
-      "The agent could not complete this request because of an internal error. Please try again.",
+    expect(renderSlackSafeError({ code: "PERMISSION_DENIED", category: "authorization", retryable: false })).toBe(
+      notice(S.permissionDenied),
     );
-    expect(renderSlackSafeError(undefined)).toBe(
-      "The agent could not complete this request because of an internal error.",
-    );
+    expect(renderSlackSafeError({ code: "INTERNAL", category: "internal", retryable: true })).toBe(notice(S.internal));
+    expect(renderSlackSafeError(undefined)).toBe(notice(S.internal));
+  });
+
+  it("says why and when it comes back when the core gave a reason", () => {
+    const now = Date.UTC(2026, 11, 2, 15, 0, 0);
+    expect(
+      renderChannelBackendSafeError(
+        {
+          code: "UNAVAILABLE",
+          category: "availability",
+          retryable: false,
+          reason: "usage_limit",
+          retryAt: now + 3 * 24 * 60 * 60_000,
+        },
+        now,
+      ),
+    ).toBe(notice("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias."));
+    expect(
+      renderChannelBackendSafeError(
+        { code: "UNAVAILABLE", category: "availability", retryable: false, reason: "no_credit" },
+        now,
+      ),
+    ).toBe(notice(S.noCredit));
+    expect(
+      renderChannelBackendSafeError(
+        { code: "RATE_LIMITED", category: "capacity", retryable: true, retryAfterMs: 5 * 60_000 },
+        now,
+      ),
+    ).toBe(notice("O serviço de IA está limitando os pedidos agora. Tente de novo em cerca de 5 minutos."));
   });
 });
 

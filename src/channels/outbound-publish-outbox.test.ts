@@ -18,6 +18,7 @@ import {
   sqliteChannelOutboundPublishOutboxStore,
 } from "./outbound-publish-outbox.js";
 import type { ChannelOutboundJob } from "./outbound-stream.js";
+import { formatUserFacingTurnFailure } from "../runtime/public-failure.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 
 let stateDir: string | null = null;
@@ -663,7 +664,8 @@ function makeJob(
 }
 
 describe("channel outbound publish outbox coalescing", () => {
-  const unavailableText = "Error: The agent is temporarily unavailable. Please try again later.";
+  // The chat line a transport failure maps to (public-failure.ts), as it is delivered.
+  const unavailableText = formatUserFacingTurnFailure("Connection error.");
 
   it("discards duplicate provider-unavailable notices for the same channel and chat", async () => {
     const now = Date.UTC(2026, 9, 27, 13, 36);
