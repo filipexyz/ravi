@@ -530,7 +530,12 @@ describe("permissions request: the owner approves widening an agent", () => {
     // Another admin cannot decide it; nothing changes until the owner approves.
     expect(decide(asked.requestId, admin, APPROVAL_TEST_SLACK_OWNER_PHONE)).toMatchObject({ reason: "not_grantor" });
     expect(agentContactSandboxOf("plain")).toBe("restricted");
-    expect(decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE)).toMatchObject({
+    // Applied even where an agent scope is live: the owner's approval of this exact plan is what opens it.
+    expect(
+      runWithContext({ agentId: "main", sessionName: "main", suppressCliOutput: true }, () =>
+        decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE),
+      ),
+    ).toMatchObject({
       request: { status: "approved", outcome: "applied" },
     });
     expect(agentContactSandboxOf("plain")).toBe("agent");
