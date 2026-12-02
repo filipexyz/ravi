@@ -303,12 +303,14 @@ export function previewBreakGlassRefusal(check: () => void): CliExpectedError | 
 /**
  * Plan fields a refused preview carries. Flat, typed keys so the remote relay
  * keeps them (remote-gateway.ts projects plan keys by suffix and value shape).
+ * `owner-request`: the owner approves it in their channel (`permissions request`);
+ * `operator-terminal`: only the host terminal applies it today.
  */
-export function breakGlassPreviewPlanFields(): {
+export function breakGlassPreviewPlanFields(mode: "operator-terminal" | "owner-request" = "operator-terminal"): {
   approvalRequired: true;
-  approvalMode: "operator-terminal";
+  approvalMode: "operator-terminal" | "owner-request";
 } {
-  return { approvalRequired: true, approvalMode: "operator-terminal" };
+  return { approvalRequired: true, approvalMode: mode };
 }
 
 /**

@@ -193,9 +193,12 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
 - A command with a write brake (dry-run by default) runs the same break-glass
   check its write runs; on the preview the refusal becomes part of the plan,
   never the result. The plan carries `approvalRequired: true` and
-  `approvalMode: "operator-terminal"` (flat, typed keys the remote relay keeps);
-  the message and `suggestedAction` say who applies it (the refusal's own
-  operator command), not "re-run with --execute". Today: `agents permissions`
+  `approvalMode` (flat, typed keys the remote relay keeps): `owner-request`
+  when the owner can approve it in their own channel (raising an agent:
+  `ravi permissions request full-access --to agent:<id>`), `operator-terminal`
+  when only the host terminal applies it today (`contactSandbox agent`, a
+  break-glass contact merge). The message and `suggestedAction` say who applies
+  it and how, not "re-run with --execute". Today: `agents permissions`
   and `contacts merge` (`previewBreakGlassRefusal`, `breakGlassPreviewPlanFields`).
 - The write path is unchanged: `--execute` from an agent turn is still refused
   with `FULL_ACCESS_APPROVAL_REQUIRED`, and only break-glass refusals turn into a

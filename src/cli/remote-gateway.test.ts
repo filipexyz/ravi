@@ -1307,6 +1307,18 @@ describe("remote gateway exit taxonomy", () => {
     expect(refused?.details.suggestedAction).toContain("operator");
     expect(refused?.details.suggestedAction).not.toContain("adding --execute");
     expect(JSON.stringify(refused?.envelope())).not.toContain("private server text");
+    // Raising an agent: the owner approves it in their channel; the command is rebuilt from the validated agent id.
+    const owner = brake({
+      agentId: "victim",
+      afterProfile: "full-access",
+      approvalRequired: true,
+      approvalMode: "owner-request",
+    });
+    expect(owner?.message).toContain("owner's approval");
+    expect(owner?.details.suggestedAction).toContain(
+      "ravi permissions request full-access --to agent:victim --execute",
+    );
+    expect(owner?.details.suggestedAction).not.toContain("terminal");
     // A plain dry-run keeps the "re-run with --execute" advice.
     const plain = brake({ agentId: "victim", afterProfile: "bootstrap" });
     expect(plain?.message).toContain("Re-run with --execute");
