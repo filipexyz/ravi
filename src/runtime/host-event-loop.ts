@@ -135,7 +135,6 @@ import {
   isRecoverableOpenToolsOrInterruptFailure,
   PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE,
   operatorRuntimeFailureDetail,
-  publicRuntimeFailureDetail,
   shouldEmitUserFacingTurnFailure,
 } from "./public-failure.js";
 import { isTransportFailureMessage } from "./transport-failure.js";
@@ -4902,6 +4901,9 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               random: options.capacityRetryRuntime?.random,
             });
         let capacityTerminalReason: string | undefined;
+        // The provider's own failure text when capacity retries run out: the chat gets the capacity
+        // sentence, agents and the operator keep this cause (operatorCause below).
+        let capacityProviderError: string | undefined;
         if (capacityDecision.action !== "not_capacity") {
           // A failed first turn still owns a valid provider thread. Persist its
           // opaque state exactly as on success, without resetting prior context.
@@ -5045,6 +5047,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                 ? PROVIDER_CAPACITY_EXHAUSTED_REASON
                 : "provider_capacity_retry_unsafe";
           }
+          capacityProviderError = event.error;
           event = {
             ...event,
             error:
@@ -5495,6 +5498,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           // the chat channel keeps the provider's original failure text.
           log.warn("Runtime credential provider failure", { runId, sessionName, error: operatorError });
         }
+        // Retries that ran out replace the provider's text with the capacity sentence for the chat.
+        // Agents and the operator keep the retry outcome and the provider's own cause.
+        const operatorCause =
+          capacityProviderError !== undefined && capacityTerminalReason
+            ? `${capacityTerminalReason}: ${explainRuntimeCredentialProviderFailure(capacityProviderError, streaming.currentRuntimeCredential)}`
+            : operatorError;
         if (!loginStubFailure && capturedChannelTerminal) {
           // Capacity classification happens after broker feedback. Keep the
           // original request, timestamp and fences while projecting its final
@@ -5543,8 +5552,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           recoverable: event.recoverable ?? true,
           suppressedRecoverable,
           // Observers are agents and operators: they read the cause, not the chat sentence.
-          error: operatorRuntimeFailureDetail(operatorError),
-          publicError: publicRuntimeFailureDetail(operatorError),
+          error: operatorRuntimeFailureDetail(operatorCause),
           abortReason: capacityTerminalReason ?? null,
         });
         const failedTraceTurnId = streaming.currentTraceTurnId;
@@ -5601,7 +5609,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         }
         updateOwnedLiveState({
           activity: "blocked",
-          summary: truncateLiveSummary(operatorRuntimeFailureDetail(operatorError)) || "turn failed",
+          summary: truncateLiveSummary(operatorRuntimeFailureDetail(operatorCause)) || "turn failed",
           agentId: agent.id,
           runId,
           provider: runtimeSession.provider,

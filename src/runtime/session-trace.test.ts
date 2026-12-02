@@ -7268,6 +7268,40 @@ describe("runtime session trace instrumentation", () => {
     });
   });
 
+  it("gives agents and the operator the provider's own cause when capacity retries run out", async () => {
+    const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+    setObservationPromptPublisherForTests(async (sessionName, payload) => {
+      published.push({ sessionName, payload });
+    });
+    dbCreateAgent({ id: "capacity-observer", cwd: stateDir ?? "/tmp" });
+    dbUpsertObserverRule({
+      id: "capacity-failures",
+      scope: "session",
+      sourceSession: SESSION_NAME,
+      observerAgentId: "capacity-observer",
+      observerRole: "capacity-failures",
+      observerProfileId: "compact",
+      deliveryPolicy: "end_of_turn",
+      metadata: { when: ["turn.failed"] },
+    });
+    ensureObserverBindingsForSession({ sessionName: SESSION_NAME, session: makeSession() });
+    try {
+      const result = await runCapacityScenario({ failures: 20 });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      // The chat keeps the capacity sentence.
+      const failures = result.emitted.filter((entry) => entry.data.type === "turn.failed");
+      expect(failures[0]?.data.error).toBe(PROVIDER_CAPACITY_EXHAUSTED_MESSAGE);
+      // Agents and the operator read the retry outcome and the provider's own text.
+      const cause = "provider_capacity_exhausted: Selected model is at capacity. Please try a different model.";
+      expect(getRuntimeLiveStateForSession(makeSession())?.summary).toBe(cause);
+      expect(published).toHaveLength(1);
+      expect(String(published[0]?.payload.prompt)).toContain(`end: failed: ${cause}`);
+    } finally {
+      setObservationPromptPublisherForTests();
+    }
+  });
+
   it.each([
     {
       name: "tool execution",
