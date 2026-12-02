@@ -24,7 +24,7 @@ import {
   type SlackNativeRuntime,
   type SlackSocketModeStatus,
 } from "./socket-mode.js";
-import { createChannelBackendAutomaticOutputOrigin } from "./automatic-output-origin.js";
+import { createChannelBackendAutomaticOutputOrigin } from "../backend-output-origin.js";
 
 export interface SlackNativeChannelDriverOptions {
   readonly createRuntime?: (

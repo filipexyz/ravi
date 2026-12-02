@@ -1260,6 +1260,34 @@ describe("native WhatsApp direct message, agent reply back to the chat", () => {
     }
   });
 
+  it("sends the final answer only: the narration between tool calls never reaches the chat", async () => {
+    const line = await startNativeLine();
+    try {
+      await sendDirectMessage(line.fake);
+      const metadata = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      await projectChannelRuntimeEvent({
+        metadata,
+        event: {
+          type: "assistant.message",
+          text: "Vou olhar o histórico primeiro.",
+          metadata: { item: { id: "commentary-1", phase: "commentary" } },
+        } as never,
+        occurredAt: at + 1,
+      });
+      expect(line.jobs).toHaveLength(0);
+      await projectChannelRuntimeEvent({
+        metadata,
+        event: { type: "turn.complete" } as never,
+        responseText: "Pronto.",
+        occurredAt: at + 2,
+      });
+      expect(line.jobs.map((job) => job.request.origin.responsePhase)).toEqual(["final_answer"]);
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
+  });
+
   it("a failed turn tells the chat with the safe error, through the same sink", async () => {
     const line = await startNativeLine();
     try {

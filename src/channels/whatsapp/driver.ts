@@ -8,7 +8,6 @@ import { channelOwnsMessageAt } from "../account-resolution.js";
 import type { ChannelOutputEnvelope } from "../backend.js";
 import {
   registerChannelBackendTextSinks,
-  renderChannelBackendContent,
   renderChannelBackendOutput,
   resolveChannelBackendCanonicalMessageId,
 } from "../backend-text-sinks.js";
@@ -244,7 +243,7 @@ export function createWhatsAppNativeChannelDriver(
           return { chatId: chatJid };
         },
         renderOutput: renderChannelBackendOutput,
-        renderCommentary: renderChannelBackendContent,
+        // No `renderCommentary`: a WhatsApp chat gets the final answer only, never the narration between tool calls.
         resolveCanonicalMessageId: options.output?.resolveCanonicalMessageId ?? resolveChannelBackendCanonicalMessageId,
         publishOutbound: options.output?.publishOutbound ?? ((job) => publishChannelOutboundJobDurably(job)),
         onDeferred: (result) =>

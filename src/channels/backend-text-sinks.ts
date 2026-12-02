@@ -1,6 +1,7 @@
 import { dbGetChannelBackendRuntimeState } from "../router/router-db.js";
 import type { ChannelAutomaticOutputOrigin, ChannelBackendPromptMetadata } from "../runtime/message-types.js";
 import type { ChannelOutputEnvelope, ChannelSafeError } from "./backend.js";
+import { createChannelBackendAutomaticOutputOrigin } from "./backend-output-origin.js";
 import { NativeChannelDriverContractError, type NativeChannelDriverHost } from "./native/driver.js";
 import {
   ChannelOutboundPublishHandoffError,
@@ -47,21 +48,6 @@ export interface ChannelBackendTextSinkOptions {
   readonly now?: () => number;
 }
 
-const BINDING_FIELDS = ["channelInstanceId", "agentId", "chatId", "messageId", "sessionId", "turnId"] as const;
-
-/**
- * The automatic-output provenance of a backend turn: the six binding strings, copied and frozen so a later mutation of
- * the input cannot redirect queued output. It does not establish ingress provenance; the delivery boundary does.
- */
-export function channelBackendOutputOrigin(
-  binding: ChannelBackendPromptMetadata["binding"],
-): ChannelAutomaticOutputOrigin {
-  if (!binding || BINDING_FIELDS.some((field) => typeof binding[field] !== "string" || !binding[field].trim())) {
-    throw new NativeChannelDriverContractError("runtime_surface_mismatch");
-  }
-  return Object.freeze({ kind: "channel_backend", binding: Object.freeze({ ...binding }) });
-}
-
 /**
  * Registers the terminal-output sink and the runtime-event sink of a native channel connection, so a turn the channel
  * backend accepted can answer: the final text or safe error becomes a durable `CHANNEL_OUTBOUND` text job (the same
@@ -73,7 +59,7 @@ export function registerChannelBackendTextSinks(
   host: Pick<NativeChannelDriverHost, "registerOutputSink" | "registerRuntimeEventSink">,
   options: ChannelBackendTextSinkOptions,
 ): () => void {
-  const automaticOrigin = options.automaticOrigin ?? channelBackendOutputOrigin;
+  const automaticOrigin = options.automaticOrigin ?? createChannelBackendAutomaticOutputOrigin;
   const target = (destination: ChannelBackendTextDestination, canonicalChatId: string) => ({
     channel: options.provider,
     accountId: options.accountId,
