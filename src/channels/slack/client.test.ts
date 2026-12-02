@@ -95,6 +95,45 @@ describe("Slack Web API client", () => {
       expect(contract.envelope().error).toMatchObject({ retryable: true, transient: true, mayHaveRun: false });
     });
 
+    it("says the upload went up but was not shared when the last step never reached Slack", async () => {
+      const fetchImpl = mock(async (url: string | URL | Request) => {
+        const target = String(url);
+        if (target.endsWith("/files.getUploadURLExternal")) {
+          return jsonResponse({ ok: true, upload_url: "https://files.slack.com/upload/v1/ABC", file_id: "F1" });
+        }
+        if (target.startsWith("https://files.slack.com/upload/")) return new Response("OK");
+        throw refused();
+      }) as unknown as typeof fetch;
+      const client = new SlackWebApiClient({ appToken: "app-credential", botToken: "bot-credential", fetchImpl });
+
+      const error = await client
+        .uploadTextFile({ channel: "C1", filename: "a.txt", content: "a" })
+        .catch((caught: unknown) => caught);
+
+      expect((error as Error).message).toBe(
+        "Slack files.completeUploadExternal: no connection to slack.com (ConnectionRefused); the file content was uploaded but not shared.",
+      );
+      const contract = mapExecutionErrorToContractError("slack upload", error);
+      expect(contract.envelope().error).toMatchObject({ retryable: true, mayHaveRun: true });
+    });
+
+    it("names the Hub's host when the download goes through its proxy", async () => {
+      const client = new SlackWebApiClient({
+        appToken: "app-credential",
+        botToken: "bot-credential",
+        fileProxyUrl: "https://hub.test/api/runtime/v1/slack/files",
+        fetchImpl: failingFetch(refused()),
+      });
+
+      const error = await client
+        .downloadFile({ url: "https://files.slack.com/files-pri/T1-F1/a.png", maxBytes: 10 })
+        .catch((caught: unknown) => caught);
+
+      expect((error as Error).message).toBe(
+        "Slack files.download: no connection to hub.test (ConnectionRefused); nothing was sent.",
+      );
+    });
+
     it("names a file upload and a file download that never reached their host", async () => {
       const calls: string[] = [];
       const fetchImpl = mock(async (url: string | URL | Request) => {
