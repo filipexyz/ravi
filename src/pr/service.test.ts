@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preparePublication, executePublication } from "./service.js";
 import { publicationFixture } from "./test-fixture.js";
-import { prError, projectPublicationDetails } from "./contracts.js";
+import { prError, projectPublicationDetails, publicationFailureHeadline } from "./contracts.js";
 import { githubClient, GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
 import { parseCommit, LocalGit } from "./git.js";
 import { ContractError } from "../cli/agent-contract.js";
@@ -428,8 +428,14 @@ describe("verified Git Data API publication", () => {
     expect(error.message).toContain("181s budget in phase objects");
     expect(error.message).toContain("after uploading 1 of 3 objects");
     expect(error.message).toContain("RAVI_PR_PUBLISH_TIMEOUT_MS");
+    // The variable is read where the publication runs: for a session turn, the daemon, not the caller's shell (E12).
+    expect(error.message).toContain("the process that publishes (the daemon, for a session turn)");
     // What a gateway caller receives: the allowlist keeps the progress, not just the code.
     expect(projectPublicationDetails(error.details)).toMatchObject({ timeout: error.details.timeout });
+    // ...and the headline the remote CLI builds from it says the same progress without the daemon's text.
+    expect(publicationFailureHeadline("PUBLICATION_TIMEOUT", projectPublicationDetails(error.details))).toContain(
+      "181s budget in phase objects, after GitHub confirmed 1 of 3 objects",
+    );
     expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
   });
 
