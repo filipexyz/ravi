@@ -3,6 +3,7 @@ import { SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import {
   formatUserFacingTurnFailure,
+  hasProviderTextSignature,
   isOpenToolsTurnFailure,
   isProviderUnavailableChatText,
   isRecoverableOpenToolsOrInterruptFailure,
@@ -237,11 +238,52 @@ describe("public runtime failures", () => {
     ["404 arquivos processados antes da falha", undefined],
     // One common word after the number is not a reason phrase (review N2 of #1231).
     ["404 not found in registry for agent main", undefined],
+    // Ordinary words count only as the whole reason, at the end or before a separator (review N2 of #1234).
+    ["401 unauthorized", 401],
+    ["403 forbidden: the token lacks the scope", 403],
+    ["529 overloaded", 529],
+    ["402 payment required.", 402],
+    // ...also at the end of its line or before a JSON body, as a stack or a body follows it (review N1 of #1236).
+    ["401 unauthorized\n    at fetch (x.js:1)", 401],
+    ['401 unauthorized {"error":1}', 401],
+    ["529 overloaded\nretry later", 529],
+    ["403 forbidden\r\nVia: proxy", 403],
+    ["401 unauthorized - invalid key", 401],
+    // A hyphen joined to the word makes another word (review N2 of #1236).
+    ["403 forbidden-by-policy rule broke", undefined],
+    ["403 forbidden words in text", undefined],
+    ["529 overloaded queue drained before the retry", undefined],
     ["500 upstream failures recorded today", undefined],
     ["500 mensagens na fila", undefined],
   ])("reads the provider's HTTP status from its text: %s", (text, status) => {
     expect(providerFailureStatus(text)).toBe(status);
   });
+
+  // Every provider error type in the closed list is a signature on its own; Ravi's own codes are not
+  // (reviews N1 and N3 of #1234).
+  it.each([
+    "api_error",
+    "overloaded_error",
+    "rate_limit_error",
+    "authentication_error",
+    "invalid_request_error",
+    "permission_error",
+    "not_found_error",
+    "billing_error",
+    "server_error",
+    "timeout_error",
+    "api_connection_error",
+    "request_too_large",
+  ])("reads the provider error type %s as the provider's signature", (type) => {
+    expect(hasProviderTextSignature(`${type}: opaque detail`)).toBe(true);
+  });
+
+  it.each(["usage_error", "safe_error", "handler_error", "schema_error"])(
+    "does not read Ravi's own code %s as a provider's signature",
+    (code) => {
+      expect(hasProviderTextSignature(`${code}: opaque detail`)).toBe(false);
+    },
+  );
 
   // Only the operator reading alone (their own direct chat, the terminal) gets the cause.
   it("puts the operator's cause and turn under the sentence, and nothing for anyone else", () => {
