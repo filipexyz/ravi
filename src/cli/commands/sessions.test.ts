@@ -949,14 +949,19 @@ describe("SessionCommands wait mode", () => {
       name: "ContractError",
       code: "SESSION_RUNTIME_FAILED",
       message:
-        "Runtime provider 'codex' requires full tool and executable access because Ravi permission hooks are unsupported",
+        "Session codex-cli-locked failed on this turn: Runtime provider 'codex' requires full tool and executable access because Ravi permission hooks are unsupported",
     });
 
     expect(publishedPrompts).toHaveLength(1);
     expect(publishedPrompts[0]?.sessionName).toBe("codex-cli-locked");
   });
 
-  it("does not expose internal runtime paths when a waited session fails", async () => {
+  type WaitedFailure = { message: string; envelope(): { error: Record<string, unknown> } };
+
+  // The caller of `sessions send --wait` is an agent or the operator. It used to get the chat
+  // sentence ("internal runtime error. Please try again."), which hid the cause it has to act on
+  // (02/12/2026 error inventory, E4). It gets the cause now; only secrets are removed.
+  it("gives the caller the cause of a waited session's failure, not the chat sentence", async () => {
     runtimeEvents = [
       {
         type: "turn.failed",
@@ -965,21 +970,45 @@ describe("SessionCommands wait mode", () => {
     ];
 
     const commands = new SessionCommands();
-    const result = (commands as any).streamToSession("main", "say hi", {
-      sessionKey: "agent:main:main",
-      name: "main",
-      agentId: "main",
-      agentCwd: "/tmp/main",
-    });
+    const caught = await (commands as any)
+      .streamToSession("main", "say hi", {
+        sessionKey: "agent:main:main",
+        name: "main",
+        agentId: "main",
+        agentCwd: "/tmp/main",
+      })
+      .catch((error: unknown) => error);
 
-    await expect(result).rejects.toThrow(
-      "The agent could not complete this request because of an internal runtime error. Please try again.",
-    );
-    await expect(result).rejects.not.toThrow("/Users/luis");
-    await expect(result).rejects.toMatchObject({
+    expect(caught).toMatchObject({
       name: "ContractError",
       code: "SESSION_RUNTIME_FAILED",
+      message:
+        "Session main failed on this turn: ENOENT: no such file or directory, scandir '/Users/luis/.cache/ravi/plugins/ravi-system/skills/slack'",
     });
+    expect((caught as WaitedFailure).message).not.toContain("internal runtime error");
+    expect((caught as WaitedFailure).envelope().error).toMatchObject({
+      cause: "ENOENT: no such file or directory, scandir '/Users/luis/.cache/ravi/plugins/ravi-system/skills/slack'",
+      suggestedAction: expect.stringContaining("ravi sessions trace main"),
+    });
+  });
+
+  it("removes secrets from the cause of a waited session's failure", async () => {
+    const token = ["sk", "abcdefghijklmnopqrstuv"].join("-");
+    runtimeEvents = [{ type: "turn.failed", error: `provider failed: Authorization: Bearer ${token}` }];
+
+    const commands = new SessionCommands();
+    const caught = await (commands as any)
+      .streamToSession("main", "say hi", {
+        sessionKey: "agent:main:main",
+        name: "main",
+        agentId: "main",
+        agentCwd: "/tmp/main",
+      })
+      .catch((error: unknown) => error);
+
+    expect(caught).toMatchObject({ code: "SESSION_RUNTIME_FAILED" });
+    expect((caught as WaitedFailure).message).toContain("provider failed");
+    expect(JSON.stringify((caught as WaitedFailure).envelope())).not.toContain(token);
   });
 
   it("does not print a success footer when send -w fails", async () => {
@@ -1592,6 +1621,17 @@ describe("SessionCommands delivery barriers", () => {
       code: "SESSION_RELAY_FAILED",
       message: "NATS connection refused",
     });
+  });
+
+  it("keeps the code of a publish failure the shared boundary classifies", async () => {
+    publishSessionPromptError = Object.assign(new Error("schema lock held by the daemon"), {
+      code: "STATE_SCHEMA_BUSY",
+    });
+    const commands = new SessionCommands();
+
+    await expect(
+      commands.execute("dev", "do the thing", undefined, undefined, undefined, false, false, true),
+    ).rejects.toMatchObject({ name: "ContractError", code: "STATE_SCHEMA_BUSY" });
   });
 
   it("keeps Inform wrapping for in-context agent sends unless --raw", async () => {
