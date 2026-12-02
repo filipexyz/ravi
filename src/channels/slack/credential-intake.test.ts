@@ -37,6 +37,7 @@ import {
   CREDENTIAL_INTAKE_BOT_BLOCK,
   handleCredentialIntakeEnvelope,
   type CredentialIntakeDependencies,
+  type CredentialIntakeRefusal,
 } from "./credential-intake.js";
 import type { SlackSocketEnvelope } from "./types.js";
 
@@ -731,6 +732,32 @@ describe("Slack private credential intake boundary", () => {
     expect(h.feedback).toHaveLength(1);
     expect(h.feedback[0]).toMatchObject({ channel: "C1", user: "U1" });
     expect(getIntakeRequest(request.id)?.status).toBe("open");
+    expect(h.published).toEqual([]);
+  });
+
+  it("tells the operator why each refusal happened while the person reads the same outcome (error inventory E7)", async () => {
+    const refusals: CredentialIntakeRefusal[] = [];
+    const h = harness({ dependencies: { refused: (refusal) => refusals.push(refusal) } });
+    const request = createIntakeRequest(metadata);
+    await h.open(request.id);
+    await h.service.handleEnvelope(submission(request.id, { user: { id: "U2" } }), h.ack);
+    await h.open(request.id);
+    const expired = createIntakeRequest(
+      { ...metadata, target: "env:ANTHROPIC_AUTH_TOKEN" },
+      { now: Date.now() - 700_000 },
+    );
+    await h.open(expired.id);
+    await h.open("intake-request-that-does-not-exist");
+
+    expect(refusals.map((refusal) => refusal.reason)).toEqual([
+      "request_mismatch",
+      "already_opened",
+      "request_expired",
+      "request_mismatch",
+    ]);
+    expect(refusals.map((refusal) => refusal.requestFound)).toEqual([true, true, true, false]);
+    expect(refusals.every((refusal) => refusal.accountId === "slack-test")).toBe(true);
+    expect(JSON.stringify(refusals)).not.toContain(SECRET);
     expect(h.published).toEqual([]);
   });
 
