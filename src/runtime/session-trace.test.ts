@@ -2552,7 +2552,7 @@ describe("runtime session trace instrumentation", () => {
     expect(isRuntimeCredentialUnavailableError(error)).toBe(true);
     if (!isRuntimeCredentialUnavailableError(error)) return;
     // Operator text keeps the label and the reason.
-    expect(error.message).toContain("trace-secret-label: status:exhausted");
+    expect(error.message).toContain("trace-secret-label refused (status exhausted)");
     expect(error.selection).toMatchObject({ runtimeProvider: PROVIDER, model: MODEL, agentId: "main" });
     expect(error.outage.kind).toBe("usage_limit");
     expect(error.outage.since).toBe(failedAt);
