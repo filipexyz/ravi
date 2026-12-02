@@ -194,6 +194,7 @@ mock.module("../decorators.js", () => ({
   CommandAccess: () => () => {},
   Scope: () => () => {},
   CliOnly: () => () => {},
+  Entrypoint: () => () => {},
   Returns: Object.assign(
     (schema: unknown) => (_target: object, method: string) => {
       registeredReturns.set(method, schema);

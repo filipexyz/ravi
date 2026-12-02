@@ -61,6 +61,7 @@ mock.module("../decorators.js", () => ({
   CommandAccess: () => () => {},
   Scope: () => () => {},
   CliOnly: () => () => {},
+  Entrypoint: () => () => {},
   Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
   Arg: () => () => {},
   Option: () => () => {},
