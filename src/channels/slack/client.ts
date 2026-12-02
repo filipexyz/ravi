@@ -858,6 +858,16 @@ export class SlackWebApiClient {
     };
   }
 
+  /** One Web API call. A connection that never opened names the method and the host it tried. */
+  private async fetchApi(method: string, init: RequestInit): Promise<Response> {
+    const url = `${this.apiBaseUrl}/${method}`;
+    try {
+      return await this.fetchImpl(url, init);
+    } catch (error) {
+      throw slackTransportError(method, url, error) ?? error;
+    }
+  }
+
   private async apiRequest<T extends SlackApiResponse>(
     method: string,
     token: string,
@@ -874,7 +884,7 @@ export class SlackWebApiClient {
     body: Record<string, unknown>,
     options: { okErrors?: readonly string[]; signal?: AbortSignal } = {},
   ): Promise<T> {
-    const res = await this.fetchImpl(`${this.apiBaseUrl}/${method}`, {
+    const res = await this.fetchApi(method, {
       method: "POST",
       headers: {
         ...this.defaultHeaders,
@@ -902,7 +912,7 @@ export class SlackWebApiClient {
     body: Record<string, unknown>,
     options: { okErrors?: readonly string[]; signal?: AbortSignal } = {},
   ): Promise<{ payload: T; headers: Headers }> {
-    const res = await this.fetchImpl(`${this.apiBaseUrl}/${method}`, {
+    const res = await this.fetchApi(method, {
       method: "POST",
       headers: {
         ...this.defaultHeaders,
@@ -938,6 +948,48 @@ const SLACK_BLOCKS_VALIDATION_ERRORS = [
   "invalid_message",
   "invalid_view",
 ] as const;
+
+/**
+ * Codes on a fetch that never reached its host: Bun's `ConnectionRefused` (also for a host name that
+ * does not resolve) and `FailedToOpenSocket`, and Node's equivalents. Bun's own sentence ("Unable to
+ * connect. Is the computer able to access the url?") names neither the host nor the request.
+ */
+const SLACK_CONNECTION_FAILURE_CODES = new Set([
+  "ConnectionRefused",
+  "FailedToOpenSocket",
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+]);
+
+/**
+ * A Slack Web API call that never reached its host. It names the method and the host it tried (never
+ * the path, the query or the token), says nothing was sent, and is retryable. The original error is
+ * the cause.
+ */
+export class SlackTransportError extends Error {
+  readonly retryable = true;
+
+  constructor(
+    readonly method: string,
+    readonly host: string,
+    readonly connectionCode: string,
+    cause: unknown,
+  ) {
+    super(`Slack ${method}: no connection to ${host} (${connectionCode}); nothing was sent.`, { cause });
+    this.name = "SlackTransportError";
+  }
+}
+
+/** The typed error for a connection that never opened, or undefined for any other failure. */
+export function slackTransportError(method: string, url: string, error: unknown): SlackTransportError | undefined {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (typeof code !== "string" || !SLACK_CONNECTION_FAILURE_CODES.has(code)) return undefined;
+  const host = URL.canParse(url) ? new URL(url).host : "the Slack API";
+  return new SlackTransportError(method, host, code, error);
+}
 
 export class SlackApiError extends CliExpectedError {
   readonly method: string;
