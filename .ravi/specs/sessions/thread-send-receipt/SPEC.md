@@ -20,6 +20,10 @@ applies_to:
   - src/cli/commands/sessions.test.ts
   - src/cli/commands/sessions-create-thread-receipt.test.ts
   - src/cli/commands/sessions-create-thread-gateway.test.ts
+  - src/sessions/thread-send-timeout.ts
+  - src/cli/remote-gateway.ts
+  - src/cli/registry.ts
+  - src/utils/event-loop-lag.ts
 owners:
   - ravi-dev
 status: active
@@ -48,6 +52,26 @@ instruction is queued, and must be able to repeat the command without queueing i
 - A blank `--idempotency-key` is no key: the content is used.
 - The core derives and reports this without knowing any channel; the stream and the receipt are the
   same for every thread transport.
+
+## A busy daemon is a typed timeout, never silence
+
+Under load (02/12, daemon at 96% CPU) the stream's ack did not arrive in time, `thread-send` answered
+`UNHANDLED_ERROR` "failed internally, do not retry", and two other attempts printed nothing with exit 0.
+
+- An idempotent prompt publish (one with a message id, as every `thread-send` has) repeats an ack `TIMEOUT` with
+  the same id, up to 3 attempts of 7 s each, inside the CLI gateway's 30 s budget. The stream's duplicate window
+  drops a second copy, so a retry never queues twice. A publish without a message id is never repeated.
+- A `duplicate` ack after this call's own timed-out attempt is that attempt's copy: the receipt says `queued`.
+  Only a `duplicate` on the first attempt means an earlier send queued it.
+- When every attempt times out, `thread-send` fails with `THREAD_SEND_TIMEOUT`: `retryable`, `transient`,
+  `mayHaveRun`, and the advice to repeat the exact same command inside 60 s. It is never `UNHANDLED_ERROR`.
+- The CLI keeps `transient` and `mayHaveRun` of a remote failure: an agent in a turn sees the same flags as the
+  terminal.
+- A 2xx gateway answer with no body is `GATEWAY_EMPTY_RESPONSE` (retryable, may have run), never an empty
+  exit 0: the dispatcher answers every success with JSON (at least `{}`).
+- The daemon measures its own event-loop lag and, when it runs more than 500 ms late, logs the worst lag, its CPU
+  share and the oldest gateway commands in flight (at most one line per 10 s), so the next saturation names
+  what kept it busy.
 
 ## create-thread receipt
 
