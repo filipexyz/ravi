@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 const callerDir = mkdtempSync(join(tmpdir(), "ravi-artifacts-cli-caller-"));
 mkdirSync(join(callerDir, "out", "site"), { recursive: true });
@@ -97,17 +98,7 @@ function requireKnownArtifact(id: string): Record<string, unknown> {
 // Module mocks (must be installed before importing the modules under test)
 // ---------------------------------------------------------------------------
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Entrypoint: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   getContext: () => currentContext,

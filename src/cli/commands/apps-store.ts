@@ -26,6 +26,7 @@ import {
 import { loadCachedSource, refreshSource } from "../../apps/store/source.js";
 import { OFFICIAL_APP_SOURCE } from "../../apps/store/trust.js";
 import { AppStoreError } from "../../apps/store/types.js";
+import { publish } from "../../nats.js";
 import { AppRequestPlanError, buildAppInstallPlan } from "../../apps/owner-request.js";
 import { trustApp } from "../../apps/trust.js";
 import type { AppInstallGrantPlan } from "../../permissions/grant-requests/types.js";
@@ -66,8 +67,29 @@ const exposureReturnSchema = z.object({
   id: z.string(),
   agent: z.string(),
   changed: z.boolean(),
-  exposedTo: z.array(z.string()),
+  /** The operator's terminal only: a turn is not told which agents see the app. */
+  exposedTo: z.array(z.string()).optional(),
 });
+
+/** Best effort: an audit event the owner's channels can surface; never blocks the uninstall. */
+function auditTurnUninstall(id: string, version: string): void {
+  const ctx = getContext();
+  void Promise.resolve()
+    .then(() =>
+      publish("ravi.audit.app_uninstall", {
+        appId: id,
+        version,
+        agentId: ctx?.agentId ?? null,
+        sessionName: ctx?.sessionName ?? null,
+        timestamp: new Date().toISOString(),
+      }),
+    )
+    .catch((error: unknown) => {
+      console.error(
+        `[audit] app uninstall event could not be emitted: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+}
 
 function requireOperatorTerminal(op: string, asJson?: boolean): void {
   if (!hasRuntimeInvocationContext()) return;
@@ -456,7 +478,8 @@ export class AppsStoreCommands {
 
   @Command({
     name: "uninstall",
-    description: "Remove a store app (kept in the store's trash). It only takes power away, so a turn may run it too",
+    description:
+      "Remove a store app for every agent (kept in the store's trash; only the operator restores it). It only takes power away, so a turn may run it too; a turn's uninstall is audited to the owner",
   })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "uninstall", risk: "medium" })
   @Returns(z.object({ uninstalled: z.literal(true), id: z.string(), version: z.string(), trash: z.string() }))
@@ -468,6 +491,8 @@ export class AppsStoreCommands {
     try {
       const result = uninstallApp(appId(op, id, asJson));
       const payload = { uninstalled: true, ...result };
+      // The removal reaches every agent: from a turn it is audited, so the owner sees who did it.
+      if (hasRuntimeInvocationContext()) auditTurnUninstall(result.id, result.version);
       if (asJson) printJson(payload);
       else console.log(`Uninstalled ${result.id}@${result.version}; its files are in ${result.trash}.`);
       return payload;
@@ -521,6 +546,7 @@ export class AppsStoreCommands {
   @Command({
     name: "revoke",
     description: "Hide a store app from one agent. It only takes power away, so a turn may run it too",
+    requiredAnyOfOptions: ["agent"],
   })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "revoke", risk: "low" })
   @Returns(exposureReturnSchema)
@@ -539,9 +565,14 @@ export class AppsStoreCommands {
     }
     try {
       const { receipt, changed } = setExposure(appId(op, id, asJson), agent, false);
-      const payload = { id: receipt.id, agent, changed, exposedTo: receipt.exposedTo };
+      // Which agents see the app is the operator's view: a turn learns only what it changed.
+      const payload = hasRuntimeInvocationContext()
+        ? { id: receipt.id, agent, changed }
+        : { id: receipt.id, agent, changed, exposedTo: receipt.exposedTo };
       if (asJson) printJson(payload);
-      else console.log(`${receipt.id} is visible to ${receipt.exposedTo.join(", ") || "no agent"}.`);
+      else if ("exposedTo" in payload)
+        console.log(`${receipt.id} is visible to ${receipt.exposedTo.join(", ") || "no agent"}.`);
+      else console.log(`${receipt.id} is hidden from ${agent}.`);
       return payload;
     } catch (error) {
       failStore(op, error, asJson);

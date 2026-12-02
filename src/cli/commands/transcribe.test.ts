@@ -11,23 +11,14 @@ import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => mock.restore());
 
 const transcribeCalls: Array<Record<string, unknown>> = [];
 let transcribeFailure: unknown;
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Entrypoint: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   getContext: () => undefined,

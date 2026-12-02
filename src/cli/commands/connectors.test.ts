@@ -11,6 +11,7 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
  * exiting the process.
  */
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 const revokeCalls: string[] = [];
 const startCalls: Array<Record<string, unknown>> = [];
@@ -34,17 +35,7 @@ mock.module("node:child_process", () => ({
   },
 }));
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Entrypoint: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   getContext: () => undefined,

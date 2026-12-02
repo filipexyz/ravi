@@ -712,7 +712,7 @@ public struct AppsNamespace: Sendable {
     return try await transport.call(groupSegments: ["apps"], command: "refresh", body: requestBody, as: AppsRefreshReturn.self)
   }
 
-  public func revoke(_ id: String, _ options: AppsRevokeOptions = .init()) async throws -> AppsRevokeReturn {
+  public func revoke(_ id: String, _ options: AppsRevokeOptions) async throws -> AppsRevokeReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
     try options.encodeBody(into: &requestBody)

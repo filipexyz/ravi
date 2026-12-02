@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "18928c9117071b01"
+    "version": "d8fe88698deff23a"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -12864,6 +12864,26 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "agent": {
+                        "description": "Agent id",
+                        "type": "string"
+                      },
+                      "id": {
+                        "description": "Installed app id",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "agent",
+                      "id"
+                    ],
+                    "type": "object"
+                  }
+                ],
                 "properties": {
                   "agent": {
                     "description": "Agent id",
@@ -12909,8 +12929,7 @@
                   "required": [
                     "id",
                     "agent",
-                    "changed",
-                    "exposedTo"
+                    "changed"
                   ],
                   "type": "object"
                 }
@@ -14231,7 +14250,7 @@
           }
         },
         "security": [],
-        "summary": "Remove a store app (kept in the store's trash). It only takes power away, so a turn may run it too",
+        "summary": "Remove a store app for every agent (kept in the store's trash; only the operator restores it). It only takes power away, so a turn may run it too; a turn's uninstall is audited to the owner",
         "tags": [
           "apps"
         ]

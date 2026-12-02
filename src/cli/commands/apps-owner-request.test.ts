@@ -66,6 +66,10 @@ describe("apps trust and install are no longer CLI-only", () => {
     expect(table.byPath.has("/api/v1/apps/untrust")).toBe(true);
     expect(table.byPath.has("/api/v1/apps/uninstall")).toBe(true);
     expect(table.byPath.has("/api/v1/apps/revoke")).toBe(true);
+    // The SDK says --agent is required for revoke, as the handler does.
+    expect(registry.commands.find((entry) => entry.fullName === "apps.revoke")?.requiredAnyOfOptions).toEqual([
+      "agent",
+    ]);
   });
 });
 
@@ -143,11 +147,8 @@ describe("from a turn, apps trust and install ask the owner instead of refusing"
     await new AppsStoreCommands().install(undefined, undefined, folder, false, "nba", false, true, true);
     expect(readReceipt("nba")?.exposedTo).toEqual(["nba"]);
     const store = new AppsStoreCommands();
-    expect(await inTurn(() => store.revoke("nba", "nba", true))).toMatchObject({
-      id: "nba",
-      changed: true,
-      exposedTo: [],
-    });
+    // A turn learns only what it changed, not which agents still see the app.
+    expect(await inTurn(() => store.revoke("nba", "nba", true))).toEqual({ id: "nba", agent: "nba", changed: true });
     expect(await inTurn(() => store.uninstall("nba", true))).toMatchObject({ uninstalled: true, id: "nba" });
     expect(readReceipt("nba")).toBeNull();
     expect(delivered).toEqual([]);

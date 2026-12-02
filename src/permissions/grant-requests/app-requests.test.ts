@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   APPROVAL_TEST_LEAD_PHONE,
@@ -162,6 +162,22 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(pt).toContain("Operações liberadas: nba.read, nba.write (muda estado).");
     });
 
+    it("a failure to write the trust keeps its own cause, not 'the manifest changed'", async () => {
+      const { request } = await requestGrant({ plan: buildAppTrustPlan("nba", env), requester }, deps([adapter]));
+      const trustDir = join(stateDir, "app-trust");
+      mkdirSync(trustDir, { recursive: true });
+      chmodSync(trustDir, 0o500);
+      try {
+        const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+        if (decided.kind !== "decided") throw new Error("not decided");
+        expect(decided.request.outcome).toBe("failed");
+        expect(decided.request.reason).not.toContain("changed after the request");
+        expect(decided.request.reason).toMatch(/EACCES|permission denied/i);
+      } finally {
+        chmodSync(trustDir, 0o700);
+      }
+    });
+
     it("never writes a trust for a manifest other than the approved sha", () => {
       const record = getAppManifest("nba", { env });
       expect(() => trustApp(record, env, undefined, "0".repeat(64))).toThrow(/not the approved one/);
@@ -267,6 +283,28 @@ describe("app install and trust approved by the owner in the channel", () => {
       folder = join(stateDir, "incoming/nba-query-app");
       writeApp(folder, manifest("nba"));
     });
+
+    it("an install with trust of a folder already installed trusts only the approved manifest", async () => {
+      // Install it first without trust, so the approved plan takes the "already installed" branch.
+      const first = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      const firstRequest = await requestGrant({ plan: first, requester }, deps([adapter]));
+      decide(firstRequest.request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      expect(readReceipt("nba", env)?.treeHash).toBe(first.treeHash);
+
+      const plan = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: true, allowAgents: [] }, env);
+      expect(plan.manifestSha256).toMatch(/^[0-9a-f]{64}$/);
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      // The installed manifest is edited after the ask: the approval must not trust it.
+      writeFileSync(
+        getAppManifest("nba", { env }).path,
+        `${JSON.stringify(manifest("nba", { description: "edited" }))}\n`,
+      );
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("failed");
+      expect(decided.request.reason).toContain("changed after the request");
+      expect(trustedManifestSha256("nba", env)).toBeNull();
+    }, 30_000);
 
     it("installs, shows it to the named agent and trusts it, all in one owner approval", async () => {
       const plan = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: true, allowAgents: ["nba"] }, env);

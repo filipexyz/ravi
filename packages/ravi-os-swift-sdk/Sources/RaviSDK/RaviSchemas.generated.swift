@@ -11611,6 +11611,26 @@ public enum RaviSchemas {
   public static let AppsRevokeInputSchema = #"""
   {
     "additionalProperties": false,
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "description": "Agent id",
+            "type": "string"
+          },
+          "id": {
+            "description": "Installed app id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "id"
+        ],
+        "type": "object"
+      }
+    ],
     "properties": {
       "agent": {
         "description": "Agent id",
@@ -11651,8 +11671,7 @@ public enum RaviSchemas {
     "required": [
       "id",
       "agent",
-      "changed",
-      "exposedTo"
+      "changed"
     ],
     "type": "object"
   }

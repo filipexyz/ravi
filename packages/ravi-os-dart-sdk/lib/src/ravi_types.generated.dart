@@ -1744,18 +1744,18 @@ class AppsRevokeOptions {
 }
 
 class AppsRevokeReturn {
-  const AppsRevokeReturn({required this.agent, required this.changed, required this.exposedTo, required this.id});
+  const AppsRevokeReturn({required this.agent, required this.changed, this.exposedTo, required this.id});
 
   final String agent;
   final bool changed;
-  final List<String> exposedTo;
+  final List<String>? exposedTo;
   final String id;
 
   factory AppsRevokeReturn.fromJson(Map<String, Object?> json) {
     return AppsRevokeReturn(
       agent: raviJsonAsString(json["agent"]),
       changed: raviJsonAsBool(json["changed"]),
-      exposedTo: raviJsonAsList(json["exposedTo"], raviJsonAsString),
+      exposedTo: json["exposedTo"] == null ? null : raviJsonAsList(json["exposedTo"], raviJsonAsString),
       id: raviJsonAsString(json["id"]),
     );
   }
