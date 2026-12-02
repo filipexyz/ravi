@@ -811,7 +811,16 @@ describe("CLI command access enforcement", () => {
       contextId: "ctx_command_access_test",
     });
     expect(listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })).toContainEqual(
-      expect.objectContaining({ relation: "read", objectType: "env.vars", objectId: "env:OPENAI_API_KEY" }),
+      expect.objectContaining({
+        relation: "read",
+        objectType: "env.vars",
+        objectId: "env:OPENAI_API_KEY",
+        // The code survives the ledger's redaction of free text; the category says the same in its own field.
+        detail: expect.objectContaining({
+          reasonCode: "runtime_context_inactive",
+          blockType: "cli_command_access_context_inactive",
+        }),
+      }),
     );
     await flushPermissionAuditEvents();
     expect(auditEvents.at(-1)?.data).toMatchObject({

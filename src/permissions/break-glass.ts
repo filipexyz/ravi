@@ -23,6 +23,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { CliExpectedError } from "../cli/expected-error.js";
 import { currentConsoleInvocation } from "../sdk/gateway/console-context.js";
 import type { TagDefinition } from "../tags/types.js";
+import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import { normalizePermissionTag } from "./permission-tags.js";
 
 export interface CapabilityLike {
@@ -195,12 +196,13 @@ export function callerIsAgentOrRemote(): boolean {
 interface AgentPermissionsConfigLike {
   profile?: string | null;
   capabilities?: ReadonlyArray<string | Partial<CapabilityLike>> | null;
-  contactSandbox?: string | null;
+  /** The stored value, raw: read only through `contactSandboxModeOfValue`. */
+  contactSandbox?: unknown;
 }
 
-/** Only an explicit "restricted" turns the contact sandbox on; anything else is the agent's own sandbox. */
+/** The runtime's own rule (contact-sandbox-mode.ts): what turns the sandbox on is what this guard protects. */
 function contactSandboxModeOf(config: AgentPermissionsConfigLike | null | undefined): "agent" | "restricted" {
-  return config?.contactSandbox === "restricted" ? "restricted" : "agent";
+  return contactSandboxModeOfValue(config?.contactSandbox);
 }
 
 /** Break-glass an agent runtime config carries: the full-access profile or break-glass capabilities. */

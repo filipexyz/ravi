@@ -56,7 +56,7 @@ function buildBashDeniedAuditEvent(
   agentId: string;
   denied: string;
   reason: string;
-  blockType?: string;
+  blockType: string;
   detail?: { commandChars: number };
   context?: AuditContextProvenance;
 } | null {
@@ -75,6 +75,7 @@ function buildBashDeniedAuditEvent(
       agentId: resolvedAgentId,
       denied: "RAVI_* override",
       reason: decision.reason ?? "Cannot override RAVI environment variables",
+      blockType: decision.blockType ?? "bash_env_override",
       detail,
       ...contextFields,
     };
@@ -86,6 +87,7 @@ function buildBashDeniedAuditEvent(
       agentId: resolvedAgentId,
       denied: command.split(/\s+/)[0] ?? "unknown",
       reason: decision.reason ?? "Bash command denied by Ravi",
+      blockType: decision.blockType ?? "bash_command_denied",
       detail,
       ...contextFields,
     };
@@ -109,6 +111,7 @@ function buildBashDeniedAuditEvent(
       agentId: resolvedAgentId,
       denied: extractRaviTarget(command) ?? "unknown",
       reason: decision.reason ?? "Bash command denied by Ravi",
+      blockType: decision.blockType ?? "bash_session_scope_missing_grant",
       detail,
       ...contextFields,
     };
@@ -477,7 +480,14 @@ function recordUnregisteredMcpServerDenial(
     mcpServer: mcpServer ?? { reported },
   };
   if (!agentId) {
-    emitPermissionDeniedAudit({ type: "mcp", agentId: "unknown", denied: `tool:${toolName}`, reason, detail });
+    emitPermissionDeniedAudit({
+      type: "mcp",
+      agentId: "unknown",
+      denied: `tool:${toolName}`,
+      reason,
+      blockType: "mcp_not_registered",
+      detail,
+    });
     return;
   }
   const scopeCtx = getScopeContext();
@@ -500,6 +510,7 @@ function recordUnregisteredMcpServerDenial(
       agentId,
       denied: `mcp_server:${objectId}`,
       reason,
+      blockType: "mcp_not_registered",
       detail,
       ...(provenance ? { context: provenance } : {}),
     },
@@ -556,6 +567,8 @@ export interface BashPermissionDecision {
   allowed: boolean;
   reason?: string;
   denialType?: "env_spoofing" | "executable" | "session_scope" | "shell_syntax" | "terminal_only";
+  /** Ravi's own category for the refusal, kept in the denial ledger where the reason text is redacted. */
+  blockType?: string;
   syntaxRule?: BashSyntaxRule;
   toolName?: string | null;
   deniedCapabilities?: Array<{ relation: string; objectType: string; objectId: string }>;
@@ -1015,6 +1028,7 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
     return {
       allowed: false,
       reason: `Permission denied: agent:${ctx.agentId ?? "unknown"} cannot redirect output to files: ${redirects.error}`,
+      blockType: "bash_redirect_unchecked",
       deniedCapabilities: canWithBashContext(ctx, "use", "tool", "Write")
         ? [{ relation: "execute", objectType: "executable", objectId: "*" }]
         : [{ relation: "use", objectType: "tool", objectId: "Write" }],
@@ -1038,6 +1052,7 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
     return {
       allowed: false,
       reason: configWriteDenial,
+      blockType: "bash_protected_file_write",
       deniedCapabilities: [{ relation: "execute", objectType: "executable", objectId: "*" }],
     };
   }
@@ -1045,6 +1060,7 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
     return {
       allowed: false,
       reason: `Permission denied: agent:${ctx.agentId ?? "unknown"} cannot redirect output to files (${fileWrites.map((write) => write.target).join(", ")})`,
+      blockType: "bash_file_write_missing_grant",
       deniedCapabilities: [{ relation: "use", objectType: "tool", objectId: "Write" }],
     };
   }
@@ -1064,6 +1080,7 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
       reason:
         `Permission denied: agent:${ctx.agentId ?? "unknown"} cannot execute: ${blocked.join(", ")}` +
         (allowedHere.length > 0 ? `. Allowed executables here: ${allowedHere.join(", ")}` : ""),
+      blockType: "bash_executable_missing_grant",
       deniedCapabilities: blocked.map((executable) => ({
         relation: "execute",
         objectType: "executable",
@@ -1274,7 +1291,14 @@ function checkTerminalOnlyCommands(command: string): { allowed: true } | { allow
 function decideBashPermission(command: string, ctx: BashPermissionContext): BashPermissionDecision {
   // Before any capability: no grant, superadmin included, makes a terminal-only command an agent's to run.
   const terminalOnly = checkTerminalOnlyCommands(command);
-  if (!terminalOnly.allowed) return { allowed: false, reason: terminalOnly.reason, denialType: "terminal_only" };
+  if (!terminalOnly.allowed) {
+    return {
+      allowed: false,
+      reason: terminalOnly.reason,
+      denialType: "terminal_only",
+      blockType: "bash_terminal_only",
+    };
+  }
 
   const isSuperadmin = isSuperadminContext(ctx);
   const spoofResult = isSuperadmin ? { allowed: true } : checkEnvSpoofing(shellTextForIdentityChecks(command));
@@ -1283,6 +1307,7 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
       allowed: false,
       reason: spoofResult.reason,
       denialType: "env_spoofing",
+      blockType: "bash_env_override",
     };
   }
 
@@ -1292,6 +1317,7 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
       allowed: false,
       reason: execResult.reason,
       denialType: execResult.denialType ?? "executable",
+      ...(execResult.blockType ? { blockType: execResult.blockType } : {}),
       ...(execResult.syntaxRule ? { syntaxRule: execResult.syntaxRule } : {}),
       deniedCapabilities: execResult.deniedCapabilities,
     };
@@ -1304,6 +1330,7 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
       allowed: false,
       reason: scopeResult.reason,
       denialType: "session_scope",
+      blockType: "bash_session_scope_missing_grant",
       toolName,
       deniedCapabilities: scopeResult.deniedCapabilities,
     };
@@ -1430,6 +1457,7 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
         agentId: "unknown",
         denied: `tool:${toolName}`,
         reason,
+        blockType: "tool_agent_identity_missing",
       });
       return {
         hookSpecificOutput: {
@@ -1496,6 +1524,7 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
           agentId,
           denied: `tool:${toolName}`,
           reason,
+          blockType: "tool_missing_grant",
           ...(provenance ? { context: provenance } : {}),
         },
       });
@@ -1517,7 +1546,13 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
     });
     if (configWriteDenial) {
       log.warn("Tool blocked: provider settings write", { agentId, tool: toolName });
-      emitPermissionDeniedAudit({ type: "tool", agentId, denied: `tool:${toolName}`, reason: configWriteDenial });
+      emitPermissionDeniedAudit({
+        type: "tool",
+        agentId,
+        denied: `tool:${toolName}`,
+        reason: configWriteDenial,
+        blockType: "tool_protected_file_write",
+      });
       return {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",

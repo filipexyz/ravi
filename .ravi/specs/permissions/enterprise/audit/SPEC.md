@@ -98,6 +98,12 @@ default and is pushed to a customer sink, not a vendor cloud).
   parser failure, skill gate) MUST still emit `ravi.audit.denied` with a
   specific `blockType`; they MAY omit `denialId` when no permission subject
   exists.
+- A deny recorded in `permission_denials` MUST carry the category Ravi writes
+  for it (`blockType`, a snake_case code, never text from the refused call), in
+  the ledger as `detail.blockType` and in the `ravi.audit.denied` payload. The
+  free-text `reason` and `command` stay redacted as content: they can carry
+  paths and command text, so the category is what tells a later reader why the
+  call was refused.
 - An allow/decision topic (e.g. `ravi.audit.decision` or `ravi.audit.allowed`)
   MUST carry the same provenance schema for allows of sensitive actions.
 - Both MUST share one provenance builder (`audit-provenance`) so allow and deny
