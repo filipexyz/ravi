@@ -4599,15 +4599,15 @@ describe("SessionCommands Slack thread error contract", () => {
         });
       });
 
-      it("preserves SQLITE_FULL for SQLITE_CAPACITY boundary classification", async () => {
+      it("preserves SQLITE_FULL for the DISK_FULL boundary classification", async () => {
         const error = Object.assign(new Error("SQLITE_FULL: database or disk is full"), { code: "SQLITE_FULL" });
         const caught = await invoke(error).catch((thrown: unknown) => thrown);
 
         expect(caught).toBe(error);
         expect(mapExecutionErrorToContractError(`sessions ${action}`, caught)).toMatchObject({
-          code: "SQLITE_CAPACITY",
+          code: "DISK_FULL",
           exitCode: 1,
-          details: { cause: error.message, retryable: false },
+          details: { cause: error.message, retryable: false, mayHaveRun: true },
         });
       });
 
