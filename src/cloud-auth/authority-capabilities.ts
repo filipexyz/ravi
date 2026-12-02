@@ -228,6 +228,8 @@ export const ADMIN_ONLY_GROUPS: readonly string[] = [
   "mcp_calls",
   "mcp_skills",
   "metrics",
+  // The owner claim: makes a person the owner of the installation (spec permissions/owner-claim).
+  "owner",
   "pages_assertion_audiences",
   "permissions",
   "runtime_credentials",

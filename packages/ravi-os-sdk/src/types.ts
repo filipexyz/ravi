@@ -18097,6 +18097,22 @@ export type ObserversShowReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `owner.claim`. */
+export type OwnerClaimInput = {
+  execute?: boolean;
+};
+
+/** Return shape for `owner.claim`. */
+export type OwnerClaimReturn = {
+  boundToContactId: string | null;
+  code: string;
+  codeId: string;
+  expiresAt: string;
+  hints: string[];
+  issuedBy: "operator-terminal" | "contact";
+  status: "issued";
+};
+
 /** Input shape for `pages.access`. */
 export type PagesAccessInput = {
   console?: string;

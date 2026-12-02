@@ -24041,6 +24041,54 @@ public struct ObserversShowReturn: Codable, Sendable {
   }
 }
 
+public struct OwnerClaimOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct OwnerClaimReturn: Codable, Sendable {
+  public var boundToContactId: RaviJSON
+  public var code: String
+  public var codeId: String
+  public var expiresAt: String
+  public var hints: [String]
+  public var issuedBy: String
+  public var status: String
+
+  public init(boundToContactId: RaviJSON, code: String, codeId: String, expiresAt: String, hints: [String], issuedBy: String, status: String) {
+    self.boundToContactId = boundToContactId
+    self.code = code
+    self.codeId = codeId
+    self.expiresAt = expiresAt
+    self.hints = hints
+    self.issuedBy = issuedBy
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case boundToContactId = "boundToContactId"
+    case code = "code"
+    case codeId = "codeId"
+    case expiresAt = "expiresAt"
+    case hints = "hints"
+    case issuedBy = "issuedBy"
+    case status = "status"
+  }
+}
+
 public struct PagesAccessOptions: Codable, Sendable {
   public var console: String?
 
