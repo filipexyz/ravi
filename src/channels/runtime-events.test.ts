@@ -1157,10 +1157,10 @@ describe("channel runtime event projection", () => {
         terminalError: { code: "OVERLOADED", category: "capacity", retryable },
       });
       expect(terminalDatabaseCounts(metadata)).toEqual({ assistants: 0, manifests: 1 });
-      if (retryable) expect(renderedText).toContain("try again");
+      if (retryable) expect(renderedText).toContain("Tente de novo");
       else {
-        expect(renderedText).toContain("completed work are preserved");
-        expect(renderedText).not.toContain("try again");
+        expect(renderedText).toContain("o que já foi feito estão guardados");
+        expect(renderedText).not.toContain("Tente de novo");
       }
       expect(JSON.stringify([outputs, events])).not.toContain("private provider payload");
     },
@@ -1171,6 +1171,7 @@ describe("channel runtime event projection", () => {
       code: "UNAVAILABLE",
       category: "availability",
       retryable: false,
+      reason: "no_credit",
     });
     expect(
       classifyChannelRuntimeFailure("Claude provider error (billing_error): credit balance is too low", true),
@@ -1178,26 +1179,37 @@ describe("channel runtime event projection", () => {
       code: "UNAVAILABLE",
       category: "availability",
       retryable: false,
+      reason: "no_credit",
     });
     expect(classifyChannelRuntimeFailure("401 Incorrect API key provided", true)).toMatchObject({
       code: "UNAVAILABLE",
       retryable: false,
+      reason: "access_blocked",
     });
     expect(
       classifyChannelRuntimeFailure("No managed runtime credential could be resolved for agent main", true),
     ).toMatchObject({
       code: "UNAVAILABLE",
       retryable: false,
+      reason: "access_unavailable",
     });
+    expect(
+      classifyChannelRuntimeFailure(
+        "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:exhausted.",
+        true,
+      ),
+    ).toMatchObject({ code: "UNAVAILABLE", retryable: false, reason: "usage_limit" });
     expect(classifyChannelRuntimeFailure("429 Rate limit reached for requests", false)).toEqual({
       code: "RATE_LIMITED",
       category: "capacity",
       retryable: true,
+      reason: "rate_limited",
     });
     expect(classifyChannelRuntimeFailure("Claude provider error (overloaded)", false)).toEqual({
       code: "OVERLOADED",
       category: "capacity",
       retryable: true,
+      reason: "provider_unavailable",
     });
     expect(classifyChannelRuntimeFailure("503 Service Unavailable", false)).toMatchObject({
       code: "OVERLOADED",
@@ -1207,6 +1219,22 @@ describe("channel runtime event projection", () => {
       code: "UNAVAILABLE",
       category: "availability",
       retryable: true,
+      reason: "provider_unavailable",
+    });
+    // A usage window with the reset the provider wrote: the person learns when it comes back.
+    const now = Date.UTC(2026, 11, 2, 15, 0, 0);
+    expect(
+      classifyChannelRuntimeFailure(
+        "Claude provider error (rate_limit): You've hit your session limit · resets 5pm (America/Sao_Paulo)",
+        false,
+        now,
+      ),
+    ).toEqual({
+      code: "RATE_LIMITED",
+      category: "capacity",
+      retryable: true,
+      reason: "usage_limit",
+      retryAt: Date.UTC(2026, 11, 2, 20, 0, 0),
     });
     expect(classifyChannelRuntimeFailure("TypeError: Cannot read properties of undefined", true)).toEqual({
       code: "INTERNAL",

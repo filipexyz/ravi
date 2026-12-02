@@ -415,9 +415,9 @@ describe("native bot terminal grouping in the host", () => {
       expect(f.outputs[0]!.error).toMatchObject({ code: "OVERLOADED", retryable: !effects });
       const text = renderSlackBackendOutput(f.outputs[0]!);
       if (effects) {
-        expect(text).toContain("Your session and completed work are preserved");
-        expect(text).toContain("avoid duplicate actions");
-        expect(text).not.toContain("Please try again shortly");
+        expect(text).toContain("o que já foi feito estão guardados");
+        expect(text).toContain("evitar ações em dobro");
+        expect(text).not.toContain("Tente de novo");
       }
       const manifest = getSlackAutomaticTerminalManifest(responseId)!;
       expect(manifest.kind).toBe("safe_error");

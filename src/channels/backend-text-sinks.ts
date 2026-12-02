@@ -1,5 +1,10 @@
 import { dbGetChannelBackendRuntimeState } from "../router/router-db.js";
 import type { ChannelAutomaticOutputOrigin, ChannelBackendPromptMetadata } from "../runtime/message-types.js";
+import {
+  PERSON_FAILURE_PREFIX,
+  PERSON_FAILURE_SENTENCES,
+  personFailureSentence,
+} from "../runtime/person-failure-sentence.js";
 import type { ChannelOutputEnvelope, ChannelSafeError } from "./backend.js";
 import { createChannelBackendAutomaticOutputOrigin } from "./backend-output-origin.js";
 import { NativeChannelDriverContractError, type NativeChannelDriverHost } from "./native/driver.js";
@@ -222,31 +227,44 @@ export function renderChannelBackendOutput(envelope: ChannelOutputEnvelope): str
   return renderChannelBackendContent(envelope.content ?? []);
 }
 
-const SAFE_ERROR_MESSAGES: Partial<Record<ChannelSafeError["code"], string>> = {
-  RATE_LIMITED: "The agent's model provider is rate limiting requests right now. Please try again in a few minutes.",
-  OVERLOADED: "The agent's model provider is overloaded right now. Please try again shortly.",
-  PERMISSION_DENIED: "The agent is not allowed to do that.",
-  LOCAL_PERMISSION_DENIED: "The agent is not allowed to do that.",
-  NOT_FOUND: "The agent could not find what this request refers to.",
-  INVALID_REQUEST: "The agent could not process this request.",
+// What a person reads when a channel-backend turn fails: Portuguese, a friendly reason and, when
+// the core knows it, when the service comes back (decision dec_51454dff79b149eda3ea514ba4483c12).
+// The sentences live in the core; this renderer only picks one from the safe error's class.
+const SAFE_ERROR_SENTENCES: Partial<Record<ChannelSafeError["code"], string>> = {
+  OVERLOADED: PERSON_FAILURE_SENTENCES.providerUnavailable,
+  PERMISSION_DENIED: PERSON_FAILURE_SENTENCES.permissionDenied,
+  LOCAL_PERMISSION_DENIED: PERSON_FAILURE_SENTENCES.permissionDenied,
+  NOT_FOUND: PERSON_FAILURE_SENTENCES.notFound,
+  INVALID_REQUEST: PERSON_FAILURE_SENTENCES.invalidRequest,
 };
 
-const UNAVAILABLE_RETRYABLE_MESSAGE = "The agent is temporarily unavailable. Please try again later.";
-const UNAVAILABLE_MESSAGE =
-  "The agent is unavailable because of a problem with its model provider account. Please contact the operator.";
-const INTERNAL_ERROR_MESSAGE = "The agent could not complete this request because of an internal error.";
+/** The person-facing text of a safe error: no provider detail, only the reason and what to do next. */
+export function renderChannelBackendSafeError(error: ChannelSafeError | undefined, now = Date.now()): string {
+  return `${PERSON_FAILURE_PREFIX}${channelBackendSafeErrorSentence(error, now)}`;
+}
 
-/** The person-facing text of a safe error: no provider detail, only what to do next. */
-export function renderChannelBackendSafeError(error: ChannelSafeError | undefined): string {
+function channelBackendSafeErrorSentence(error: ChannelSafeError | undefined, now: number): string {
   if (error?.code === "OVERLOADED" && error.category === "capacity" && !error.retryable) {
-    return "The agent's model provider is overloaded right now. Your session and completed work are preserved; this turn was not repeated to avoid duplicate actions.";
+    return PERSON_FAILURE_SENTENCES.capacityUnsafe;
+  }
+  if (error?.reason) {
+    return personFailureSentence(
+      { reason: error.reason, ...(error.retryAt !== undefined ? { retryAt: error.retryAt } : {}) },
+      now,
+    );
+  }
+  if (error?.code === "RATE_LIMITED") {
+    return personFailureSentence(
+      { reason: "rate_limited", ...(error.retryAfterMs !== undefined ? { retryAt: now + error.retryAfterMs } : {}) },
+      now,
+    );
   }
   if (error?.code === "UNAVAILABLE") {
-    return error.retryable ? UNAVAILABLE_RETRYABLE_MESSAGE : UNAVAILABLE_MESSAGE;
+    return error.retryable ? PERSON_FAILURE_SENTENCES.providerUnavailable : PERSON_FAILURE_SENTENCES.accountProblem;
   }
-  const message = (error && SAFE_ERROR_MESSAGES[error.code]) ?? INTERNAL_ERROR_MESSAGE;
-  const retryHint = error?.code === "INTERNAL" && error.retryable ? " Please try again." : "";
-  return `${message}${retryHint}`;
+  const sentence = error ? SAFE_ERROR_SENTENCES[error.code] : undefined;
+  if (sentence) return sentence;
+  return error?.retryable === false ? PERSON_FAILURE_SENTENCES.internalFinal : PERSON_FAILURE_SENTENCES.internal;
 }
 
 /** Text blocks as written; an artifact block becomes a named placeholder (its file travels as media, not as text). */

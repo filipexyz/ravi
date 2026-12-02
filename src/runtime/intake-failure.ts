@@ -5,12 +5,12 @@ import { logger } from "../utils/logger.js";
 import type { RuntimeSafeEmit } from "./host-event-loop.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
+import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 
 const log = logger.child("runtime:intake-failure");
 
-export const RUNTIME_PROMPT_INTAKE_FAILED_USER_MESSAGE =
-  "This message could not be delivered to an agent. Please contact the operator.";
+export const RUNTIME_PROMPT_INTAKE_FAILED_USER_MESSAGE: string = PERSON_FAILURE_SENTENCES.intakeFailed;
 
 /**
  * `no_agent`: the prompt's agent no longer exists. `trigger_own_session`: the
