@@ -8,6 +8,7 @@ import {
   dbGetSessionOutputAttachment,
   dbUpsertChat,
   dbUpsertChatMessage,
+  getDb,
 } from "../router/router-db.js";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -874,6 +875,42 @@ describe("channel backend ingress from a native channel line", () => {
       error: { code: "UNAVAILABLE", category: "availability", retryable: true },
     });
     expect(stderr.text()).toContain("database is locked");
+  });
+
+  it("never saves or publishes twice when a busy database makes the dispatcher retry the same message", async () => {
+    const publishPrompt = mock(async () => {});
+    const resolved = nativeResolved();
+    const routerDb = await import("../router/router-db.js");
+    const original = routerDb.dbAcceptChannelBackendIngress;
+    // Worst case of a lock: the write committed, but the caller saw "database is locked" and answered retryable.
+    const committedThenBusy = spyOn(routerDb, "dbAcceptChannelBackendIngress").mockImplementationOnce((input) => {
+      original(input);
+      throw new Error("database is locked");
+    });
+    const stderr = captureStderr();
+    let first: Awaited<ReturnType<typeof acceptResolvedChannelIngress>>;
+    try {
+      first = await acceptResolvedChannelIngress(resolved, { publishPrompt });
+    } finally {
+      stderr.restore();
+    }
+    expect(first).toMatchObject({ disposition: "rejected", error: { code: "UNAVAILABLE", retryable: true } });
+
+    // The dispatcher retries the same request (same idempotency key), then WhatsApp redelivers it once more.
+    const retry = await acceptResolvedChannelIngress(resolved, { publishPrompt });
+    const redelivery = await acceptResolvedChannelIngress(
+      { ...resolved, request: { ...resolved.request, requestId: "whatsapp_request_redelivery" } },
+      { publishPrompt },
+    );
+    committedThenBusy.mockRestore();
+
+    expect(retry.disposition).toBe("duplicate");
+    expect(redelivery).toMatchObject({ disposition: "duplicate", binding: retry.binding });
+    expect(publishPrompt).toHaveBeenCalledTimes(1);
+    const receipts = getDb()
+      .prepare("SELECT COUNT(*) AS n FROM channel_backend_ingress_receipts WHERE channel_instance_id = ?")
+      .get("hana") as { n: number };
+    expect(receipts.n).toBe(1);
   });
 
   it("keeps only the top frames of a stack, without the message line, with home paths redacted", () => {

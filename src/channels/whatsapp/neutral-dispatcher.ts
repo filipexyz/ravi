@@ -64,6 +64,17 @@ export interface NeutralDispatcherDeps {
   readonly now: () => number;
   /** Where a refusal of the backend is logged (a fake in the tests). */
   readonly warn: (message: string, fields: Record<string, unknown>) => void;
+  /** Where a refusal that a retry cannot fix is logged: an operator must act, so it is an error line. */
+  readonly error: (message: string, fields: Record<string, unknown>) => void;
+}
+
+/**
+ * A refusal of the backend that a retry of the same request cannot fix. The message is still held (never rejected: a
+ * rejection deletes it from WhatsApp), so the line reports it in its health until a later message goes through.
+ */
+export interface HeldIngressRefusal {
+  readonly code: string;
+  readonly at: number;
 }
 
 const defaultDeps: NeutralDispatcherDeps = {
@@ -93,6 +104,7 @@ const defaultDeps: NeutralDispatcherDeps = {
   emitQuoteReply: (announcement) => nats.emit("ravi.inbound.reply", announcement),
   now: Date.now,
   warn: (message, fields) => log.warn(message, fields),
+  error: (message, fields) => log.error(message, fields),
 };
 
 /** The media kinds the native dispatch serves: the ones `processInboundMedia` knows (a voice note arrives as `audio`). */
@@ -163,6 +175,12 @@ export function buildNativeIngressRequest(input: {
 
 export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
   private readonly deps: NeutralDispatcherDeps;
+  private heldRefusal: HeldIngressRefusal | undefined;
+
+  /** The last refusal a retry cannot fix, while no later message went through: the line's health shows it. */
+  heldIngressRefusal(): HeldIngressRefusal | undefined {
+    return this.heldRefusal;
+  }
 
   constructor(
     private readonly ports: InboundDispatchPorts,
@@ -310,14 +328,27 @@ export class NeutralInboundDispatcher implements WhatsAppInboundDispatcher {
     if (ingress.disposition === "rejected") {
       // A deterministic refusal (a schema, a missing agent) would hold every message in silence. The log carries the
       // refusal's code and the request id, never the text or the sender.
-      this.deps.warn("The channel backend refused the message; it is held and will be retried", {
+      const fields = {
         instance: input.instance,
         code: ingress.error?.code ?? "unknown",
+        retryable: ingress.error?.retryable ?? false,
         channelInstanceId: request.channelInstanceId,
         requestId: ingress.requestId,
-      });
+      };
+      if (ingress.error?.retryable === true) {
+        this.deps.warn("The channel backend refused the message; it is held and will be retried", fields);
+      } else {
+        // The same request will be refused again: the operator has to act, so this is an error and the line's health
+        // turns degraded until a later message goes through. The message stays held, never rejected.
+        this.heldRefusal = { code: fields.code, at: this.deps.now() };
+        this.deps.error(
+          "The channel backend refused the message and a retry cannot fix it; the message is held",
+          fields,
+        );
+      }
       return retryEvent(`ingress_${ingress.error?.code.toLowerCase() ?? "rejected"}`);
     }
+    this.heldRefusal = undefined;
     return acceptEvent();
   }
 

@@ -228,7 +228,7 @@ export function createWhatsAppNativeChannelDriver(
           lanes.close();
           await transport.stop();
         },
-        health: () => whatsappNativeRuntimeHealth(transport.snapshot()),
+        health: () => whatsappNativeRuntimeHealth(transport.snapshot(), neutral.heldIngressRefusal()),
       };
     },
   };
@@ -524,7 +524,14 @@ function stableReason(reason: string | undefined, fallback: string): string {
   return reason && reason.length <= 96 && STABLE_REASON.test(reason) ? reason : fallback;
 }
 
-export function whatsappNativeRuntimeHealth(snapshot: WhatsAppTransportSnapshot): NativeChannelRuntimeHealth {
+/**
+ * A connected line whose last message was refused by the channel backend for good is not healthy: it reads
+ * `degraded`, reason `ingress_refused`, in `ravi channels status` until a later message goes through.
+ */
+export function whatsappNativeRuntimeHealth(
+  snapshot: WhatsAppTransportSnapshot,
+  heldRefusal?: { readonly code: string; readonly at: number },
+): NativeChannelRuntimeHealth {
   const counters = {
     ...(snapshot.lastEventAt !== undefined ? { lastPongAt: snapshot.lastEventAt } : {}),
     reconnectCount: snapshot.restartCount,
@@ -543,6 +550,7 @@ export function whatsappNativeRuntimeHealth(snapshot: WhatsAppTransportSnapshot)
   }
   switch (snapshot.connection) {
     case "connected":
+      if (heldRefusal) return { status: "degraded", reason: "ingress_refused", ...counters };
       return {
         status: "connected",
         ...(snapshot.connectedAt !== undefined ? { connectedAt: snapshot.connectedAt } : {}),

@@ -1696,6 +1696,21 @@ describe("whatsappNativeRuntimeHealth", () => {
     expect(health.reason).toBe("link_lost");
   });
 
+  it("reads a connected line with a message the backend refused for good as degraded, ingress_refused", () => {
+    const refused = whatsappNativeRuntimeHealth({ ...base, connectedAt: 10 }, { code: "INTERNAL", at: 30 });
+
+    expect(refused).toMatchObject({ status: "degraded", reason: "ingress_refused", reconnectCount: 2 });
+    expect(NativeChannelRuntimeHealthSchema.safeParse(refused).success).toBe(true);
+    // A link problem still wins: the refusal says nothing about a line that is not connected.
+    expect(whatsappNativeRuntimeHealth({ ...base, connection: "pairing" }, { code: "INTERNAL", at: 30 })).toMatchObject(
+      {
+        status: "degraded",
+        reason: "pairing",
+      },
+    );
+    expect(whatsappNativeRuntimeHealth({ ...base, connectedAt: 10 }).status).toBe("connected");
+  });
+
   it("carries the connection time and the last event time", () => {
     const health = whatsappNativeRuntimeHealth({ ...base, connectedAt: 10, lastEventAt: 20 });
 
