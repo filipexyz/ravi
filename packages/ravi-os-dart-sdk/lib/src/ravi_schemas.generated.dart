@@ -10312,6 +10312,150 @@ class RaviSchemas {
 }
 ''';
 
+  static const appsInstallInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "allow": {
+      "description": "Comma-separated agents that see and run the app after install",
+      "type": "string"
+    },
+    "allowCode": {
+      "description": "With --from: accept an app that runs commands other than ravi",
+      "type": "boolean"
+    },
+    "execute": {
+      "description": "Install (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "from": {
+      "description": "Install a local app folder instead of the index (absolute path when called from a turn)",
+      "type": "string"
+    },
+    "id": {
+      "description": "App id in the index (omit with --from)",
+      "type": "string"
+    },
+    "trust": {
+      "description": "Also trust the installed manifest for restricted turns",
+      "type": "boolean"
+    },
+    "version": {
+      "description": "Exact version (default: newest installable)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const appsInstallReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "exposedTo": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "const": true,
+          "type": "boolean"
+        },
+        "treeHash": {
+          "type": "string"
+        },
+        "trusted": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installed",
+        "id",
+        "version",
+        "treeHash",
+        "exposedTo",
+        "trusted"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+}
+''';
+
   static const appsListInputSchema = r'''
 {
   "additionalProperties": false,
@@ -12488,6 +12632,117 @@ class RaviSchemas {
     "app"
   ],
   "type": "object"
+}
+''';
+
+  static const appsTrustInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Trust it (terminal), or send the request to the owner (turn). Without it, prints the plan and exits 3",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "App id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsTrustReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "trusted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "trusted",
+        "changed"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
 }
 ''';
 
@@ -102217,6 +102472,9 @@ class RaviSchemas {
     "agent": {
       "type": "string"
     },
+    "app": {
+      "type": "string"
+    },
     "applied": {
       "type": "boolean"
     },
@@ -102272,12 +102530,24 @@ class RaviSchemas {
       "enum": [
         "full-access",
         "agent-full-access",
-        "agent-contact-sandbox"
+        "agent-contact-sandbox",
+        "app-trust",
+        "app-install"
       ],
       "type": "string"
     },
     "raiseExecutorCeiling": {
       "type": "boolean"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "requestId": {
       "type": "string"

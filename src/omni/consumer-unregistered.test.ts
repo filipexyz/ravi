@@ -87,7 +87,11 @@ const capturedLogger = {
 
 const loggerChildSpy = spyOn(logger, "child").mockImplementation(() => capturedLogger as never);
 
+// Spread the real module: a partial mock leaks to later files in the same process and breaks any import
+// of an export it left out (MAX_MEDIA_BYTES broke the CLI registry in src/permissions tests).
+const actualMediaModule = { ...(await import("../utils/media.js")) };
 mock.module("../utils/media.js", () => ({
+  ...actualMediaModule,
   fetchCachedOmniMedia: mock(async () => null),
   fetchOmniMedia: mock(async () => null),
   saveToAgentAttachments: mock(async () => null),

@@ -83,7 +83,14 @@ import {
 } from "../../permissions/grant-requests/service.js";
 import { safeLabel } from "../../permissions/grant-requests/labels.js";
 import type { GrantRequestPlan } from "../../permissions/grant-requests/types.js";
-import { isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
+import {
+  isAppGrantPlan,
+  isAppInstallGrantPlan,
+  isAppTrustGrantPlan,
+  isContactChatGrantPlan,
+} from "../../permissions/grant-requests/types.js";
+import { appInstallHeld, appTrustHeld } from "../../permissions/grant-requests/apply-app.js";
+import { grantRequester } from "../grant-requester.js";
 import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
@@ -300,12 +307,16 @@ const permissionsRequestReturnSchema = z.object({
 const permissionsRequestStatusReturnSchema = z.object({
   requestId: z.string(),
   status: z.enum(["pending", "approved", "rejected", "expired", "failed"]),
-  profile: z.enum(["full-access", "agent-full-access", "agent-contact-sandbox"]),
+  profile: z.enum(["full-access", "agent-full-access", "agent-contact-sandbox", "app-trust", "app-install"]),
   contactId: z.string().optional(),
   chatId: z.string().optional(),
+  /** The agent the plan is about; for an app plan, the agent that asked (or "unknown"). */
   agent: z.string(),
+  app: z.string().optional(),
   raiseExecutorCeiling: z.boolean().optional(),
   expiresAt: z.number(),
+  /** Why the request failed, when it did (for example: what changed after the request). */
+  reason: z.string().nullable().optional(),
   decidedByContactId: z.string().nullable(),
   decidedVia: z.string().nullable(),
   /** True only when the grant is read back in place. */
@@ -647,32 +658,42 @@ export class PermissionsCommands {
       status: request.status,
       profile: plan.profile,
       ...(isContactChatGrantPlan(plan) ? { contactId: plan.contactId, chatId: plan.chatId } : {}),
-      agent: isContactChatGrantPlan(plan) ? plan.executorAgentId : plan.agentId,
+      agent: isContactChatGrantPlan(plan)
+        ? plan.executorAgentId
+        : isAppGrantPlan(plan)
+          ? (request.requester.agentId ?? "unknown")
+          : plan.agentId,
+      ...(isAppGrantPlan(plan) ? { app: plan.appId } : {}),
       ...(isContactChatGrantPlan(plan) && plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
       expiresAt: request.expiresAt,
       decidedByContactId: request.decidedByContactId,
       decidedVia: request.decidedVia,
+      reason: request.reason,
       // The grant is read back instead of trusting the status alone.
       applied:
         approvedAndApplied &&
-        (isContactChatGrantPlan(plan)
-          ? dbGetContactChatGrant({
-              contactId: plan.contactId,
-              profileSlug: FULL_ACCESS_PROFILE,
-              scopeType: "chat",
-              scopeId: plan.chatId,
-            }) !== null &&
-            // A plan that raised the executor is applied only if its ceiling holds admin too.
-            (plan.raiseExecutorCeiling !== true ||
-              canWithCapabilities(
-                materializeSubjectCapabilities("agent", plan.executorAgentId),
-                "admin",
-                "system",
-                "*",
-              ))
-          : plan.profile === "agent-contact-sandbox"
-            ? agentContactSandboxOf(plan.agentId) === "agent"
-            : agentRuntimeProfileOf(plan.agentId) === "full-access"),
+        (isAppTrustGrantPlan(plan)
+          ? appTrustHeld(plan)
+          : isAppInstallGrantPlan(plan)
+            ? appInstallHeld(plan)
+            : isContactChatGrantPlan(plan)
+              ? dbGetContactChatGrant({
+                  contactId: plan.contactId,
+                  profileSlug: FULL_ACCESS_PROFILE,
+                  scopeType: "chat",
+                  scopeId: plan.chatId,
+                }) !== null &&
+                // A plan that raised the executor is applied only if its ceiling holds admin too.
+                (plan.raiseExecutorCeiling !== true ||
+                  canWithCapabilities(
+                    materializeSubjectCapabilities("agent", plan.executorAgentId),
+                    "admin",
+                    "system",
+                    "*",
+                  ))
+              : plan.profile === "agent-contact-sandbox"
+                ? agentContactSandboxOf(plan.agentId) === "agent"
+                : agentRuntimeProfileOf(plan.agentId) === "full-access"),
       deliveries: deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     };
     if (asJson) {
@@ -680,16 +701,19 @@ export class PermissionsCommands {
       return payload;
     }
     console.log(
-      isContactChatGrantPlan(plan)
-        ? `${payload.status}: full access for contact:${plan.contactId} in chat:${plan.chatId}`
-        : plan.profile === "agent-contact-sandbox"
-          ? `${payload.status}: contact sandbox for agent:${plan.agentId}`
-          : `${payload.status}: full-access profile for agent:${plan.agentId}`,
+      isAppGrantPlan(plan)
+        ? `${payload.status}: ${plan.profile} for app:${plan.appId}`
+        : isContactChatGrantPlan(plan)
+          ? `${payload.status}: full access for contact:${plan.contactId} in chat:${plan.chatId}`
+          : plan.profile === "agent-contact-sandbox"
+            ? `${payload.status}: contact sandbox for agent:${plan.agentId}`
+            : `${payload.status}: full-access profile for agent:${plan.agentId}`,
     );
     if (payload.decidedByContactId)
       console.log(`decided by contact:${payload.decidedByContactId} via ${payload.decidedVia}`);
     if (payload.status === "approved")
       console.log(payload.applied ? "grant is in place" : "approved, grant not in place");
+    if (request.reason) console.log(`reason: ${request.reason}`);
     return payload;
   }
 
@@ -1368,22 +1392,6 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
       `Asked ${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} approver(s). Nothing is granted until one approves. Check with: ravi permissions request-status ${result.request.id}`,
       `After approval, revoke with: ravi permissions deny ${FULL_ACCESS_PROFILE} --to contact:${contact.id} --chat ${chatScope.chatId} --apply`,
     ],
-  };
-}
-
-function grantRequester() {
-  const ctx = getContext();
-  const actorPrincipal = ctx?.context?.metadata?.actorPrincipal;
-  const requesterContactId =
-    typeof actorPrincipal === "string" && actorPrincipal.startsWith("contact:")
-      ? actorPrincipal.slice("contact:".length)
-      : undefined;
-  return {
-    ...(ctx?.agentId ? { agentId: ctx.agentId } : {}),
-    ...(ctx?.sessionName ? { sessionName: ctx.sessionName } : {}),
-    ...(requesterContactId ? { contactId: requesterContactId } : {}),
-    // Provenance only: the turn's channel decides nothing.
-    ...(ctx?.source?.channel ? { channel: ctx.source.channel } : {}),
   };
 }
 

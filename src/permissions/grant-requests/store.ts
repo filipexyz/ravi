@@ -7,6 +7,7 @@ import type {
   GrantRequestRequester,
   GrantRequestStatus,
 } from "./types.js";
+import { planExactKey, planTargetKey } from "./types.js";
 
 interface GrantRequestRow {
   id: string;
@@ -112,40 +113,12 @@ export function getGrantRequest(id: string): GrantRequestRecord | null {
  * plan pinned. A different plan is a different request, never a reuse.
  */
 function samePlanTarget(a: GrantRequestPlan, b: GrantRequestPlan): boolean {
-  if (a.profile === "agent-contact-sandbox" || b.profile === "agent-contact-sandbox") {
-    return (
-      a.profile === "agent-contact-sandbox" &&
-      b.profile === "agent-contact-sandbox" &&
-      a.agentId === b.agentId &&
-      a.beforeContactSandbox === b.beforeContactSandbox
-    );
-  }
-  if (a.profile === "agent-full-access" || b.profile === "agent-full-access") {
-    return (
-      a.profile === "agent-full-access" &&
-      b.profile === "agent-full-access" &&
-      a.agentId === b.agentId &&
-      a.beforeProfile === b.beforeProfile
-    );
-  }
-  return (
-    a.contactId === b.contactId &&
-    a.chatId === b.chatId &&
-    a.executorAgentId === b.executorAgentId &&
-    (a.raiseExecutorCeiling === true) === (b.raiseExecutorCeiling === true) &&
-    (a.executorBeforeProfile ?? null) === (b.executorBeforeProfile ?? null)
-  );
+  return planExactKey(a) === planExactKey(b);
 }
 
-/** Same target, whatever the pinned profiles: the agent, or the contact in the chat. */
+/** Same target, whatever the pinned state: the agent, the app, or the contact in the chat. */
 function sameRequestTarget(a: GrantRequestPlan, b: GrantRequestPlan): boolean {
-  if (a.profile === "agent-contact-sandbox" || b.profile === "agent-contact-sandbox") {
-    return a.profile === "agent-contact-sandbox" && b.profile === "agent-contact-sandbox" && a.agentId === b.agentId;
-  }
-  if (a.profile === "agent-full-access" || b.profile === "agent-full-access") {
-    return a.profile === "agent-full-access" && b.profile === "agent-full-access" && a.agentId === b.agentId;
-  }
-  return a.contactId === b.contactId && a.chatId === b.chatId;
+  return planTargetKey(a) === planTargetKey(b);
 }
 
 /**
@@ -214,20 +187,24 @@ export function claimGrantRequest(input: {
   return result.changes === 1 ? getGrantRequest(input.id) : null;
 }
 
-/** The trusted executor's terminal result. Written once, only for an approved request. */
+/**
+ * The trusted executor's terminal result. Written once, only for an approved request.
+ * `reason`, when given, says why applying failed (read back by `request-status`).
+ */
 export function recordGrantRequestOutcome(
   id: string,
   outcome: GrantRequestOutcome,
   status?: Extract<GrantRequestStatus, "failed">,
+  reason?: string,
 ): GrantRequestRecord | null {
   ensureTables();
   const result = getDb()
     .prepare(
       `UPDATE permission_grant_requests
-        SET outcome = ?, status = COALESCE(?, status)
+        SET outcome = ?, status = COALESCE(?, status), reason = COALESCE(?, reason)
         WHERE id = ? AND status = 'approved' AND outcome IS NULL`,
     )
-    .run(outcome, status ?? null, id);
+    .run(outcome, status ?? null, reason ?? null, id);
   return result.changes === 1 ? getGrantRequest(id) : null;
 }
 

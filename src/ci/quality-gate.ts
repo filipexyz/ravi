@@ -322,6 +322,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    // What a failed turn says: the person's sentence and reason, the operator's note, the provider vs internal split.
+    "src/runtime/public-failure.test.ts",
+    "src/runtime/person-failure-sentence.test.ts",
     "src/runtime/delivery-queue-pending-approval.test.ts",
     "src/runtime/agent-instructions.test.ts",
     "src/runtime/delivery-queue.test.ts",
@@ -540,6 +543,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/approval/": [
     // Grant requests: the channel-free core that the approval and channel code feed.
     "src/permissions/grant-requests/service.test.ts",
+    // App install and trust approved by the owner in the channel, never a terminal.
+    "src/permissions/grant-requests/app-requests.test.ts",
     "src/approval/service.test.ts",
     "src/approval/grantor.test.ts",
     "src/approval/decision.test.ts",
@@ -551,6 +556,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/apps/": [
     "src/apps/permissions.test.ts",
     "src/apps/restricted-turn.test.ts",
+    "src/permissions/grant-requests/app-requests.test.ts",
+    "src/cli/commands/apps-owner-request.test.ts",
     "src/apps/router.test.ts",
     "src/apps/youtube/client.test.ts",
     "src/apps/youtube/credential-authority.test.ts",

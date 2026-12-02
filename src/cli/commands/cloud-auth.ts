@@ -25,7 +25,12 @@ import {
   toSafeCloudAuthSession,
   writeCloudCredentials,
 } from "../../cloud-auth/storage.js";
-import type { CloudCredentials, ConsoleAuthConfig, ConsoleMeResponse } from "../../cloud-auth/types.js";
+import type {
+  CloudCredentials,
+  ConsoleAuthConfig,
+  ConsoleMeResponse,
+  DeviceAuthorizationResponse,
+} from "../../cloud-auth/types.js";
 import { DEFAULT_CONSOLE_URL } from "../../cloud-auth/types.js";
 import { completeVerificationUri } from "../../cloud-auth/verification-uri.js";
 import {
@@ -77,6 +82,20 @@ export interface StartedCloudLogin {
   expiresInSeconds: number | null;
   /** Polls until the login is approved, then stores it. Resolves with the stored login. */
   complete: () => Promise<{ credentials: CloudCredentials; auth: ReturnType<typeof safeAuthConfig> }>;
+  /**
+   * What another process needs to keep waiting on this same approval (the
+   * device code is a secret: keep it in a user-only file, never in chat or logs).
+   */
+  resume: CloudLoginResume;
+}
+
+/** A started device login, enough to keep polling it from another process. */
+export interface CloudLoginResume {
+  consoleUrl: string;
+  installationId: string;
+  deviceCode: string;
+  config: ConsoleAuthConfig;
+  intervalSeconds: number;
 }
 
 export interface StartCloudLoginDeps extends CloudAuthCommandDeps {
@@ -86,6 +105,8 @@ export interface StartCloudLoginDeps extends CloudAuthCommandDeps {
    * whose login was lost.
    */
   acceptCredentials?: (credentials: CloudCredentials) => void;
+  /** Keep waiting on a login another process started, instead of starting a new one. */
+  resume?: CloudLoginResume;
 }
 
 /**
@@ -97,16 +118,31 @@ export async function startCloudLogin(
   options: CloudLoginOptions = {},
   deps: StartCloudLoginDeps = {},
 ): Promise<StartedCloudLogin> {
-  const consoleUrl = normalizeConsoleUrl(options.console ?? DEFAULT_CONSOLE_URL);
+  const consoleUrl = normalizeConsoleUrl(deps.resume?.consoleUrl ?? options.console ?? DEFAULT_CONSOLE_URL);
   const client = deps.client ?? new ConsoleApiClient({ consoleUrl });
   const read = deps.readCredentials ?? readCloudCredentials;
   const write = deps.writeCredentials ?? writeCloudCredentials;
   const env = deps.env ?? process.env;
   const existing = read();
-  const installationId = existing?.consoleUrl === consoleUrl ? existing.installationId : crypto.randomUUID();
-  const config = await client.getAuthConfig();
-  const deviceAuth = await client.startDeviceAuthorization(config);
-  const authUrl = resolveAuthorizeUrl(deviceAuth, config);
+  const installationId =
+    deps.resume?.installationId ??
+    (existing?.consoleUrl === consoleUrl ? existing.installationId : crypto.randomUUID());
+  const config = deps.resume?.config ?? (await client.getAuthConfig());
+  const deviceAuth: DeviceAuthorizationResponse = deps.resume
+    ? {
+        deviceCode: deps.resume.deviceCode,
+        userCode: "",
+        verificationUri: "",
+        verificationUriComplete: "",
+        expiresIn: null,
+        interval: deps.resume.intervalSeconds,
+      }
+    : await client.startDeviceAuthorization(config);
+  const authUrl = deps.resume ? undefined : resolveAuthorizeUrl(deviceAuth, config);
+  const intervalSeconds = parsePositiveNumber(
+    options.intervalSeconds,
+    deviceAuth.interval ?? numberFrom(config.interval) ?? 5,
+  );
   const complete = async () => {
     const credentials = await exchangeUntilComplete({
       client,
@@ -116,10 +152,7 @@ export async function startCloudLogin(
       existing,
       poll: options.poll !== false,
       timeoutSeconds: parsePositiveNumber(options.timeoutSeconds, 300),
-      intervalSeconds: parsePositiveNumber(
-        options.intervalSeconds,
-        deviceAuth.interval ?? numberFrom(config.interval) ?? 5,
-      ),
+      intervalSeconds,
       installation: localInstallationMetadata(env),
       sleep: deps.sleep ?? sleep,
       clock: deps.clock ?? Date.now,
@@ -147,6 +180,7 @@ export async function startCloudLogin(
     ...(deviceAuth.userCode ? { userCode: deviceAuth.userCode } : {}),
     expiresInSeconds: numberFrom(deviceAuth.expiresIn) ?? numberFrom(config.expiresIn) ?? null,
     complete,
+    resume: { consoleUrl, installationId, deviceCode: deviceAuth.deviceCode, config, intervalSeconds },
   };
 }
 
