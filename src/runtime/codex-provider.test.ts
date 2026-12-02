@@ -4294,13 +4294,17 @@ describe("Codex thread security (Knowledge parity)", () => {
     // Not a contact turn: never the contact sandbox.
     expect(resolveCodexHeldBelowAgent({}, "cassia", restricted)).toBe(false);
     expect(resolveCodexHeldBelowAgent(undefined, "cassia", restricted)).toBe(false);
-    // Default: a contact turn (a chat grant included) runs in the agent's own sandbox. Nothing stored,
-    // the legacy "agent" value, or an unknown value never turns the contact sandbox on.
+    // Default: a contact turn (a chat grant included) runs in the agent's own sandbox. Nothing stored
+    // or the legacy "agent" value never turns the contact sandbox on.
     expect(resolveCodexHeldBelowAgent(held, "dev", plain)).toBe(false);
     expect(resolveCodexHeldBelowAgent(held, "dev", noDefaults)).toBe(false);
     expect(resolveCodexHeldBelowAgent(held, "cassia", legacyAgent)).toBe(false);
+    // A stored value nobody understands fails closed: the only key that turns a protection on keeps it.
     expect(
       resolveCodexHeldBelowAgent(held, "x", () => ({ defaults: { runtimePermissions: { contactSandbox: "yes" } } })),
+    ).toBe(true);
+    expect(
+      resolveCodexHeldBelowAgent(held, "x", () => ({ defaults: { runtimePermissions: { contactSandbox: "" } } })),
     ).toBe(false);
     expect(resolveCodexTurnSandbox(resolveCodexThreadSecurity("dev", plain), false)).toBe("danger-full-access");
     // Only an explicit "restricted" keeps the contact turn in the read-only contact sandbox.

@@ -356,6 +356,41 @@ describe("an agent never raises another agent to break-glass", () => {
     expect(dbGetAgent("full-target")?.defaults?.runtimePermissions).toEqual({ profile: "full-access" });
   });
 
+  it("treats an unknown stored contactSandbox like the runtime does: dropping it from an agent turn is refused", () => {
+    dbCreateAgent({ id: "typo-agent", cwd: "/tmp" });
+    dbCreateAgent({ id: "bool-agent", cwd: "/tmp" });
+    // The operator terminal (no context) stores values the runtime reads as restricted (fail closed).
+    dbUpdateAgent("typo-agent", {
+      defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "yes" } },
+    });
+    dbUpdateAgent("bool-agent", { defaults: { runtimePermissions: { profile: "full-access", contactSandbox: true } } });
+    const commands = new AgentsCommands();
+    runWithContext(ADMIN_AGENT, () => {
+      // Through the sink: removing the unknown value would turn the sandbox off.
+      expectBreakGlassDenied(() =>
+        dbUpdateAgent("typo-agent", { defaults: { runtimePermissions: { profile: "full-access" } } }),
+      );
+      expectBreakGlassDenied(() =>
+        dbUpdateAgent("bool-agent", {
+          defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } },
+        }),
+      );
+      // Through the command.
+      expectBreakGlassDenied(() =>
+        commands.permissions("typo-agent", undefined, undefined, true, undefined, "agent", true),
+      );
+    });
+    expect(JSON.stringify(dbGetAgent("typo-agent")?.defaults ?? {})).toContain('"contactSandbox":"yes"');
+    expect(JSON.stringify(dbGetAgent("bool-agent")?.defaults ?? {})).toContain('"contactSandbox":true');
+    // Narrowing an unknown value to an explicit restricted stays allowed from an agent turn.
+    runWithContext(ADMIN_AGENT, () =>
+      dbUpdateAgent("typo-agent", {
+        defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "restricted" } },
+      }),
+    );
+    expect(JSON.stringify(dbGetAgent("typo-agent")?.defaults ?? {})).toContain('"contactSandbox":"restricted"');
+  });
+
   it("lets the operator terminal raise an agent and an agent narrow another", () => {
     dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
     dbCreateAgent({ id: "victim", cwd: "/tmp" });
