@@ -35115,9 +35115,31 @@ class RaviSchemas {
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
           "type": "string"
         },
+        "reason": {
+          "enum": [
+            "usage_limit",
+            "rate_limited",
+            "provider_unavailable",
+            "no_credit",
+            "access_blocked",
+            "access_unavailable",
+            "account_problem",
+            "model_unavailable",
+            "runtime_unavailable",
+            "invalid_request",
+            "internal",
+            "unknown"
+          ],
+          "type": "string"
+        },
         "retryAfterMs": {
           "exclusiveMinimum": 0,
           "maximum": 86400000,
+          "type": "integer"
+        },
+        "retryAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
           "type": "integer"
         },
         "retryable": {
@@ -35297,9 +35319,31 @@ class RaviSchemas {
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
           "type": "string"
         },
+        "reason": {
+          "enum": [
+            "usage_limit",
+            "rate_limited",
+            "provider_unavailable",
+            "no_credit",
+            "access_blocked",
+            "access_unavailable",
+            "account_problem",
+            "model_unavailable",
+            "runtime_unavailable",
+            "invalid_request",
+            "internal",
+            "unknown"
+          ],
+          "type": "string"
+        },
         "retryAfterMs": {
           "exclusiveMinimum": 0,
           "maximum": 86400000,
+          "type": "integer"
+        },
+        "retryAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
           "type": "integer"
         },
         "retryable": {
@@ -35682,9 +35726,31 @@ class RaviSchemas {
                   "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$",
                   "type": "string"
                 },
+                "reason": {
+                  "enum": [
+                    "usage_limit",
+                    "rate_limited",
+                    "provider_unavailable",
+                    "no_credit",
+                    "access_blocked",
+                    "access_unavailable",
+                    "account_problem",
+                    "model_unavailable",
+                    "runtime_unavailable",
+                    "invalid_request",
+                    "internal",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
                 "retryAfterMs": {
                   "exclusiveMinimum": 0,
                   "maximum": 86400000,
+                  "type": "integer"
+                },
+                "retryAt": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
                   "type": "integer"
                 },
                 "retryable": {

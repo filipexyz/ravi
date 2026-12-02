@@ -26,6 +26,7 @@ import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeSessionPoolSnapshot } from "./session-pool.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
+import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 
 const log = logger.child("runtime:prompt-subscription");
 const PROMPT_DISPATCH_RETRY_DELAY_MS = 5_000;
@@ -481,7 +482,7 @@ export class RuntimePromptSubscription {
         if (classifyTurnProvenance({ prompt }).background !== true && prompt.source) {
           nats
             .emit(`ravi.session.${sessionName}.response`, {
-              response: formatUserFacingTurnFailure(SQLITE_CAPACITY_USER_MESSAGE),
+              response: formatUserFacingTurnFailure(PERSON_FAILURE_SENTENCES.storageCapacity),
               target: prompt.source,
               _emitId: Math.random().toString(36).slice(2, 8),
               _pid: process.pid,

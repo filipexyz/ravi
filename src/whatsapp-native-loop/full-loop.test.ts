@@ -14,8 +14,8 @@ import { DEFAULT_LINE, FullLoop, startTestNats, type LineConfig, type TestNats }
  * The full loop of a native WhatsApp line, end to end, with every Ravi component real and only the WhatsApp server
  * fake (see `harness.ts`). Each `describe` boots one loop on a fresh isolated state and a fresh NATS store.
  *
- * The WA-4 pin (numbers in the message-path logs) is weaker on purpose: it requires only the routing and runtime lines,
- * because the session launcher logs the number only when a session starts, which depends on the tests before it.
+ * The log-hygiene test (WA-4) reads only the lines of its own traffic (`logMark`); the session launcher logs only when a
+ * session starts, so its line is checked over the whole log of the loop.
  *
  * Tests marked `it.failing` reproduce a defect that is known and not fixed yet: they pass while the defect is there,
  * and start failing the day the fix lands, which is the signal to turn them into plain tests.
@@ -36,7 +36,8 @@ const STRANGER = `${STRANGER_PN}@s.whatsapp.net`;
  * WA-2 (fixed by #1205): an inbound media without a caption became an empty text block the backend schema refused.
  * WA-3 (fixed): an agent identity on another LIVE instance made the owner's own DM "agent-origin"; now only Ravi's send
  *   record makes a message from that number the agent's.
- * WA-4: routing and runtime logs carry the sender's number, the LID and the start of the agent's answer.
+ * WA-4 (fixed): routing and runtime logs carried the sender's number, the LID and the start of the agent's answer; they
+ *   now carry a keyed reference (`src/channels/log-ref.ts`) and the answer's length.
  * WA-6 (fixed by its own PR): a message held by a refusal a retry cannot fix was not counted anywhere the operator looks;
  * the line now reports how many messages it holds, with their reasons.
  */
@@ -388,21 +389,26 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     return mark;
   }
 
-  it("today the routing and runtime logs carry the number and the start of the answer (WA-4, pins the lines)", async () => {
-    const mark = await messagesThatLog("m-log-1");
-    const sources = new Set(
-      leakingLines(loop(), mark, "texto m-").map((line) => /\[(ravi:[^\]]+)\]/.exec(line)?.[1] ?? "?"),
-    );
-    // The pending-review line names the stranger's number and the agent-origin line the owner's; the runtime logs the
-    // first characters of every answer, and the answer quotes the message. (The session launcher also logs the session
-    // key, built from the number, but only when the session starts.)
-    expect([...sources]).toContain("ravi:whatsapp:inbound-route");
-    expect([...sources]).toContain("ravi:bot");
-  });
-
-  it.failing("no log line of the message path carries the message text, the number or the LID [WA-4]", async () => {
+  it("no log line of the message path carries the message text, the number or the LID (WA-4)", async () => {
     const mark = await messagesThatLog("m-log-2");
     expect(leakingLines(loop(), mark, "texto m-")).toEqual([]);
+    // The lines still say who and which session, by a keyed reference: the stranger held for review, the own message
+    // observed as agent-origin, and the answer's length (never its text) from the runtime.
+    const traffic = loop().logs.slice(mark).join("");
+    expect(traffic).toMatch(/No route for message, saved as pending.*peer=pn_[0-9a-f]{10}/);
+    expect(traffic).toMatch(/Agent-origin channel message observed.*sender=pn_[0-9a-f]{10}/);
+    expect(traffic).toMatch(/Assistant message.*answerChars=\d+/);
+  });
+
+  it("the line that starts a session names it by name and by reference, never by the key built from the number (WA-4)", async () => {
+    const starts = loop().logLinesWith("startRuntimeSession");
+    expect(starts.length).toBeGreaterThan(0);
+    for (const line of starts) {
+      expect(line).toMatch(/sessionName=\S+/);
+      expect(line).toMatch(/sessionRef=sess_[0-9a-f]{10}/);
+      expect(line).not.toContain(OWNER_PN);
+      expect(line).not.toContain(OWNER_LID_NUM);
+    }
   });
 });
 

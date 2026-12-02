@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
+import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import {
   classifyRejectedCredentialReason,
   describeRuntimeCredentialOutage,
   formatDuration,
   formatRuntimeCredentialOutageMessage,
+  formatRuntimeCredentialWaitNotice,
   isRuntimeCredentialUnavailableError,
   RuntimeCredentialUnavailableError,
 } from "./credential-unavailable.js";
@@ -78,20 +80,34 @@ describe("describeRuntimeCredentialOutage", () => {
   });
 });
 
+// Portuguese, the reason and when a credential frees up, never a label
+// (decision dec_51454dff79b149eda3ea514ba4483c12).
 describe("formatRuntimeCredentialOutageMessage", () => {
-  it("tells chat the kind and both durations without any label", () => {
+  it("tells chat the kind and when it comes back, without any label", () => {
     const text = formatRuntimeCredentialOutageMessage(
       { kind: "usage_limit", since: NOW - 36 * MIN, nextRecheckAt: NOW + (71 * 60 + 43) * MIN },
       NOW,
     );
-    expect(text).toBe(
-      "The agent could not start because every model credential it can use has reached its usage limit (for 36 min; the next one frees up in 2 d 23 h). Please contact the operator.",
-    );
+    expect(text).toBe("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias.");
+    expect(
+      formatRuntimeCredentialOutageMessage({ kind: "cooldown", since: NOW - MIN, nextRecheckAt: NOW + 7 * MIN }, NOW),
+    ).toBe("O serviço de IA está limitando os pedidos agora. Tente de novo em cerca de 7 minutos.");
   });
 
-  it("omits the timing it does not know", () => {
-    expect(formatRuntimeCredentialOutageMessage({ kind: "unavailable" }, NOW)).toBe(
-      "The agent could not start because no model credential is available for it. Please contact the operator.",
+  it.each([
+    ["needs_reauth", PERSON_FAILURE_SENTENCES.accessBlocked],
+    ["invalid", PERSON_FAILURE_SENTENCES.accessBlocked],
+    ["disabled", PERSON_FAILURE_SENTENCES.accessBlocked],
+    ["not_allowed", PERSON_FAILURE_SENTENCES.modelUnavailable],
+    ["unavailable", PERSON_FAILURE_SENTENCES.accessUnavailable],
+    ["usage_limit", PERSON_FAILURE_SENTENCES.usageLimit],
+  ] as const)("omits the timing it does not know (%s)", (kind, sentence) => {
+    expect(formatRuntimeCredentialOutageMessage({ kind }, NOW)).toBe(sentence);
+  });
+
+  it("tells the person how long the held message waits", () => {
+    expect(formatRuntimeCredentialWaitNotice(4 * 60 * MIN)).toBe(
+      "Sua mensagem fica guardada por até 4 horas e roda sozinha assim que o acesso voltar.",
     );
   });
 });

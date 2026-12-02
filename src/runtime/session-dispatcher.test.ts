@@ -1,4 +1,5 @@
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { getRecentHistory } from "../db.js";
@@ -1377,7 +1378,7 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
       {
         topic: "ravi.session.recovery-loop.response",
         data: expect.objectContaining({
-          response: "Error: The agent could not respond right now. Send another message to try again.",
+          response: `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`,
           target: expect.objectContaining({ channel: "slack", chatId: "C123" }),
         }),
       },
