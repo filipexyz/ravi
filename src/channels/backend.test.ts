@@ -1301,6 +1301,31 @@ describe("native WhatsApp direct message, agent reply back to the chat", () => {
     expect(line.jobs).toHaveLength(0);
   });
 
+  it("refuses, before anything is queued, a destination that does not decode to a WhatsApp chat", async () => {
+    const line = await startNativeLine();
+    try {
+      await sendDirectMessage(line.fake);
+      const accepted = line.prompts[0]!._channelBackend as Parameters<typeof projectChannelRuntimeEvent>[0]["metadata"];
+      // A shortened (digested) conversation id decodes to itself, which is not a chat id.
+      const metadata = {
+        ...accepted,
+        target: { ...accepted.target, conversationId: `${"a".repeat(95)}_${"0".repeat(32)}` },
+      };
+      await expect(
+        projectChannelRuntimeEvent({
+          metadata,
+          event: { type: "turn.complete" } as never,
+          responseText: "Olá",
+          occurredAt: at + 2,
+        }),
+      ).rejects.toThrow();
+      expect(line.jobs).toHaveLength(0);
+    } finally {
+      await line.runtime.stop();
+      line.lease.dispose();
+    }
+  });
+
   it("a sink registered under another connection id is the production failure: SINK_UNAVAILABLE, nothing queued", async () => {
     const line = await startNativeLine({ connectionId: "another-line" });
     try {
