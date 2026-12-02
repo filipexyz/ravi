@@ -8,6 +8,7 @@ import {
   renameSync,
   statSync,
   unlinkSync,
+  utimesSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -22,12 +23,19 @@ import { CloudAuthError } from "./errors.js";
 export const CLOUD_REFRESH_LOCK_TIMEOUT_MS = 45_000;
 /** A lock older than this, or whose holder is gone, is taken away. */
 export const CLOUD_REFRESH_LOCK_STALE_MS = 120_000;
+/**
+ * While the lock is held its file is touched this often, so a holder that is
+ * alive and still refreshing (a slow Console, a loaded machine) is never
+ * judged stale by age.
+ */
+export const CLOUD_REFRESH_LOCK_HEARTBEAT_MS = 15_000;
 const LOCK_RETRY_MS = 25;
 
 export interface CloudRefreshLockOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   staleMs?: number;
+  heartbeatMs?: number;
 }
 
 export function cloudRefreshLockPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -174,9 +182,21 @@ export async function withCloudRefreshLock<T>(fn: () => Promise<T>, options: Clo
       if (fd !== null) closeSync(fd);
     }
   }
+  const heartbeat = setInterval(() => {
+    try {
+      if (readFileSync(path, "utf8") === owner) {
+        const now = new Date();
+        utimesSync(path, now, now);
+      }
+    } catch {
+      // no-cause: the lock was taken away meanwhile; the holder finds out when it releases it.
+    }
+  }, options.heartbeatMs ?? CLOUD_REFRESH_LOCK_HEARTBEAT_MS);
+  heartbeat.unref?.();
   try {
     return await fn();
   } finally {
+    clearInterval(heartbeat);
     try {
       if (readFileSync(path, "utf8") === owner) unlinkSync(path);
     } catch {
