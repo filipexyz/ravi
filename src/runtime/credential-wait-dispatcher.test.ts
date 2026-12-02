@@ -102,9 +102,9 @@ describe("a session whose start finds the credential pool empty", () => {
     // The chat learns the kind of outage and that the message waits, not the label.
     expect(responses).toHaveLength(1);
     const notice = String(responses[0]!.response);
-    expect(notice).toContain("reached its usage limit");
-    expect(notice).toContain("for 2 min");
-    expect(notice).toContain("Your message is kept for up to 4 h and will run as soon as a credential is available.");
+    // Portuguese, the reason and when it comes back (the reset is 3 days away), never the label.
+    expect(notice).toContain("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias.");
+    expect(notice).toContain("Sua mensagem fica guardada por até 4 horas e roda sozinha assim que o acesso voltar.");
     expect(notice).not.toContain("claude-oauth-internal-label");
     expect(runtimeEvents.find((event) => event.type === "turn.failed")).toMatchObject({ credentialHold: true });
 
@@ -150,11 +150,11 @@ describe("a session whose start finds the credential pool empty", () => {
 
     await dispatcher.handlePromptImmediate("main", { prompt: "continua", source: SOURCE });
 
-    expect(String(responses[0]?.response)).toContain("reached its usage limit");
+    expect(String(responses[0]?.response)).toContain("Atingi o limite de uso");
     const live = getRuntimeLiveState("main");
     expect(live?.activity).toBe("blocked");
     expect(live?.summary).toContain("No managed runtime credential could be resolved");
-    expect(live?.summary).not.toContain("reached its usage limit");
+    expect(live?.summary).not.toContain("Atingi o limite de uso");
     dispatcher.stopPoolReclaimer();
   });
 
@@ -295,7 +295,7 @@ describe("startRuntimeSession with an empty credential pool", () => {
       String(message.message.content).split("\n").at(-1),
     );
     expect(held).toEqual(["launch", "arrived during start"]);
-    expect(String(responses.at(-1)?.response)).toContain("Your message is kept for up to 4 h");
+    expect(String(responses.at(-1)?.response)).toContain("Sua mensagem fica guardada por até 4 horas");
   });
 });
 

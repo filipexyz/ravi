@@ -1,4 +1,5 @@
 import { TrackedWorkDrain, type WorkDrainProof } from "../runtime/work-drain.js";
+import { PERSON_FAILURE_REASONS } from "../runtime/person-failure-sentence.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { publishSessionPrompt, type PublishSessionPromptOptions } from "../omni/session-stream.js";
@@ -17,6 +18,7 @@ import { attachChatToSession, getOrCreateSession, getSession, updateSessionName 
 import type { ChannelBackendPromptMetadata, MessageContext, MessageTarget } from "../runtime/message-types.js";
 import { isSqliteLockError } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
+import { logRef } from "./log-ref.js";
 import {
   CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
   CHANNEL_OUTPUT_HANDOFF_SCHEMA_VERSION,
@@ -75,6 +77,10 @@ export const ChannelSafeErrorSchema = z.object({
   retryable: z.boolean(),
   correlationId: ChannelBackendOpaqueIdSchema.optional(),
   retryAfterMs: z.number().int().positive().max(86_400_000).optional(),
+  // The reason a person reads and when the service comes back (epoch ms), computed in the core
+  // from the failure class; the provider's own text never crosses (person-failure-sentence.ts).
+  reason: z.enum(PERSON_FAILURE_REASONS).optional(),
+  retryAt: z.number().int().positive().optional(),
 });
 
 export const ChannelTextContentBlockSchema = z.object({
@@ -436,7 +442,7 @@ async function acceptParsedChannelIngress(
         requestId: request.requestId,
         channelInstanceId: request.channelInstanceId,
         agentId: request.agentId,
-        sessionKey: resolved.session.key,
+        sessionRef: logRef(resolved.session.key),
         sessionName: resolved.session.name,
         sessionAgentId: session?.agentId ?? null,
         currentSessionName: session?.name ?? null,
@@ -531,7 +537,7 @@ async function acceptParsedChannelIngress(
       requestId: request.requestId,
       receiptId: acceptance.receipt.id,
       agentId: acceptance.receipt.agentId,
-      sessionKey: acceptance.receipt.sessionKey,
+      sessionRef: logRef(acceptance.receipt.sessionKey),
       sessionName: acceptance.receipt.sessionName,
       errorKind: errorKind(error),
       error: error instanceof Error ? error.message : String(error),
