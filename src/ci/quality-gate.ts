@@ -310,6 +310,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Skill-grant store (dbUpsert/List/DeleteSkillGrant*) is exercised here.
     "src/cli/commands/skills.test.ts",
     "src/runtime/allowed-skills.test.ts",
+    // The held-message table of a channel line (WA-6).
+    "src/router/router-db.held-messages.test.ts",
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
