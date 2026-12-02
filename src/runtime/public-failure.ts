@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
+import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { isRuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { isTransportFailureMessage } from "./transport-failure.js";
 
@@ -132,6 +133,25 @@ export function publicRuntimeFailureDetail(error: unknown): string {
   return redacted.length > MAX_TURN_FAILURE_RESPONSE
     ? `${redacted.slice(0, MAX_TURN_FAILURE_RESPONSE - 15)}... [truncated]`
     : redacted;
+}
+
+const MAX_OPERATOR_FAILURE_DETAIL = 600;
+
+/**
+ * The failure as the agent and the operator read it: the real cause chain on one line, with
+ * secrets removed by the shared diagnostic redactor and nothing replaced by a chat sentence.
+ * Credential labels, pool reasons, provider text and paths stay: the agent and the operator act
+ * on them. People in the chat read {@link publicRuntimeFailureDetail} instead
+ * (spec quality/error-contract: "Agent and operator see the whole cause").
+ */
+export function operatorRuntimeFailureDetail(error: unknown): string {
+  const oneLine = stripControlCharacters(errorDiagnostic(error).cause)
+    .replace(/\s*\n\s*Caused by:\s*/g, "; caused by: ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return oneLine.length > MAX_OPERATOR_FAILURE_DETAIL
+    ? `${oneLine.slice(0, MAX_OPERATOR_FAILURE_DETAIL)} [truncated]`
+    : oneLine;
 }
 
 export const PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE =

@@ -134,6 +134,7 @@ import {
   isOpenToolsTurnFailure,
   isRecoverableOpenToolsOrInterruptFailure,
   PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE,
+  operatorRuntimeFailureDetail,
   publicRuntimeFailureDetail,
   shouldEmitUserFacingTurnFailure,
 } from "./public-failure.js";
@@ -5541,7 +5542,9 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           provider: runtimeSession.provider,
           recoverable: event.recoverable ?? true,
           suppressedRecoverable,
-          error: publicRuntimeFailureDetail(operatorError),
+          // Observers are agents and operators: they read the cause, not the chat sentence.
+          error: operatorRuntimeFailureDetail(operatorError),
+          publicError: publicRuntimeFailureDetail(operatorError),
           abortReason: capacityTerminalReason ?? null,
         });
         const failedTraceTurnId = streaming.currentTraceTurnId;
@@ -5598,7 +5601,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         }
         updateOwnedLiveState({
           activity: "blocked",
-          summary: truncateLiveSummary(publicRuntimeFailureDetail(operatorError)) || "turn failed",
+          summary: truncateLiveSummary(operatorRuntimeFailureDetail(operatorError)) || "turn failed",
           agentId: agent.id,
           runId,
           provider: runtimeSession.provider,

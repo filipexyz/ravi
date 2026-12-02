@@ -6,6 +6,7 @@ import {
   isOpenToolsTurnFailure,
   isProviderUnavailableChatText,
   isRecoverableOpenToolsOrInterruptFailure,
+  operatorRuntimeFailureDetail,
   PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE,
   PROVIDER_ENDED_WITH_OPEN_TOOLS_USER_MESSAGE,
   publicRuntimeFailureDetail,
@@ -390,5 +391,63 @@ describe("public runtime failures", () => {
         suppressedRecoverable: true,
       }),
     ).toBe(false);
+  });
+});
+
+// 02/12/2026 error inventory, E4: `sessions send --wait`, the observer digest and the live state are
+// read by agents and the operator, and they got the chat sentence ("temporarily unavailable") instead
+// of the cause ("weekly limit, resets Dec 4"). They read operatorRuntimeFailureDetail now.
+describe("operator runtime failure detail", () => {
+  it.each([
+    [
+      "Claude provider error (rate_limit): You're out of extra usage · resets Dec 4 at 5pm (America/Sao_Paulo)",
+      "temporarily unavailable",
+    ],
+    ["402 Insufficient Balance", "temporarily unavailable"],
+    [
+      "ENOENT: no such file or directory, scandir '/Users/luis/.cache/ravi/plugins/ravi-system/skills/slack'",
+      "internal runtime error",
+    ],
+  ])("keeps the cause the chat sentence hides: %s", (raw, chatSentence) => {
+    expect(publicRuntimeFailureDetail(raw)).toContain(chatSentence);
+    expect(operatorRuntimeFailureDetail(raw)).toBe(raw);
+    expect(operatorRuntimeFailureDetail(new Error(raw))).toBe(raw);
+  });
+
+  it("keeps a credential outage's operator text, not its chat sentence", () => {
+    const now = Date.now();
+    const error = new RuntimeCredentialUnavailableError({
+      message: "No managed runtime credential could be resolved for provider claude model sonnet.",
+      selection: { runtimeProvider: "claude", model: "sonnet" },
+      outage: { kind: "usage_limit", since: now - 36 * 60_000 },
+      now,
+    });
+    expect(operatorRuntimeFailureDetail(error)).toBe(
+      "No managed runtime credential could be resolved for provider claude model sonnet.",
+    );
+    expect(operatorRuntimeFailureDetail(error)).not.toBe(publicRuntimeFailureDetail(error));
+  });
+
+  it("puts the cause chain on one line", () => {
+    const error = new Error("turn failed", { cause: new Error("402 Insufficient Balance") });
+    expect(operatorRuntimeFailureDetail(error)).toBe("turn failed; caused by: 402 Insufficient Balance");
+  });
+
+  it("still removes secrets", () => {
+    const token = ["sk", "abcdefghijklmnopqrstuv"].join("-");
+    const detail = operatorRuntimeFailureDetail(new Error(`provider failed: Authorization: Bearer ${token}`));
+    expect(detail).toContain("provider failed");
+    expect(detail).not.toContain(token);
+  });
+
+  it("strips control characters and bounds a long cause", () => {
+    expect(operatorRuntimeFailureDetail("\u001b[31mprovider\u0007 down\u001b[0m")).toBe("provider down");
+    const long = operatorRuntimeFailureDetail(`provider down: ${"step ".repeat(200)}`);
+    expect(long.endsWith(" [truncated]")).toBe(true);
+    expect(long.length).toBe(600 + " [truncated]".length);
+  });
+
+  it("says so when there is no cause at all", () => {
+    expect(operatorRuntimeFailureDetail(undefined)).toBe("No error cause was supplied");
   });
 });
