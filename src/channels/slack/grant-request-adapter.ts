@@ -152,6 +152,7 @@ function buildGrantRequestCard(request: GrantRequestRecord, userId: string) {
           chatId: plan.chatId,
           executorAgentId: plan.executorAgentId,
           ...(plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
+          ...(plan.executorBeforeProfile ? { executorBeforeProfile: plan.executorBeforeProfile } : {}),
         }
       : { agentId: plan.agentId, agentLabel: plan.agentLabel, beforeProfile: plan.beforeProfile },
   });

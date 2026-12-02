@@ -111,6 +111,8 @@ export interface SlackExplicitContactGrantTarget {
   readonly executorAgentId?: string;
   /** The same approval also gives the executor admin in every chat it serves. */
   readonly raiseExecutorCeiling?: boolean;
+  /** The executor's runtime profile when asked, shown when it is raised. */
+  readonly executorBeforeProfile?: string;
 }
 
 /** An agent's own runtime profile raised to full-access (every chat it serves). */
@@ -176,7 +178,7 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
     );
     if (explicit.executorAgentId && explicit.raiseExecutorCeiling) {
       bodyLines.push(
-        `Executor: \`${explicit.executorAgentId}\`. It does not hold admin, so approving also gives it admin in *every chat* it serves.`,
+        `Executor: \`${explicit.executorAgentId}\`${explicit.executorBeforeProfile ? ` (today \`${safeId(explicit.executorBeforeProfile)}\`)` : ""}. It does not hold admin, so approving also gives it admin in *every chat* it serves.`,
       );
     } else if (explicit.executorAgentId) {
       bodyLines.push(`Executor: \`${explicit.executorAgentId}\` (its own permissions are not changed).`);

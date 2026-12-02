@@ -1254,7 +1254,12 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     executorAgentId: executorAgent,
     contactLabel: safeLabel(contact.name, "contact"),
     chatLabel: safeLabel(chatScope.title || chatScope.label, "chat"),
-    ...(executorHoldsAdmin ? {} : { raiseExecutorCeiling: true as const }),
+    ...(executorHoldsAdmin
+      ? {}
+      : {
+          raiseExecutorCeiling: true as const,
+          executorBeforeProfile: agentRuntimeProfileOf(executorAgent) ?? "bootstrap",
+        }),
   };
   const mapGrantRequestError = (error: unknown): never => {
     if (!(error instanceof GrantRequestError)) throw error;
@@ -1294,7 +1299,9 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
         contact: { id: contact.id, label: plan.contactLabel },
         chat: { id: chatScope.chatId, label: plan.chatLabel },
         executor: executorAgent,
-        ...(plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true, approverMode: "owner" } : {}),
+        ...(plan.raiseExecutorCeiling
+          ? { raiseExecutorCeiling: true, executorBeforeProfile: plan.executorBeforeProfile, approverMode: "owner" }
+          : {}),
         approvers: preview.grantors.length,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
         effect: plan.raiseExecutorCeiling

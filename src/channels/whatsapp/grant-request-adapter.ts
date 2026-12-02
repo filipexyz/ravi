@@ -117,7 +117,7 @@ function buildRequestText(request: GrantRequestRecord): string {
     ? [
         `${asker} pede acesso total para *${plan.contactLabel}* (contact:${plan.contactId}) no chat *${plan.chatLabel}* (chat:${plan.chatId}), só nesse chat.`,
         plan.raiseExecutorCeiling
-          ? `Executor: ${plan.executorAgentId}. Ele não tem admin, então aprovar também dá admin a ele em *todos* os chats que ele atende.`
+          ? `Executor: ${plan.executorAgentId}${plan.executorBeforeProfile ? ` (hoje ${plan.executorBeforeProfile})` : ""}. Ele não tem admin, então aprovar também dá admin a ele em *todos* os chats que ele atende.`
           : `Executor: ${plan.executorAgentId} (as permissões dele não mudam).`,
       ]
     : [

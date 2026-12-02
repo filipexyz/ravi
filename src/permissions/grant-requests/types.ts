@@ -48,6 +48,11 @@ export interface ContactChatGrantPlan {
    * is asked, and the prompt says so.
    */
   readonly raiseExecutorCeiling?: true;
+  /**
+   * With `raiseExecutorCeiling`: the executor's runtime profile when asked. If it
+   * changed before the approval, nothing is applied (the owner approved that plan).
+   */
+  readonly executorBeforeProfile?: string;
 }
 
 /**

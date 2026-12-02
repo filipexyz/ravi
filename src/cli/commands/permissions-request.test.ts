@@ -9,6 +9,7 @@ import {
 import { materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import { agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
+import { addContactTag, blockContact, removeContactTag } from "../../contacts.js";
 import { dbGetContactChatGrant, dbListContactChatGrants } from "../../permissions/contact-chat-grants.js";
 import { setPermissionAuditPublisherForTest } from "../../permissions/denials.js";
 import {
@@ -355,6 +356,69 @@ describe("permissions request: the owner approves widening an agent", () => {
     });
     expect(await ask({ to: "agent:plain" })).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE", exitCode: 3 });
     expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
+  });
+
+  it("decides by the owner as they are now: an owner who lost the tag or was blocked cannot approve", async () => {
+    // The owner also holds admin by another tag, so only the owner check can refuse below.
+    addContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-admin");
+    const asked = (await ask({ to: "agent:plain" })) as { requestId: string };
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    // Still admin through another tag does not help: the plan needs the owner, now.
+    expect(decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE)).toMatchObject({
+      kind: "refused",
+      reason: "not_grantor",
+    });
+    expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
+
+    const again = (await ask({ to: "agent:plain" })) as { requestId?: string; code?: string };
+    expect(again.code).toBe("FULL_ACCESS_APPROVER_UNAVAILABLE");
+  });
+
+  it("a blocked owner cannot approve a pending agent request", async () => {
+    const asked = (await ask({ to: "agent:plain" })) as { requestId: string };
+    blockContact(APPROVAL_TEST_WA_OWNER_PHONE);
+    const outcome = decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE);
+    expect(outcome.kind).toBe("refused");
+    expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
+  });
+
+  it("reuses an open request only for the very same plan: another executor is a new request", async () => {
+    dbCreateAgent({ id: "plain2", cwd: "/tmp/plain2" });
+    const first = (await ask({ to: `contact:${grantee.id}`, chat: chatId, agentId: "plain" })) as {
+      requestId: string;
+      reused: boolean;
+    };
+    const second = (await ask({ to: `contact:${grantee.id}`, chat: chatId, agentId: "plain2" })) as {
+      requestId: string;
+      reused: boolean;
+      agent: string;
+    };
+    expect(second.reused).toBe(false);
+    expect(second.requestId).not.toBe(first.requestId);
+    expect(second.agent).toBe("plain2");
+    const same = (await ask({ to: `contact:${grantee.id}`, chat: chatId, agentId: "plain" })) as {
+      requestId: string;
+      reused: boolean;
+    };
+    expect(same).toMatchObject({ reused: true, requestId: first.requestId });
+  });
+
+  it("applies nothing when the executor changed after the request: the owner approved that plan", async () => {
+    const asked = (await ask({ to: `contact:${grantee.id}`, chat: chatId, agentId: "plain" })) as {
+      requestId: string;
+    };
+    dbUpdateAgent("plain", { defaults: { runtimePermissions: { profile: "chat-only" } } });
+    const decided = decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE);
+    expect(decided).toMatchObject({ kind: "decided", request: { outcome: "failed" } });
+    expect(
+      dbGetContactChatGrant({
+        contactId: grantee.id,
+        profileSlug: "permission-admin",
+        scopeType: "chat",
+        scopeId: chatId,
+      }),
+    ).toBeNull();
+    expect(agentHoldsAdmin("plain")).toBe(false);
   });
 
   it("raises an executor without admin together with the contact grant, in one owner approval", async () => {

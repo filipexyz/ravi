@@ -270,7 +270,14 @@ export async function requestGrant(
   }
 
   const open = findOpenGrantRequest(input.plan, now);
-  if (open) return { request: open, deliveries: listGrantRequestDeliveries(open.id), reused: true };
+  if (open) {
+    // An open request nobody can decide any more (its approvers lost the owner tag) is closed, not reused.
+    const owners = planNeedsOwner(open.plan) ? ownerContactIds() : null;
+    if (!owners || open.grantorContactIds.some((contactId) => owners.has(contactId))) {
+      return { request: open, deliveries: listGrantRequestDeliveries(open.id), reused: true };
+    }
+    failGrantRequest(open.id, "no approver it was offered to is still the owner", now);
+  }
 
   const channelAdapters = dependencies.adapters();
   if (channelAdapters.length === 0) throw noAdapterError();
@@ -378,6 +385,11 @@ export function decideGrantRequest(
   if (input.deliveredTo !== approverContactId) {
     return { kind: "refused", reason: "not_grantor", request: record };
   }
+  // A plan that widens an agent is decided by the owner as they are NOW: a contact who lost the
+  // owner tag (or was blocked) since the request was offered no longer decides it.
+  if (planNeedsOwner(record.plan) && !ownerContactIds().has(approverContactId)) {
+    return { kind: "refused", reason: "not_grantor", request: record };
+  }
 
   // Terminal states are only told to a verified, offered approver: a stranger who quotes an old
   // prompt learns nothing and triggers nothing.
@@ -434,6 +446,17 @@ function applyApproved(
   let applied: ReturnType<typeof applyPermissionGrant> | null = null;
   let errorText: string | undefined;
   try {
+    // The owner approved raising the executor from the profile it had when asked; a changed
+    // executor (for example now chat-only, where a ceiling capability does nothing) is a new plan.
+    if (plan.raiseExecutorCeiling === true) {
+      const current = agentRuntimeProfileOf(plan.executorAgentId);
+      if (current !== (plan.executorBeforeProfile ?? current)) {
+        throw new Error(
+          `Executor ${plan.executorAgentId} changed from ${plan.executorBeforeProfile} to ${current ?? "removed"} after the request; nothing was applied. Ask again.`,
+        );
+      }
+      if (current === null) throw new Error(`Executor ${plan.executorAgentId} no longer exists; nothing was applied.`);
+    }
     applied = applyPermissionGrant({
       intent: "full-access",
       scope: { type: "chat", chatId: plan.chatId },
@@ -463,6 +486,7 @@ function applyApproved(
     capabilities: [],
     agentCeiling: {
       agentId: plan.raiseExecutorCeiling === true ? plan.executorAgentId : null,
+      ...(plan.raiseExecutorCeiling === true ? { beforeProfile: plan.executorBeforeProfile ?? null } : {}),
       changed:
         applied?.operations.some((operation) => operation.kind === "agent-ceiling" && operation.status === "applied") ??
         false,
