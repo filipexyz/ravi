@@ -61,6 +61,7 @@ import {
   getRaviDbPath,
 } from "../../router/router-db.js";
 import { probeChannelRunnerHealth, type ChannelAdapterHealth } from "../../channels/health.js";
+import { listHeldMessageSummaries, type ChannelHeldMessagesSummary } from "../../channels/held-messages.js";
 import { inspectNativeChannelRuntime, type NativeChannelRuntimeSnapshot } from "../../channels/native-readiness.js";
 import {
   type AgentContactIdentityConflict,
@@ -321,6 +322,8 @@ type DoctorDeps = {
   inspectRuntimeCredentialPools: () => RuntimeCredentialPoolInspection[];
   listRetiredAgentPlatformIdentities: () => PlatformIdentity[];
   listAgentContactIdentityConflicts: () => AgentContactIdentityConflict[];
+  /** What each channel line holds (answered `retry`, not accepted since), read from the store, not from the runner. */
+  listHeldMessageSummaries: () => HeldMessageSummaryRow[];
   /** The daemon and the channel runner as PM2 and their boot receipts show them; null when PM2 is unavailable. */
   inspectManagedRuntime: () => Pick<ManagedRuntimeIdentity, "daemon" | "channels"> | null;
   /** The adapter health the runner with this PM2 PID reports over NATS; null when it does not answer. */
@@ -428,6 +431,7 @@ const DEFAULT_DEPS: DoctorDeps = {
   inspectRuntimeCredentialPools: () => inspectRuntimeCredentialPools(),
   listRetiredAgentPlatformIdentities: () => listRetiredAgentPlatformIdentities(),
   listAgentContactIdentityConflicts: () => listAgentContactIdentityConflicts(),
+  listHeldMessageSummaries: () => listHeldMessageSummaries(),
   inspectManagedRuntime: () =>
     isPm2Available()
       ? buildManagedRuntimeIdentity(getPm2Processes({ strict: true }), process.env.RAVI_BUNDLE ?? process.argv[1])
@@ -697,6 +701,7 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
     });
     addCheck(checks, () => buildInboundIdentityResolutionCheck(deps));
     addCheck(checks, () => buildAgentIdentityHygieneCheck(deps));
+    addCheck(checks, () => buildHeldMessagesReport(deps.listHeldMessageSummaries(), deps.now().getTime()));
     addCheck(checks, () => buildNativeChannelRuntimeCheck(deps.inspectNativeChannelRuntime()));
     addCheck(checks, () => buildRuntimeCredentialPoolsCheck(deps.inspectRuntimeCredentialPools()));
     addCheck(checks, () => {
@@ -2497,6 +2502,37 @@ export interface AgentOriginDropRow {
  * answer (02/12, native WhatsApp line). Show those drops, and the agent
  * identities left behind by deleted instances that cause them.
  */
+export type HeldMessageSummaryRow = { channelInstance: string } & ChannelHeldMessagesSummary;
+
+/**
+ * Messages a channel line holds: it answered the provider `retry` and has not accepted them since. Before WA-6 a line
+ * stayed `connected` while every redelivery failed the same way and nothing counted them. Any held message is a
+ * warning with its reasons; one held for more than a day says the line will not heal by itself.
+ */
+export function buildHeldMessagesReport(rows: readonly HeldMessageSummaryRow[], nowMs: number): LegacyDoctorCheck {
+  const base = { id: "channels.held_messages", domain: "channels", title: "Held channel messages" } as const;
+  const held = rows.filter((row) => row.count > 0);
+  if (held.length === 0) {
+    return { ...base, status: "ok", summary: "no channel line holds a message" };
+  }
+  const total = held.reduce((sum, row) => sum + row.count, 0);
+  const details = held.map((row) => {
+    const reasons = row.reasons.map((entry) => `${entry.reason} ${entry.count}`).join(", ");
+    const oldest =
+      row.oldestHeldAt !== undefined ? `, oldest held ${Math.round((nowMs - row.oldestHeldAt) / 60000)} min ago` : "";
+    return `${row.channelInstance}: ${row.count} held (${reasons || "no reason"})${oldest}`;
+  });
+  return {
+    ...base,
+    status: "warn",
+    summary: `${total} message(s) held across ${held.length} channel line(s)`,
+    details,
+    fixHint:
+      "a held message is redelivered by the provider and refused the same way each time: read the reason, fix its cause; see ravi channels status",
+    data: { lines: held.map((row) => ({ ...row })) },
+  };
+}
+
 export function buildAgentIdentityHygieneReport(
   retired: readonly PlatformIdentity[],
   drops: readonly AgentOriginDropRow[],

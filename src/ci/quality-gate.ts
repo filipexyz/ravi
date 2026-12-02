@@ -19,7 +19,7 @@ const REQUIRED_COMPANIONS = ["WHY.md", "RUNBOOK.md", "CHECKS.md"] as const;
  * Each prefix maps to a list of known test file glob patterns.
  */
 export const RUNTIME_PATH_MAP: Record<string, string[]> = {
-  "src/channels/health.ts": ["src/channels/health.test.ts"],
+  "src/channels/health.ts": ["src/channels/health.test.ts", "src/cli/commands/channels.test.ts"],
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   // The full loop of a native WhatsApp line (real components, fake WhatsApp server): its harness changes with it.
@@ -179,6 +179,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/cli/commands/whatsapp-pair.test.ts",
     // Subscription x route's forced session, decided once for the Slack service and the Omni consumer.
     "src/channels/subscription-precedence.test.ts",
+    // What a line holds (answered retry, not accepted since): the durable registry and the WhatsApp adapter (WA-6).
+    "src/channels/held-messages.test.ts",
+    "src/channels/whatsapp/held-recorder.test.ts",
   ],
   "src/omni/": [
     // The guards of an inbound WhatsApp message before routing: dedup, link flow, cloud chat.
