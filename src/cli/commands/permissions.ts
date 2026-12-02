@@ -34,6 +34,7 @@ import { revokeLiveRuntimeContextsForContactGrant } from "../../runtime/context-
 import { canonicalAssetIdsForTag, canonicalTagSlugsForAsset, tryNormalizeTagSlug } from "../../tags/index.js";
 import { CONTRACT_EXIT_POLICY, CONTRACT_EXIT_USAGE, contractDryRun, contractFail } from "../agent-contract.js";
 import { getContext } from "../context.js";
+import { resolveContactPolicyActor } from "../contact-policy-actor.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import { strictCliOffsetPaginationSchema } from "../return-schemas.js";
 import {
@@ -2152,7 +2153,7 @@ function planContactProfileRevokeOperation(input: {
     return;
   }
   if (input.apply) {
-    removeContactTag(input.contact.id, input.tagSlug);
+    removeContactTag(input.contact.id, input.tagSlug, resolveContactPolicyActor());
     const revoked = revokeLiveRuntimeContextsForContactGrant(input.contact.id, `${input.tagSlug}@global`);
     input.operations.push({
       kind: "contact-profile-global",
