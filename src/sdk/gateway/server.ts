@@ -20,7 +20,7 @@ import { CALLER_CWD_HEADER, parseCallerCwd } from "../../cli/caller-cwd.js";
 import { dispatch } from "./dispatcher.js";
 import { errorResponse, internalError, json, methodNotAllowed, notFound, unauthorized } from "./errors.js";
 import { preflightHeaders, withCorsHeaders } from "./cors.js";
-import { raviHttpServeOptions } from "./http-serve.js";
+import { gatewayRequestIdleTimeoutSeconds, raviHttpServeOptions } from "./http-serve.js";
 import { handleStreamingRequest } from "./streaming/handler.js";
 import type { StreamingGatewayConfig } from "./streaming/types.js";
 
@@ -160,6 +160,7 @@ export function startGateway(config: GatewayConfig = {}): GatewayHandle {
         }
         return notFound(url.pathname);
       },
+      requestIdleTimeoutSeconds: (request) => gatewayRequestIdleTimeoutSeconds(ctx.table, request),
     }),
   ) as ServeLike;
 

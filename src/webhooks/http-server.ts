@@ -15,7 +15,7 @@ import {
 } from "../prox/calls/agora.js";
 import { handleToolBridgeRequest } from "../prox/calls/tool-bridge.js";
 import { handlePostCallWebhook, normalizeCallWebhookPayload, type CallWebhookPayload } from "../prox/calls/webhook.js";
-import { raviHttpServeOptions } from "../sdk/gateway/http-serve.js";
+import { gatewayRequestIdleTimeoutSeconds, raviHttpServeOptions } from "../sdk/gateway/http-serve.js";
 import {
   API_PREFIX,
   createGatewayHandlerContext,
@@ -363,6 +363,12 @@ export function startWebhookHttpServer(config: WebhookHttpServerConfig): Webhook
       hostname: config.host,
       port: config.port,
       fetch: (request) => handleRequest(request, config, gatewayCtx),
+      ...(gatewayCtx
+        ? {
+            requestIdleTimeoutSeconds: (request: Request) =>
+              gatewayRequestIdleTimeoutSeconds(gatewayCtx.table, request),
+          }
+        : {}),
     }),
   ) as ServeLike;
 
