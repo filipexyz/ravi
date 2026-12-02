@@ -190,10 +190,8 @@ describe("break-glass power", () => {
     ).toEqual([]);
   });
 
-  it("counts contactSandbox agent as break-glass on an agent config", () => {
-    expect(agentConfigBreakGlassReasons({ profile: "bootstrap", contactSandbox: "agent" })).toEqual([
-      "contact-sandbox-agent",
-    ]);
+  it("does not count contactSandbox as break-glass: contact turns run in the agent's sandbox by default", () => {
+    expect(agentConfigBreakGlassReasons({ profile: "bootstrap", contactSandbox: "agent" })).toEqual([]);
     expect(agentConfigBreakGlassReasons({ profile: "bootstrap", contactSandbox: "restricted" })).toEqual([]);
     expect(agentConfigBreakGlassReasons({ profile: "bootstrap" })).toEqual([]);
   });

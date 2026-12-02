@@ -654,7 +654,12 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     });
 
     if (resolvedSource && agent.mode !== "sentinel" && credentialHold?.notify !== false) {
-      const failureText = formatUserFacingTurnFailure(err);
+      // The operator alone, in their own direct chat, also reads the cause of the failed start.
+      const failureText = formatUserFacingTurnFailure(
+        err,
+        Date.now(),
+        prompt._operatorPrivateReader ? { cause: operatorRuntimeFailureDetail(err) } : undefined,
+      );
       await nats.emit(`ravi.session.${sessionName}.response`, {
         response: credentialHold?.held
           ? `${failureText} ${formatRuntimeCredentialWaitNotice(RETAINED_REQUEST_TTL_MS)}`

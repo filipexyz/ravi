@@ -91,6 +91,17 @@ describe("runtime turn authority cleanup", () => {
   }
 });
 
+// A host-made continuation of the turn keeps who reads it: the operator alone sees a failed turn's cause.
+describe("runtime turn reader", () => {
+  it("carries the operator-private reader mark only when the dispatcher set it", () => {
+    expect(pickRuntimeTurnAuthorityEnvelope({ prompt: "q", _operatorPrivateReader: true })).toEqual({
+      _operatorPrivateReader: true,
+    });
+    expect(pickRuntimeTurnAuthorityEnvelope({ prompt: "q", _operatorPrivateReader: false })).toEqual({});
+    expect(pickRuntimeTurnAuthorityEnvelope({ prompt: "q" })).toEqual({});
+  });
+});
+
 describe("runtime delivery queue", () => {
   for (const acknowledged of [false, true]) {
     it(`a message superseded before the provider acknowledged its turn rides with the successor (acknowledged=${acknowledged})`, async () => {

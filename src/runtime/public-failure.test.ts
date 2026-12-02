@@ -9,6 +9,7 @@ import {
   operatorRuntimeFailureDetail,
   PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE,
   PROVIDER_ENDED_WITH_OPEN_TOOLS_USER_MESSAGE,
+  providerFailureStatus,
   publicRuntimeFailureDetail,
   shouldEmitUserFacingTurnFailure,
 } from "./public-failure.js";
@@ -85,8 +86,9 @@ describe("public runtime failures", () => {
       S.accessUnavailable,
     ],
     [
+      // A credential that comes back by itself decides, next to one that needs a person.
       "Error: No managed runtime credential could be resolved for provider codex. Rejected credentials: ops-codex: status:disabled; backup-codex: cooldown.",
-      S.accessUnavailable,
+      S.rateLimited,
     ],
     ["No managed runtime credential could be resolved for provider claude.", S.accessUnavailable],
     [
@@ -104,6 +106,22 @@ describe("public runtime failures", () => {
     [
       "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:needs_reauth.",
       S.accessBlocked,
+    ],
+    [
+      "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:exhausted; tf-2: status:cooldown.",
+      S.rateLimited,
+    ],
+    [
+      "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:exhausted; tf-2: status:disabled.",
+      S.usageLimit,
+    ],
+    [
+      "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:disabled; tf-2: status:needs_reauth.",
+      S.accessBlocked,
+    ],
+    [
+      "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:paused_by_admin.",
+      S.accessUnavailable,
     ],
   ])("says why no credential was usable, never which one: %s", (raw, sentence) => {
     const formatted = formatUserFacingTurnFailure(raw);
@@ -179,13 +197,47 @@ describe("public runtime failures", () => {
     "Provider says path=/docs/auth for remediation.",
     "Account cannot call /v1/responses; verify access.",
     "Organization acme is not defined for this account.",
+    "Claude provider error (unexpected_shape): no message",
+  ])("never echoes a provider's text, and blames the AI service when the text names one: %s", (raw) => {
+    const formatted = formatUserFacingTurnFailure(raw);
+    expect(formatted).toBe(notice(S.unknown));
+  });
+
+  // An unclassified failure with no provider in it is Ravi's own error, not the AI service's.
+  it.each([
     "Conversation 019a0000-1111-7222-8333-444455556666 is busy. Try again later.",
     "Error: Error: retry later",
     "[ede_diagnostic] result_type=user stop_reason=tool_use",
+    "404 arquivos processados antes da falha",
     "x".repeat(500),
-  ])("never echoes a provider's or runtime's own text: %s", (raw) => {
+  ])("never echoes the runtime's own text, and calls it an internal error: %s", (raw) => {
     const formatted = formatUserFacingTurnFailure(raw);
-    expect(formatted).toBe(notice(S.unknown));
+    expect(formatted).toBe(notice(S.internal));
+  });
+
+  // Provider SDKs write the HTTP status first; ordinary text that starts with a number is not one.
+  it.each([
+    ["402 Insufficient Balance", 402],
+    ["Error: 429 Too Many Requests", 429],
+    ["429 status code (no body)", 429],
+    ['529 {"type":"error","error":{"type":"overloaded_error"}}', 529],
+    ["Claude provider error (http_401): OAuth token has expired", 401],
+    ["upstream returned status code 503", 503],
+    ["404 arquivos processados antes da falha", undefined],
+    ["500 mensagens na fila", undefined],
+  ])("reads the provider's HTTP status from its text: %s", (text, status) => {
+    expect(providerFailureStatus(text)).toBe(status);
+  });
+
+  // Only the operator reading alone (their own direct chat, the terminal) gets the cause.
+  it("puts the operator's cause and turn under the sentence, and nothing for anyone else", () => {
+    const raw = "ENOENT: no such file or directory, scandir '/Users/luis/.cache/ravi/plugins'";
+    expect(formatUserFacingTurnFailure(raw, NOW)).toBe(notice(S.internal));
+    expect(formatUserFacingTurnFailure(raw, NOW, { cause: raw, reference: "turn-42" })).toBe(
+      `${notice(S.internal)}\nCausa: ${raw}\nTurno: turn-42`,
+    );
+    expect(formatUserFacingTurnFailure(raw, NOW, { cause: raw })).toBe(`${notice(S.internal)}\nCausa: ${raw}`);
+    expect(formatUserFacingTurnFailure(raw, NOW, { cause: "" })).toBe(notice(S.internal));
   });
 
   it.each([
