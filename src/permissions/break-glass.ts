@@ -59,7 +59,7 @@ function scopeAgentId(): string | undefined {
 /** The operator at a keyboard: stdin and stdout are both a terminal. Overridable for tests. */
 let interactiveProbe: () => boolean = () => Boolean(process.stdin?.isTTY && process.stdout?.isTTY);
 
-function operatorTerminalIsInteractive(): boolean {
+export function operatorTerminalIsInteractive(): boolean {
   return interactiveProbe();
 }
 

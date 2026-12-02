@@ -9719,7 +9719,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "profile.name_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousName: contact.name, name: updates.name },
     });
@@ -9729,7 +9729,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "profile.email_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousEmail: contact.email, email: updates.email },
     });

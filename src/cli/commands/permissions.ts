@@ -2119,6 +2119,7 @@ function planContactProfileOperation(input: {
       profile: input.tagSlug,
       scope: { type: "global" },
       createdBy: "permissions.allow",
+      policyActor: resolveContactPolicyActor(),
     });
     input.operations.push({
       kind: "contact-profile-global",

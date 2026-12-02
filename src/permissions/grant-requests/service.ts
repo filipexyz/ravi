@@ -409,6 +409,11 @@ function applyApproved(
       requestId: request.id,
       idempotencyKey: `grant-request:${request.id}`,
       createdBy: "permissions.request",
+      policyActor: {
+        actorType: "contact",
+        actorId: approverContactId,
+        evidence: { via: "permissions.request", channel: actor.channel, requestId: request.id },
+      },
       now,
     });
   } catch (error) {

@@ -13,10 +13,14 @@
  * - A relay a person's turn produced (`relayCallerContactId`): the same
  *   person, with the relay marked in the evidence.
  * - An agent turn no person wrote (a routine, a trigger): the agent.
- * - The terminal (no runtime context): the operator, as a `user`.
+ * - The operator at an interactive terminal (no runtime turn): a `user`.
+ * - A non-interactive caller with no runtime turn (a script, the daemon's own
+ *   default credential): `system`. It is not a person, and the same rule
+ *   decides who counts as the operator for break-glass (`permissions/break-glass.ts`).
  */
 
 import type { ContactPolicyActor } from "../contacts.js";
+import { operatorTerminalIsInteractive } from "../permissions/break-glass.js";
 import { getContext } from "./context.js";
 
 function text(value: unknown): string | null {
@@ -27,10 +31,11 @@ export function resolveContactPolicyActor(): ContactPolicyActor {
   const ctx = getContext();
   const record = ctx?.context;
 
-  // No runtime turn behind this call: someone at the terminal, or the daemon's
-  // own default credential, which is the operator.
+  // No runtime turn behind this call. Only an operator at an interactive
+  // terminal is a person; a script or the daemon's own default credential is not.
   if (!ctx || !record || ctx.contextOrigin === "default-credential") {
-    return { actorType: "user", actorId: null, evidence: { via: "terminal" } };
+    if (operatorTerminalIsInteractive()) return { actorType: "user", actorId: null, evidence: { via: "terminal" } };
+    return { actorType: "system", actorId: null, evidence: { via: "non-interactive" } };
   }
 
   const metadata = (record.metadata ?? {}) as Record<string, unknown>;

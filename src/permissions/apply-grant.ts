@@ -14,7 +14,7 @@
 
 import { createHash } from "node:crypto";
 import { executeWrite } from "../db/write-retry.js";
-import { addContactTag, getContactById } from "../contacts.js";
+import { addContactTag, getContactById, type ContactPolicyActor } from "../contacts.js";
 import { getDb } from "../router/router-db.js";
 import { revokeLiveRuntimeContextsForPermissionProfile } from "../runtime/context-registry.js";
 import { dbCreateTagDefinition, dbGetTagDefinition, dbUpdateTagDefinition, normalizeTagSlug } from "../tags/index.js";
@@ -239,6 +239,8 @@ export interface GrantContactProfileInput {
   readonly profile: string;
   readonly scope: PermissionGrantScopeRef;
   readonly createdBy?: string;
+  /** Who applied the grant, for the contact timeline event of a global profile tag. */
+  readonly policyActor?: ContactPolicyActor | null;
 }
 
 export interface GrantContactProfileResult {
@@ -265,7 +267,7 @@ export function grantContactProfile(input: GrantContactProfileInput): GrantConta
         message: "Contact already has the global permission profile tag.",
       };
     }
-    addContactTag(contactId, profile);
+    addContactTag(contactId, profile, input.policyActor);
     return {
       status: "applied",
       profile,
@@ -349,6 +351,8 @@ export interface ApplyPermissionGrantInput {
   /** Replaying the same key never applies twice. */
   readonly idempotencyKey?: string;
   readonly createdBy?: string;
+  /** Who applied the grant, as the verified caller or approver; recorded on the contact timeline. */
+  readonly policyActor?: ContactPolicyActor | null;
   readonly now?: number;
 }
 
@@ -432,6 +436,7 @@ function applyPermissionGrantApproved(input: ApplyPermissionGrantInput): ApplyPe
       profile,
       scope: input.scope,
       createdBy: input.createdBy ?? "approval.grant-card",
+      policyActor: input.policyActor,
     });
     operations.push({
       kind: input.scope.type === "global" ? "contact-profile-global" : "contact-chat-grant",
