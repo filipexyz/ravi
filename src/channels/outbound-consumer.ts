@@ -1259,8 +1259,8 @@ function recordSentProof(
     dependencies.recordSentMessage?.(input);
   } catch (error) {
     reportErrorDiagnostic(log, "Could not record the provider id of a sent message", error, {
-      channel: input.channel,
-      instanceId: input.instanceId,
+      operation: "record_sent_message",
+      provider: input.channel ?? undefined,
     });
   }
 }

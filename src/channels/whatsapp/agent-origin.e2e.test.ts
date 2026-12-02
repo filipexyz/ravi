@@ -236,6 +236,7 @@ describe("WA-3: where the number alone still decides", () => {
       eventId: "evt-wa3",
       subject: "whatsapp.native",
       channelType: "whatsapp",
+      ingestMode: "realtime" as const,
     },
     intakeMode: "off" as const,
     defaultContactTags: null,
