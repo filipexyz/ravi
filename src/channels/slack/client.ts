@@ -723,7 +723,7 @@ export class SlackWebApiClient {
     if (!uploadUrl || !fileId) {
       throw new Error("Slack files.getUploadURLExternal did not return upload_url and file_id");
     }
-    const upload = await this.fetchImpl(uploadUrl, {
+    const upload = await this.fetchSlack("files.upload", uploadUrl, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: bytes,
@@ -825,7 +825,7 @@ export class SlackWebApiClient {
   }
 
   async downloadFile(input: SlackDownloadFileInput): Promise<SlackDownloadFileResult> {
-    const res = await this.fetchImpl(this.fileProxyUrl ?? input.url, {
+    const res = await this.fetchSlack("files.download", this.fileProxyUrl ?? input.url, {
       method: this.fileProxyUrl ? "POST" : "GET",
       headers: {
         ...this.defaultHeaders,
@@ -858,14 +858,18 @@ export class SlackWebApiClient {
     };
   }
 
-  /** One Web API call. A connection that never opened names the method and the host it tried. */
-  private async fetchApi(method: string, init: RequestInit): Promise<Response> {
-    const url = `${this.apiBaseUrl}/${method}`;
+  /** One request to Slack. A connection that never opened names what was being done and the host it tried. */
+  private async fetchSlack(operation: string, url: string, init: RequestInit): Promise<Response> {
     try {
       return await this.fetchImpl(url, init);
     } catch (error) {
-      throw slackTransportError(method, url, error) ?? error;
+      throw slackTransportError(operation, url, error) ?? error;
     }
+  }
+
+  /** One Web API call, named by its method. */
+  private fetchApi(method: string, init: RequestInit): Promise<Response> {
+    return this.fetchSlack(method, `${this.apiBaseUrl}/${method}`, init);
   }
 
   private async apiRequest<T extends SlackApiResponse>(
@@ -965,11 +969,12 @@ const SLACK_CONNECTION_FAILURE_CODES = new Set([
 ]);
 
 /**
- * A Slack Web API call that never reached its host. It names the method and the host it tried (never
- * the path, the query or the token), says nothing was sent, and is retryable. The original error is
- * the cause.
+ * A request to Slack (a Web API call, a file upload or a file download) that never reached its host. It
+ * names what was being done and the host it tried (never the path, the query or the token), says nothing
+ * was sent, and is retryable. A command's envelope carries `SLACK_UNREACHABLE` with `retryable`,
+ * `transient` and `mayHaveRun: false`; the original error is the cause.
  */
-export class SlackTransportError extends Error {
+export class SlackTransportError extends CliExpectedError {
   readonly retryable = true;
 
   constructor(
@@ -978,8 +983,15 @@ export class SlackTransportError extends Error {
     readonly connectionCode: string,
     cause: unknown,
   ) {
-    super(`Slack ${method}: no connection to ${host} (${connectionCode}); nothing was sent.`, { cause });
+    super(
+      `Slack ${method}: no connection to ${host} (${connectionCode}); nothing was sent.`,
+      "SLACK_UNREACHABLE",
+      1,
+      `Check that this machine reaches ${host}, then retry; nothing was sent.`,
+      { retryable: true, transient: true, mayHaveRun: false },
+    );
     this.name = "SlackTransportError";
+    this.cause = cause;
   }
 }
 
