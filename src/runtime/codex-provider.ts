@@ -294,10 +294,12 @@ export function resolveCodexTurnSecurity(
 }
 
 /**
- * Whether this codex turn runs in the contact sandbox. A held turn (a person below the agent) does,
- * unless the operator set the agent's `contactSandbox` to "agent" (break-glass): then the contact turn
- * runs in the agent's own sandbox and approval policy. The Ravi gateway still bounds every ravi call
- * by the contact's ceiling (the held env stays). A read that fails twice keeps the contact sandbox.
+ * Whether this codex turn runs in the contact sandbox. Only a held turn (a person below the agent) of
+ * an agent whose `contactSandbox` is explicitly "restricted" does; by default the contact turn runs in
+ * the agent's own sandbox and approval policy, so a chat grant never moves a person into a sandbox
+ * nobody asked for. The Ravi gateway still bounds every ravi call by the contact's ceiling (the held
+ * env stays). A held turn with no agent, an agent that no longer exists, or a read that fails twice
+ * keeps the contact sandbox (fail closed).
  */
 export function resolveCodexHeldBelowAgent(
   env: Record<string, string | undefined> | undefined,
@@ -307,8 +309,11 @@ export function resolveCodexHeldBelowAgent(
   if (env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] !== "1") return false;
   const id = agentId?.trim();
   if (!id) return true;
-  const read = () =>
-    agentContactSandboxIsAgent(getAgentRuntimePermissionsConfigFromDefaults(getAgent(id)?.defaults ?? null));
+  const read = () => {
+    const agent = getAgent(id);
+    if (!agent) return false;
+    return agentContactSandboxIsAgent(getAgentRuntimePermissionsConfigFromDefaults(agent.defaults ?? null));
+  };
   // A busy database fails one read now and then: two attempts, then the contact sandbox.
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {

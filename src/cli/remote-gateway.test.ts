@@ -2614,6 +2614,56 @@ describe("gateway requirement for runtime context keys", () => {
     expect(text).not.toContain("Nothing was run");
   });
 
+  it("names the provider sandbox when a connect never opened inside it, and asks for no retry", () => {
+    const sandboxes = [{ CODEX_SANDBOX_NETWORK_DISABLED: "1" }, { CODEX_SANDBOX: "seatbelt" }];
+    for (const env of sandboxes) {
+      for (const code of ["FailedToOpenSocket", "ECONNREFUSED", "EPERM", "EACCES", "ConnectionRefused"]) {
+        const error = gatewayTransportFailureError(
+          "nba sql",
+          Object.assign(new Error("Was there a typo in the url or port?"), { code }),
+          env,
+        );
+        expect(error.code).toBe("GATEWAY_REQUIRED");
+        expect(error.message).toContain("provider sandbox blocked");
+        expect(error.message).toContain(`connect failed: ${code}`);
+        expect(error.message).toContain("nothing was run");
+        expect(error.message).toContain("contactSandbox restricted");
+        expect(error.details.retryable).toBe(false);
+        expect(error.details.transient).toBe(false);
+        expect(error.details.mayHaveRun).toBeUndefined();
+      }
+    }
+  });
+
+  it("keeps the may-have-run transport error outside a sandbox, and for a failure after the connect", () => {
+    const refused = Object.assign(new Error("refused"), { code: "FailedToOpenSocket" });
+    // No sandbox: a refused connect is a daemon restarting, retried as before.
+    expect(gatewayTransportFailureError("nba sql", refused, {}).code).toBe("SERVER_UNAVAILABLE");
+    // In a sandbox, a reset or timeout after the request left is not the sandbox.
+    const reset = Object.assign(new Error("socket reset"), { code: "ECONNRESET" });
+    const late = gatewayTransportFailureError("nba sql", reset, { CODEX_SANDBOX_NETWORK_DISABLED: "1" });
+    expect(late.code).toBe("SERVER_UNAVAILABLE");
+    expect(late.details.mayHaveRun).toBe(true);
+    expect(gatewayTransportFailureError("nba sql", new Error("no code"), { CODEX_SANDBOX: "seatbelt" }).code).toBe(
+      "SERVER_UNAVAILABLE",
+    );
+  });
+
+  it("blames the sandbox on a refused probe under CODEX_SANDBOX too, not only CODEX_SANDBOX_NETWORK_DISABLED", async () => {
+    await resolveAutoHostCliGateway(
+      {},
+      {
+        installedOperator: true,
+        stateDir: "/home/user/.ravi",
+        probeSocketDetailed: async () => ({ ok: false, reason: "refused" }),
+      },
+    );
+    expect(isProviderSandboxBlockingGateway({ CODEX_SANDBOX: "seatbelt" })).toBe(true);
+    const error = gatewayRequiredError("pages published", true, { CODEX_SANDBOX: "seatbelt" });
+    expect(error.details.retryable).toBe(false);
+    expect(error.message).toContain("connect failed: refused");
+  });
+
   it("carries mayHaveRun into the JSON envelope", () => {
     const lines: string[] = [];
     const original = console.log;
