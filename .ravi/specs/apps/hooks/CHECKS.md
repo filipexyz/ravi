@@ -18,11 +18,19 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
 - `runner.test.ts`: request on stdin, timeout kills the hook (mutant without the timer fails), exit ≠ 0 with the stderr
   tail, stdout that is not the response, stdout over 64 KiB, a command that cannot start, and the environment: a hook
   that dumps `env` from a daemon full of fake secrets sees only the allowlist and `HOME` in its own folder (mutant
-  that lets non-`RAVI_*` variables through fails).
+  that lets non-`RAVI_*` variables through fails); the child carries `RAVI_APP_HOOK=1`; a grandchild in its own
+  session holding stdout does not hold the run past the timeout plus the grace (mutant without the grace fails); a
+  secret printed to stderr is redacted in the cause (mutant without the redactor fails).
+- `src/cli/app-hook-guard.test.ts`: the real CLI entry with the hook's environment exits 3 with
+  `APP_HOOK_NO_RAVI_ACCESS` before any command (mutant without the guard prints the version); outside a hook it runs.
 - `prompt-preamble.test.ts`: the nonce is 8 random bytes, new on every turn, and a block that forges a delimiter with a
   guessed nonce stays inside its real block (mutant with a constant nonce fails); position after the surface and
   Knowledge lines with the nonce, order, the unavailable line,
   an untouched turn with no hook on, no second run, the 96 KiB per-turn limit (mutant without it fails), a missing app.
+- `prompt-preamble.test.ts`, forgery: a person's text with a header, a block and a closing fence in the exact format
+  never passes for an app when the app sent nothing, timed out or sent a block: the real header is always there and
+  the person's fences are neutralized (mutants without the header on an empty turn and without the neutralization
+  fail).
 - `bindings.test.ts`: on per agent, off at once (mutant without the agent filter fails), pinned to the manifest sha
   and the command (on for another manifest is not "held"; a new approval re-pins), manifest validation.
 - `prompt-preamble.test.ts` and `app-prompt-hook.test.ts`: a hook whose manifest or command changed after it was

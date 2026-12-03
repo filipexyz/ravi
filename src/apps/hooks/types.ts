@@ -97,3 +97,10 @@ export type AppHookTurnKind =
   | "heartbeat"
   | "cli"
   | "decision";
+
+/**
+ * Set to "1" in every hook child (and never inherited from the daemon): a `ravi` command run from inside a hook fails
+ * closed with APP_HOOK_NO_RAVI_ACCESS instead of falling back to the operator's default credential or terminal path.
+ * The context key for hooks is a later version (design PR 6).
+ */
+export const APP_HOOK_PROCESS_ENV = "RAVI_APP_HOOK";
