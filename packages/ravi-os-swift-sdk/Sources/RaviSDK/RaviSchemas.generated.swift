@@ -72860,6 +72860,9 @@ public enum RaviSchemas {
           "expiredSessions": {
             "type": "number"
           },
+          "limitReached": {
+            "type": "boolean"
+          },
           "messageMetadata": {
             "type": "number"
           },

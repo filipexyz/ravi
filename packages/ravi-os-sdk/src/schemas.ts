@@ -72158,6 +72158,9 @@ export const DbPruneReturnSchema = {
         "expiredSessions": {
           "type": "number"
         },
+        "limitReached": {
+          "type": "boolean"
+        },
         "messageMetadata": {
           "type": "number"
         },

@@ -169,4 +169,22 @@ describe("dbPruneStaleRows batched TTL deletes", () => {
       clearInterval(timer);
     }
   });
+
+  it("maxRows bounds the deletes across every table and says the limit was reached", async () => {
+    stateDir = await createIsolatedRaviState("ravi-ttl-prune-max-rows-");
+    insertSessionEvents(Array.from({ length: 5 }, (_, index) => index + 1));
+    insertMessageMeta([1, 2, 3, 4]);
+    const before = countTable("session_events") + countTable("message_metadata");
+
+    const result = await dbPruneStaleRows({ now: NOW, batchSize: 2, yieldBetweenBatches: false, maxRows: 5 });
+
+    // 5 is not a multiple of the batch size: the last batch is cut to fit.
+    expect(result.messageMetadata + result.sessionEvents).toBe(5);
+    expect(result.limitReached).toBe(true);
+    expect(countTable("session_events") + countTable("message_metadata")).toBe(before - 5);
+
+    const rest = await dbPruneStaleRows({ now: NOW, batchSize: 2, yieldBetweenBatches: false, maxRows: 100 });
+    expect(rest.messageMetadata + rest.sessionEvents).toBe(4);
+    expect(rest.limitReached).toBeUndefined();
+  });
 });
