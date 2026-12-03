@@ -39,6 +39,7 @@ import {
   handleCredentialIntakeEnvelope,
   type CredentialIntakeDependencies,
   type CredentialIntakeRefusal,
+  type CredentialIntakeRefusalReason,
 } from "./credential-intake.js";
 import type { SlackSocketEnvelope } from "./types.js";
 
@@ -826,7 +827,7 @@ describe("Slack private credential intake boundary", () => {
         },
       });
 
-    const cases: Array<[string, () => Promise<CredentialIntakeRefusal[]>]> = [
+    const cases: Array<[CredentialIntakeRefusalReason, () => Promise<CredentialIntakeRefusal[]>]> = [
       [
         "not_direct_socket_mode",
         async () => refusalsOf(openEnvelope(createIntakeRequest(metadata).id), { directSocketMode: false }),
