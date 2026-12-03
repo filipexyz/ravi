@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "b6f93923f85d645f"
+    "version": "8b997cf1a4bf7d2c"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -32561,30 +32561,116 @@
     "/api/v1/bridge/init": {
       "post": {
         "operationId": "bridge.init",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "execute": {
+                    "description": "From a turn: send the request to the owner (default shows the plan)",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "publicKey": {
-                      "type": "string"
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "publicKey": {
+                          "type": "string"
+                        },
+                        "runtimeId": {
+                          "type": "string"
+                        },
+                        "success": {
+                          "const": true,
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "success",
+                        "runtimeId",
+                        "publicKey"
+                      ],
+                      "type": "object"
                     },
-                    "runtimeId": {
-                      "type": "string"
-                    },
-                    "success": {
-                      "const": true,
-                      "type": "boolean"
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "type": "string"
+                        },
+                        "deliveries": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "channel": {
+                                "type": "string"
+                              },
+                              "contactId": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "channel"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "expiresAt": {
+                          "type": "number"
+                        },
+                        "hints": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "profile": {
+                          "const": "owner-command",
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "reused": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "const": "pending",
+                          "type": "string"
+                        },
+                        "target": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "requestId",
+                        "reused",
+                        "expiresAt",
+                        "profile",
+                        "command",
+                        "target",
+                        "deliveries",
+                        "hints"
+                      ],
+                      "type": "object"
                     }
-                  },
-                  "required": [
-                    "success",
-                    "runtimeId",
-                    "publicKey"
-                  ],
-                  "type": "object"
+                  ]
                 }
               }
             },
@@ -32608,7 +32694,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Create a local bridge identity and print only its public enrollment material. It trusts nobody, so a turn may run it too",
+        "summary": "Create a local bridge identity and print only its public enrollment material. From a turn, creating it asks the installation owner; an existing identity is only read, never replaced",
         "tags": [
           "bridge"
         ]

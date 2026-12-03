@@ -1418,8 +1418,9 @@ public struct BridgeNamespace: Sendable {
     return try await transport.call(groupSegments: ["bridge"], command: "enroll", body: requestBody, as: BridgeEnrollReturn.self)
   }
 
-  public func init_() async throws -> BridgeInitReturn {
-    let requestBody: [String: RaviJSON] = [:]
+  public func init_(_ options: BridgeInitOptions = .init()) async throws -> BridgeInitReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["bridge"], command: "init", body: requestBody, as: BridgeInitReturn.self)
   }
 

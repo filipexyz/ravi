@@ -6033,27 +6033,21 @@ typedef BridgeEnrollReturn = RaviJson;
 
 BridgeEnrollReturn bridgeEnrollReturnFromJson(Object? json) => RaviJson.from(json);
 
-class BridgeInitReturn {
-  const BridgeInitReturn({required this.publicKey, required this.runtimeId, required this.success});
+class BridgeInitOptions {
+  const BridgeInitOptions({this.execute});
 
-  final String publicKey;
-  final String runtimeId;
-  final bool success;
+  final bool? execute;
 
-  factory BridgeInitReturn.fromJson(Map<String, Object?> json) {
-    return BridgeInitReturn(
-      publicKey: raviJsonAsString(json["publicKey"]),
-      runtimeId: raviJsonAsString(json["runtimeId"]),
-      success: raviJsonAsBool(json["success"]),
-    );
-  }
-
-  static BridgeInitReturn fromJsonValue(Object? json) {
-    return BridgeInitReturn.fromJson(raviJsonObject(json, "BridgeInitReturn"));
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
   }
 }
 
-BridgeInitReturn bridgeInitReturnFromJson(Object? json) => BridgeInitReturn.fromJsonValue(json);
+typedef BridgeInitReturn = RaviJson;
+
+BridgeInitReturn bridgeInitReturnFromJson(Object? json) => RaviJson.from(json);
 
 class BridgeRevokeOptions {
   const BridgeRevokeOptions({this.execute});

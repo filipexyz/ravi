@@ -1731,8 +1731,9 @@ class BridgeNamespace {
     );
   }
 
-  Future<BridgeInitReturn> init() async {
+  Future<BridgeInitReturn> init([BridgeInitOptions options = const BridgeInitOptions()]) async {
     final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["bridge"],
       command: "init",

@@ -5803,14 +5803,29 @@ export type BridgeEnrollReturn = ({
 });
 
 /** Input shape for `bridge.init`. */
-export type BridgeInitInput = Record<string, never>;
+export type BridgeInitInput = {
+  execute?: boolean;
+};
 
 /** Return shape for `bridge.init`. */
-export type BridgeInitReturn = {
+export type BridgeInitReturn = ({
   publicKey: string;
   runtimeId: string;
   success: true;
-};
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
 
 /** Input shape for `bridge.revoke`. */
 export type BridgeRevokeInput = {

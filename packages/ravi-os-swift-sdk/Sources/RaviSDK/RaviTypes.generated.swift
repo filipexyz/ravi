@@ -7338,23 +7338,25 @@ public struct BridgeEnrollOptions: Codable, Sendable {
 
 public typealias BridgeEnrollReturn = RaviJSON
 
-public struct BridgeInitReturn: Codable, Sendable {
-  public var publicKey: String
-  public var runtimeId: String
-  public var success: Bool
+public struct BridgeInitOptions: Codable, Sendable {
+  public var execute: Bool?
 
-  public init(publicKey: String, runtimeId: String, success: Bool) {
-    self.publicKey = publicKey
-    self.runtimeId = runtimeId
-    self.success = success
+  public init(execute: Bool? = nil) {
+    self.execute = execute
   }
 
   enum CodingKeys: String, CodingKey {
-    case publicKey = "publicKey"
-    case runtimeId = "runtimeId"
-    case success = "success"
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
   }
 }
+
+public typealias BridgeInitReturn = RaviJSON
 
 public struct BridgeRevokeOptions: Codable, Sendable {
   public var execute: Bool?

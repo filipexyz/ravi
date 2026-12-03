@@ -1653,12 +1653,14 @@ export class RaviClient {
         body: { file, ...(options ?? {}) },
       });
     },
-    /** Create a local bridge identity and print only its public enrollment material. It trusts nobody, so a turn may run it too */
-    init: async (): Promise<BridgeInitReturn> => {
+    /** Create a local bridge identity and print only its public enrollment material. From a turn, creating it asks the installation owner; an existing identity is only read, never replaced */
+    init: async (options?: {
+      execute?: boolean;
+    }): Promise<BridgeInitReturn> => {
       return this.transport.call({
         groupSegments: ["bridge"],
         command: "init",
-        body: {},
+        body: { ...(options ?? {}) },
       });
     },
     /** Disable an enrollment and expire its active human contexts. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies */

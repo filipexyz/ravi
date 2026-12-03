@@ -30381,32 +30381,106 @@ public enum RaviSchemas {
   public static let BridgeInitInputSchema = #"""
   {
     "additionalProperties": false,
-    "properties": {},
+    "properties": {
+      "execute": {
+        "description": "From a turn: send the request to the owner (default shows the plan)",
+        "type": "boolean"
+      }
+    },
     "type": "object"
   }
   """#
 
   public static let BridgeInitReturnSchema = #"""
   {
-    "additionalProperties": false,
-    "properties": {
-      "publicKey": {
-        "type": "string"
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "publicKey": {
+            "type": "string"
+          },
+          "runtimeId": {
+            "type": "string"
+          },
+          "success": {
+            "const": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "runtimeId",
+          "publicKey"
+        ],
+        "type": "object"
       },
-      "runtimeId": {
-        "type": "string"
-      },
-      "success": {
-        "const": true,
-        "type": "boolean"
+      {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "deliveries": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "contactId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "contactId",
+                "channel"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "expiresAt": {
+            "type": "number"
+          },
+          "hints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "profile": {
+            "const": "owner-command",
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "reused": {
+            "type": "boolean"
+          },
+          "status": {
+            "const": "pending",
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "requestId",
+          "reused",
+          "expiresAt",
+          "profile",
+          "command",
+          "target",
+          "deliveries",
+          "hints"
+        ],
+        "type": "object"
       }
-    },
-    "required": [
-      "success",
-      "runtimeId",
-      "publicKey"
-    ],
-    "type": "object"
+    ]
   }
   """#
 
