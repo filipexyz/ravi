@@ -3,6 +3,8 @@ import {
   buildReviewerBrief,
   classifyReviewRisk,
   HIGH_RISK_PATH_PATTERNS,
+  isRuntimeReviewBrief,
+  reviewMergeReportProblem,
   pickLensReviewerRuntime,
   readReviewRisk,
   REVIEW_LENSES,
@@ -296,5 +298,54 @@ describe("review by lenses", () => {
     expect(brief("correctness")).toContain("lente de CORREÇÃO E SPEC");
     expect(brief("correctness")).toContain("L4. DOIS EIXOS");
     expect(brief("correctness")).not.toContain("L2. ADVERSARIAL");
+  });
+});
+
+describe("review record before a merge", () => {
+  const brief = (lens?: "security" | "correctness") =>
+    buildReviewerBrief({
+      target: TARGET,
+      gate: GREEN.gate!,
+      authorSessionName: "main-t-1",
+      authorModel: "opus",
+      note: null,
+      lens,
+    });
+  const record = (lens: string, sha = SHA) =>
+    `MERGEÁVEL em ${sha.slice(0, 7)}.\nREGISTRO: revisor=sonnet lente=${lens} sha=${sha} achados=/tmp/review-ravi-938-${sha.slice(0, 7)}.md`;
+
+  it("tells the reviewer the exact record line and what the parent does with it", () => {
+    expect(brief()).toContain(`REGISTRO: revisor=<seu modelo> lente=única sha=${SHA} achados=/tmp/review-<repo>-938-`);
+    expect(brief("security")).toContain("lente=segurança sha=");
+    expect(brief("correctness")).toContain("lente=correção e spec sha=");
+    expect(brief()).toContain("o main a copia para o corpo da PR");
+    expect(isRuntimeReviewBrief(brief())).toBe(true);
+    expect(isRuntimeReviewBrief("Qualquer outra thread")).toBe(false);
+    expect(isRuntimeReviewBrief(null)).toBe(false);
+  });
+
+  it("delivers a merge wait only with a verdict in the lens format, for the SHA, with its record line", () => {
+    // Accepted: each lens declares its own label and the SHA the report waits on.
+    expect(reviewMergeReportProblem(brief(), record("única"), SHA)).toBeNull();
+    expect(reviewMergeReportProblem(brief("security"), record("segurança"), SHA)).toBeNull();
+    expect(reviewMergeReportProblem(brief("correctness"), record("correção e spec"), SHA)).toBeNull();
+    // The old brief (no lenses) never counts, even with a perfect record line.
+    const oldBrief = brief().replace("L1. TRIAGEM", "L1. triagem");
+    expect(reviewMergeReportProblem(oldBrief, record("única"), SHA)).toContain("old format");
+    // Without the record line, with another lens, another SHA, a path outside /tmp/review- or a short SHA.
+    expect(reviewMergeReportProblem(brief(), "MERGEÁVEL", SHA)).toContain("REGISTRO:");
+    expect(reviewMergeReportProblem(brief("security"), record("correção e spec"), SHA)).toContain('"segurança" lens');
+    expect(reviewMergeReportProblem(brief(), record("única", "b".repeat(40)), SHA)).toContain("different SHA");
+    expect(reviewMergeReportProblem(brief(), record("única"), null)).toContain("different SHA");
+    expect(
+      reviewMergeReportProblem(brief(), `REGISTRO: revisor=sonnet lente=única sha=${SHA} achados=/etc/passwd`, SHA),
+    ).toContain("REGISTRO:");
+    expect(
+      reviewMergeReportProblem(
+        brief(),
+        `REGISTRO: revisor=sonnet lente=única sha=${SHA.slice(0, 7)} achados=/tmp/review-x.md`,
+        SHA,
+      ),
+    ).toContain("REGISTRO:");
   });
 });

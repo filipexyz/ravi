@@ -344,6 +344,51 @@ export function pickLensReviewerRuntime(
 export const REVIEWER_ROLE_ANCHOR =
   "VOCÊ É A REVISORA desta PR: faça a revisão você mesma, neste turno. Não delegue, não abra thread e não trate esta mensagem como aviso sobre a revisão de outra sessão. A orquestradora é a sessão-pai que abriu esta thread; ela espera o seu veredito.";
 
+/** The lens a review declares in its record: the label of each brief. */
+export const REVIEW_RECORD_LENS_LABEL: Record<ReviewLens | "single", string> = {
+  security: "segurança",
+  correctness: "correção e spec",
+  single: "única",
+};
+
+/** Marker of a brief written with the lenses (the old brief does not have it). */
+const LENS_BRIEF_MARKER = "L1. TRIAGEM";
+const REVIEW_BRIEF_TITLE = /^Revisão independente: /;
+const REVIEW_RECORD =
+  /^REGISTRO: revisor=(\S.*?) lente=(\S.*?) sha=([0-9a-f]{40}) achados=(\/tmp\/review-\S+\.md)\s*$/m;
+
+/** Whether this prompt is the brief the runtime writes for an independent review. */
+export function isRuntimeReviewBrief(prompt: string | null | undefined): boolean {
+  return REVIEW_BRIEF_TITLE.test(prompt ?? "");
+}
+
+/** The lens a brief asks for: what a verdict of this review has to declare. */
+function briefLens(prompt: string): ReviewLens | "single" {
+  if (prompt.includes("lente de SEGURANÇA")) return "security";
+  if (prompt.includes("lente de CORREÇÃO E SPEC")) return "correctness";
+  return "single";
+}
+
+/**
+ * Why a reviewer's "merge" wait is not delivered to the parent, or null when it is. The parent merges only on a verdict
+ * written in the lens format for the SHA it merges, and takes the record line into the PR body (who reviewed, which
+ * SHA, where the findings are). A review opened in the old format (no lenses) does not count: the parent asks for a new
+ * one. The check is the flow's discipline; it adds no gate and no CI check.
+ */
+export function reviewMergeReportProblem(prompt: string, message: string, ref: string | null): string | null {
+  if (!prompt.includes(LENS_BRIEF_MARKER))
+    return "this review was opened in the old format (no lenses) and does not count before a merge: ask the parent for a new review in the lens format (reviews/modelo-brief-revisao-lentes.md)";
+  const match = REVIEW_RECORD.exec(message);
+  if (!match)
+    return "a review that says MERGEÁVEL ends its report with the record line: `REGISTRO: revisor=<your model> lente=<security lens: segurança | correctness lens: correção e spec | single: única> sha=<full SHA> achados=/tmp/review-<repo>-<pr>-<sha7>.md`; the parent copies it into the PR body";
+  const wantLens = REVIEW_RECORD_LENS_LABEL[briefLens(prompt)];
+  if (match[2]!.trim().toLowerCase() !== wantLens)
+    return `the record line declares lente=${match[2]!.trim()}, but this review is the "${wantLens}" lens`;
+  if (!ref || match[3] !== ref.trim().toLowerCase())
+    return "the record line names a different SHA than the one this report waits on (--ref)";
+  return null;
+}
+
 /** The lenses every reviewer applies (method of Trail of Bits' differential review and Sentry's security review). */
 const COMMON_LENSES = [
   "Lentes (aplique todas; o que não for aplicável a esta PR, diga em uma linha):",
@@ -402,5 +447,7 @@ export function buildReviewerBrief(input: {
     "3. Não edite a PR nem comente nela. Não rode a suíte inteira nesta máquina; só testes focados, se precisar. Não mexa no checkout do autor: para ler outro SHA use `git worktree add /tmp/review-<sha> <sha>` e apague depois.",
     `4. Escreva os achados num arquivo (IDs estáveis: B1… bloqueante, N1… não bloqueante; arquivo:linha, prova, correção pedida) e dê o veredito por SHA: MERGEÁVEL ou NÃO MERGEÁVEL em ${sha7}.`,
     `5. Entregue com \`ravi sessions report\`: o veredito numa linha e o caminho do arquivo. Se for MERGEÁVEL, termine o report com \`--awaiting merge --ref ${target.sha} --pr ${target.repo}#${target.pr}\` (a espera fecha sozinha quando a PR for mergeada ou fechada); se não for, com \`--awaiting instruction --ref ${target.sha}\`.`,
+    // The parent copies this line into the PR body, and the runtime refuses a merge wait without it.
+    `6. Se for MERGEÁVEL, termine a mensagem do report com a linha de registro, exatamente neste formato (o main a copia para o corpo da PR; sem ela o \`--awaiting merge\` é recusado): \`REGISTRO: revisor=<seu modelo> lente=${REVIEW_RECORD_LENS_LABEL[input.lens ?? "single"]} sha=${target.sha} achados=/tmp/review-<repo>-${target.pr}-${sha7}.md\``,
   ].join("\n");
 }

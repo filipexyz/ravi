@@ -91,7 +91,7 @@ let sendSlackThreadError: unknown = null;
 let sentSlackThreadDeadlines: Array<number | undefined> = [];
 const closedSlackThreads: Array<{ session: Record<string, unknown>; returnResult?: string }> = [];
 const reportedSlackThreads: Array<{ session: Record<string, unknown>; message: string }> = [];
-let childThreadLifecycle: { parentSessionKey: string } | null = null;
+let childThreadLifecycle: { parentSessionKey: string; initialPrompt?: string } | null = null;
 const sentSlackThreadMessages: Array<{
   parentSession: Record<string, unknown>;
   ref: string;
@@ -4021,6 +4021,70 @@ describe("SessionCommands attach hints", () => {
       if (followId) dbDeleteTrigger(followId);
       setReviewGithubReadForTest(null);
     }
+  });
+
+  it("a reviewer's merge wait needs the lens-format verdict and the record line for the SHA", async () => {
+    const { listOpenHandoffs, acknowledgeHandoffById } = await import("../../handoffs/service.js");
+    const { buildReviewerBrief } = await import("../../handoffs/review-dispatch.js");
+    const sha = "135fbbc78acc79545ca641d4ae21819c56d498e1";
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000300";
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000300",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000300" };
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    const gate = { name: "Quality Gate", checkRunId: 7, conclusion: "success", completedAt: "2026-12-03T03:00:00Z" };
+    const brief = (lens?: "security" | "correctness") =>
+      buildReviewerBrief({
+        target: { repo: "filipexyz/ravi", pr: 938, sha },
+        gate,
+        authorSessionName: "dev-slack-t-1",
+        authorModel: "opus",
+        note: null,
+        lens,
+      });
+    const merge = (message: string, ref = sha) =>
+      new SessionCommands().report(message, undefined, true, "merge", ref, "filipexyz/ravi#938");
+    const record = (lens: string, at = sha) =>
+      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=${lens} sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}.md`;
+
+    // A reviewer in the lens format: refused without the record line, with another lens or another SHA.
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: brief("security") };
+    await expect(merge("MERGEÁVEL")).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    await expect(merge(record("correção e spec"))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    await expect(merge(record("segurança", "b".repeat(40)))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    expect(listOpenHandoffs(parentKey)).toHaveLength(0);
+    // With the record line for its lens and the SHA the wait names, the wait is delivered.
+    const delivered = (await merge(record("segurança"))) as Record<string, any>;
+    expect(delivered.handoff).toMatchObject({ kind: "merge", status: "open" });
+    await acknowledgeHandoffById(delivered.handoff.id, "test reset");
+
+    // The review opened in the old format (no lenses) does not count, even with a perfect record line.
+    childThreadLifecycle = {
+      parentSessionKey: parentKey,
+      initialPrompt: brief().replace("L1. TRIAGEM", "L1. triagem"),
+    };
+    await expect(merge(record("única"))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+
+    // A thread that is not a reviewer is not touched: its merge wait needs no record line.
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
+    const plain = (await merge("PR pronta para merge")) as Record<string, any>;
+    expect(plain.handoff).toMatchObject({ kind: "merge", status: "open" });
+    await acknowledgeHandoffById(plain.handoff.id, "test reset");
+    // A reviewer that waits on instruction (NOT MERGEÁVEL) needs no record line either.
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: brief() };
+    const notMergeable = (await new SessionCommands().report(
+      "NÃO MERGEÁVEL: B1",
+      undefined,
+      true,
+      "instruction",
+      sha,
+    )) as Record<string, any>;
+    expect(notMergeable.handoff).toMatchObject({ kind: "instruction", status: "open" });
   });
 
   it("refuses report and close-thread with THREAD_IDENTITY_MISMATCH from a session that took an open thread's name", async () => {

@@ -300,6 +300,7 @@ import {
   formatPullRequestHandoffRef,
   replayedReviewDecision,
   isFullSha,
+  isRuntimeReviewBrief,
   parsePullRequestRef,
   pickLensReviewerRuntime,
   pickReviewerRuntime,
@@ -311,6 +312,7 @@ import {
   reviewAutoDispatchEnabled,
   reviewGateCheckName,
   reviewGithubRead,
+  reviewMergeReportProblem,
   reviewThreadKey,
   type ReviewLens,
   type ReviewTarget,
@@ -8871,6 +8873,16 @@ export class SessionCommands {
     // A wait needs a report: the appended wait line would otherwise make a blank message look nonempty.
     if (awaitingKind !== undefined && !reportText.trim()) {
       throw new CliExpectedError("Report message is required", "USAGE_ERROR", 2);
+    }
+    // A reviewer the runtime opened says "merge" only with a verdict in the lens format for the SHA the parent will
+    // merge, and with the record line the parent copies into the PR body. A review opened in the old format does not
+    // count. This is the flow's discipline, not a gate: nothing here is a CI check.
+    if (awaitingKind === "merge") {
+      const reviewBrief = findSlackThreadLifecycleByChildSession(session.sessionKey)?.initialPrompt;
+      if (isRuntimeReviewBrief(reviewBrief)) {
+        const problem = reviewMergeReportProblem(reviewBrief!, reportText, ref ?? null);
+        if (problem) throw new CliExpectedError(problem, "REVIEW_RECORD_REQUIRED", 2);
+      }
     }
     // The wait is written only after the report reached the parent: a report that fails to
     // publish leaves the previous wait (if any) open and untouched.
