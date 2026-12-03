@@ -33,7 +33,11 @@ import type {
   GrantRequestRecord,
   ReachableContact,
 } from "../../permissions/grant-requests/types.js";
-import { describeOwnerPlan, ownerPlanCapability } from "../../permissions/grant-requests/describe-app.js";
+import {
+  describeOwnerPlan,
+  ownerOutcomeText,
+  ownerPlanCapability,
+} from "../../permissions/grant-requests/describe-app.js";
 import { isContactChatGrantPlan, isOwnerDescribedPlan } from "../../permissions/grant-requests/types.js";
 import { listGrantRequestDeliveries } from "../../permissions/grant-requests/store.js";
 import { dbListInstances } from "../../router/router-db.js";
@@ -250,7 +254,7 @@ export async function handleSlackGrantRequestInteraction(
     request.outcome === "failed"
       ? "grant failed"
       : isOwnerDescribedPlan(request.plan)
-        ? describeOwnerPlan(request.plan, request.requester, "en").applied
+        ? ownerOutcomeText(describeOwnerPlan(request.plan, request.requester, "en"), request.outcome)
         : isContactChatGrantPlan(request.plan)
           ? `Full access for ${request.plan.contactLabel} in ${request.plan.chatLabel}`
           : request.plan.profile === "agent-contact-sandbox"

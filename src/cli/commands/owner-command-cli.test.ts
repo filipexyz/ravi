@@ -21,6 +21,8 @@ import { runWithContext } from "../context.js";
 import { getRegistry } from "../registry-snapshot.js";
 import { AppsIndexCommands } from "./apps-store.js";
 import { BridgeCommands } from "./bridge.js";
+import { DbCommands } from "./db.js";
+import { setDbPruneRunnerForTest } from "../../db/prune-owner-command.js";
 
 let stateDir: string;
 const oldCwd = process.cwd();
@@ -39,6 +41,7 @@ describe("bridge and apps index sign are no longer CLI-only", () => {
       ["bridge.enroll", "/api/v1/bridge/enroll"],
       ["bridge.revoke", "/api/v1/bridge/revoke"],
       ["apps.index.sign", "/api/v1/apps/index/sign"],
+      ["db.prune", "/api/v1/db/prune"],
     ] as const) {
       const command = registry.commands.find((entry) => entry.fullName === name);
       expect(command?.cliOnly).not.toBe(true);
@@ -114,6 +117,32 @@ describe("from a turn, apps index sign asks the owner instead of refusing", () =
     expect(getGrantRequest(result.requestId)).toMatchObject({ status: "approved", outcome: "applied" });
     const signature = readFileSync(`${file}.sig`, "utf8").trim();
     expect(verifyDetachedSignature(readFileSync(file), signature, [ed25519PublicKeyFromPrivatePem(pem)])).toBe(true);
+  });
+
+  it("db prune from a turn asks the owner (nothing is deleted), and --dry-run from a turn only counts", async () => {
+    const calls: boolean[] = [];
+    const zero = {
+      messageMetadata: 4,
+      sessionEvents: 0,
+      sessionTraceBlobs: 0,
+      auditLog: 0,
+      costEvents: 0,
+      expiredSessions: 0,
+      vacuumed: false,
+      walCheckpointed: false,
+    };
+    setDbPruneRunnerForTest((options) => {
+      calls.push(options.dryRun);
+      return Promise.resolve(zero);
+    });
+    try {
+      const asked = await inTurn(() => new DbCommands().prune(false, false, false, true, true));
+      expect(asked).toMatchObject({ status: "pending", profile: "owner-command", command: "db.prune" });
+      expect(calls).toEqual([true]);
+      expect(delivered).toHaveLength(1);
+    } finally {
+      setDbPruneRunnerForTest();
+    }
   });
 
   it("bridge init from a turn asks the owner to create the identity, then only reads it", async () => {

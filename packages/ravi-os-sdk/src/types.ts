@@ -13607,6 +13607,40 @@ export type DaemonUpdateReturn = {
   success: true;
 };
 
+/** Input shape for `db.prune`. */
+export type DbPruneInput = {
+  checkpoint?: boolean;
+  dryRun?: boolean;
+  execute?: boolean;
+  vacuum?: boolean;
+};
+
+/** Return shape for `db.prune`. */
+export type DbPruneReturn = ({
+  auditLog: number;
+  costEvents: number;
+  expiredSessions: number;
+  messageMetadata: number;
+  sessionEvents: number;
+  sessionTraceBlobs: number;
+  vacuumed: boolean;
+  vacuumedBytesReclaimed?: number;
+  walCheckpointed: boolean;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
 /** Input shape for `decisions.answer`. */
 export type DecisionsAnswerInput = {
   by?: string;

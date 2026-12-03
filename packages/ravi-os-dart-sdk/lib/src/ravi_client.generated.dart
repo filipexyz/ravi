@@ -36,6 +36,7 @@ class RaviClient {
   CrmNamespace get crm => CrmNamespace(_transport);
   CronNamespace get cron => CronNamespace(_transport);
   DaemonNamespace get daemon => DaemonNamespace(_transport);
+  DbNamespace get db => DbNamespace(_transport);
   DecisionsNamespace get decisions => DecisionsNamespace(_transport);
   DevinNamespace get devin => DevinNamespace(_transport);
   EvalNamespace get eval => EvalNamespace(_transport);
@@ -4741,6 +4742,23 @@ class DaemonNamespace {
       command: "update",
       body: requestBody,
       decode: daemonUpdateReturnFromJson,
+    );
+  }
+}
+
+class DbNamespace {
+  const DbNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<DbPruneReturn> prune([DbPruneOptions options = const DbPruneOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["db"],
+      command: "prune",
+      body: requestBody,
+      decode: dbPruneReturnFromJson,
     );
   }
 }

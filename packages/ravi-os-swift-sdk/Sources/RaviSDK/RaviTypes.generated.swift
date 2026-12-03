@@ -16940,6 +16940,44 @@ public struct DaemonUpdateReturn: Codable, Sendable {
   }
 }
 
+public struct DbPruneOptions: Codable, Sendable {
+  public var checkpoint: Bool?
+  public var dryRun: Bool?
+  public var execute: Bool?
+  public var vacuum: Bool?
+
+  public init(checkpoint: Bool? = nil, dryRun: Bool? = nil, execute: Bool? = nil, vacuum: Bool? = nil) {
+    self.checkpoint = checkpoint
+    self.dryRun = dryRun
+    self.execute = execute
+    self.vacuum = vacuum
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case checkpoint = "checkpoint"
+    case dryRun = "dryRun"
+    case execute = "execute"
+    case vacuum = "vacuum"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.checkpoint {
+      body["checkpoint"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.vacuum {
+      body["vacuum"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias DbPruneReturn = RaviJSON
+
 public struct DecisionsAnswerOptions: Codable, Sendable {
   public var by: String?
   public var execute: Bool?

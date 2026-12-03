@@ -7,9 +7,25 @@ import "reflect-metadata";
 import { Database } from "bun:sqlite";
 import { existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { Arg, Command, CommandAccess, CliOnly, Group, Option, Scope } from "../decorators.js";
+import { z } from "zod";
+import { Arg, Command, CommandAccess, CliOnly, Group, Option, Returns, Scope } from "../decorators.js";
+import { hasRuntimeInvocationContext } from "../context.js";
+import { ownerCommandRequestReturnSchema, sendOwnerRequest } from "../app-owner-request.js";
+import { buildDbPrunePlan } from "../../db/prune-owner-command.js";
 import { getRaviStateDir } from "../../utils/paths.js";
-import { dbPruneStaleRows, type DbPruneResult } from "../../router/router-db.js";
+import { dbPruneStaleRows } from "../../router/router-db.js";
+
+const dbPruneReturnSchema = z.object({
+  messageMetadata: z.number(),
+  sessionEvents: z.number(),
+  sessionTraceBlobs: z.number(),
+  auditLog: z.number(),
+  costEvents: z.number(),
+  expiredSessions: z.number(),
+  vacuumed: z.boolean(),
+  vacuumedBytesReclaimed: z.number().optional(),
+  walCheckpointed: z.boolean(),
+});
 import { join } from "node:path";
 
 interface ProcessHolder {
@@ -251,10 +267,11 @@ export class DbCommands {
   @Scope("superadmin")
   @Command({
     name: "prune",
-    description: "Prune stale rows from session_events, session_trace_blobs, audit_log, cost_events, message_metadata",
+    description:
+      "Prune stale rows from session_events, session_trace_blobs, audit_log, cost_events, message_metadata. From a turn it asks the installation owner, who approves on their channel (it cannot be undone); from the operator's terminal it applies",
   })
-  @CommandAccess({ kind: "mutate", resource: "db", action: "prune", risk: "high" })
-  @CliOnly()
+  @CommandAccess({ kind: "mutate", resource: "db", action: "prune", risk: "high", requiresConfirmation: true })
+  @Returns(z.union([dbPruneReturnSchema, ownerCommandRequestReturnSchema]))
   async prune(
     @Option({ flags: "--vacuum", description: "Run VACUUM after pruning to reclaim file space (slow)" })
     vacuum?: boolean,
@@ -263,7 +280,17 @@ export class DbCommands {
     @Option({ flags: "--dry-run", description: "Report row counts that WOULD be pruned, without writing" })
     dryRun?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
-  ): Promise<DbPruneResult> {
+    @Option({
+      flags: "--execute",
+      description: "From a turn: send the request to the owner (default shows the plan and who would be asked)",
+    })
+    execute?: boolean,
+  ) {
+    if (hasRuntimeInvocationContext() && dryRun !== true) {
+      // Deleting state rows cannot be undone: from a turn the owner decides. Counting (--dry-run) is a read.
+      const plan = await buildDbPrunePlan({ vacuum: vacuum === true, checkpoint: checkpoint === true });
+      return sendOwnerRequest("db prune", plan, { asJson, execute: execute === true });
+    }
     const dbPathBefore = join(getRaviStateDir(), "ravi.db");
     const sizeBefore = fileSize(dbPathBefore);
     const result = await dbPruneStaleRows({

@@ -26,7 +26,7 @@ import type {
   GrantRequestRecord,
   ReachableContact,
 } from "../../permissions/grant-requests/types.js";
-import { describeOwnerPlan } from "../../permissions/grant-requests/describe-app.js";
+import { describeOwnerPlan, ownerOutcomeText } from "../../permissions/grant-requests/describe-app.js";
 import { isContactChatGrantPlan, isOwnerDescribedPlan } from "../../permissions/grant-requests/types.js";
 import { dbListInstances, getDb } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
@@ -260,7 +260,7 @@ export async function handleWhatsAppGrantRequestReply(
     request.outcome === "failed"
       ? "Aprovado, mas o acesso não pôde ser aplicado. Nada foi concedido."
       : isOwnerDescribedPlan(request.plan)
-        ? `Aprovado. ${describeOwnerPlan(request.plan, request.requester, "pt").applied}`
+        ? `Aprovado. ${ownerOutcomeText(describeOwnerPlan(request.plan, request.requester, "pt"), request.outcome)}`
         : isContactChatGrantPlan(request.plan)
           ? `Aprovado. ${request.plan.contactLabel} agora tem acesso total em ${request.plan.chatLabel}.`
           : request.plan.profile === "agent-contact-sandbox"

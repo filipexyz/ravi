@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "8b997cf1a4bf7d2c"
+    "version": "b2171c922f67865e"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -79806,6 +79806,182 @@
         "summary": "Update Ravi from the operator's own turn: a detached worker installs the release and rebinds daemon and channels; the session that asked hears the outcome after the restart",
         "tags": [
           "daemon"
+        ]
+      }
+    },
+    "/api/v1/db/prune": {
+      "post": {
+        "operationId": "db.prune",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "checkpoint": {
+                    "description": "Run PRAGMA wal_checkpoint(PASSIVE) after pruning",
+                    "type": "boolean"
+                  },
+                  "dryRun": {
+                    "description": "Report row counts that WOULD be pruned, without writing",
+                    "type": "boolean"
+                  },
+                  "execute": {
+                    "description": "From a turn: send the request to the owner (default shows the plan and who would be asked)",
+                    "type": "boolean"
+                  },
+                  "vacuum": {
+                    "description": "Run VACUUM after pruning to reclaim file space (slow)",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "auditLog": {
+                          "type": "number"
+                        },
+                        "costEvents": {
+                          "type": "number"
+                        },
+                        "expiredSessions": {
+                          "type": "number"
+                        },
+                        "messageMetadata": {
+                          "type": "number"
+                        },
+                        "sessionEvents": {
+                          "type": "number"
+                        },
+                        "sessionTraceBlobs": {
+                          "type": "number"
+                        },
+                        "vacuumed": {
+                          "type": "boolean"
+                        },
+                        "vacuumedBytesReclaimed": {
+                          "type": "number"
+                        },
+                        "walCheckpointed": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "messageMetadata",
+                        "sessionEvents",
+                        "sessionTraceBlobs",
+                        "auditLog",
+                        "costEvents",
+                        "expiredSessions",
+                        "vacuumed",
+                        "walCheckpointed"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "type": "string"
+                        },
+                        "deliveries": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "channel": {
+                                "type": "string"
+                              },
+                              "contactId": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "channel"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "expiresAt": {
+                          "type": "number"
+                        },
+                        "hints": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "profile": {
+                          "const": "owner-command",
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "reused": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "const": "pending",
+                          "type": "string"
+                        },
+                        "target": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "requestId",
+                        "reused",
+                        "expiresAt",
+                        "profile",
+                        "command",
+                        "target",
+                        "deliveries",
+                        "hints"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Prune stale rows from session_events, session_trace_blobs, audit_log, cost_events, message_metadata. From a turn it asks the installation owner, who approves on their channel (it cannot be undone); from the operator's terminal it applies",
+        "tags": [
+          "db"
         ]
       }
     },
