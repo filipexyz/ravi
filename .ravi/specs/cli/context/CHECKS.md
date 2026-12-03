@@ -79,7 +79,15 @@
 
 - `bun test src/cli/caller-file-read-ratchet.test.ts` MUST fail when a command
   file reads a path argument without `resolveCallerPath`/`assertCallerFileAccess`
-  and is not in its allowlist, and when an allowlist entry is stale.
+  and is not in its allowlist, and when an allowlist entry is stale; a call that
+  only appears in a comment or a string MUST NOT count as the check.
+
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse the turn
+  branch of `audio generate --text-file`, `apps install --from`, `apps index
+  sign` (file and key) and `bridge enroll` to a turn without Read, and a held
+  turn whose session workspace is unknown MUST reach only temp; replacing any
+  of those `resolveCallerPath` calls, or the unknown-workspace fallback with
+  the caller's cwd, MUST fail it.
 
 - `bun test src/automation/shell-workspace-exposure.test.ts
   src/cli/commands/doctor.test.ts` MUST flag a shell cron or trigger whose
