@@ -31,6 +31,11 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
   never passes for an app when the app sent nothing, timed out or sent a block: the real header is always there and
   the person's fences are neutralized (mutants without the header on an empty turn and without the neutralization
   fail).
+- `prompt-preamble.test.ts`: fence look-alikes (full-width bracket, spaces, zero-width characters, `[app-x`) are
+  neutralized and ordinary text is not; a restored turn goes under the empty-turn header below the host lines.
+- `session-dispatcher.test.ts`: a contact's forged header and block saved before a daemon restart come back under a
+  fresh header with the fences neutralized when a hook is on, and as saved when none is (mutant without the fencing
+  fails).
 - `bindings.test.ts`: on per agent, off at once (mutant without the agent filter fails), pinned to the manifest sha
   and the command (on for another manifest is not "held"; a new approval re-pins), manifest validation.
 - `prompt-preamble.test.ts` and `app-prompt-hook.test.ts`: a hook whose manifest or command changed after it was
