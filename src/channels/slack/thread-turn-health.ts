@@ -13,14 +13,20 @@ import type { ThreadTurnHealth, ThreadTurnReason, ThreadTurnState } from "./thre
 
 export const THREAD_NO_SIGNAL_MS = 15 * 60_000;
 /**
- * Abort reasons that mean a person or the parent stopped the turn. Every other abort is the provider's, and
+ * Abort reasons that mean a person, the parent or the host stopped the turn on purpose (stop, reset, shutdown, provider switch). Every other abort is the provider's, and
  * the runtime's own recovery decides whether it is over: it restarts a provider that closes the stream and
  * gives up after a fixed number of restarts, recording `dispatch.restart_suppressed`. A turn that ends that
  * way without one assistant message is a failure the parent must hear about (03/12: a codex thread aborted
  * 6 times with `runtime_event_loop_closed` and the parent learned only when asked). Before the runtime gives
  * up it is still retrying, and a notice then would say a recovery had stopped when it had not.
  */
-export const THREAD_STOPPED_ABORT_REASONS: ReadonlySet<string> = new Set(["user_interrupt", "runtime_aborted"]);
+export const THREAD_STOPPED_ABORT_REASONS: ReadonlySet<string> = new Set([
+  "user_interrupt",
+  "runtime_aborted",
+  "explicit_abort",
+  "shutdown_all",
+  "provider_change",
+]);
 
 /** What the runtime recorded when it stopped restarting a session: the cause and how many restarts it tried. */
 export type ThreadRecoveryExhausted = { reason: string; restartAttempts: number | null };
@@ -48,6 +54,8 @@ export function getThreadRecoveryExhausted(sessionKey: string, sinceMs: number):
   };
 }
 
+/** A notice about a cause the thread's parent already heard of, less than this long ago, is not repeated. */
+export const THREAD_NOTICE_CAUSE_DEDUPE_MS = 60 * 60_000;
 export const THREAD_REPLY_GRACE_MS = 60_000;
 /**
  * How long a turn may sit without a live owner before it is reported as lost.

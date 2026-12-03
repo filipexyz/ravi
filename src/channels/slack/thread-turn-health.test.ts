@@ -25,7 +25,11 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { listSlackThreadsForSession, reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
 import { closeSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import { getThreadTurnHealth } from "./thread-turn-health-store.js";
-import { THREAD_NO_SIGNAL_MS, THREAD_OWNER_LOST_GRACE_MS } from "./thread-turn-health.js";
+import {
+  THREAD_NO_SIGNAL_MS,
+  THREAD_NOTICE_CAUSE_DEDUPE_MS,
+  THREAD_OWNER_LOST_GRACE_MS,
+} from "./thread-turn-health.js";
 import { admitThreadAttention } from "./thread-attention-admission.js";
 
 let stateDir: string | null = null;
@@ -314,6 +318,56 @@ describe("thread turn health reconciliation", () => {
       const prompt = publishPrompt.mock.calls[0]?.[1] as RuntimeLaunchPrompt;
       expect(String(prompt.prompt)).toContain("provider_transport_failure");
     });
+
+    it("tells the parent once per thread and cause, even when the provider fails turn after turn", async () => {
+      providerClosesStream(1);
+      runtimeGivesUp("runtime_event_loop_closed", startedAt + 2_000);
+      expect(await tick()).toMatchObject({ state: "attention", reason: "failed" });
+      expect(publishPrompt).toHaveBeenCalledTimes(1);
+
+      // The next prompt fails the same way: a new turn, a new give-up, no second notice.
+      now += 60_000;
+      const second = providerClosesStream(5);
+      runtimeGivesUp("runtime_event_loop_closed", startedAt + 6_000);
+      expect(await tick()).toMatchObject({ state: "attention", reason: "failed", turnId: second });
+      expect(publishPrompt).toHaveBeenCalledTimes(1);
+      now += 30_000;
+      await tick();
+      expect(publishPrompt).toHaveBeenCalledTimes(1);
+
+      // A different cause is news.
+      now += 60_000;
+      const third = providerClosesStream(8);
+      runtimeGivesUp("provider_transport_failure", startedAt + 9_000);
+      expect(await tick()).toMatchObject({ state: "attention", reason: "failed", turnId: third });
+      expect(publishPrompt).toHaveBeenCalledTimes(2);
+
+      // The same cause long after the window is news again.
+      now += THREAD_NOTICE_CAUSE_DEDUPE_MS + 60_000;
+      const fourth = providerClosesStream(11);
+      runtimeGivesUp("provider_transport_failure", startedAt + 12_000);
+      expect(await tick()).toMatchObject({ state: "attention", reason: "failed", turnId: fourth });
+      expect(publishPrompt).toHaveBeenCalledTimes(3);
+    });
+
+    for (const status of ["interrupted", "aborted"] as const) {
+      for (const reason of ["user_interrupt", "runtime_aborted", "explicit_abort", "shutdown_all", "provider_change"]) {
+        it(`stays quiet for a ${status} turn stopped on purpose (${reason}), even with a give-up record`, async () => {
+          runtimeGivesUp();
+          recordTerminalTurnTrace({
+            sessionKey: childKey,
+            sessionName: childName,
+            turnId,
+            status,
+            eventType: "turn.interrupted",
+            completedAt: now - 61_000,
+            abortReason: reason,
+          });
+          expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+          expect(publishPrompt).not.toHaveBeenCalled();
+        });
+      }
+    }
 
     it("ignores a give-up record from before the turn started", async () => {
       runtimeGivesUp("runtime_event_loop_closed", startedAt - 60_000);

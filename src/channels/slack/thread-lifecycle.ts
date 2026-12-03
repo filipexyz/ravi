@@ -75,8 +75,8 @@ import {
   type SlackThreadLifecycleRecord,
 } from "./thread-lifecycle-store.js";
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
-import { getLatestSessionTurn } from "../../session-trace/session-trace-db.js";
-import { getThreadRecoveryExhausted } from "./thread-turn-health.js";
+import { getLatestSessionTurn, getSessionTurn } from "../../session-trace/session-trace-db.js";
+import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
 import {
   claimThreadReturnNudge,
@@ -135,6 +135,7 @@ import {
 } from "./thread-wait.js";
 import {
   claimThreadTurnNotice,
+  hasRecentThreadNoticeForCause,
   finishThreadTurnNotice,
   getThreadTurnHealth,
   listThreadTurnHealthCandidates,
@@ -444,11 +445,24 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
       const parent = getSession(record.parentSessionKey);
       if (!parent) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
       const messageId = `slack-thread-attention:${requestId}:${health.turnId}`;
+      const failed =
+        health.reason === "failed"
+          ? describeFailedTurn(health.turnId, record.childSessionKey, record.childSessionName)
+          : null;
+      // One notice per thread and cause: a provider that keeps failing makes a new turn each time, and the parent
+      // already knows. The turn is still marked noticed so it is not retried.
+      if (
+        failed?.cause &&
+        hasRecentThreadNoticeForCause(requestId, health.turnId, failed.cause, now - THREAD_NOTICE_CAUSE_DEDUPE_MS)
+      ) {
+        finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
+        continue;
+      }
       const description = {
         no_signal: "Sem sinal do turno há pelo menos 15 minutos. Isso não comprova morte do provider.",
         no_reply: "O turno terminou sem resposta final nem silêncio intencional.",
         owner_lost: "O turno ficou sem dono válido: lease da tentativa ou do runtime expirado/encerrado.",
-        failed: describeFailedTurn(record.childSessionKey, record.childSessionName),
+        failed: failed?.text ?? "O turno registrou falha ou timeout.",
       }[health.reason!];
       await publishChannelSessionPrompt(
         {
@@ -471,6 +485,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
               childSessionName: record.childSessionName,
               turnId: health.turnId,
               reason: health.reason,
+              ...(failed?.cause ? { cause: failed.cause } : {}),
             },
           },
           options: { messageId },
@@ -494,23 +509,31 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
  * A failed turn. When the provider ended it without one assistant message and the runtime then stopped
  * restarting it (health reads that as a failure, see getThreadRecoveryExhausted), say what the runtime
  * recorded: the cause and how many restarts it tried, so the parent can choose between retrying and looking at
- * the provider. The cause comes from the recorded event, never from message text.
+ * the provider. The turn is the one health judged (by id, never "the latest"), and the cause comes from the
+ * recorded event, never from message text. `cause` is null for any other failure.
  */
-function describeFailedTurn(childSessionKey: string, childSessionName: string | null | undefined): string {
-  const turn = getLatestSessionTurn(childSessionKey);
-  const exhausted = turn ? getThreadRecoveryExhausted(childSessionKey, turn.startedAt) : null;
+function describeFailedTurn(
+  turnId: string,
+  childSessionKey: string,
+  childSessionName: string | null | undefined,
+): { text: string; cause: string | null } {
+  const turn = getSessionTurn(turnId);
+  const exhausted =
+    turn && turn.sessionKey === childSessionKey ? getThreadRecoveryExhausted(childSessionKey, turn.startedAt) : null;
   if (turn && exhausted && (turn.status === "interrupted" || turn.status === "aborted")) {
     const tried =
       exhausted.restartAttempts === null
         ? "A recuperação automática já desistiu"
         : `A recuperação automática reiniciou o runtime ${exhausted.restartAttempts} vez(es) e desistiu`;
-    return (
-      `O turno foi interrompido pelo provider sem produzir nenhuma resposta (causa registrada: ${exhausted.reason}` +
-      `${turn.abortReason ? `; aborto: ${turn.abortReason}` : ""}). ${tried}; mande uma nova mensagem para tentar de novo. ` +
-      `Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`
-    );
+    return {
+      cause: exhausted.reason,
+      text:
+        `O turno foi interrompido pelo provider sem produzir nenhuma resposta (causa registrada: ${exhausted.reason}` +
+        `${turn.abortReason ? `; aborto: ${turn.abortReason}` : ""}). ${tried}; mande uma nova mensagem para tentar de novo. ` +
+        `Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`,
+    };
   }
-  return "O turno registrou falha ou timeout.";
+  return { text: "O turno registrou falha ou timeout.", cause: null };
 }
 
 /**
