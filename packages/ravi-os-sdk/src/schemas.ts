@@ -11765,7 +11765,7 @@ export const AppsRollbackReturnSchema = {
       "additionalProperties": false,
       "properties": {
         "plan": {
-          "additionalProperties": {},
+          "additionalProperties": false,
           "properties": {
             "action": {
               "enum": [
@@ -11775,8 +11775,180 @@ export const AppsRollbackReturnSchema = {
               ],
               "type": "string"
             },
+            "class": {
+              "enum": [
+                "compose",
+                "connector",
+                "code"
+              ],
+              "type": "string"
+            },
+            "exposedTo": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "treeHash": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "treeHash"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "grants": {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "contextAllow": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "hosts": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "operations": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "mutating": {
+                        "type": "boolean"
+                      },
+                      "runs": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "runs",
+                      "mutating"
+                    ],
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "contextAllow",
+                "operations",
+                "hosts",
+                "connections"
+              ],
+              "type": "object"
+            },
+            "grantsDiff": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "contextAllow": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed"
+                      ],
+                      "type": "object"
+                    },
+                    "operations": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "changed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed",
+                        "changed"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "contextAllow",
+                    "operations"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
+            },
+            "notes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "packagePath": {
               "type": "string"
@@ -11800,24 +11972,183 @@ export const AppsRollbackReturnSchema = {
             "id",
             "source",
             "version",
+            "class",
             "treeHash",
+            "grants",
+            "from",
+            "grantsDiff",
+            "exposedTo",
+            "notes",
             "packagePath"
           ],
           "type": "object"
         },
         "receipt": {
-          "additionalProperties": {},
+          "additionalProperties": false,
           "properties": {
+            "class": {
+              "enum": [
+                "compose",
+                "connector",
+                "code"
+              ],
+              "type": "string"
+            },
             "exposedTo": {
+              "default": [],
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
+            "grants": {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "contextAllow": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "hosts": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "operations": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "mutating": {
+                        "type": "boolean"
+                      },
+                      "runs": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "runs",
+                      "mutating"
+                    ],
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "contextAllow",
+                "operations",
+                "hosts",
+                "connections"
+              ],
+              "type": "object"
+            },
             "id": {
               "type": "string"
             },
+            "installedAt": {
+              "type": "string"
+            },
+            "packagePath": {
+              "type": "string"
+            },
+            "previous": {
+              "default": [],
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "class": {
+                    "enum": [
+                      "compose",
+                      "connector",
+                      "code"
+                    ],
+                    "type": "string"
+                  },
+                  "packagePath": {
+                    "type": "string"
+                  },
+                  "treeHash": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "treeHash",
+                  "packagePath",
+                  "class"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "quarantine": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "schema": {
+              "const": "ravi.app-receipt/v1",
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "official",
+                "local"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "active",
+                "quarantined"
+              ],
+              "type": "string"
+            },
             "treeHash": {
+              "pattern": "^[0-9a-f]{64}$",
               "type": "string"
             },
             "version": {
@@ -11825,10 +12156,19 @@ export const AppsRollbackReturnSchema = {
             }
           },
           "required": [
+            "schema",
             "id",
+            "source",
             "version",
+            "class",
             "treeHash",
-            "exposedTo"
+            "grants",
+            "packagePath",
+            "installedAt",
+            "state",
+            "quarantine",
+            "exposedTo",
+            "previous"
           ],
           "type": "object"
         },
@@ -13175,7 +13515,7 @@ export const AppsUpdateReturnSchema = {
       "additionalProperties": false,
       "properties": {
         "plan": {
-          "additionalProperties": {},
+          "additionalProperties": false,
           "properties": {
             "action": {
               "enum": [
@@ -13185,8 +13525,180 @@ export const AppsUpdateReturnSchema = {
               ],
               "type": "string"
             },
+            "class": {
+              "enum": [
+                "compose",
+                "connector",
+                "code"
+              ],
+              "type": "string"
+            },
+            "exposedTo": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "treeHash": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "treeHash"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "grants": {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "contextAllow": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "hosts": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "operations": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "mutating": {
+                        "type": "boolean"
+                      },
+                      "runs": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "runs",
+                      "mutating"
+                    ],
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "contextAllow",
+                "operations",
+                "hosts",
+                "connections"
+              ],
+              "type": "object"
+            },
+            "grantsDiff": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "contextAllow": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed"
+                      ],
+                      "type": "object"
+                    },
+                    "operations": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "changed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed",
+                        "changed"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "contextAllow",
+                    "operations"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
+            },
+            "notes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "source": {
               "enum": [
@@ -13207,23 +13719,182 @@ export const AppsUpdateReturnSchema = {
             "id",
             "source",
             "version",
-            "treeHash"
+            "class",
+            "treeHash",
+            "grants",
+            "from",
+            "grantsDiff",
+            "exposedTo",
+            "notes"
           ],
           "type": "object"
         },
         "receipt": {
-          "additionalProperties": {},
+          "additionalProperties": false,
           "properties": {
+            "class": {
+              "enum": [
+                "compose",
+                "connector",
+                "code"
+              ],
+              "type": "string"
+            },
             "exposedTo": {
+              "default": [],
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
+            "grants": {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "contextAllow": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "hosts": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "operations": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "mutating": {
+                        "type": "boolean"
+                      },
+                      "runs": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "runs",
+                      "mutating"
+                    ],
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "contextAllow",
+                "operations",
+                "hosts",
+                "connections"
+              ],
+              "type": "object"
+            },
             "id": {
               "type": "string"
             },
+            "installedAt": {
+              "type": "string"
+            },
+            "packagePath": {
+              "type": "string"
+            },
+            "previous": {
+              "default": [],
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "class": {
+                    "enum": [
+                      "compose",
+                      "connector",
+                      "code"
+                    ],
+                    "type": "string"
+                  },
+                  "packagePath": {
+                    "type": "string"
+                  },
+                  "treeHash": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "treeHash",
+                  "packagePath",
+                  "class"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "quarantine": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "schema": {
+              "const": "ravi.app-receipt/v1",
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "official",
+                "local"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "active",
+                "quarantined"
+              ],
+              "type": "string"
+            },
             "treeHash": {
+              "pattern": "^[0-9a-f]{64}$",
               "type": "string"
             },
             "version": {
@@ -13231,10 +13902,19 @@ export const AppsUpdateReturnSchema = {
             }
           },
           "required": [
+            "schema",
             "id",
+            "source",
             "version",
+            "class",
             "treeHash",
-            "exposedTo"
+            "grants",
+            "packagePath",
+            "installedAt",
+            "state",
+            "quarantine",
+            "exposedTo",
+            "previous"
           ],
           "type": "object"
         },
