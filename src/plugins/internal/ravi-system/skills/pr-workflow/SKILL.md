@@ -19,7 +19,7 @@ description: |
 2. Rode de dentro de uma sessão, com o **turno aberto** (o contexto é revogado quando o turno fecha e o publish morre em silêncio):
 
 ```bash
-ravi pr publish --dry-run --json                       # prévia; sai com exit 3 (esperado)
+ravi pr publish --dry-run --json --repo <owner/repo> --base dev   # prévia; exige --repo e --base; sai com exit 3 (esperado)
 ravi pr publish --execute --json \
   --expect-sha <sha completo do HEAD local> \
   --title "<tipo(escopo): resumo>" --body-file /caminho/absoluto/pr.md \
@@ -40,6 +40,7 @@ ravi pr publish --execute --json \
 | `GITHUB_SECRET_DETECTED` (push protection, 422) | o blob tem algo com formato de token; em fixture, monte a string em tempo de execução |
 | `RUNTIME_CONTEXT_INACTIVE` | o turno fechou no meio; refaça com o turno aberto |
 | 403 `mutate:pr:publish` | a sessão não tem o grant; leve ao operador, não amplie por conta própria |
+| `PUBLICATION_SESSION_REQUIRED` / `SESSION_NOT_FOUND` | `--reply-session <sessão>` depende do tipo de turno: turno de `Execute` vindo do pai pede a flag com a sessão que recebe o follow de CI; turno de gatilho (gh-follow) recusa a flag; em sessão comum ela tem de ser a própria sessão. A flag não dá autoridade |
 
 Regra geral de erro: leia `code`, `retryable` e `mayHaveRun`. Se a operação **muda estado** (publicar, enviar, apagar) e `mayHaveRun` não for falso, confira o estado antes de repetir; só repita sem conferir um comando de leitura.
 
@@ -63,6 +64,7 @@ ravi sessions report "PR #123 pronta em <sha7>, QG verde" \
 
 - `--awaiting` aceita `review|merge|decision|dispatch|instruction`; o pai é lembrado aos 15 min e o dono aos 45.
 - Decisão do humano: `--awaiting decision --ask "<uma linha>" [--options "a; b"] [--recommend "<uma opção>"]`. Relatório longo sem `--ask` é recusado.
+- A revisão independente só é despachada pelo runtime com o `Quality Gate` verde no SHA. Se o `report` voltar `reviewDispatch: skipped` ("no quality gate check-run on this SHA" ou "thread does not follow <PR>"), espere o QG fechar e repita o `report`; se a thread não seguia a PR, o pai despacha à mão.
 - Revisão só vale **por SHA** e depois do `Quality Gate` verde nesse SHA. O revisor nunca é o autor (outro modelo). Achados vão em arquivo e o `report` aponta o caminho.
 - Termine **todo** turno de thread com uma linha de estado, mesmo que seja "ainda rodando: X".
 
