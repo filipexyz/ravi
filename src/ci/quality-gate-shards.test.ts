@@ -10,6 +10,7 @@ type WorkflowJob = {
   needs?: string | string[];
   strategy?: { matrix?: { shard?: number[] } };
   steps?: Array<{
+    id?: string;
     name?: string;
     run?: string;
     uses?: string;
@@ -104,7 +105,7 @@ it("Quality Gate fails unless every gated job succeeded", () => {
 // The Quality Gate verdict program, run for real over every combination of results: `docs-only` decides which side
 // of `docs-tests` vs `tests`/`swift`/`whatsapp-native-loop` must have run and which must have been skipped. The code
 // side (not documentation only) keeps the old rule: every gated test job must have succeeded.
-const gateVerdict = (needs: Record<string, { result: string; outputs?: Record<string, string> }>) => {
+const gateVerdict = (needs: Record<string, { result: string; outputs?: object }>) => {
   const verdict = workflow.jobs["quality-gate"]!.steps!.find((step) => step.env?.NEEDS === "${{ toJSON(needs) }}")!;
   const program = verdict.run!.match(/jq -e '([\s\S]*?)' > \/dev\/null/)![1]!;
   const run = spawnSync("jq", ["-e", program], { input: JSON.stringify(needs) });
@@ -149,7 +150,7 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
 
 // The path rule of `changes`: documentation only means EVERY changed file is markdown in an allowed place.
 const docsPattern = () => {
-  const paths = workflow.jobs.changes!.steps!.find((step) => step.id === "paths") as unknown as { run: string };
+  const paths = workflow.jobs.changes!.steps!.find((step) => step.id === "paths") as { run: string };
   return new RegExp(paths.run.match(/docs='([^']+)'/)![1]!);
 };
 it("`changes` calls a pull request documentation only just for markdown docs, specs and skills", () => {
@@ -182,7 +183,7 @@ it("`changes` calls a pull request documentation only just for markdown docs, sp
 });
 
 it("a pull request that changes the workflow itself, or has no diff, is never documentation only", () => {
-  const paths = workflow.jobs.changes!.steps!.find((step) => step.id === "paths") as unknown as { run: string };
+  const paths = workflow.jobs.changes!.steps!.find((step) => step.id === "paths") as { run: string };
   // `all()` (a push, a manual run, no diff, an error) turns docs-only off.
   expect(paths.run).toContain('echo "docs-only=false"');
   expect(paths.run).toContain('if [ "$EVENT" != "pull_request" ]; then all; exit 0; fi');
