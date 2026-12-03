@@ -8,6 +8,7 @@ import {
   addContactTag,
   createContact,
   ensureContactFromInbound,
+  findContactsByTag,
   getContact,
   getContactDetails,
   getPendingContacts,
@@ -50,6 +51,7 @@ import {
   getDb,
 } from "../../router/router-db.js";
 import type { InstanceConfig } from "../../router/router-db.js";
+import { issueOwnerClaimCode } from "../../permissions/owner-claim/service.js";
 import type { RouterConfig } from "../../router/types.js";
 import type { MessageContext, MessageTarget, RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import {
@@ -6791,6 +6793,82 @@ describe("Slack owner DM guard", () => {
     });
     expect(published).toHaveLength(0);
   });
+
+  // One cell per way a DM can be held BEFORE it reaches the dispatcher: with the real claim service, a code that arrives
+  // there still makes its sender the owner, and an ordinary message from the same person is held (so the cell proves
+  // the claim was read first, not that nothing would have held it).
+  const claimCells: Array<{
+    cell: string;
+    configure: (config: RouterConfig) => void;
+    controlHeld: boolean;
+  }> = [
+    { cell: "dmPolicy open", configure: () => {}, controlHeld: false },
+    {
+      cell: "dmPolicy closed",
+      configure: (config) => {
+        (config.instances?.[accountId] as InstanceConfig).dmPolicy = "closed";
+      },
+      controlHeld: true,
+    },
+    {
+      cell: "dmPolicy pairing",
+      configure: (config) => {
+        (config.instances?.[accountId] as InstanceConfig).dmPolicy = "pairing";
+      },
+      controlHeld: true,
+    },
+    {
+      cell: "no route",
+      configure: (config) => {
+        config.accountAgents = {};
+        config.defaultAgent = "";
+      },
+      controlHeld: true,
+    },
+  ];
+
+  for (const { cell, configure, controlHeld } of claimCells) {
+    it(`reads the owner claim at the channel in the cell "${cell}": a code makes its sender the owner, an ordinary DM from the same person is ${controlHeld ? "held" : "not the point"}`, async () => {
+      // A person nobody knows yet (no contact) sends the code; there is no owner yet.
+      seedContacts({ tagOwner: false });
+      const newcomer = "U0NEWCOMER";
+      const published: Array<{ sessionName: string }> = [];
+      const postMessage = mock(async (_input: Record<string, unknown>) => ({ ok: true, ts: "1713000000.000990" }));
+      const config = routerConfig();
+      configure(config);
+      const slack = service(config, published, { postMessage });
+
+      if (controlHeld) {
+        // An ordinary DM is held in this cell: it never reaches an agent (so, without the claim, a code would not either).
+        await slack.handleEnvelope(dm(`Ev-cell-ctl-${cell}`, "D0NEWCOMER", newcomer, "1713000000.000960"));
+        expect(published).toHaveLength(0);
+      }
+
+      const issued = issueOwnerClaimCode({ kind: "operator-terminal" });
+      await slack.handleEnvelope({
+        ...dm(`Ev-cell-claim-${cell}`, "D0NEWCOMER", newcomer, "1713000000.000961"),
+        payload: {
+          type: "event_callback",
+          team_id: "T123",
+          event_id: `Ev-cell-claim-${cell}`,
+          event_time: 1_713_000_002,
+          event: {
+            type: "message",
+            channel: "D0NEWCOMER",
+            channel_type: "im",
+            user: newcomer,
+            text: issued.code,
+            ts: "1713000000.000961",
+          },
+        },
+      });
+
+      expect(published).toHaveLength(0);
+      expect(findContactsByTag("permission-owner")).toHaveLength(1);
+      const reply = postMessage.mock.calls.at(-1)?.[0];
+      expect(String(reply?.text)).toContain("dona ou o dono");
+    });
+  }
 
   it("does not offer a bot's message as a verified human sender of the owner claim", async () => {
     seedContacts({ tagOwner: true });
