@@ -217,6 +217,83 @@ export function recordGrantRequestOutcome(
   return result.changes === 1 ? getGrantRequest(id) : null;
 }
 
+const RUNNING_PREFIX = "running in process ";
+
+/**
+ * Mark an approved request whose work runs in the background: which process
+ * runs it and since when. The mark is the reason until the outcome is written.
+ */
+export function markGrantRequestRunning(id: string, pid: number, now: number): GrantRequestRecord | null {
+  ensureTables();
+  const result = getDb()
+    .prepare(
+      `UPDATE permission_grant_requests SET reason = ?
+        WHERE id = ? AND status = 'approved' AND outcome IS NULL`,
+    )
+    .run(`${RUNNING_PREFIX}${pid} since ${new Date(now).toISOString()}`, id);
+  return result.changes === 1 ? getGrantRequest(id) : null;
+}
+
+/** The process a still-running request belongs to, or null when it is not running in the background. */
+export function runningProcessOf(request: GrantRequestRecord): number | null {
+  if (request.status !== "approved" || request.outcome !== null || !request.reason) return null;
+  const match = /^running in process (\d+) since /.exec(request.reason);
+  return match ? Number(match[1]) : null;
+}
+
+/** Write the outcome of background work, replacing the running mark (a success leaves no reason). */
+export function settleBackgroundGrantRequest(
+  id: string,
+  outcome: GrantRequestOutcome,
+  failedReason?: string,
+): GrantRequestRecord | null {
+  ensureTables();
+  const result = getDb()
+    .prepare(
+      `UPDATE permission_grant_requests
+        SET outcome = ?, status = ?, reason = ?
+        WHERE id = ? AND status = 'approved' AND outcome IS NULL`,
+    )
+    .run(
+      outcome,
+      outcome === "failed" ? "failed" : "approved",
+      outcome === "failed" ? (failedReason ?? null) : null,
+      id,
+    );
+  return result.changes === 1 ? getGrantRequest(id) : null;
+}
+
+/** Approved requests whose background work has no outcome yet. */
+export function listRunningGrantRequests(): GrantRequestRecord[] {
+  ensureTables();
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM permission_grant_requests
+        WHERE status = 'approved' AND outcome IS NULL AND reason LIKE 'running in process %'`,
+    )
+    .all() as GrantRequestRow[];
+  return rows.map(rowToRecord);
+}
+
+/**
+ * Background work whose process is gone (a restart, a crash) never writes its
+ * outcome. Mark those requests failed so nobody waits on them forever.
+ */
+export function failInterruptedGrantRequests(isAlive: (pid: number) => boolean): GrantRequestRecord[] {
+  const failed: GrantRequestRecord[] = [];
+  for (const request of listRunningGrantRequests()) {
+    const pid = runningProcessOf(request);
+    if (pid === null || isAlive(pid)) continue;
+    const settled = settleBackgroundGrantRequest(
+      request.id,
+      "failed",
+      `Interrupted: the process that ran it (pid ${pid}) stopped before it finished, for example on a restart. Part of the work may be done; run it again.`,
+    );
+    if (settled) failed.push(settled);
+  }
+  return failed;
+}
+
 export function failGrantRequest(id: string, reason: string, now: number): GrantRequestRecord | null {
   ensureTables();
   const result = getDb()

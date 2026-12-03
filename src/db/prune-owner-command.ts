@@ -47,9 +47,21 @@ export async function buildDbPrunePlan(options: {
       vacuum: options.vacuum,
       checkpoint: options.checkpoint,
       ...Object.fromEntries(COUNTED.map(([key]) => [key, counts[key]])),
+      ceiling: ceilingFor(COUNTED.reduce((sum, [key]) => sum + counts[key], 0)),
     },
   };
 }
+
+/**
+ * The most rows an approval may delete: what the owner saw, with room for what
+ * expires while the request waits (10 minutes). Above it nothing is deleted.
+ */
+export function ceilingFor(shown: number): number {
+  return shown * 2 + 1000;
+}
+
+/** One prune at a time in this process: a second approval while one runs is refused. */
+let pruneRunning = false;
 
 function total(plan: OwnerCommandGrantPlan): number {
   return COUNTED.reduce((sum, [key]) => sum + Number(plan.pins[key] ?? 0), 0);
@@ -71,7 +83,7 @@ registerOwnerCommand({
           title: "Pedido para limpar o banco do Ravi",
           lines: [
             `${who} pede para apagar as linhas vencidas pelo prazo de retenção do banco de estado do Ravi.`,
-            `No pedido seriam ${total(plan)} linha(s): ${counts}. Na aprovação apaga o que estiver vencido naquele momento.`,
+            `No pedido seriam ${total(plan)} linha(s): ${counts}. Na aprovação apaga o que estiver vencido naquele momento, até ${Number(plan.pins.ceiling ?? ceilingFor(total(plan)))}; acima disso nada é apagado e o pedido tem de ser refeito.`,
             ...(extras.length > 0 ? [`Depois: ${extras.join(" e ")}.`] : []),
             "Não dá para desfazer. Roda em segundo plano; o resultado fica no pedido.",
           ],
@@ -83,7 +95,7 @@ registerOwnerCommand({
           title: "Ravi database prune requested",
           lines: [
             `${who} asks to delete the rows past retention from Ravi's state database.`,
-            `When asked that is ${total(plan)} row(s): ${counts}. The approval deletes what is past retention at that moment.`,
+            `When asked that is ${total(plan)} row(s): ${counts}. The approval deletes what is past retention at that moment, up to ${Number(plan.pins.ceiling ?? ceilingFor(total(plan)))}; above that nothing is deleted and it must be asked again.`,
             ...(extrasEn.length > 0 ? [`Then: ${extrasEn.join(" and ")}.`] : []),
             "It cannot be undone. It runs in the background; the result is recorded on the request.",
           ],
@@ -100,11 +112,27 @@ registerOwnerCommand({
     if (plan.pins.database !== database) {
       throw new Error(`The state database moved after the request (${database}); nothing was pruned. Ask again.`);
     }
-    const result = await runPrune({
-      vacuum: plan.pins.vacuum === true,
-      walCheckpoint: plan.pins.checkpoint === true,
-      dryRun: false,
-    });
-    return { changed: COUNTED.some(([key]) => result[key] > 0) || result.vacuumed || result.walCheckpointed };
+    if (pruneRunning) {
+      throw new Error("Another approved database prune is still running; nothing was pruned. Ask again after it ends.");
+    }
+    pruneRunning = true;
+    try {
+      const ceiling = Number(plan.pins.ceiling ?? ceilingFor(total(plan)));
+      const now = await runPrune({ vacuum: false, walCheckpoint: false, dryRun: true });
+      const due = COUNTED.reduce((sum, [key]) => sum + now[key], 0);
+      if (due > ceiling) {
+        throw new Error(
+          `The database changed after the request: ${due} rows are past retention now, more than the ${ceiling} this approval covers. Nothing was pruned; ask again.`,
+        );
+      }
+      const result = await runPrune({
+        vacuum: plan.pins.vacuum === true,
+        walCheckpoint: plan.pins.checkpoint === true,
+        dryRun: false,
+      });
+      return { changed: COUNTED.some(([key]) => result[key] > 0) || result.vacuumed || result.walCheckpointed };
+    } finally {
+      pruneRunning = false;
+    }
   },
 });
