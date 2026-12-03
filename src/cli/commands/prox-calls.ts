@@ -7,10 +7,10 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 
 import "reflect-metadata";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { fail, getContext } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import {
   pagedItemsReturnSchema,
@@ -139,7 +139,7 @@ function serializeProfile(profile: CallProfile) {
 }
 
 function loadSystemPromptPath(rawPath: string): { path: string; prompt: string } {
-  const resolved = resolve(process.cwd(), rawPath);
+  const resolved = resolveCallerPath(rawPath, "read");
   if (!existsSync(resolved)) {
     fail(`System prompt file not found: ${resolved}`);
   }
@@ -1592,7 +1592,7 @@ export class ProxCallsToolCommands {
     let outputSchema: Record<string, unknown> | null = null;
 
     if (inputSchemaPath) {
-      const resolved = resolve(process.cwd(), inputSchemaPath);
+      const resolved = resolveCallerPath(inputSchemaPath, "read");
       if (!existsSync(resolved)) fail(`Input schema file not found: ${resolved}`);
       try {
         inputSchema = JSON.parse(readFileSync(resolved, "utf8"));
@@ -1601,7 +1601,7 @@ export class ProxCallsToolCommands {
       }
     }
     if (outputSchemaPath) {
-      const resolved = resolve(process.cwd(), outputSchemaPath);
+      const resolved = resolveCallerPath(outputSchemaPath, "read");
       if (!existsSync(resolved)) fail(`Output schema file not found: ${resolved}`);
       try {
         outputSchema = JSON.parse(readFileSync(resolved, "utf8"));
@@ -1795,14 +1795,19 @@ export class ProxCallsToolCommands {
 
     // Parse input
     let input: Record<string, unknown>;
+    // Inline JSON is parsed as is; anything else is a file the daemon reads
+    // with its own authority, so the caller must be able to read it (checked
+    // before the existence probe, which would otherwise reveal the file).
+    const inlineJson = /^\s*[[{]/.test(inputRaw);
+    const inputPath = inlineJson ? null : resolveCallerPath(inputRaw, "read");
     try {
-      const resolved = resolve(process.cwd(), inputRaw);
-      if (existsSync(resolved)) {
-        input = JSON.parse(readFileSync(resolved, "utf8"));
+      if (inputPath && existsSync(inputPath)) {
+        input = JSON.parse(readFileSync(inputPath, "utf8"));
       } else {
         input = JSON.parse(inputRaw);
       }
     } catch {
+      // no-cause: the user-facing contract names the two accepted forms; the parse error adds nothing.
       fail(`Invalid input: must be valid JSON string or path to JSON file.`);
     }
 

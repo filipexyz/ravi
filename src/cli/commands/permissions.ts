@@ -10,6 +10,7 @@ import { z } from "zod";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { getContact, getContactDetails, removeContactTag, type Contact } from "../../contacts.js";
+import { callerIsAgentOrRemote } from "../../permissions/break-glass.js";
 import { buildPermissionDataInventory } from "../../permissions/source/inventory-data.js";
 import { scanPermissionCode } from "../../permissions/source/inventory-code.js";
 import { getLocalPermissionSource } from "../../permissions/source/local-default.js";
@@ -446,6 +447,7 @@ const permissionsInventoryReturnSchema = z.object({
   code: z
     .object({
       root: z.string(),
+      method: z.string(),
       scannedFiles: z.number(),
       families: z.array(
         z.object({
@@ -873,7 +875,7 @@ export class PermissionsCommands {
     name: "show",
     description: "Say what a person gets in a chat with an agent, in one sentence, with where it comes from",
   })
-  @CommandAccess({ kind: "read", resource: "permissions", action: "show", risk: "medium" })
+  @CommandAccess({ kind: "read", resource: "permissions", action: "show", risk: "low" })
   @Returns(permissionsShowReturnSchema)
   show(
     @Arg("contact", { description: "Contact id, phone or platform identity" }) contactRef: string,
@@ -896,7 +898,7 @@ export class PermissionsCommands {
     name: "inventory",
     description: "Count what this installation holds in permissions (data) and where code still decides (--code)",
   })
-  @CommandAccess({ kind: "read", resource: "permissions", action: "inventory", risk: "medium" })
+  @CommandAccess({ kind: "read", resource: "permissions", action: "inventory", risk: "low" })
   @Returns(permissionsInventoryReturnSchema)
   inventory(
     @Option({ flags: "--code", description: "Also scan the source tree for code that decides permission itself" })
@@ -3174,12 +3176,14 @@ function buildPermissionShow(input: {
       diagnostic: errorDiagnostic(`Agent not found: ${agentId}`, { operation: op }),
     });
   }
-  const details = getContactDetails(input.contactRef);
+  const found = getContactDetails(input.contactRef);
+  // Only the canonical contact id: a phone or an identity ref would let this command confirm that a person exists.
+  const details = found && found.contact.id === input.contactRef.trim() ? found : null;
   if (!details) {
-    contractFail(op, "CONTACT_NOT_FOUND", `Contact not found: ${input.contactRef}`, {
+    contractFail(op, "CONTACT_NOT_FOUND", `Contact not found: ${input.contactRef} (pass the contact id)`, {
       asJson: input.asJson,
       exitCode: CONTRACT_EXIT_USAGE,
-      details: { suggestedAction: "Find the contact with `ravi contacts find <text>`." },
+      details: { suggestedAction: "Pass the contact id; find it with `ravi contacts find <text>`." },
       diagnostic: errorDiagnostic(`Contact not found: ${input.contactRef}`, { operation: op }),
     });
   }
@@ -3239,14 +3243,35 @@ function buildPermissionInventory(input: {
   const op = "permissions inventory";
   let root: string | null = null;
   if (input.code) {
+    if (callerIsAgentOrRemote()) {
+      contractFail(
+        op,
+        "CODE_INVENTORY_OPERATOR_ONLY",
+        "--code reads the source tree of the machine it runs on; it is for the operator's terminal.",
+        {
+          asJson: input.asJson,
+          exitCode: CONTRACT_EXIT_POLICY,
+          details: {
+            suggestedAction:
+              "Run `ravi permissions inventory --code` from the operator terminal, inside the repository.",
+          },
+          diagnostic: errorDiagnostic("--code is operator-only.", { operation: op }),
+        },
+      );
+    }
     root = input.root ? resolvePath(input.root) : findSourceTreeRoot(process.cwd());
-    if (!root || !existsSync(join(root, "src"))) {
-      contractFail(op, "SOURCE_TREE_REQUIRED", "--code needs a source checkout of Ravi (a directory with src/).", {
-        asJson: input.asJson,
-        exitCode: CONTRACT_EXIT_USAGE,
-        details: { suggestedAction: "Run it from the repository, or pass --root <repository-dir>." },
-        diagnostic: errorDiagnostic("--code needs a source checkout.", { operation: op }),
-      });
+    if (!root || !existsSync(join(root, "src", "permissions", "source"))) {
+      contractFail(
+        op,
+        "SOURCE_TREE_REQUIRED",
+        "--code needs a source checkout of Ravi (a directory with src/permissions/source/).",
+        {
+          asJson: input.asJson,
+          exitCode: CONTRACT_EXIT_USAGE,
+          details: { suggestedAction: "Run it from the repository, or pass --root <repository-dir>." },
+          diagnostic: errorDiagnostic("--code needs a source checkout.", { operation: op }),
+        },
+      );
     }
   }
   return {
@@ -3272,6 +3297,7 @@ function printPermissionInventory(payload: PermissionInventoryResult): void {
   for (const row of data.contacts.byStatus) console.log(`  ${row.status}: ${row.count}`);
   if (!payload.code) return;
   console.log(`[code] ${payload.code.scannedFiles} production files under ${payload.code.root}`);
+  console.log(`  counts: ${payload.code.method}`);
   for (const family of payload.code.families) {
     console.log(`  ${family.label}: ${family.files} files, ${family.lines} lines`);
   }

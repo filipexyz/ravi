@@ -104373,6 +104373,9 @@ class RaviSchemas {
               },
               "type": "array"
             },
+            "method": {
+              "type": "string"
+            },
             "root": {
               "type": "string"
             },
@@ -104382,6 +104385,7 @@ class RaviSchemas {
           },
           "required": [
             "root",
+            "method",
             "scannedFiles",
             "families"
           ],

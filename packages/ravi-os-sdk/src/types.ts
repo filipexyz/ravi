@@ -19524,6 +19524,7 @@ export type PermissionsInventoryReturn = {
       label: string;
       lines: number;
     }>;
+    method: string;
     root: string;
     scannedFiles: number;
   }) | null;

@@ -18,7 +18,11 @@ const mediaContext: ContextRecord = {
   contextKey: "rctx_transport_media_test",
   kind: "test-runtime",
   agentId: "transport-media-test",
-  capabilities: [{ permission: "mutate", objectType: "media", objectId: "send", source: "test" }],
+  // `media send` reads the file in the daemon, so the context also needs the Read tool (caller file authority).
+  capabilities: [
+    { permission: "mutate", objectType: "media", objectId: "send", source: "test" },
+    { permission: "use", objectType: "tool", objectId: "Read", source: "test" },
+  ],
   createdAt: Date.now(),
 };
 

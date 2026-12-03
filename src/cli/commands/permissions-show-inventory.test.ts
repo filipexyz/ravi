@@ -3,10 +3,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContact } from "../../contacts.js";
+import { runApprovedBreakGlassGrant } from "../../permissions/break-glass.js";
 import { dbCreateAgent, dbUpsertChat } from "../../router/router-db.js";
 import { noopDecorators } from "../../test/noop-decorators.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import {
+  RAVI_RUNTIME_CONTEXT_ENV_KEYS,
+  cleanupIsolatedRaviState,
+  createIsolatedRaviState,
+} from "../../test/ravi-state.js";
 import { ContractError } from "../agent-contract.js";
+import { runWithContext } from "../context.js";
 
 afterAll(() => mock.restore());
 mock.module("../decorators.js", () => noopDecorators);
@@ -26,13 +32,23 @@ function contractError(fn: () => unknown): ContractError {
 describe("ravi permissions show and inventory", () => {
   let stateDir: string | null = null;
   let log: ReturnType<typeof spyOn>;
+  const savedEnv: Record<string, string | undefined> = {};
 
   beforeEach(async () => {
+    // The operator terminal has no runtime context: a test must not inherit the one of whoever runs it.
+    for (const key of RAVI_RUNTIME_CONTEXT_ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
     stateDir = await createIsolatedRaviState("ravi-permissions-show-inventory-test-");
     log = spyOn(console, "log").mockImplementation(() => {});
     dbCreateAgent({ id: "show-agent", cwd: "/tmp/show-agent" });
   });
   afterEach(async () => {
+    for (const key of RAVI_RUNTIME_CONTEXT_ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
     log.mockRestore();
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
@@ -79,6 +95,44 @@ describe("ravi permissions show and inventory", () => {
     );
   });
 
+  it("show takes the contact id only: a phone or an identity ref does not confirm that a person exists", () => {
+    const finance = chat("120363400000003010@g.us");
+    const ana = createContact({ phone: "5511900003010", name: "Ana", status: "allowed" });
+    const commands = new PermissionsCommands();
+    expect(commands.show(ana.id, finance.id, "show-agent", true).contactId).toBe(ana.id);
+    expect(contractError(() => commands.show("5511900003010", finance.id, "show-agent", true)).code).toBe(
+      "CONTACT_NOT_FOUND",
+    );
+  });
+
+  it("show says break-glass is HELD for the real installation owner", () => {
+    const finance = chat("120363400000003011@g.us");
+    const owner = runApprovedBreakGlassGrant("test: owner fixture", () =>
+      createContact({ phone: "5511900003011", name: "Owner", status: "allowed", tags: ["permission-owner"] }),
+    );
+    const payload = new PermissionsCommands().show(owner.id, finance.id, "show-agent", true);
+    expect(payload.breakGlass).toBe("held");
+    expect(payload.sentence).toContain("break-glass: HELD");
+  });
+
+  it("inventory --code is for the operator terminal: an agent turn is refused with a code and a next step", () => {
+    const root = mkdtempSync(join(tmpdir(), "ravi-perm-inventory-agent-"));
+    try {
+      mkdirSync(join(root, "src", "permissions", "source"), { recursive: true });
+      const error = contractError(() =>
+        runWithContext({ agentId: "show-agent" }, () => new PermissionsCommands().inventory(true, root, true)),
+      );
+      expect(error.code).toBe("CODE_INVENTORY_OPERATOR_ONLY");
+      // The data counts stay open to whoever may read permissions.
+      expect(
+        runWithContext({ agentId: "show-agent" }, () => new PermissionsCommands().inventory(false, undefined, true))
+          .code,
+      ).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("inventory without --code returns the data counts and no code section", () => {
     createContact({ phone: "5511900003003", name: "Ana", status: "allowed" });
     const payload = new PermissionsCommands().inventory(false, undefined, true);
@@ -90,7 +144,7 @@ describe("ravi permissions show and inventory", () => {
   it("inventory --code scans the given source tree, and refuses a directory that has no src/", () => {
     const root = mkdtempSync(join(tmpdir(), "ravi-perm-inventory-cmd-"));
     try {
-      mkdirSync(join(root, "src"), { recursive: true });
+      mkdirSync(join(root, "src", "permissions", "source"), { recursive: true });
       writeFileSync(join(root, "src", "x.ts"), "canWithCapabilities(a)\n");
       const payload = new PermissionsCommands().inventory(true, root, true);
       expect(payload.code?.scannedFiles).toBe(1);
@@ -98,6 +152,7 @@ describe("ravi permissions show and inventory", () => {
 
       const empty = mkdtempSync(join(tmpdir(), "ravi-perm-inventory-empty-"));
       try {
+        mkdirSync(join(empty, "src"), { recursive: true });
         const error = contractError(() => new PermissionsCommands().inventory(true, empty, true));
         expect(error.code).toBe("SOURCE_TREE_REQUIRED");
       } finally {

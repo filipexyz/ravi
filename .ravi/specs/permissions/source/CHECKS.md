@@ -10,4 +10,6 @@
 - `LocalPermissionSource` MUST equal a live turn for the owner (`permission-owner`) and for a full-access agent with a contact that has no grant, including the `deny_*` entries (`local-default.test.ts`).
 - `ravi permissions show` MUST refuse a missing `--chat`, a missing or unknown `--agent`, an unknown contact and an unknown chat with a code and a next step, and MUST answer with a sentence and a hash otherwise (`permissions-show-inventory.test.ts`).
 - `ravi permissions inventory` MUST print counts only: no contact name, phone, id, chat id or agent id; with `--code` it MUST fail with `SOURCE_TREE_REQUIRED` without a `src/` tree, and MUST leave out tests and `src/permissions/source/`.
+- `ravi permissions show` MUST take the contact id only (a phone is `CONTACT_NOT_FOUND`) and MUST fail with `AUTHORITY_UNAVAILABLE` and the cause when the source cannot read, never answer with an empty decision (`permissions-show-unavailable.test.ts`); it MUST say break-glass is HELD for the real owner.
+- `ravi permissions inventory --code` MUST be refused to an agent turn (`CODE_INVENTORY_OPERATOR_ONLY`), MUST NOT follow a symlink (a loop or a link out of the tree) and MUST refuse a tree with more than 20 000 entries.
 - `bun test src/permissions/source` MUST pass.
