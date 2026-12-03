@@ -222,9 +222,73 @@ describe("thread turn health reconciliation", () => {
   }
 
   describe("a turn the provider ended without one assistant message", () => {
-    it("tells the parent once, with the recorded cause, and never repeats it across ticks", async () => {
-      terminal("interrupted", undefined, "runtime_event_loop_closed");
-      expect(await tick()).toMatchObject({ state: "attention", reason: "failed", turnId });
+    // The provider closes the stream; the runtime restarts it twice and then records that it gave up.
+    function providerClosesStream(attempt: number) {
+      const id = `${turnId}-close-${attempt}`;
+      const closedAt = startedAt + attempt * 1_000;
+      upsertSessionTurn({
+        turnId: id,
+        sessionKey: childKey,
+        sessionName: childName,
+        runId: `health-run-${attempt}`,
+        status: "running",
+        startedAt: closedAt,
+        updatedAt: closedAt,
+      });
+      // Each restart is a turn of its own with the runtime context the notice is issued under.
+      const context = createRuntimeContext({
+        kind: "turn-runtime",
+        agentId: "main",
+        sessionKey: childKey,
+        sessionName: childName,
+        capabilities: [],
+        metadata: { actorAuthorizationMode: "invoke-only" },
+      });
+      recordSessionEvent({
+        sessionKey: childKey,
+        sessionName: childName,
+        turnId: id,
+        eventType: "adapter.request",
+        eventGroup: "runtime",
+        timestamp: closedAt,
+        payloadJson: { context_id: context.contextId },
+      });
+      recordTerminalTurnTrace({
+        sessionKey: childKey,
+        sessionName: childName,
+        turnId: id,
+        status: "interrupted",
+        eventType: "turn.interrupted",
+        completedAt: now - 61_000,
+        abortReason: "runtime_event_loop_closed",
+      });
+      return id;
+    }
+    function runtimeGivesUp(reason = "runtime_event_loop_closed", at = startedAt + 4_000) {
+      // Recorded as the dispatcher does: session-wide (no turn) and with an error, which stores it under `value`.
+      recordSessionEvent({
+        sessionKey: childKey,
+        sessionName: childName,
+        eventType: "dispatch.restart_suppressed",
+        eventGroup: "dispatch",
+        timestamp: at,
+        error: "runtime recovery exhausted",
+        payloadJson: { reason, restartAttempts: 2, stashedQueueSize: 1, userResponseSuppressed: true },
+      });
+    }
+
+    it("tells the parent only after the third close, when the runtime gave up, once and with the cause", async () => {
+      // Closes 1 and 2: the runtime still restarts, so nothing was lost yet and the parent hears nothing.
+      providerClosesStream(1);
+      expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+      providerClosesStream(2);
+      expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+      expect(publishPrompt).not.toHaveBeenCalled();
+
+      // Close 3: the limit is spent and the runtime records that it stopped.
+      const third = providerClosesStream(3);
+      runtimeGivesUp();
+      expect(await tick()).toMatchObject({ state: "attention", reason: "failed", turnId: third });
       const prompt = publishPrompt.mock.calls[0]?.[1] as RuntimeLaunchPrompt;
       const handle = mock(async () => {});
       await admitThreadAttention(parentKey, prompt, handle);
@@ -234,14 +298,32 @@ describe("thread turn health reconciliation", () => {
       await admitThreadAttention(parentKey, prompt, handle);
       expect(handle).toHaveBeenCalledTimes(1);
       expect(prompt).toMatchObject({
-        _slackThreadLifecycle: { eventType: "thread.attention", turnId, reason: "failed" },
+        _slackThreadLifecycle: { eventType: "thread.attention", turnId: third, reason: "failed" },
       });
-      expect(String(prompt.prompt)).toContain("runtime_event_loop_closed");
-      expect(String(prompt.prompt)).toContain("sem produzir nenhuma resposta");
-      expect(String(prompt.prompt)).toContain(`ravi sessions trace ${childName} --explain`);
+      const text = String(prompt.prompt);
+      expect(text).toContain("runtime_event_loop_closed");
+      expect(text).toContain("reiniciou o runtime 2 vez(es) e desistiu");
+      expect(text).toContain("sem produzir nenhuma resposta");
+      expect(text).toContain(`ravi sessions trace ${childName} --explain`);
     });
 
-    it("stays quiet when a person or the parent stopped the turn", async () => {
+    it("names the cause the runtime recorded, whatever the provider reason is", async () => {
+      providerClosesStream(1);
+      runtimeGivesUp("provider_transport_failure");
+      expect(await tick()).toMatchObject({ state: "attention", reason: "failed" });
+      const prompt = publishPrompt.mock.calls[0]?.[1] as RuntimeLaunchPrompt;
+      expect(String(prompt.prompt)).toContain("provider_transport_failure");
+    });
+
+    it("ignores a give-up record from before the turn started", async () => {
+      runtimeGivesUp("runtime_event_loop_closed", startedAt - 60_000);
+      providerClosesStream(1);
+      expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+      expect(publishPrompt).not.toHaveBeenCalled();
+    });
+
+    it("stays quiet when a person or the parent stopped the turn, even with a give-up record", async () => {
+      runtimeGivesUp();
       terminal("interrupted", undefined, "user_interrupt");
       expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
       terminal("interrupted", undefined, "runtime_aborted");
@@ -251,6 +333,7 @@ describe("thread turn health reconciliation", () => {
 
     it("stays quiet when the thread already said something before the stream closed", async () => {
       event("assistant.message", now - 90_000, { chars: 80 });
+      runtimeGivesUp();
       terminal("interrupted", undefined, "runtime_event_loop_closed");
       expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
       expect(publishPrompt).not.toHaveBeenCalled();

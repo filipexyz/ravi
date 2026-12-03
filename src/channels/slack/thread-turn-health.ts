@@ -13,13 +13,41 @@ import type { ThreadTurnHealth, ThreadTurnReason, ThreadTurnState } from "./thre
 
 export const THREAD_NO_SIGNAL_MS = 15 * 60_000;
 /**
- * Abort reasons that mean the provider (not a person or the parent) ended the turn. A turn that ends this
- * way without one assistant message is a failure the parent must hear about: the thread never answers and
- * nothing else wakes anyone (03/12: a codex thread aborted 6 times with `runtime_event_loop_closed` and the
- * parent learned only when asked). A stop by the user or the parent (`user_interrupt`, `runtime_aborted`)
- * stays a quiet `interrupted`.
+ * Abort reasons that mean a person or the parent stopped the turn. Every other abort is the provider's, and
+ * the runtime's own recovery decides whether it is over: it restarts a provider that closes the stream and
+ * gives up after a fixed number of restarts, recording `dispatch.restart_suppressed`. A turn that ends that
+ * way without one assistant message is a failure the parent must hear about (03/12: a codex thread aborted
+ * 6 times with `runtime_event_loop_closed` and the parent learned only when asked). Before the runtime gives
+ * up it is still retrying, and a notice then would say a recovery had stopped when it had not.
  */
-export const THREAD_PROVIDER_ABORT_REASONS: ReadonlySet<string> = new Set(["runtime_event_loop_closed"]);
+export const THREAD_STOPPED_ABORT_REASONS: ReadonlySet<string> = new Set(["user_interrupt", "runtime_aborted"]);
+
+/** What the runtime recorded when it stopped restarting a session: the cause and how many restarts it tried. */
+export type ThreadRecoveryExhausted = { reason: string; restartAttempts: number | null };
+
+/**
+ * The runtime's give-up record for this session at or after the turn started, or null while it may still
+ * restart. The event is session-wide (no turn id), so the turn's start bounds it. A failure event stores its
+ * payload under `value`.
+ */
+export function getThreadRecoveryExhausted(sessionKey: string, sinceMs: number): ThreadRecoveryExhausted | null {
+  const row = getDb()
+    .prepare(`
+    SELECT COALESCE(json_extract(payload_json, '$.value.reason'), json_extract(payload_json, '$.reason')) AS reason,
+      COALESCE(json_extract(payload_json, '$.value.restartAttempts'),
+        json_extract(payload_json, '$.restartAttempts')) AS restart_attempts
+    FROM session_events
+    WHERE session_key = ? AND event_type = 'dispatch.restart_suppressed' AND timestamp >= ?
+    ORDER BY id DESC LIMIT 1
+  `)
+    .get(sessionKey, sinceMs) as { reason: string | null; restart_attempts: number | null } | null;
+  if (!row) return null;
+  return {
+    reason: row.reason ?? "unknown",
+    restartAttempts: typeof row.restart_attempts === "number" ? row.restart_attempts : null,
+  };
+}
+
 export const THREAD_REPLY_GRACE_MS = 60_000;
 /**
  * How long a turn may sit without a live owner before it is reported as lost.
@@ -79,8 +107,12 @@ export function observeThreadTurn(
   // A partial or even final-looking message cannot substitute for a terminal record.
   if (turn.completedAt !== null) {
     if (turn.status === "interrupted" || turn.status === "aborted") {
-      const providerEnded = turn.abortReason !== null && THREAD_PROVIDER_ABORT_REASONS.has(turn.abortReason);
-      return providerEnded && !evidence.assistant_output ? result("attention", "failed") : result("interrupted");
+      const stoppedByPerson = turn.abortReason !== null && THREAD_STOPPED_ABORT_REASONS.has(turn.abortReason);
+      if (stoppedByPerson || evidence.assistant_output) return result("interrupted");
+      // Quiet until the runtime has given up: it still restarts the provider after the first closes.
+      return getThreadRecoveryExhausted(turn.sessionKey, turn.startedAt)
+        ? result("attention", "failed")
+        : result("interrupted");
     }
     if (turn.status === "failed" || turn.status === "timeout") return result("attention", "failed");
     if (turn.status === "complete") {
