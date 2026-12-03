@@ -58,6 +58,7 @@ import { fail, getContext } from "../context.js";
 import { assertChannelAgentRequest, ensureChannelAgent, routeChatToAgent } from "../channel-agent.js";
 import { resolveCallerPath } from "../caller-cwd.js";
 import { CliExpectedError } from "../expected-error.js";
+import { assertHeldTurnMayPublishArtifact } from "../../permissions/source/artifact-publish.js";
 import { CloudAuthError, isCloudAuthError } from "../../cloud-auth/errors.js";
 import { jsonObjectSchema, jsonValueSchema } from "../return-schemas.js";
 
@@ -1001,6 +1002,7 @@ function resolveSlackCanvasArtifactSource(input: {
 
   const inspection = inspectArtifactPublishStateReadOnly(value);
   if (!inspection.artifact) failSlackArtifactNotFound(value, input.contract, inspection.candidates);
+  assertHeldTurnMayPublishArtifact(inspection.artifact, getContext()?.context);
   let artifact = inspection.artifact;
   let version = inspection.version;
   let refreshed = false;

@@ -173,9 +173,19 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   (default `~/.ssh/config` included) go through the check too, ALSO in their turn branch:
   the plan that shows the owner what they approve reads the file in the daemon, so the
   asking person's file authority comes first, before the owner's card.
+- The SHARED temp directory (`/tmp`, `$TMPDIR`) is not readable by a held turn: other
+  sessions and the operator leave files there (review notes, instructions, generated
+  artifacts), and the daemon reads with its own authority. A held turn reads only the session
+  workspace and its OWN temp directory, `<tmpdir>/ravi-session-<hash of the authenticated
+  session key>` (`sessionTempRoot`, derived from the session, never from anything the caller
+  declares); another session's directory, a symlink out of it and a hardlinked file are refused.
+  The refusal says where to put the file. Writes keep the shared temp (unchanged here).
+  `slack canvas-artifact-publish <artifact id>` of a held turn publishes only artifacts made
+  by its own session (`assertHeldTurnMayPublishArtifact`): the ledger entry points at a file or
+  blob the daemon reads, so another session's artifact is another person's file.
 - When the session workspace of a held turn is unknown (no session in the
-  context, or a session without a cwd) nothing is a workspace: only the temp
-  directory is reachable, and the refusal says the workspace is unknown. The
+  context, or a session without a cwd) nothing is a workspace: only the session temp
+  directory is reachable (none without a session), and the refusal says the workspace is unknown. The
   caller's declared cwd never stands in for it (fail closed).
 - What the ratchet does NOT see, on purpose: the scan is intraprocedural, so a read in a helper
   that every caller guards (`readDestinationSshConfig`, `checkLocalPath`) is frozen in the

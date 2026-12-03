@@ -120,3 +120,9 @@
   --markdown-file`, `sdk openapi check --against` and `credentials destinations discover --config`
   (also with no `--config`, the default `~/.ssh/config`) of an operator file to a turn without
   Read, with the permission in the message.
+
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse a held turn a read in the SHARED
+  temp directory, in another session's temp directory and through a symlink out of its own, and let
+  it read its own `sessionTempRoot`; letting the shared temp back into the read allowlist MUST fail
+  it. `bun test src/permissions/source/artifact-publish.test.ts` MUST refuse a held turn another
+  session's artifact (and one with no session) and not narrow the operator.

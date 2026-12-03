@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { sessionTempRoot } from "../permissions/provider-config-paths.js";
 import { getOrCreateSession } from "../router/index.js";
 import { dbCreateAgent } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -165,13 +166,18 @@ describe("daemon-side file reads follow the caller's file authority", () => {
     expect(allowed.code).toBe("WRITE_REQUIRES_EXECUTE");
   });
 
-  it("fails closed when the held turn's session workspace is unknown: only temp is reachable, never the caller's cwd", async () => {
+  it("fails closed when the held turn's session workspace is unknown: only the session temp, never the caller's cwd or the shared temp", async () => {
     // No session in the context, or a session the store does not know: the declared cwd is the
     // workspace's own directory, yet it must not stand in for the authenticated workspace.
-    const tempFile = join(tmpdir(), `ravi-disk-access-temp-${process.pid}.pdf`);
-    writeFileSync(tempFile, "%PDF-1.4 temp\n");
+    const sharedTemp = join(tmpdir(), `ravi-disk-access-temp-${process.pid}.pdf`);
+    writeFileSync(sharedTemp, "%PDF-1.4 temp\n");
+    const unknownSession = "agent:support:not-in-the-store";
+    const sessionTemp = sessionTempRoot(unknownSession)!;
+    mkdirSync(sessionTemp, { recursive: true });
+    const ownTemp = join(sessionTemp, "own.pdf");
+    writeFileSync(ownTemp, "%PDF-1.4 own temp\n");
     try {
-      for (const sessionKey of [undefined, "agent:support:not-in-the-store"]) {
+      for (const sessionKey of [undefined, unknownSession]) {
         const base = () =>
           context(workspace, sessionKey, "mutate:media:send", "use:tool:Read", "deny_execute:executable:*");
         const refusedInside = await failure(() => runWithContext(base(), () => send(inside)));
@@ -179,12 +185,48 @@ describe("daemon-side file reads follow the caller's file authority", () => {
         expect(refusedInside.message).toContain("session workspace of this turn is unknown");
         const refusedOutside = await failure(() => runWithContext(base(), () => send(operatorFile)));
         expect(refusedOutside.code).toBe("PERMISSION_DENIED");
-        // Temp stays reachable: the read passes and the command reaches its write brake.
-        const temp = await failure(() => runWithContext(base(), () => send(tempFile)));
-        expect(temp.code).toBe("WRITE_REQUIRES_EXECUTE");
+        // The SHARED temp is refused too: other sessions and the operator leave files there.
+        const shared = await failure(() => runWithContext(base(), () => send(sharedTemp)));
+        expect(shared.code).toBe("PERMISSION_DENIED");
       }
+      // The session's own temp directory stays reachable: the read passes and the command reaches its write brake.
+      const own = await failure(() =>
+        runWithContext(
+          context(workspace, unknownSession, "mutate:media:send", "use:tool:Read", "deny_execute:executable:*"),
+          () => send(ownTemp),
+        ),
+      );
+      expect(own.code).toBe("WRITE_REQUIRES_EXECUTE");
     } finally {
-      rmSync(tempFile, { force: true });
+      rmSync(sharedTemp, { force: true });
+      rmSync(sessionTemp, { recursive: true, force: true });
+    }
+  });
+
+  it("a held reader with a known workspace does not read the shared temp, another session's temp, or a temp symlink out", async () => {
+    const sharedTemp = join(tmpdir(), `ravi-disk-access-shared-${process.pid}.pdf`);
+    writeFileSync(sharedTemp, "%PDF-1.4 shared\n");
+    const otherTemp = sessionTempRoot("agent:support:other-session")!;
+    mkdirSync(otherTemp, { recursive: true });
+    const otherFile = join(otherTemp, "other.pdf");
+    writeFileSync(otherFile, "%PDF-1.4 other\n");
+    const ownTemp = sessionTempRoot(SESSION)!;
+    mkdirSync(ownTemp, { recursive: true });
+    const escape = join(ownTemp, "escape.pdf");
+    symlinkSync(operatorFile, escape);
+    try {
+      for (const path of [sharedTemp, otherFile, escape]) {
+        const error = await failure(() => runWithContext(heldReader(), () => send(path)));
+        expect(error.code).toBe("PERMISSION_DENIED");
+      }
+      const ok = join(ownTemp, "ok.pdf");
+      writeFileSync(ok, "%PDF-1.4 ok\n");
+      const own = await failure(() => runWithContext(heldReader(), () => send(ok)));
+      expect(own.code).toBe("WRITE_REQUIRES_EXECUTE");
+    } finally {
+      rmSync(sharedTemp, { force: true });
+      rmSync(otherTemp, { recursive: true, force: true });
+      rmSync(ownTemp, { recursive: true, force: true });
     }
   });
 

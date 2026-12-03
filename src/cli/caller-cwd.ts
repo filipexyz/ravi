@@ -21,7 +21,11 @@
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
-import { providerConfigWriteDenial, providerFileReadDenial } from "../permissions/provider-config-paths.js";
+import {
+  providerConfigWriteDenial,
+  providerFileReadDenial,
+  sessionTempRoot,
+} from "../permissions/provider-config-paths.js";
 import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
 import { getContext } from "./context.js";
 import { CliExpectedError } from "./expected-error.js";
@@ -105,11 +109,14 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
           targets: [path],
           cwd: held ? (heldWorkspace ?? NO_SESSION_WORKSPACE) : getCallerCwd(),
           restrictToWorkspace: held,
+          // Reads never reach the SHARED temp directory (other sessions and the operator leave files there):
+          // only this session's own temp directory, named from the authenticated session key.
+          sessionTempRoot: sessionTempRoot(context.sessionKey),
         });
   if (denial) {
     const unknownWorkspace =
       held && heldWorkspace === null
-        ? " (the session workspace of this turn is unknown, so only the temp directory is reachable)"
+        ? " (the session workspace of this turn is unknown, so only the session temp directory is reachable)"
         : "";
     throw new CliExpectedError(
       `${denial}${unknownWorkspace}`,
