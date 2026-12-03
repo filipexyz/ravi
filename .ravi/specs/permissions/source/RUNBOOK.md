@@ -29,3 +29,16 @@ returns to the code that decides today.
 
 The local read failed; the message carries the cause. Nothing was decided. Retry; if it repeats, run `ravi doctor`
 and read `ravi daemon logs`. It is never safe to treat it as "no permission".
+
+## `architecture.test.ts` fails
+
+The message lists the files that read or decide permission outside `src/permissions/source/` beyond the baseline. Do
+not add to the baseline to make it pass: ask `PermissionSource.decide()` instead, or move the code behind the source.
+When a PR moved code behind the source, lower the baseline in the same PR:
+
+```bash
+bun scripts/permission-code-baseline.ts --update
+```
+
+Raising a count (`--update --allow-raise`) is for the rare change that cannot wait for its area to migrate, and the PR
+body says why.

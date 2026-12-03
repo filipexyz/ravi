@@ -12,4 +12,6 @@
 - `ravi permissions inventory` MUST print counts only: no contact name, phone, id, chat id or agent id; with `--code` it MUST fail with `SOURCE_TREE_REQUIRED` without a `src/` tree, and MUST leave out tests and `src/permissions/source/`.
 - `ravi permissions show` MUST take the contact id only (a phone is `CONTACT_NOT_FOUND`) and MUST fail with `AUTHORITY_UNAVAILABLE` and the cause when the source cannot read, never answer with an empty decision (`permissions-show-unavailable.test.ts`); it MUST say break-glass is HELD for the real owner.
 - `ravi permissions inventory --code` MUST be refused to an agent turn (`CODE_INVENTORY_OPERATOR_ONLY`), MUST NOT follow a symlink (a loop or a link out of the tree) and MUST refuse a tree with more than 20 000 entries.
+- A new file that matches a permission family outside `src/permissions/source/`, or more matching lines in a baselined file, MUST fail `architecture.test.ts` naming the file; lower counts MUST NOT fail (`architecture.test.ts`).
+- `src/permissions/source/code-baseline.json` MUST be written by `scripts/permission-code-baseline.ts` and MUST carry the scanner's `method`; `--update` MUST refuse to raise a count without `--allow-raise`.
 - `bun test src/permissions/source` MUST pass.
