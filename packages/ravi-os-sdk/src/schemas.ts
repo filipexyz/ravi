@@ -103263,6 +103263,9 @@ export const PermissionsInventoryReturnSchema = {
               },
               "type": "array"
             },
+            "method": {
+              "type": "string"
+            },
             "root": {
               "type": "string"
             },
@@ -103272,6 +103275,7 @@ export const PermissionsInventoryReturnSchema = {
           },
           "required": [
             "root",
+            "method",
             "scannedFiles",
             "families"
           ],

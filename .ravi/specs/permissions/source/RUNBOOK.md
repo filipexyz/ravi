@@ -16,7 +16,7 @@ ravi permissions inventory            # data: owners, agents, grants, contacts (
 ravi permissions inventory --code     # also the five families of code that decide permission, per file
 ```
 
-`--code` needs a source checkout (run it inside the repository or pass `--root <dir>`). Run the data inventory on every
+`--code` is for the operator terminal and needs a source checkout (run it inside the repository or pass `--root <dir>`; the root must hold `src/permissions/source/`). Its counts are every line that matches, imports and comments included. Run the data inventory on every
 installation before turning on any `permissions.source.<area>` flag: `owners.withOwnerTag` must be at least 1.
 
 ## A flag `permissions.source.<area>`
