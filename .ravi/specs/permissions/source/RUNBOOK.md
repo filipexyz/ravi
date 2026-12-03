@@ -63,3 +63,17 @@ names the agent, person and chat and the two hashes: `ravi permissions show <per
 tells what the source decides now, and `ravi sessions trace <session> --only permissions.decision` what the turn ran with.
 
 Limits to remember: only the LAST decision of each (agent, person, chat) is compared, and its hash is the one computed when that turn started. The 20 000 limit bounds the RESULTS the replay reads (past it the report says `truncated`), not the work: the list of turns without a decision can still examine every candidate request of the window when none is missing. The queries read through `idx_session_events_permission_replay` (`event_type`, `timestamp`; pinned with `INDEXED BY`): before it, listing the turns without a decision walked every row of 30 days (6.5 s on a 348k-row database) and blocked the daemon; no cost guarantee beyond that is made, so run it from the terminal, not in a loop.
+
+## Turning on the `gateway` area (operator only)
+
+Do not turn it on from a PR or an agent. From the operator terminal, after `ravi permissions diff --replay --days 30`
+shows zero `different`, zero `unavailable` and zero `missingDecision`:
+
+```bash
+ravi settings set permissions.source.gateway source     # on
+ravi settings delete permissions.source.gateway          # back to the old code, immediately
+```
+
+The checks that move are the `media send` availability on a session's actions and the Knowledge section of the system
+prompt. A source that cannot answer refuses (the media action shows as unavailable, the Knowledge section is not added)
+and logs `The permission source could not answer a snapshot check; refusing`.
