@@ -1,0 +1,10 @@
+# Checks
+
+- `LocalPermissionSource.decide` MUST return the capabilities and the ceiling the calculation of today returns, for a person in a chat nobody governs, a person with a profile grant in a governed chat, a person without a grant in a chat someone else governs, a blocked contact and an unknown contact (`src/permissions/source/local-default.test.ts`, against a live turn).
+- A read that throws MUST raise `AUTHORITY_UNAVAILABLE` carrying the cause, and MUST NOT return an empty answer; removing that raise MUST fail `local.test.ts`.
+- A malformed question MUST raise `ACCESS_QUERY_INVALID` without calling the calculation.
+- The capability hash MUST NOT depend on order, repeats or the `source` label; including the label MUST fail `local.test.ts`.
+- `permissionSourceMode` MUST be `legacy` for every value but the exact `source`, and for an unreadable setting.
+- `settings set` and `settings delete` of every `permissions.source.<area>` MUST be refused to an enforced scope (`src/cli/commands/settings.test.ts`).
+- `src/permissions/source` MUST NOT name any channel and `local.ts` MUST NOT import from `src/runtime`.
+- `bun test src/permissions/source` MUST pass.
