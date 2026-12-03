@@ -64,4 +64,20 @@ tells what the source decides now, and `ravi sessions trace <session> --only per
 
 Limits to remember: only the LAST decision of each (agent, person, chat) is compared, and its hash is the one computed when that turn started. The 20 000 limit bounds the RESULTS the replay reads (past it the report says `truncated`), not the work: the list of turns without a decision can still examine every candidate request of the window when none is missing. The queries read through `idx_session_events_permission_replay` (`event_type`, `timestamp`; pinned with `INDEXED BY`): before it, listing the turns without a decision walked every row of 30 days (6.5 s on a 348k-row database) and blocked the daemon; no cost guarantee beyond that is made, so run it from the terminal, not in a loop.
 
+## Turning on the `gateway` area (operator only)
+
+Do not turn it on from a PR or an agent. The parity replay does NOT measure this area: it compares the hash of the
+person-turn decision, not the `snapshot-any` questions these two checks ask. For `gateway` the proof is that the source
+and the old code use the same matcher over the same list (`gateway-equivalence.test.ts`, 18 snapshots); run
+`ravi permissions diff --replay --days 30` only as a general sanity check of the source. From the operator terminal:
+
+```bash
+ravi settings set permissions.source.gateway source     # on
+ravi settings delete permissions.source.gateway          # back to the old code, immediately
+```
+
+The checks that move are the `media send` availability on a session's actions and the Knowledge section of the system
+prompt. A source that cannot answer refuses (the media action shows as unavailable, the Knowledge section is not added)
+and logs `The permission source could not answer a snapshot check; refusing`.
+
 First boot after the release that adds `idx_session_events_permission_replay`: the daemon builds the index under the migration lock. Measured proxies on the real `ravi.db` (4 GB, 352 548 events): a full table scan that reads only `event_type` and `timestamp` takes 0.16 s (the wide payloads sit in overflow pages the scan skips), and building the same index on a 352 548-row table takes 0.13 s. Expect well under a few seconds; the real build was not run on the 4 GB file (no disk for a copy), so confirm on the first boot with `ravi daemon logs`.

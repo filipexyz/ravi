@@ -24,12 +24,40 @@ export interface PersonTurnQuery {
   readonly accountId?: string;
 }
 
-/** Grows by one variant per kind of actor (batch, job, relay) as the PRs that migrate them land. */
-export type AccessQuery = PersonTurnQuery;
+export interface CapabilityCandidate {
+  readonly permission: string;
+  readonly objectType: string;
+  readonly objectId: string;
+}
+
+/**
+ * "Does this capability snapshot allow any of these?": the question a gateway-side check asks about a context it already
+ * holds (the capabilities issued to a turn), with the candidates the command or surface accepts. No person or chat is
+ * involved: the snapshot is what the turn was issued, which the decision hash of the trace and the replay vouch for.
+ */
+export interface SnapshotAnyQuery {
+  readonly kind: "snapshot-any";
+  readonly capabilities: readonly ContextCapability[];
+  readonly candidates: readonly CapabilityCandidate[];
+}
+
+/** Grows by one variant per kind of question as the PRs that migrate them land. */
+export type AccessQuery = PersonTurnQuery | SnapshotAnyQuery;
+
+export interface SnapshotAnyDecision {
+  readonly kind: PermissionSourceKind;
+  readonly query: SnapshotAnyQuery;
+  readonly allowed: boolean;
+  /** The first candidate the snapshot allows, or null. */
+  readonly matched: CapabilityCandidate | null;
+  /** Hash of the canonical snapshot that was asked about. */
+  readonly hash: string;
+  readonly decidedAt: number;
+}
 
 export interface AccessDecision {
   readonly kind: PermissionSourceKind;
-  readonly query: AccessQuery;
+  readonly query: PersonTurnQuery;
   /** What the turn gets: the same capabilities a live turn of that person is issued today. */
   readonly capabilities: readonly ContextCapability[];
   /** The agent identity's own capabilities in that chat: the ceiling any person's power is cut by. */
@@ -56,14 +84,29 @@ export interface PermissionSourceStatus {
   readonly lastFailure: PermissionSourceFailure | null;
 }
 
+/**
+ * Whether the installation has an owner: a contact that holds the owner tag and is not blocked, in whatever status it
+ * came in (`pending` counts, so an owner who was not approved yet is never read as "no owner"). `blockedOwnerCount`
+ * says how many contacts hold the tag but are blocked, so a notice can tell "no owner" from "the only owner is blocked".
+ */
+export type OwnerPresence =
+  | { readonly kind: "owner"; readonly ownerContactIds: readonly string[]; readonly blockedOwnerCount: number }
+  | { readonly kind: "no_owner"; readonly blockedOwnerCount: number };
+
 export interface PermissionSource {
   readonly kind: PermissionSourceKind;
+  /**
+   * Whether the installation has an owner. Like `decide`, a failed read throws `AUTHORITY_UNAVAILABLE`: it is neither
+   * "has an owner" nor "has none" (invariant I6).
+   */
+  ownerPresence(): OwnerPresence;
   /**
    * The only door for callers. It never returns an empty or partial answer when the read failed: it throws
    * `PermissionSourceError` (`AUTHORITY_UNAVAILABLE`), because a failed lookup is not "no permission" and not
    * "permission" (invariant I6).
    */
-  decide(query: AccessQuery): AccessDecision;
+  decide(query: PersonTurnQuery): AccessDecision;
+  decide(query: SnapshotAnyQuery): SnapshotAnyDecision;
   status(): PermissionSourceStatus;
 }
 

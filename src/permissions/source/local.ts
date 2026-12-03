@@ -1,10 +1,15 @@
 import type { ContextCapability } from "../../router/router-db.js";
+import { canWithCapabilities } from "../capability-snapshot.js";
 import { capabilitySetHash, capabilitySources } from "./canonical.js";
 import {
   PermissionSourceError,
   type AccessDecision,
   type AccessQuery,
+  type OwnerPresence,
   type PermissionSource,
+  type PersonTurnQuery,
+  type SnapshotAnyDecision,
+  type SnapshotAnyQuery,
   type PermissionSourceFailure,
   type PermissionSourceStatus,
 } from "./types.js";
@@ -15,10 +20,16 @@ import {
  * It is a dependency, not an import, so this module has no path into the runtime and never closes an import cycle.
  */
 export interface LocalPermissionSourceDeps {
-  turnAuthority(input: { agentId: string; contactId: string; chatId: string; channel?: string; accountId?: string }): {
+  /**
+   * The person-turn calculation. Absent in a source that only answers snapshot questions (`local-snapshot.ts`): a
+   * person-turn question to it fails with `AUTHORITY_UNAVAILABLE`, never with an empty answer.
+   */
+  turnAuthority?(input: { agentId: string; contactId: string; chatId: string; channel?: string; accountId?: string }): {
     today: ContextCapability[];
     ceiling: ContextCapability[];
   };
+  /** The contacts that hold the owner tag, with their status. Not wired: `ownerPresence()` says so instead of guessing. */
+  ownerContacts?(): ReadonlyArray<{ readonly id: string; readonly status?: string | null }>;
   now?: () => number;
 }
 
@@ -39,15 +50,38 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
     throw new PermissionSourceError(code, message, cause === undefined ? undefined : { cause });
   }
 
-  return {
-    kind: "local",
-    decide(query: AccessQuery): AccessDecision {
-      const invalid = invalidQueryReason(query);
-      if (invalid) fail("ACCESS_QUERY_INVALID", `Invalid access query: ${invalid}. Nothing was decided.`);
+  function decideSnapshotAny(query: SnapshotAnyQuery): SnapshotAnyDecision {
+    // The matcher of today, over the snapshot the caller holds: `canWithCapabilities` honours wildcards, the admin
+    // shortcut and the `deny_*` entries exactly as every other check of the gateway does.
+    const snapshot = [...query.capabilities];
+    const matched = query.candidates.find((candidate) =>
+      canWithCapabilities(snapshot, candidate.permission, candidate.objectType, candidate.objectId),
+    );
+    const decidedAt = now();
+    reads += 1;
+    lastReadAt = decidedAt;
+    return {
+      kind: "local",
+      query,
+      allowed: matched !== undefined,
+      matched: matched ?? null,
+      hash: capabilitySetHash(snapshot),
+      decidedAt,
+    };
+  }
 
+  function decidePersonTurn(query: PersonTurnQuery): AccessDecision {
+    const turnAuthority = deps.turnAuthority;
+    {
+      if (!turnAuthority) {
+        return fail(
+          "AUTHORITY_UNAVAILABLE",
+          "This permission source has no person-turn calculation wired. Nothing was decided.",
+        );
+      }
       let result: { today: ContextCapability[]; ceiling: ContextCapability[] };
       try {
-        result = deps.turnAuthority({
+        result = turnAuthority({
           agentId: query.agentId,
           contactId: query.contactId,
           chatId: query.chatId,
@@ -84,6 +118,49 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
         ceilingHash: capabilitySetHash(result.ceiling),
         decidedAt,
       };
+    }
+  }
+
+  const decide = ((query: AccessQuery): AccessDecision | SnapshotAnyDecision => {
+    const invalid = invalidQueryReason(query);
+    if (invalid) fail("ACCESS_QUERY_INVALID", `Invalid access query: ${invalid}. Nothing was decided.`);
+    return query.kind === "snapshot-any" ? decideSnapshotAny(query) : decidePersonTurn(query);
+  }) as PermissionSource["decide"];
+
+  return {
+    kind: "local",
+    decide,
+    ownerPresence(): OwnerPresence {
+      if (!deps.ownerContacts) {
+        return fail(
+          "AUTHORITY_UNAVAILABLE",
+          "This permission source has no owner contacts wired, so whether the installation has an owner is unknown. Nothing was decided.",
+        );
+      }
+      let contacts: ReadonlyArray<{ readonly id: string; readonly status?: string | null }>;
+      try {
+        contacts = deps.ownerContacts();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return fail(
+          "AUTHORITY_UNAVAILABLE",
+          `The owner contacts could not be read (${detail}). That is neither "has an owner" nor "has none": nothing was decided. Retry; if it keeps failing, run \`ravi doctor\`.`,
+          error,
+        );
+      }
+      const ids = new Set<string>();
+      let blocked = 0;
+      for (const contact of contacts) {
+        const id = contact.id.trim();
+        if (!id) continue;
+        if (contact.status === "blocked") blocked += 1;
+        else ids.add(id);
+      }
+      reads += 1;
+      lastReadAt = now();
+      return ids.size > 0
+        ? { kind: "owner", ownerContactIds: [...ids], blockedOwnerCount: blocked }
+        : { kind: "no_owner", blockedOwnerCount: blocked };
     },
     status(): PermissionSourceStatus {
       return { kind: "local", reads, failures, lastReadAt, lastFailure };
@@ -92,7 +169,26 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
 }
 
 function invalidQueryReason(query: AccessQuery): string | null {
-  if (!query || typeof query !== "object" || query.kind !== "person-turn") return "unknown query kind";
+  if (!query || typeof query !== "object") return "unknown query kind";
+  if (query.kind === "snapshot-any") {
+    if (!Array.isArray(query.capabilities)) return "capabilities is not a list";
+    if (!Array.isArray(query.candidates) || query.candidates.length === 0) return "candidates is empty";
+    for (const candidate of query.candidates) {
+      if (
+        !candidate ||
+        typeof candidate.permission !== "string" ||
+        typeof candidate.objectType !== "string" ||
+        typeof candidate.objectId !== "string" ||
+        !candidate.permission ||
+        !candidate.objectType ||
+        !candidate.objectId
+      ) {
+        return "a candidate is incomplete";
+      }
+    }
+    return null;
+  }
+  if (query.kind !== "person-turn") return "unknown query kind";
   for (const field of ["agentId", "contactId", "chatId"] as const) {
     const value = query[field];
     if (typeof value !== "string" || value.trim().length === 0) return `${field} is empty`;

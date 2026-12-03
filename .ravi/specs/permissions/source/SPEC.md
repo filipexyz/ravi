@@ -122,7 +122,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   source what it decides NOW for the same person, agent and chat, and compares the hash with the recorded one.
 - The report has `compared`, `same`, `different` (ids and the two hashes, never a capability list), `unavailable`,
   `missingDecision`, `recordingStartedAt`, `coveredDays`, `windowCovered` and `truncated`. Zero `different`, zero
-  `unavailable` and zero `missingDecision`, with `windowCovered` true and `truncated` false, is the criterion to move an area behind the source (PRs 1b to 1g).
+  `unavailable` and zero `missingDecision`, with `windowCovered` true and `truncated` false, is the criterion to move a person-turn area behind the source (PRs 1b to 1g). It does not measure the `gateway` area, whose questions are `snapshot-any` (see "Gateway checks").
 - The decision event is "at most one per turn": a turn whose summary or write failed has none, and that is unknown, not
   parity. `missingDecision` lists the direct person turns (`adapter.request`, origin `human`, with a person and a chat)
   that started at or after the first recorded decision of the window and have no decision of their own. Turns before
@@ -144,6 +144,25 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   in the query before the limit, so turns of other origins never push a person turn out of the scan; the window is read
   through `idx_session_events_permission_replay` (`event_type`, `timestamp`), which the replay queries pin with `INDEXED BY`. A payload that cannot be parsed raises. Turns of a job, a relay or an
   overlay are not compared (their marks are not built by the person-turn calculation).
+
+## Gateway checks (area `gateway`, PR 1c-a)
+
+- `PermissionSource.decide` answers a second question, `snapshot-any`: "does this capability snapshot allow any of these
+  candidates?" The local source answers it with the same matcher every gateway check uses (`canWithCapabilities`:
+  wildcards, the admin shortcut and the `deny_*` entries). It needs no person and no runtime, so it is asked through
+  `getSnapshotPermissionSource()` (no import cycle).
+- The first callers behind the `gateway` flag are `cli/media-send-access` (`capabilitiesAllowMediaSend`) and
+  `knowledge/prompt-section` (`canRunKnowledgeSearch`), through `askSnapshotSource("gateway", ...)`. With
+  `permissions.source.gateway` at `legacy` (the default) it returns `null` and the old code answers, untouched and still
+  counted by the ratchet. Only an operator can switch the flag; switching it back is immediate.
+- Equivalence: for the same snapshot and candidates the source and the old code MUST answer the same
+  (`gateway-equivalence.test.ts`, 18 snapshots with wildcards, admin and deny entries).
+- A question the source cannot answer (a failed read, a malformed question) is a NO and is logged, because both checks
+  only open a door (send media, show the knowledge section); an error that is not a permission failure is raised.
+- Before the flag is switched on in an installation: `ravi permissions diff --replay --days 30` with zero `different`,
+  zero `unavailable` and zero `missingDecision`. Switching it on is the operator's decision, never a PR's.
+- Next in the area: `mailbox/access` and `calendar/access` (they ask "can this context do X on this resource", which
+  reads the agent's grants), each in its own PR.
 
 ## Not in this version
 
