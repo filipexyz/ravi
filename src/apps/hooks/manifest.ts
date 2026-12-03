@@ -138,6 +138,15 @@ export function toolBeforeHookOf(record: RaviAppManifestRecord): AppToolBeforeHo
   };
 }
 
+/** The command the tool-before hook runs, as written in the manifest (trimmed), or "" when it declares none. */
+export function toolBeforeHookCommand(record: RaviAppManifestRecord): string {
+  const hook = toolBeforeHookOf(record);
+  const operations = record.manifest?.operations;
+  if (!hook || !isObject(operations)) return "";
+  const operation = operations[hook.operation];
+  return isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
+}
+
 /** Whether a tool-before hook wants to see `canonical` (exact name, `*`, or `prefix*`). */
 export function toolBeforeMatches(hook: Pick<AppToolBeforeHookDeclaration, "tools">, canonical: string): boolean {
   if (!hook.tools) return true;
@@ -157,6 +166,15 @@ export function promptHookOf(record: RaviAppManifestRecord): AppPromptHookDeclar
     timeoutMs: typeof prompt.timeoutMs === "number" ? prompt.timeoutMs : APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS,
     order: typeof prompt.order === "number" ? prompt.order : APP_PROMPT_HOOK_DEFAULT_ORDER,
   };
+}
+
+/** The command the prompt hook runs, as written in the manifest (trimmed), or "" when it declares none. */
+export function promptHookCommand(record: RaviAppManifestRecord): string {
+  const hook = promptHookOf(record);
+  const operations = record.manifest?.operations;
+  if (!hook || !isObject(operations)) return "";
+  const operation = operations[hook.operation];
+  return isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
 }
 
 /** Whether `operationId` is reserved for one of the app's hooks: it never runs as `ravi <app> <op>`. */

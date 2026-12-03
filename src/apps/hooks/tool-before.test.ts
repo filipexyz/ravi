@@ -220,6 +220,8 @@ describe("tool-before chain", () => {
       hook: "toolBefore" as const,
       enabledAt: 0,
       enabledBy: "operator",
+      manifestSha256: "approved",
+      command: "bun ./hook.ts",
     }));
 
   function deps(ids: string[], answers: Record<string, AppToolBeforeHookOutcome>, trace: AppToolHookTraceEvent[] = []) {
@@ -230,6 +232,7 @@ describe("tool-before chain", () => {
       deps: {
         bindings: bindings(ids),
         manifest: (id: string) => apps[id]!,
+        manifestSha256: () => "approved",
         run: async (app: RaviAppManifestRecord, _hook: unknown, req: AppToolBeforeHookRequest) => {
           seen.push(req);
           return answers[app.id]!;
@@ -298,6 +301,7 @@ describe("tool-before chain", () => {
       {
         bindings: bindings(["first", "second", "onlyread"]),
         manifest: (id: string) => apps[id]!,
+        manifestSha256: () => "approved",
         now: () => clock,
         run: async (_app: RaviAppManifestRecord, hook: { timeoutMs: number }) => {
           timeouts.push(hook.timeoutMs);
@@ -317,6 +321,38 @@ describe("tool-before chain", () => {
     const skipped = trace[2]!.outcome;
     expect(skipped.ok === false && skipped.code).toBe("APP_HOOK_TIMEOUT");
     expect(skipped.ok === false && skipped.cause).toContain("4000 ms");
+  });
+
+  it("an app changed after its approval (manifest or command) is not run until it is switched on again", async () => {
+    for (const [sha, command] of [
+      ["other", "bun ./hook.ts"],
+      ["approved", "bun ./other.ts"],
+    ]) {
+      const run = deps(["first"], { first: { ok: true, decision: { decision: "block", reason: "x" }, ms: 1 } });
+      const result = await runAppToolBeforeChain(
+        { agentId: "agent-x", sessionName: "s" },
+        { name: "Bash", canonical: "Bash", input: { command: "ls" } },
+        {
+          ...run.deps,
+          bindings: () => [
+            {
+              appId: "first",
+              agentId: "agent-x",
+              hook: "toolBefore" as const,
+              enabledAt: 0,
+              enabledBy: "operator",
+              manifestSha256: "approved",
+              command,
+            },
+          ],
+          manifestSha256: () => sha,
+        },
+      );
+      expect(result).toEqual({ kind: "continue", input: { command: "ls" }, modifiedBy: [] });
+      expect(run.seen).toHaveLength(0);
+      const skipped = run.trace[0]!.outcome;
+      expect(skipped.ok === false && skipped.code).toBe("APP_HOOK_MANIFEST_CHANGED");
+    }
   });
 
   it("an app whose match does not want the tool is not called; none when nobody wants it", async () => {

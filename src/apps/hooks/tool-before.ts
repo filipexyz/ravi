@@ -21,8 +21,9 @@ import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { getAppManifest } from "../service.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
-import { toolBeforeHookOf, toolBeforeMatches } from "./manifest.js";
-import { runAppToolBeforeHook } from "./runner.js";
+import { manifestFileSha256 } from "../trust.js";
+import { toolBeforeHookCommand, toolBeforeHookOf, toolBeforeMatches } from "./manifest.js";
+import { appHookErrorCause, runAppToolBeforeHook } from "./runner.js";
 import {
   APP_HOOK_TOOL_BEFORE_REQUEST_SCHEMA,
   APP_TOOL_BEFORE_CHAIN_MAX_MS,
@@ -98,12 +99,40 @@ export interface AppToolBeforeDeps {
   record?: (event: AppToolHookTraceEvent) => void;
   now?: () => number;
   env?: NodeJS.ProcessEnv;
+  /** The sha256 of a manifest file; the chain compares it with what was approved. */
+  manifestSha256?: (path: string) => string;
 }
 
 interface ChainEntry {
   readonly appId: string;
   readonly app: RaviAppManifestRecord;
   readonly hook: AppToolBeforeHookDeclaration;
+  /** Why the app on disk is not the one approved (manifest sha256 or command), or null when it is. */
+  readonly changedSinceApproval: string | null;
+}
+
+/**
+ * What differs between the approved hook and the app on disk now, or null when both still match: the sha256 of the
+ * manifest file and the hook's command. A manifest that cannot be read counts as changed.
+ */
+function approvalMismatch(
+  app: RaviAppManifestRecord,
+  binding: AppHookBinding,
+  sha256: (path: string) => string,
+): string | null {
+  let current: string;
+  try {
+    current = sha256(app.path);
+  } catch (error) {
+    return `the manifest cannot be read to compare it with the approved one (${appHookErrorCause(error, "apps.hooks.tool-before.pins")})`;
+  }
+  if (!binding.manifestSha256 || current !== binding.manifestSha256) {
+    return `the manifest changed after the hook was switched on (approved sha256 ${binding.manifestSha256 || "none"}, now ${current})`;
+  }
+  if (toolBeforeHookCommand(app) !== binding.command) {
+    return "the hook's command changed after the hook was switched on";
+  }
+  return null;
 }
 
 function sha256(value: unknown): string {
@@ -167,7 +196,9 @@ function chainFor(agentId: string, canonical: string, deps: AppToolBeforeDeps): 
     return [];
   }
   const entries: ChainEntry[] = [];
-  for (const appId of [...new Set(bindings.map((binding) => binding.appId))]) {
+  // One binding per app: the tool-before hook of an agent is a single row per app (primary key app, agent, hook).
+  for (const binding of new Map(bindings.map((row) => [row.appId, row])).values()) {
+    const appId = binding.appId;
     let app: RaviAppManifestRecord;
     try {
       app = (deps.manifest ?? ((id: string) => getAppManifest(id)))(appId);
@@ -177,15 +208,20 @@ function chainFor(agentId: string, canonical: string, deps: AppToolBeforeDeps): 
     }
     const hook = toolBeforeHookOf(app);
     if (!hook || !toolBeforeMatches(hook, canonical)) continue;
-    entries.push({ appId, app, hook });
+    entries.push({
+      appId,
+      app,
+      hook,
+      changedSinceApproval: approvalMismatch(app, binding, deps.manifestSha256 ?? manifestFileSha256),
+    });
   }
   return entries.sort((left, right) => left.hook.order - right.hook.order || left.appId.localeCompare(right.appId));
 }
 
 /**
- * Whether some app's tool-before hook on for the agent wants `canonical`. Hooks that rewrite a call on their own
- * (Claude's shell rewrite and long-command promotion) step aside for such a call: two rewrites of one call do not
- * compose, and the app's must not be lost to the rewrite of the input it replaced.
+ * Whether some app's tool-before hook on for the agent wants `canonical`. While it does, Claude's own rewrites of the
+ * call (RTK, the job promotion) run inside the app hook instead of in their own hooks: two hooks' rewrites of one call
+ * do not compose (runtime/app-tool-before-hook.ts).
  */
 export function appToolBeforeHookWants(agentId: string, canonical: string, deps: AppToolBeforeDeps = {}): boolean {
   return chainFor(agentId, canonical, deps).length > 0;
@@ -237,8 +273,15 @@ export async function runAppToolBeforeChain(
       tool: { callId: call.callId ?? null, name: call.name, canonical: call.canonical, input },
       chain: { position: index + 1, modifiedBy: [...modifiedBy] },
     };
-    const outcome: AppToolBeforeHookOutcome =
-      left < APP_TOOL_BEFORE_CHAIN_MIN_SLOT_MS
+    const outcome: AppToolBeforeHookOutcome = entry.changedSinceApproval
+      ? {
+          ok: false,
+          code: "APP_HOOK_MANIFEST_CHANGED",
+          cause: `${entry.changedSinceApproval}; the hook does not run until it is switched on again (ravi apps hooks on ${entry.appId} --agent ${ctx.agentId} --hook tool-before).`,
+          reason: "o app mudou depois da aprovação e espera uma nova",
+          ms: 0,
+        }
+      : left < APP_TOOL_BEFORE_CHAIN_MIN_SLOT_MS
         ? {
             ok: false,
             code: "APP_HOOK_TIMEOUT",

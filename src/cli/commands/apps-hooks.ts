@@ -214,6 +214,8 @@ export class AppsHooksCommands {
       agentId: target.agentId,
       hook: hookName,
       enabledBy: "operator",
+      manifestSha256: target.manifestSha256,
+      command: target.command,
     });
     const result = { app: target.appId, agent: target.agentId, hook: hookName, changed };
     const label = hookName === "toolBefore" ? "tool-before hook" : "prompt hook";

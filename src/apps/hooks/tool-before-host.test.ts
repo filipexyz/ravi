@@ -15,6 +15,7 @@ import { createRuntimeHostServices, toolPermissionFromApproval } from "../../run
 import { authorizePiToolCall } from "../../runtime/pi-tool-permissions.js";
 import type { RuntimeHookMatcher, RuntimeHostServices, RuntimeToolPermissionHandler } from "../../runtime/types.js";
 import { getRaviStateDir } from "../../utils/paths.js";
+import { manifestFileSha256 } from "../trust.js";
 import { disableAppHooks, enableAppHook } from "./bindings.js";
 import { APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA } from "./types.js";
 
@@ -107,7 +108,14 @@ beforeAll(() => {
 
 beforeEach(() => {
   disableAppHooks({ appId: APP });
-  enableAppHook({ appId: APP, agentId: AGENT, hook: "toolBefore", enabledBy: "operator" });
+  enableAppHook({
+    appId: APP,
+    agentId: AGENT,
+    hook: "toolBefore",
+    enabledBy: "operator",
+    manifestSha256: manifestFileSha256(join(appDir, "ravi.app.json")),
+    command: `${process.execPath} ./hook.ts`,
+  });
 });
 
 afterAll(() => {

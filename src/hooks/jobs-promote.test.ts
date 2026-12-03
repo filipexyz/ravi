@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { enableAppHook } from "../apps/hooks/bindings.js";
+import { manifestFileSha256 } from "../apps/trust.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { createJobPromotionHook } from "./jobs-promote.js";
 
@@ -193,7 +194,14 @@ describe("long-tool detach hook with an app's tool-before hook on the agent", ()
         hooks: { toolBefore: { operation: "shellguard.hooks.tool-before", match: { tools: ["Bash"] } } },
       }),
     );
-    enableAppHook({ appId: "shellguard", agentId: "dev", hook: "toolBefore", enabledBy: "operator" });
+    enableAppHook({
+      appId: "shellguard",
+      agentId: "dev",
+      hook: "toolBefore",
+      enabledBy: "operator",
+      manifestSha256: manifestFileSha256(join(dir, "ravi.app.json")),
+      command: operation.command,
+    });
   });
 
   afterEach(async () => {

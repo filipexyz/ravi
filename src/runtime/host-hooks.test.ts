@@ -12,6 +12,7 @@ import { writeMcpServerSecret } from "../mcp/secrets.js";
 import { startHttpFixture } from "../mcp/test-fixtures/servers.js";
 import { setMcpTraceSinksForTests } from "../mcp/trace.js";
 import { disableAppHooks, enableAppHook } from "../apps/hooks/bindings.js";
+import { manifestFileSha256 } from "../apps/trust.js";
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { clearSpecState } from "../spec/server.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -672,7 +673,14 @@ process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.respons
         hooks: { toolBefore: { operation: "rewriter.hooks.tool-before", match: { tools: ["Bash"] }, timeoutMs: 2000 } },
       }),
     );
-    enableAppHook({ appId: "rewriter", agentId: GATE_AGENT_ID, hook: "toolBefore", enabledBy: "operator" });
+    enableAppHook({
+      appId: "rewriter",
+      agentId: GATE_AGENT_ID,
+      hook: "toolBefore",
+      enabledBy: "operator",
+      manifestSha256: manifestFileSha256(join(dir, "ravi.app.json")),
+      command: operation.command,
+    });
   }
 
   /**

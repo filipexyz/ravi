@@ -10,6 +10,7 @@ import {
   canonicalAppHookToolName,
   runAppToolBeforeChain,
 } from "../apps/hooks/tool-before.js";
+import { evaluateHeavyDiskCommand } from "./disk-guard.js";
 
 const log = logger.child("runtime:host-services");
 import {
@@ -534,6 +535,21 @@ async function authorizeRuntimeCommandExecution(
       blockType: "runtime_command_empty",
     });
     return { approved: false, reason: "Runtime command approval request did not include a command." };
+  }
+
+  // A critical disk refuses commands that write a lot, for every caller,
+  // bridge turns included: this only refuses, so it runs before any approval,
+  // before the bridge path and also under arbitrary shell.
+  const diskRefusal = evaluateHeavyDiskCommand(command);
+  if (diskRefusal) {
+    emitRuntimePolicyDenied(options, {
+      type: "shell_syntax",
+      denied: "command_policy:disk_critical",
+      reason: diskRefusal.reason,
+      command,
+      blockType: "runtime_disk_critical_heavy_command",
+    });
+    return { approved: false, reason: diskRefusal.reason };
   }
 
   if (options.context.metadata?.bridgeTurnId !== undefined)
