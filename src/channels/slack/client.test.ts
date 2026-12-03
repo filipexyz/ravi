@@ -111,7 +111,7 @@ describe("Slack Web API client", () => {
         .catch((caught: unknown) => caught);
 
       expect((error as Error).message).toBe(
-        "Slack files.completeUploadExternal: no connection to slack.com (ConnectionRefused); the file content was uploaded but not shared.",
+        "Slack files.completeUploadExternal: no connection to slack.com (ConnectionRefused); the file content was uploaded but not shared, and a retry uploads it again.",
       );
       const contract = mapExecutionErrorToContractError("slack upload", error);
       expect(contract.envelope().error).toMatchObject({ retryable: true, mayHaveRun: true });

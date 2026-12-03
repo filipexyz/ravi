@@ -669,7 +669,29 @@ describe("publication recovery copy", () => {
   const generic = publicationRecoveryAction("SOMETHING_NEW");
 
   it("gives each known code its own next step and headline", () => {
-    expect(PUBLICATION_RECOVERY_CODES.length).toBe(18);
+    // The known codes stay; a new code with its own step does not break this (review N2 of #1245).
+    expect(PUBLICATION_RECOVERY_CODES).toEqual(
+      expect.arrayContaining([
+        "GIT_OBJECT_MISMATCH",
+        "NON_FAST_FORWARD",
+        "REMOTE_REF_CHANGED",
+        "FOLLOW_RUNTIME_UNAVAILABLE",
+        "PUBLICATION_TIMEOUT",
+        "PR_PUBLICATION_INCOMPLETE",
+        "PUBLICATION_REQUEST_TIMEOUT",
+        "PUBLICATION_AUDIT_FAILED",
+        "CONTEXT_EXPIRED",
+        "GITHUB_SECRET_DETECTED",
+        "LOCAL_HEAD_CHANGED",
+        "PUBLICATION_LIMIT",
+        "GIT_FORMAT_UNSUPPORTED",
+        "PUBLICATION_BUSY",
+        "RUNTIME_CONTEXT_INACTIVE",
+        "PUBLICATION_RESPONSE_TOO_LARGE",
+        "WORKTREE_DIRTY",
+        "PR_CONFLICT",
+      ]),
+    );
     for (const code of PUBLICATION_RECOVERY_CODES) {
       expect(publicationRecoveryAction(code), code).not.toBe(generic);
       expect(publicationFailureHeadline(code), code).toBeString();
