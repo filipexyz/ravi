@@ -2191,7 +2191,7 @@ export function buildOwnerPresenceCheck(
     status: "warn",
     // `warn` while nothing is closed: a doctor that exits 1 for a missing owner would turn a cron that runs
     // `ravi doctor` red on an installation that has done nothing wrong. It is an `error` only when the DM of this
-    // installation IS closed (the grace period is over and `permissions.no_owner.close` is `on`): people are being held.
+    // installation IS closed (the grace period is over and `permissions.no_owner.close_dm` is `on`): people are being held.
     severity: dmClosed ? "error" : "warn",
     summary: dmClosed
       ? `${noOwnerNotice(state)} The DM of this installation is CLOSED (NO_OWNER): a direct message to the operator's agent is held for review.`

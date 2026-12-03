@@ -23,7 +23,7 @@
 //
 // With no contact tagged `permission-owner` the guard admits everything
 // (fail-open) until the installation's grace period is over and the operator
-// switched `permissions.no_owner.close` on; then the DM is closed (NO_OWNER).
+// switched `permissions.no_owner.close_dm` on; then the DM is closed (NO_OWNER).
 
 import { findContactsByTag } from "../contacts.js";
 import { decideNoOwnerDm } from "../permissions/source/no-owner.js";
@@ -73,7 +73,7 @@ export function evaluateOwnerDmGuard(input: OwnerDmGuardInput, deps: OwnerDmGuar
     // No owner tagged yet (a fresh installation before its operator is
     // known). Until the operator claims ownership the legacy behaviour stays:
     // fail-open. It is reported at boot and in `ravi doctor`, and once the grace
-    // period is over, with `permissions.no_owner.close` = `on`, the DM is closed
+    // period is over, with `permissions.no_owner.close_dm` = `on`, the DM is closed
     // (error code NO_OWNER); the owner claim is read at the channel before this
     // guard, so the operator can always come back with a code.
     const closed = deps.noOwnerClosed ? deps.noOwnerClosed() : decideNoOwnerDm().closed;

@@ -84,7 +84,7 @@ wherever it runs, shared session or not, a group included (spec
   to protect the session for and nobody to review a held message). This is
   fail-open, reported at boot and in `ravi doctor` (spec permissions/owner-claim) with
   a grace period; once the grace period is over and the operator switched
-  `permissions.no_owner.close` to `on`, the guard closes the DM instead (reason
+  `permissions.no_owner.close_dm` to `on`, the guard closes the DM instead (reason
   `no_owner_dm_closed`, code `NO_OWNER`). The owner claim is read at the channel before this
   guard.
 - Owner set unreadable: fail closed, the DM is held.
