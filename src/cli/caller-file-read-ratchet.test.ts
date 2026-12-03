@@ -1,85 +1,115 @@
 /**
- * Ratchet for daemon-side file reads (spec cli/context): a command whose
- * handler takes a caller-named path and reads the filesystem runs in the daemon
- * with the daemon's own filesystem authority, so it must pass the path through
- * `resolveCallerPath` / `assertCallerFileAccess` (caller-cwd.ts). A command file
- * that does neither must be listed below with the reason no turn reaches the
- * read. A new command that reads a caller path without the check fails here.
+ * Ratchet for daemon-side file reads (spec cli/context): a command handler that reads a path runs in the daemon
+ * with the daemon's own filesystem authority, so a read of a path the caller named must pass through
+ * `resolveCallerPath` / `assertCallerFileAccess` (caller-cwd.ts). The scan is an AST scan and counts per READ, not
+ * per file: every uncovered read is frozen in `caller-file-read-baseline.json` with the reason no turn reaches it,
+ * counted per `<file>::<function>`. A new uncovered read, more reads in a listed function, a stale entry (the baseline
+ * must equal today's count: zero slack) or an entry without a reason fails. The baseline only goes down, with
+ * `UPDATE_CALLER_READ_BASELINE=1 bun test src/cli/caller-file-read-ratchet.test.ts` (it refuses to raise a number).
  */
 
 import { describe, expect, it } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { countUncovered, scanFileReads } from "./caller-file-read-scan.js";
 
 const COMMANDS_DIR = join(import.meta.dir, "commands");
+const BASELINE_PATH = join(import.meta.dir, "caller-file-read-baseline.json");
 
-/** Files allowed to read a path argument without the caller check, and why no turn reaches the read. */
-const NO_CALLER_CHECK_ALLOWED: Record<string, string> = {
-  "permissions.ts":
-    "`inventory --code --root` is operator-only (callerIsAgentOrRemote refuses a turn or a remote caller).",
-};
-
-// A path-like CLI argument: `--x <path|file|dir|folder...>` or an @Arg named path/file/dir or ending in Path/File/Dir.
-const PATH_ARGUMENT =
-  /@(?:Arg|Option)\(\s*(?:\{[^}]*?flags:\s*"[^"]*<(?:path|file|dir|folder)[^>]*>|"(?:path|file|dir|folder|[a-z]\w*(?:Path|File|Dir|Folder))")/s;
-// A filesystem read that would follow such a path.
-const FS_READ =
-  /\b(?:readFileSync|existsSync|statSync|lstatSync|createReadStream|readdirSync|openSync|copyFileSync)\(|Bun\.file\(/;
-const CALLER_CHECK = /\b(?:resolveCallerPath|assertCallerFileAccess)\(/;
-// Comments and string/template literals cannot make a check "present": a call that only appears in a
-// comment (`// resolveCallerPath(x)`) or a string is not a call. The check is searched in code only.
-const COMMENTS_AND_LITERALS =
-  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
-
-function hasCallerCheck(source: string): boolean {
-  return CALLER_CHECK.test(source.replace(COMMENTS_AND_LITERALS, " "));
+interface Baseline {
+  readonly version: 1;
+  readonly method: string;
+  readonly reads: Record<string, { readonly count: number; readonly reason: string }>;
 }
 
-function commandFiles(): string[] {
-  return readdirSync(COMMANDS_DIR)
+function scanCommands(): Record<string, number> {
+  const reads = readdirSync(COMMANDS_DIR)
     .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
-    .sort();
+    .sort()
+    .flatMap((name) => scanFileReads(name, readFileSync(join(COMMANDS_DIR, name), "utf8")));
+  return countUncovered(reads);
 }
 
-function uncheckedPathReaders(): string[] {
-  return commandFiles().filter((name) => {
-    const source = readFileSync(join(COMMANDS_DIR, name), "utf8");
-    return PATH_ARGUMENT.test(source) && FS_READ.test(source) && !hasCallerCheck(source);
-  });
+const baseline = JSON.parse(readFileSync(BASELINE_PATH, "utf8")) as Baseline;
+const current = scanCommands();
+
+if (process.env.UPDATE_CALLER_READ_BASELINE === "1") {
+  const raised = Object.entries(current).filter(([key, count]) => count > (baseline.reads[key]?.count ?? 0));
+  if (raised.length > 0) {
+    throw new Error(
+      `The baseline only goes down. Cover these reads with resolveCallerPath instead: ${raised.map(([k]) => k).join(", ")}`,
+    );
+  }
+  const reads: Baseline["reads"] = {};
+  for (const [key, count] of Object.entries(current)) reads[key] = { count, reason: baseline.reads[key]?.reason ?? "" };
+  writeFileSync(BASELINE_PATH, `${JSON.stringify({ ...baseline, reads }, null, 2)}\n`);
 }
 
-describe("daemon-side file read ratchet", () => {
-  it("every command file that reads a caller-named path checks the caller's file authority", () => {
-    const unexplained = uncheckedPathReaders().filter((name) => !(name in NO_CALLER_CHECK_ALLOWED));
-    expect(unexplained).toEqual([]);
+describe("daemon-side file read ratchet (per read)", () => {
+  it("no read is uncovered beyond the baseline: a new read of a caller path needs resolveCallerPath", () => {
+    const over = Object.entries(current)
+      .filter(([key, count]) => count > (baseline.reads[key]?.count ?? 0))
+      .map(([key, count]) => `${key}: ${count} > ${baseline.reads[key]?.count ?? 0}`);
+    expect(over).toEqual([]);
   });
 
-  it("the allowlist holds no stale entry", () => {
-    const unchecked = new Set(uncheckedPathReaders());
-    const stale = Object.keys(NO_CALLER_CHECK_ALLOWED).filter((name) => !unchecked.has(name));
-    expect(stale).toEqual([]);
+  it("zero slack: the baseline equals today's count (lower it with UPDATE_CALLER_READ_BASELINE=1)", () => {
+    const slack = Object.entries(baseline.reads)
+      .filter(([key, entry]) => (current[key] ?? 0) !== entry.count)
+      .map(([key, entry]) => `${key}: baseline ${entry.count}, found ${current[key] ?? 0}`);
+    expect(slack).toEqual([]);
   });
 
-  it("detects a handler that reads a caller path without the check (self-test)", () => {
-    const sample = `
-      async send(@Arg("filePath", { description: "x" }) filePath: string) {
-        if (!existsSync(resolve(filePath))) fail("missing");
-      }`;
-    expect(PATH_ARGUMENT.test(sample) && FS_READ.test(sample) && !hasCallerCheck(sample)).toBe(true);
-    const option = `@Option({ flags: "--body-file <path>", description: "x" }) bodyFile?: string; readFileSync(bodyFile)`;
-    expect(PATH_ARGUMENT.test(option) && FS_READ.test(option)).toBe(true);
-    // A name that only contains "file" (profile) is not a path argument.
-    expect(PATH_ARGUMENT.test(`@Arg("profile", { description: "x" })`)).toBe(false);
+  it("every baseline entry says why no turn reaches the read", () => {
+    const blank = Object.entries(baseline.reads)
+      .filter(([, entry]) => entry.reason.trim().length < 20)
+      .map(([key]) => key);
+    expect(blank).toEqual([]);
+  });
+});
+
+describe("scanner (self-tests: what covers a read and what evades it)", () => {
+  const imports = `import { readFileSync, promises as fsp } from "node:fs";\nimport fs from "node:fs";\nimport { resolveCallerPath } from "../caller-cwd.js";\n`;
+  const uncovered = (body: string) => countUncovered(scanFileReads("x.ts", `${imports}${body}`));
+
+  it("a read covered by the check in the same handler is not counted", () => {
+    expect(
+      uncovered(`function send(p: string) { const r = resolveCallerPath(p, "read"); return readFileSync(r); }`),
+    ).toEqual({});
   });
 
-  it("a check that only appears in a comment or a string does not count (evasion self-test)", () => {
-    const real = `const path = resolveCallerPath(raw, "read"); readFileSync(path);`;
-    expect(hasCallerCheck(real)).toBe(true);
-    expect(hasCallerCheck(`const path = raw; // resolveCallerPath(raw)\nreadFileSync(path);`)).toBe(false);
-    expect(hasCallerCheck(`/* resolveCallerPath( */ const path = raw; readFileSync(path);`)).toBe(false);
-    expect(hasCallerCheck(`const note = "resolveCallerPath(raw)"; readFileSync(raw);`)).toBe(false);
-    expect(hasCallerCheck("const note = `assertCallerFileAccess(x)`; readFileSync(raw);")).toBe(false);
-    // A real call after a comment still counts, and a URL in a string does not swallow the next line.
-    expect(hasCallerCheck(`const u = "http://x/y"; // note\nconst p = resolveCallerPath(raw, "read");`)).toBe(true);
+  it("a read with no check is counted, per function", () => {
+    expect(uncovered(`function send(p: string) { return readFileSync(p); }`)).toEqual({ "x.ts::send": 1 });
+  });
+
+  it("every read counts, not one per file: two reads, one check in the other handler", () => {
+    const body = `
+      function a(p: string) { return readFileSync(resolveCallerPath(p, "read")); }
+      function b(p: string) { return readFileSync(p); }`;
+    expect(uncovered(body)).toEqual({ "x.ts::b": 1 });
+  });
+
+  it("a check only in a comment or a string does not cover", () => {
+    expect(uncovered(`function a(p: string) { // resolveCallerPath(p)\n return readFileSync(p); }`)).toEqual({
+      "x.ts::a": 1,
+    });
+    expect(uncovered(`function a(p: string) { const n = "resolveCallerPath(p)"; return readFileSync(p); }`)).toEqual({
+      "x.ts::a": 1,
+    });
+  });
+
+  it("namespace, promises, Bun.file and dynamic import reads are seen", () => {
+    expect(uncovered(`function a(p: string) { return fs.readFileSync(p); }`)).toEqual({ "x.ts::a": 1 });
+    expect(uncovered(`async function a(p: string) { return fsp.readFile(p); }`)).toEqual({ "x.ts::a": 1 });
+    expect(uncovered(`async function a(p: string) { return Bun.file(p).text(); }`)).toEqual({ "x.ts::a": 1 });
+    expect(uncovered(`async function a() { const m = await import("node:fs"); return m; }`)).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("an alias of the check, an aliased read and a read in an arrow still count correctly", () => {
+    const aliasCheck = `import { resolveCallerPath as guard } from "../caller-cwd.js";\nfunction a(p: string) { guard(p); return readFileSync(p); }`;
+    expect(countUncovered(scanFileReads("x.ts", `${imports}${aliasCheck}`))).toEqual({});
+    const aliasRead = `import { readFileSync as rd } from "node:fs";\nfunction a(p: string) { return rd(p); }`;
+    expect(countUncovered(scanFileReads("x.ts", aliasRead))).toEqual({ "x.ts::a": 1 });
+    expect(uncovered(`const send = (p: string) => readFileSync(p);`)).toEqual({ "x.ts::send": 1 });
   });
 });
