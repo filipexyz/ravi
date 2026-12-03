@@ -53,7 +53,12 @@ afterEach(async () => {
   stateDir = null;
 });
 
-function ctx(capabilities: string[], actorContactId?: string, projected = false): ToolContext {
+function ctx(
+  capabilities: string[],
+  actorContactId?: string,
+  projected = false,
+  extraMetadata: Record<string, unknown> = {},
+): ToolContext {
   const caps: ContextCapability[] = capabilities.map((value) => {
     const [permission, objectType, objectId] = value.split(":");
     return { permission: permission!, objectType: objectType!, objectId: objectId!, source: "test" };
@@ -76,6 +81,7 @@ function ctx(capabilities: string[], actorContactId?: string, projected = false)
             metadata: {
               actorPrincipal: `contact:${actorContactId}`,
               ...(projected ? { actorProjection: { source: "thread" } } : {}),
+              ...extraMetadata,
             },
           }
         : {}),
@@ -388,5 +394,33 @@ describe("merging a blocked contact and the owner", () => {
     });
     runWithContext(ctx(["admin:system:*"], ownerContactId), () => blockContact(victim.phone));
     expect(getContact(victim.phone)?.status).toBe("blocked");
+  });
+});
+
+describe("the owner cannot be forged through a context someone else issued", () => {
+  it("a child context that carries the owner's identity is not the owner (context issue --with-session-actor)", () => {
+    flagOn();
+    const victim = seed("5511900008501", "Pedro");
+    runWithContext(OWNER, () => blockContact(victim.phone));
+    // Step by step: a holder of admin:system:* (not the owner) issues a child on the owner's session with the owner's
+    // actor projected; the host sets parentContextId and identityDelegation on it.
+    const forged = ctx(["admin:system:*"], ownerContactId, false, {
+      actorResolution: "resolved",
+      parentContextId: "ctx_parent_of_the_issuer",
+      identityDelegation: { agentId: "main", sessionKey: "agent:main:main", sessionName: "main" },
+    });
+    runWithContext(forged, () => {
+      expect(codeOf(() => allowContact(victim.phone))).toBe("OWNER_REQUIRED_TO_UNBLOCK");
+      expect(codeOf(() => blockContact(seed("5511900008502", "Outro").phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
+    });
+    expect(getContact(victim.phone)?.status).toBe("blocked");
+  });
+
+  it("a child that only has a parent (no delegation) is not the owner either", () => {
+    flagOn();
+    const victim = seed("5511900008503", "Pedro");
+    runWithContext(ctx(["admin:system:*"], ownerContactId, false, { parentContextId: "ctx_parent" }), () => {
+      expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
+    });
   });
 });

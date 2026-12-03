@@ -12,6 +12,10 @@ export function callerIsInstallationOwner(): boolean {
   const scope = getScopeContext();
   if (isScopeEnforced(scope)) return false;
   if (!scope.context) return !scope.agentId;
+  // The owner is the person at a ROOT turn. A context another process issued (`context issue`, with or without
+  // `--with-session-actor`) carries `parentContextId`, set by the host and never by the caller: it is not the owner, whatever
+  // identity it was given.
+  if (scope.context.metadata?.parentContextId || scope.context.metadata?.identityDelegation) return false;
   // A turn that only carries the owner's identity (a thread, a cron, a trigger the owner started) is a projection: the
   // owner is the person at the turn, not what the person delegated.
   if (scope.context.metadata?.actorProjection) return false;
