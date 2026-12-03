@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RaviBot } from "../bot.js";
 import { createChannelBackendEgressRequester } from "../channels/backend-egress.js";
+import { resetChannelOutboundInfrastructureCacheForTests } from "../channels/outbound-stream.js";
 import { setChannelBackendEgressRequesterForRuntime } from "../channels/runtime-events.js";
 import { ChannelRunner } from "../channels/runner.js";
 import { configStore } from "../config-store.js";
@@ -243,6 +244,9 @@ export class FullLoop {
   }
 
   private async bootComponents(): Promise<void> {
+    // The process remembers that CHANNEL_OUTBOUND exists; a loop on another NATS server (a second test file in the same
+    // run) must create it again, or the runner's consume loop keeps failing with "stream not found" and no answer leaves.
+    resetChannelOutboundInfrastructureCacheForTests();
     await ensureSessionPromptsStream();
     await ensureRaviEventsStream();
     setChannelBackendEgressRequesterForRuntime(createChannelBackendEgressRequester());
