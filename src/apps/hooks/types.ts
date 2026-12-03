@@ -30,6 +30,11 @@ export const APP_HOOK_TOOL_BEFORE_REQUEST_SCHEMA = "ravi.app.hook.tool-before.re
 export const APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA = "ravi.app.hook.tool-before.response/v1";
 export const APP_TOOL_BEFORE_HOOK_DEFAULT_TIMEOUT_MS = 500;
 export const APP_TOOL_BEFORE_HOOK_MAX_TIMEOUT_MS = 2_000;
+/**
+ * The whole chain's time for one call, whatever the number of apps: two apps at their maximum. An app that would run
+ * past it gets only what is left; one that finds nothing left is skipped like a failing hook.
+ */
+export const APP_TOOL_BEFORE_CHAIN_MAX_MS = 4_000;
 /** Everything one app returns on stdout for one tool call (a modified input included). */
 export const APP_TOOL_BEFORE_HOOK_MAX_APP_BYTES = 1024 * 1024;
 /** `block` and `respond` text the model reads; longer answers are refused whole, never cut. */

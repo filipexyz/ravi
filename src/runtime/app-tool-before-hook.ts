@@ -54,6 +54,9 @@ function matcherWants(matcher: string | undefined, toolName: string): boolean {
   }
 }
 
+/** Tools whose input Ravi's own PreToolUse hooks rewrite (host-hooks.ts): an app may not also change it. */
+const RAVI_REWRITTEN_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
 export interface AppToolBeforeHookOptions {
   getAgentId: () => string | undefined;
   sessionName: string;
@@ -90,6 +93,20 @@ export function createAppToolBeforePreToolUseHook(options: AppToolBeforeHookOpti
       return deny(reason);
     }
     if (chain.kind === "none" || chain.modifiedBy.length === 0) return {};
+    if (RAVI_REWRITTEN_TOOLS.has(toolName)) {
+      // Ravi's own hook rewrites this tool's input (the answers of a question, the plan's approval); two rewrites of one
+      // call do not compose, so an app's change is refused instead of being lost or losing Ravi's.
+      const reason = `[app ${chain.modifiedBy.join(", ")}] mudou a entrada de ${toolName}, que o próprio Ravi reescreve; a mudança foi recusada para não rodar a entrada original. O app pode decidir continue, block ou respond nesta ferramenta.`;
+      emitPermissionDeniedAudit({
+        type: "tool",
+        agentId,
+        denied: `app_hook:${chain.modifiedBy.at(-1)}:${toolName}`,
+        reason,
+        blockType: "app_hook_change_not_applicable",
+        detail: { toolName, app: chain.modifiedBy.at(-1) },
+      });
+      return deny(reason);
+    }
     const changed = { ...input, tool_input: chain.input };
     for (const matcher of options.recheck) {
       if (!matcherWants(matcher.matcher, toolName)) continue;

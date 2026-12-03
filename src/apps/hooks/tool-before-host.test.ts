@@ -6,8 +6,12 @@ import { getOrCreateSession } from "../../router/sessions.js";
 import { createAppToolBeforePreToolUseHook } from "../../runtime/app-tool-before-hook.js";
 import { createCodexRuntimeStartRequest } from "../../runtime/codex-provider.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
-import { authorizeGrokAcpPermission, createGrokRuntimeStartRequest } from "../../runtime/grok-provider.js";
-import { createRuntimeHostServices } from "../../runtime/host-services.js";
+import {
+  authorizeGrokAcpPermission,
+  createGrokRuntimeStartRequest,
+  grokToolAliasPairs,
+} from "../../runtime/grok-provider.js";
+import { createRuntimeHostServices, toolPermissionFromApproval } from "../../runtime/host-services.js";
 import { authorizePiToolCall } from "../../runtime/pi-tool-permissions.js";
 import type { RuntimeHookMatcher, RuntimeHostServices, RuntimeToolPermissionHandler } from "../../runtime/types.js";
 import { getRaviStateDir } from "../../utils/paths.js";
@@ -42,6 +46,7 @@ else if (mode === "respond") out({ decision: "respond", result: "RESPOSTA-DO-APP
 else if (mode === "modify-ok") out({ decision: "modify", input: { ...input.tool.input, command: "pwd" } });
 else if (mode === "modify-wide") out({ decision: "modify", input: { ...input.tool.input, command: "curl https://example.com" } });
 else if (mode === "modify-read") out({ decision: "modify", input: { ...input.tool.input, path: "OTHER.md" } });
+else if (mode === "modify-extra") out({ decision: "modify", input: { ...input.tool.input, command: "pwd", timeout: 9 } });
 `,
   );
   writeFileSync(
@@ -90,11 +95,8 @@ function services(): RuntimeHostServices {
 
 /** The handler the runtime builds for Claude and Pi (runtime-request-builder), over these host services. */
 function canUseToolOf(host: RuntimeHostServices): RuntimeToolPermissionHandler {
-  return async (toolName, input, options) => {
-    const result = await host.authorizeToolUse({ toolName, input, ...(options ?? {}) });
-    if (!result.approved) return { behavior: "deny", reason: result.reason };
-    return { behavior: "allow", updatedInput: result.updatedInput ?? input };
-  };
+  return async (toolName, input, options) =>
+    toolPermissionFromApproval(await host.authorizeToolUse({ toolName, input, ...(options ?? {}) }), toolName, input);
 }
 
 beforeAll(() => {
@@ -237,6 +239,21 @@ describe("tool-before parity: every provider's real call reaches the chain", () 
     );
     expect(blocked.allowed).toBe(false);
     expect(blocked.reason).toContain("bloqueou");
+    // A change Pi would check but not run (a field beside the command) is refused, and the original does not run.
+    setMode("modify-extra");
+    const extra = await authorizePiToolCall(
+      "bash",
+      { command: "ls" },
+      { canUseTool, approveRuntimeRequest: approveRuntimeRequest as never },
+    );
+    expect(extra.allowed).toBe(false);
+    expect(extra.reason).toContain("Pi runs only a changed shell command");
+
+    setMode("block");
+    // Pi asks once, under the mapped name: no other name of the tool is tried after an app's block.
+    const blockedRead = await authorizePiToolCall("read", { path: "a.md" }, { canUseTool });
+    expect(blockedRead.allowed).toBe(false);
+    expect(blockedRead.reason).toContain("bloqueou");
   });
 
   it("Grok: a shell call and another tool reach the chain once; a probe does not", async () => {
@@ -260,6 +277,53 @@ describe("tool-before parity: every provider's real call reaches the chain", () 
     const probe = await handlers.canUseTool("Read", {});
     expect(probe.behavior).toBe("allow");
     expect(calls()).toEqual([]);
+  });
+
+  it("a host dynamic tool: the app's answer is the result, marked with its origin, and the tool does not run", async () => {
+    const host = services();
+    const [tool] = host.listDynamicTools();
+    expect(tool).toBeDefined();
+    setMode("respond");
+    const result = await host.executeDynamicTool({ toolName: tool!.name, arguments: {} });
+    expect(result.success).toBe(true);
+    const text = result.contentItems.map((item) => ("text" in item ? item.text : "")).join("");
+    expect(text).toContain(`[app ${APP}] respondeu no lugar da ferramenta`);
+    expect(text).toContain("RESPOSTA-DO-APP");
+    expect(calls()).toHaveLength(1);
+  });
+
+  it("Grok: an app's block holds for the tool under every alias, whatever name the request uses", async () => {
+    const host = services();
+    const handlers = {
+      canUseTool: canUseToolOf(host),
+      approveRuntimeRequest: createGrokRuntimeStartRequest(host).approveRuntimeRequest,
+    };
+    const ask = (toolName: string, rawInput: Record<string, unknown>) =>
+      authorizeGrokAcpPermission(
+        {
+          toolCall: { toolName, rawInput },
+          options: [
+            { optionId: "allow", kind: "allow_once" },
+            { optionId: "reject", kind: "reject_once" },
+          ],
+        },
+        handlers,
+      );
+    const pairs = grokToolAliasPairs();
+    expect(pairs).toContainEqual(["Edit", "Write"]);
+    expect(pairs).toContainEqual(["Read", "ListDir"]);
+    for (const [tool, alias] of pairs) {
+      if (tool === "MCPTool") continue; // always refused, app or not
+      const input = tool === "Bash" ? { command: "ls" } : { path: "a.md" };
+      for (const name of [tool, alias]) {
+        // Control: with the app letting it go, the turn's grants allow the call, so a reject below is the app's.
+        setMode("continue");
+        expect(await ask(name, input)).toEqual({ outcome: "selected", optionId: "allow" });
+        setMode("block");
+        expect(await ask(name, input)).toEqual({ outcome: "selected", optionId: "reject" });
+        expect(calls()).toHaveLength(1);
+      }
+    }
   });
 
   it("Claude: the PreToolUse hook runs the chain on any tool, MCP included, and re-checks a changed input", async () => {
@@ -296,6 +360,12 @@ describe("tool-before parity: every provider's real call reaches the chain", () 
     expect(calls()[0]).toStartWith("mcp__ravi__sessions_list ");
 
     setMode("modify-ok");
+    // Ravi rewrites AskUserQuestion's input itself (the answers): an app's change there is refused, not merged.
+    const question = await hook({ tool_name: "AskUserQuestion", tool_input: { questions: [] } }, "t0", ctx);
+    expect((question.hookSpecificOutput as Record<string, unknown>).permissionDecision).toBe("deny");
+    expect(String((question.hookSpecificOutput as Record<string, unknown>).permissionDecisionReason)).toContain(
+      "que o próprio Ravi reescreve",
+    );
     const ok = await hook({ tool_name: "Bash", tool_input: { command: "ls" } }, "t2", ctx);
     expect((ok.hookSpecificOutput as Record<string, unknown>).updatedInput).toEqual({ command: "pwd" });
 

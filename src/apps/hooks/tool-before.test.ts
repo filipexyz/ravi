@@ -287,6 +287,38 @@ describe("tool-before chain", () => {
     expect(run.trace[0]!.outcome.ok).toBe(false);
   });
 
+  it("the whole chain has one time budget: a late app gets what is left, and none is started when nothing is", async () => {
+    let clock = 0;
+    const advance = [3_700, 280];
+    const timeouts: number[] = [];
+    const trace: AppToolHookTraceEvent[] = [];
+    const result = await runAppToolBeforeChain(
+      { agentId: "agent-x", sessionName: "s" },
+      { name: "Read", canonical: "Read", input: { path: "a.md" } },
+      {
+        bindings: bindings(["first", "second", "onlyread"]),
+        manifest: (id: string) => apps[id]!,
+        now: () => clock,
+        run: async (_app: RaviAppManifestRecord, hook: { timeoutMs: number }) => {
+          timeouts.push(hook.timeoutMs);
+          clock += advance.shift() ?? 0;
+          return { ok: true, decision: { decision: "continue" }, ms: 1 };
+        },
+        record: (event: AppToolHookTraceEvent) => trace.push(event),
+      },
+    );
+    expect(result).toEqual({ kind: "continue", input: { path: "a.md" }, modifiedBy: [] });
+    expect(timeouts).toEqual([500, 300]);
+    expect(trace.map((event) => [event.appId, event.outcome.ok])).toEqual([
+      ["first", true],
+      ["second", true],
+      ["onlyread", false],
+    ]);
+    const skipped = trace[2]!.outcome;
+    expect(skipped.ok === false && skipped.code).toBe("APP_HOOK_TIMEOUT");
+    expect(skipped.ok === false && skipped.cause).toContain("4000 ms");
+  });
+
   it("an app whose match does not want the tool is not called; none when nobody wants it", async () => {
     const run = deps(["onlyread"], { onlyread: { ok: true, decision: { decision: "block", reason: "x" }, ms: 1 } });
     const result = await runAppToolBeforeChain(

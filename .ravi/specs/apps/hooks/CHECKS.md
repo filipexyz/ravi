@@ -27,7 +27,9 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
   skipped, match by tool.
 - `tool-before-host.test.ts`: a real app in the state dir and the real host services: continue, block, respond,
   a change the guards allow, a change the guards refuse (the original does not run), a change the provider cannot run,
-  and Codex, Pi, Grok and Claude giving the same result. Mutants: no re-check on the tool path, no re-check on the
+  and Codex, Pi, Grok and Claude giving the same result. The provider parity lives in this file: a new provider
+  MUST add its real entry point here. Grok: an app's block holds under every alias of the table (one case per pair,
+  under the tool's name and the alias's). A host dynamic tool: `respond` is the result, marked with its origin. Mutants: no re-check on the tool path, no re-check on the
   command path, a non-runnable change not refused, the chain without the `runAppHooks` gate, the Claude hook without
   the re-check.
 - `app-prompt-hook.test.ts`: real dispatcher, real CLI child, deterministic provider: the block in the agent's prompt

@@ -6,9 +6,11 @@
  * takes the turn down.
  *
  * The app is trusted (decision of the operator, 02/12): the core does not judge its decision. It only makes sure the
- * app never widens what the turn may do: whatever input the chain leaves is checked by every Ravi guard (tool
- * permission, Bash guard, skill gate, workspace write) as if the model had asked for it. That re-check lives with the
- * guards (runtime host services), not here.
+ * app never widens what the turn may do: whatever input the chain leaves is checked again by Ravi's guards as if the
+ * model had asked for it. At the neutral point (runtime host services) that is the tool permission (with its
+ * workspace-write check) and, for a shell, the command guard; on Claude it is the session's own PreToolUse checks
+ * (Pages link guard, tool permission, shell guard; `runtime/app-tool-before-hook.ts`). The re-check lives with the
+ * guards, not here.
  *
  * Channel-free: nothing here knows a channel.
  */
@@ -23,6 +25,7 @@ import { toolBeforeHookOf, toolBeforeMatches } from "./manifest.js";
 import { runAppToolBeforeHook } from "./runner.js";
 import {
   APP_HOOK_TOOL_BEFORE_REQUEST_SCHEMA,
+  APP_TOOL_BEFORE_CHAIN_MAX_MS,
   type AppToolBeforeHookDeclaration,
   type AppToolBeforeHookOutcome,
   type AppToolBeforeHookRequest,
@@ -219,9 +222,12 @@ export async function runAppToolBeforeChain(
   }
 
   const record = deps.record ?? recordTrace;
+  const now = deps.now ?? Date.now;
+  const startedAt = now();
   let input = call.input;
   const modifiedBy: string[] = [];
   for (const [index, entry] of chain.entries()) {
+    const left = APP_TOOL_BEFORE_CHAIN_MAX_MS - Math.max(0, now() - startedAt);
     const request: AppToolBeforeHookRequest = {
       schema: APP_HOOK_TOOL_BEFORE_REQUEST_SCHEMA,
       requestId: `atb_${randomUUID()}`,
@@ -231,10 +237,21 @@ export async function runAppToolBeforeChain(
       tool: { callId: call.callId ?? null, name: call.name, canonical: call.canonical, input },
       chain: { position: index + 1, modifiedBy: [...modifiedBy] },
     };
-    const outcome = await (deps.run ?? runAppToolBeforeHook)(entry.app, entry.hook, request, {
-      env: deps.env,
-      now: deps.now,
-    });
+    const outcome: AppToolBeforeHookOutcome =
+      left < APP_TOOL_BEFORE_CHAIN_MIN_SLOT_MS
+        ? {
+            ok: false,
+            code: "APP_HOOK_TIMEOUT",
+            cause: `the chain's ${APP_TOOL_BEFORE_CHAIN_MAX_MS} ms for this call were spent before this app ran.`,
+            reason: "tempo da cadeia de ganchos esgotado",
+            ms: 0,
+          }
+        : await (deps.run ?? runAppToolBeforeHook)(
+            entry.app,
+            { ...entry.hook, timeoutMs: Math.min(entry.hook.timeoutMs, left) },
+            request,
+            { env: deps.env, now: deps.now },
+          );
     const before = input;
     if (outcome.ok && outcome.decision.decision === "modify") {
       input = outcome.decision.input;
@@ -265,6 +282,9 @@ export async function runAppToolBeforeChain(
   }
   return { kind: "continue", input, modifiedBy };
 }
+
+/** Below this, an app is not started: it could not answer in time. */
+const APP_TOOL_BEFORE_CHAIN_MIN_SLOT_MS = 50;
 
 /** The refusal text the model reads when an app blocked the call. */
 export function appBlockedReason(appId: string, reason: string): string {

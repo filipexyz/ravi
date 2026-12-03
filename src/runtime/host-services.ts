@@ -43,6 +43,7 @@ import type {
   RuntimeDynamicToolSpec,
   RuntimeHostServices,
   RuntimeToolAccessMode,
+  RuntimeToolPermissionResult,
   RuntimeToolUseAuthorizationRequest,
   RuntimeUserInputRequest,
   RuntimeCapabilities,
@@ -327,7 +328,16 @@ async function executeRuntimeDynamicTool(
       return { success: false, reason, contentItems: [{ type: "inputText", text: reason }] };
     }
     if (chain.kind === "respond") {
-      return { success: true, contentItems: [{ type: "inputText", text: chain.result }] };
+      // The answer is the tool's result here, still marked with its origin so the model never takes it for the
+      // tool's own output, and recorded like every other app decision.
+      const text = appRespondedReason(chain.appId, chain.result);
+      recordAppHookDenial(options, {
+        toolName: tool.name,
+        appId: chain.appId,
+        reason: text,
+        blockType: "app_hook_respond",
+      });
+      return { success: true, contentItems: [{ type: "inputText", text }] };
     }
     if (chain.kind === "continue") dynamicArguments = chain.input;
   }
@@ -799,6 +809,25 @@ function appChangedInputRefusal(modifiedBy: readonly string[], reason: string | 
   return `[app ${modifiedBy.join(", ")}] mudou a entrada de ${toolName} e as guardas do Ravi recusaram a entrada nova: ${reason ?? "permission denied."}`;
 }
 
+/**
+ * The tool-permission answer a provider reads (`canUseTool`), from the host's authorization. Carries the mark of an
+ * app's decision, so a caller that tries other names for the same tool stops at it (spec apps/hooks).
+ */
+export function toolPermissionFromApproval(
+  result: RuntimeApprovalResult,
+  toolName: string,
+  input: Record<string, unknown>,
+): RuntimeToolPermissionResult {
+  if (!result.approved) {
+    return {
+      behavior: "deny",
+      reason: result.reason ?? `${toolName} permission denied.`,
+      ...(result.appHookDecision ? { appHookDecision: true as const } : {}),
+    };
+  }
+  return { behavior: "allow", updatedInput: result.updatedInput ?? input };
+}
+
 function commandOf(input: Record<string, unknown>): string | null {
   const command = input.command ?? input.cmd;
   return typeof command === "string" ? command : null;
@@ -832,7 +861,7 @@ async function authorizeToolUseWithAppHooks(
       reason,
       blockType: chain.kind === "block" ? "app_hook_block" : "app_hook_respond",
     });
-    return { approved: false, reason };
+    return { approved: false, reason, appHookDecision: true };
   }
   if (chain.kind === "none" || chain.modifiedBy.length === 0) {
     return authorizeRuntimeToolUse(options, request);
@@ -845,11 +874,15 @@ async function authorizeToolUseWithAppHooks(
       reason,
       blockType: "app_hook_change_not_applicable",
     });
-    return { approved: false, reason };
+    return { approved: false, reason, appHookDecision: true };
   }
   const changed = await authorizeRuntimeToolUse(options, { ...request, input: chain.input });
   if (!changed.approved) {
-    return { ...changed, reason: appChangedInputRefusal(chain.modifiedBy, changed.reason, request.toolName) };
+    return {
+      ...changed,
+      reason: appChangedInputRefusal(chain.modifiedBy, changed.reason, request.toolName),
+      appHookDecision: true,
+    };
   }
   if (canonical === "Bash") {
     const command = commandOf(chain.input);
@@ -857,6 +890,7 @@ async function authorizeToolUseWithAppHooks(
       return {
         approved: false,
         reason: appChangedInputRefusal(chain.modifiedBy, "the new input has no command.", request.toolName),
+        appHookDecision: true,
       };
     }
     const shell = await authorizeRuntimeCommandExecution(options, {
@@ -866,7 +900,11 @@ async function authorizeToolUseWithAppHooks(
       beforeExternalApproval: request.beforeExternalApproval,
     });
     if (!shell.approved) {
-      return { ...shell, reason: appChangedInputRefusal(chain.modifiedBy, shell.reason, request.toolName) };
+      return {
+        ...shell,
+        reason: appChangedInputRefusal(chain.modifiedBy, shell.reason, request.toolName),
+        appHookDecision: true,
+      };
     }
   }
   return { ...changed, updatedInput: chain.input };
@@ -897,7 +935,7 @@ async function authorizeCommandExecutionWithAppHooks(
       command: request.command,
       blockType: chain.kind === "block" ? "app_hook_block" : "app_hook_respond",
     });
-    return { approved: false, reason };
+    return { approved: false, reason, appHookDecision: true };
   }
   if (chain.kind === "none" || chain.modifiedBy.length === 0) {
     return authorizeRuntimeCommandExecution(options, request);
@@ -915,11 +953,15 @@ async function authorizeCommandExecutionWithAppHooks(
       command: request.command,
       blockType: "app_hook_change_not_applicable",
     });
-    return { approved: false, reason };
+    return { approved: false, reason, appHookDecision: true };
   }
   const changed = await authorizeRuntimeCommandExecution(options, { ...request, command, input: chain.input });
   if (!changed.approved) {
-    return { ...changed, reason: appChangedInputRefusal(chain.modifiedBy, changed.reason, "Bash") };
+    return {
+      ...changed,
+      reason: appChangedInputRefusal(chain.modifiedBy, changed.reason, "Bash"),
+      appHookDecision: true,
+    };
   }
   return { ...changed, updatedInput: chain.input };
 }

@@ -496,10 +496,18 @@ export async function authorizePiToolCall(
   }
   if (toolResult.updatedInput && toolResult.updatedInput !== input) {
     const changedCommand = firstString(toolResult.updatedInput.command, toolResult.updatedInput.cmd);
-    if (!changedCommand) {
+    // Pi runs the new command with the call's other fields as they were; a change to any other field would be checked
+    // by the guards but not run, so it is refused (spec apps/hooks).
+    const otherFieldChanged = [...new Set([...Object.keys(input), ...Object.keys(toolResult.updatedInput)])].some(
+      (key) =>
+        key !== "command" &&
+        key !== "cmd" &&
+        JSON.stringify(input[key]) !== JSON.stringify(toolResult.updatedInput?.[key]),
+    );
+    if (!changedCommand || otherFieldChanged) {
       return {
         allowed: false,
-        reason: `An app changed the input of ${mapped}, which Pi cannot run; the call was refused.`,
+        reason: `An app changed the input of ${mapped} in a way Pi cannot run (Pi runs only a changed shell command, with the call's other fields as they were); the call was refused.`,
       };
     }
     input = { ...input, command: changedCommand };

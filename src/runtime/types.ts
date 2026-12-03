@@ -93,6 +93,12 @@ export interface RuntimeToolPermissionResult {
   behavior: "allow" | "deny";
   updatedInput?: Record<string, unknown>;
   reason?: string;
+  /**
+   * The refusal is an app's decision on this call (tool-before block, respond, or a change that cannot run or that
+   * the guards refused). It holds for the call under every name: a caller that tries other names for the same tool
+   * (Grok's aliases) MUST stop here.
+   */
+  appHookDecision?: true;
 }
 
 export type RuntimeToolPermissionHandler = (
@@ -130,6 +136,8 @@ export interface RuntimeApprovalRequest {
 export interface RuntimeApprovalResult {
   approved: boolean;
   reason?: string;
+  /** See `RuntimeToolPermissionResult.appHookDecision`. */
+  appHookDecision?: true;
   updatedInput?: Record<string, unknown>;
   answers?: Record<string, string>;
   permissions?: unknown;

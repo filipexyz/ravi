@@ -1671,6 +1671,11 @@ async function isGrokToolAllowedByHost(
     if (result.behavior === "allow") {
       return true;
     }
+    // An app decided on this call (block, respond, a change Grok cannot run): it holds for the tool under every
+    // name, so another alias of the same tool must not let the call through (spec apps/hooks).
+    if (result.appHookDecision) {
+      return false;
+    }
   }
   return false;
 }
@@ -1689,6 +1694,13 @@ function isKnownGrokAuthorizationTool(name: string): boolean {
     .replace(/[\s_-]+/g, "");
   return GROK_HOSTED_TOOLS.some((tool) =>
     GROK_TOOL_ALIASES[tool].some((alias) => alias.toLowerCase().replace(/[\s_-]+/g, "") === normalized),
+  );
+}
+
+/** Every (tool, alias) pair a Grok permission request may try, for the app-hook alias tests. */
+export function grokToolAliasPairs(): Array<[string, string]> {
+  return GROK_HOSTED_TOOLS.flatMap((tool) =>
+    GROK_TOOL_ALIASES[tool].filter((alias) => alias !== tool).map((alias) => [tool, alias] as [string, string]),
   );
 }
 

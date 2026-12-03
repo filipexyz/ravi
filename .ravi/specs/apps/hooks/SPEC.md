@@ -89,7 +89,12 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   an MCP call is `mcp__<server>__<tool>`.
 - The chain MUST run only on a real model call (`runAppHooks`), never on a provider's probe of what is allowed. Apps run
   one after the other by `order`, then id; each sees the input left by the one before. `block` and `respond` end the
-  chain. A failing hook (timeout, exit, bad output) MUST be skipped: the call goes on with the input as it was.
+  chain. A failing hook (timeout, exit, bad output) MUST be skipped: the call goes on with the input as it was. The
+  whole chain has 4000 ms per call: an app gets at most what is left, and one that finds less than 50 ms left is
+  skipped as `APP_HOOK_TIMEOUT`.
+- An app's decision holds for the call under every name of the tool. A provider that asks for one tool under
+  several names (Grok's aliases: `Edit`/`Write`, `Read`/`ReadFile`/`ListDir`, ...) MUST stop at an app's `block`,
+  `respond` or refused change (`appHookDecision`) and MUST NOT try the next name.
 - Request `ravi.app.hook.tool-before.request/v1`: app, agent, session, the tool (call id, name, canonical name, whole
   input) and the chain (position, apps that changed the input before). Response
   `ravi.app.hook.tool-before.response/v1`: `decision` = `continue` | `modify` (`input`, the whole new input) | `block`
@@ -97,12 +102,15 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 - An input changed by an app MUST go through every Ravi guard again (tool permission, command permission, Pages link
   guard). If a guard refuses the new input, the call is refused and the original input MUST NOT run. A provider that
   cannot run a changed input on that call MUST refuse it with a text saying so, never run the original.
-- Per provider: Claude runs the chain in the first PreToolUse hook and returns `updatedInput`; Pi rewrites a shell
-  command; Codex and Grok refuse a change; host dynamic tools (`mcp_call` of Codex, Pi and Grok) rewrite the arguments.
+- Per provider: Claude runs the chain in the first PreToolUse hook and returns `updatedInput` (a change to
+  `AskUserQuestion` or `ExitPlanMode`, whose input Ravi rewrites itself, is refused); Pi rewrites a shell command and
+  refuses a change to any other field of the call; Codex and Grok refuse a change; host dynamic tools (`mcp_call` of Codex, Pi and Grok) rewrite the arguments.
   While an app wants `Bash` for the agent, the RTK rewrite and the job promotion step aside (two hooks' `updatedInput`
   do not compose).
 - `block` reaches the model as `[app <app>] bloqueou esta chamada: <reason>`. `respond` is a native result only for host
-  dynamic tools; elsewhere it reaches the model as a refusal carrying the app's text, and the tool does not run.
+  dynamic tools; elsewhere it reaches the model as a refusal carrying the app's text, and the tool does not run. In
+  both forms the text starts with `[app <app>] respondeu no lugar da ferramenta`, so the model never takes it for the
+  tool's own output, and the decision is recorded as a policy event like a block.
 - Every chain run MUST be recorded in the session trace as `apps.tool_hook` (group `apps`): per app the decision, ms,
   code and cause on failure, and the input before and after with its sha256.
 
