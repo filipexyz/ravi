@@ -8,11 +8,27 @@ import {
   APP_PROMPT_HOOK_DEFAULT_ORDER,
   APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS,
   APP_PROMPT_HOOK_MAX_TIMEOUT_MS,
+  APP_TOOL_AFTER_HOOK_DEFAULT_TIMEOUT_MS,
+  APP_TOOL_AFTER_HOOK_MAX_TIMEOUT_MS,
+  APP_TOOL_AFTER_MAX_PATTERN_LENGTH,
+  APP_TOOL_AFTER_MAX_TOOL_PATTERNS,
   type AppPromptHookDeclaration,
+  type AppToolAfterHookDeclaration,
 } from "./types.js";
 
 /** Hooks the design names for later versions: declaring them now is refused, not silently ignored. */
-const LATER_HOOKS = new Set(["toolBefore", "toolAfter"]);
+const LATER_HOOKS = new Set(["toolBefore"]);
+
+/** The keys each hook accepts: `toolAfter` answers nothing, so it has no `order`; it picks tools with `match`. */
+const HOOK_KEYS: Record<string, readonly string[]> = {
+  prompt: ["operation", "timeoutMs", "order", "context"],
+  toolAfter: ["operation", "timeoutMs", "match"],
+};
+
+const MAX_TIMEOUT_MS: Record<string, number> = {
+  prompt: APP_PROMPT_HOOK_MAX_TIMEOUT_MS,
+  toolAfter: APP_TOOL_AFTER_HOOK_MAX_TIMEOUT_MS,
+};
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -30,7 +46,7 @@ export function validateAppHooks(manifest: RaviAppManifest): string[] {
   const errors: string[] = [];
   for (const [name, value] of Object.entries(hooks)) {
     if (LATER_HOOKS.has(name)) {
-      errors.push(`hooks.${name} is not supported yet; only hooks.prompt runs in this version.`);
+      errors.push(`hooks.${name} is not supported yet; hooks.prompt and hooks.toolAfter run in this version.`);
       continue;
     }
     if (!(APP_HOOK_NAMES as readonly string[]).includes(name)) {
@@ -42,10 +58,9 @@ export function validateAppHooks(manifest: RaviAppManifest): string[] {
       continue;
     }
     for (const key of Object.keys(value)) {
-      if (!["operation", "timeoutMs", "order", "context"].includes(key))
-        errors.push(`Unknown key hooks.${name}.${key}.`);
+      if (!(HOOK_KEYS[name] ?? []).includes(key)) errors.push(`Unknown key hooks.${name}.${key}.`);
     }
-    if (value.context !== undefined) {
+    if (name === "prompt" && value.context !== undefined) {
       if (typeof value.context !== "boolean") {
         errors.push(`hooks.${name}.context must be true or false.`);
       } else if (value.context) {
@@ -79,15 +94,50 @@ export function validateAppHooks(manifest: RaviAppManifest): string[] {
       const timeout = value.timeoutMs;
       if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 1) {
         errors.push(`hooks.${name}.timeoutMs must be a positive integer.`);
-      } else if (timeout > APP_PROMPT_HOOK_MAX_TIMEOUT_MS) {
-        errors.push(`hooks.${name}.timeoutMs must be at most ${APP_PROMPT_HOOK_MAX_TIMEOUT_MS}.`);
+      } else if (timeout > (MAX_TIMEOUT_MS[name] ?? APP_PROMPT_HOOK_MAX_TIMEOUT_MS)) {
+        errors.push(
+          `hooks.${name}.timeoutMs must be at most ${MAX_TIMEOUT_MS[name] ?? APP_PROMPT_HOOK_MAX_TIMEOUT_MS}.`,
+        );
       }
     }
-    if (value.order !== undefined) {
+    if (name === "prompt" && value.order !== undefined) {
       const order = value.order;
       if (typeof order !== "number" || !Number.isInteger(order) || order < 0 || order > 1_000_000) {
         errors.push(`hooks.${name}.order must be an integer from 0 to 1000000.`);
       }
+    }
+    if (name === "toolAfter" && value.match !== undefined) errors.push(...validateToolMatch(value.match));
+  }
+  return errors;
+}
+
+/** Errors of `hooks.toolAfter.match`: `{ tools: [name or prefix*] }`. */
+function validateToolMatch(match: unknown): string[] {
+  if (!isObject(match)) return ["hooks.toolAfter.match must be an object like { tools: [...] }."];
+  const errors: string[] = [];
+  for (const key of Object.keys(match)) {
+    if (key !== "tools") errors.push(`Unknown key hooks.toolAfter.match.${key}.`);
+  }
+  const tools = match.tools;
+  if (tools === undefined) return errors;
+  if (!Array.isArray(tools) || tools.length === 0) {
+    errors.push(
+      "hooks.toolAfter.match.tools must be a non-empty array of tool names (leave match out for every tool).",
+    );
+    return errors;
+  }
+  if (tools.length > APP_TOOL_AFTER_MAX_TOOL_PATTERNS) {
+    errors.push(
+      `hooks.toolAfter.match.tools has ${tools.length} entries; at most ${APP_TOOL_AFTER_MAX_TOOL_PATTERNS}.`,
+    );
+  }
+  for (const [index, entry] of tools.entries()) {
+    if (typeof entry !== "string" || !entry.trim() || entry.trim().length > APP_TOOL_AFTER_MAX_PATTERN_LENGTH) {
+      errors.push(
+        `hooks.toolAfter.match.tools[${index}] must be a tool name of 1 to ${APP_TOOL_AFTER_MAX_PATTERN_LENGTH} characters.`,
+      );
+    } else if (entry.includes("*") && !(entry.endsWith("*") && entry.indexOf("*") === entry.length - 1)) {
+      errors.push(`hooks.toolAfter.match.tools[${index}] may use * only as the last character (a prefix).`);
     }
   }
   return errors;
@@ -107,9 +157,40 @@ export function promptHookOf(record: RaviAppManifestRecord): AppPromptHookDeclar
   };
 }
 
+/** The `toolAfter` hook of a valid manifest, or null. */
+export function toolAfterHookOf(record: RaviAppManifestRecord): AppToolAfterHookDeclaration | null {
+  const manifest = record.manifest;
+  if (!record.valid || !manifest || !isObject(manifest.hooks)) return null;
+  const hook = manifest.hooks.toolAfter;
+  if (!isObject(hook) || typeof hook.operation !== "string" || !hook.operation.trim()) return null;
+  const tools = isObject(hook.match) && Array.isArray(hook.match.tools) ? hook.match.tools : [];
+  return {
+    operation: hook.operation.trim(),
+    timeoutMs: typeof hook.timeoutMs === "number" ? hook.timeoutMs : APP_TOOL_AFTER_HOOK_DEFAULT_TIMEOUT_MS,
+    tools: tools.filter((entry): entry is string => typeof entry === "string").map((entry) => entry.trim()),
+  };
+}
+
+/** Whether `toolName` (the name the provider reported and the name the core resolves) is one the app asked to see. */
+export function toolAfterMatches(hook: AppToolAfterHookDeclaration, names: readonly string[]): boolean {
+  if (hook.tools.length === 0) return true;
+  return hook.tools.some((pattern) =>
+    names.some((name) => (pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern)),
+  );
+}
+
 /** The command the prompt hook runs, as written in the manifest (trimmed), or "" when it declares none. */
 export function promptHookCommand(record: RaviAppManifestRecord): string {
   const hook = promptHookOf(record);
+  const operations = record.manifest?.operations;
+  if (!hook || !isObject(operations)) return "";
+  const operation = operations[hook.operation];
+  return isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
+}
+
+/** The command the toolAfter hook runs, as written in the manifest (trimmed), or "" when it declares none. */
+export function toolAfterHookCommand(record: RaviAppManifestRecord): string {
+  const hook = toolAfterHookOf(record);
   const operations = record.manifest?.operations;
   if (!hook || !isObject(operations)) return "";
   const operation = operations[hook.operation];

@@ -10110,6 +10110,16 @@ class RaviSchemas {
               }
             ]
           },
+          "toolAfterOperation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "valid": {
             "type": "boolean"
           }
@@ -10118,6 +10128,7 @@ class RaviSchemas {
           "app",
           "hooks",
           "promptOperation",
+          "toolAfterOperation",
           "valid"
         ],
         "type": "object"
@@ -10198,7 +10209,7 @@ class RaviSchemas {
       "type": "string"
     },
     "hook": {
-      "description": "Only this hook (default: every hook)",
+      "description": "Only this hook: prompt or tool-after (default: every hook)",
       "type": "string"
     }
   },
@@ -10267,7 +10278,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "hook": {
-      "description": "Hook to switch on (only prompt in this version)",
+      "description": "Hook to switch on: prompt (default) or tool-after",
       "type": "string"
     }
   },
@@ -117520,6 +117531,45 @@ class RaviSchemas {
                   ],
                   "type": "object"
                 },
+                "lenses": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lens": {
+                        "enum": [
+                          "security",
+                          "correctness"
+                        ],
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "publishPending": {
+                        "type": "boolean"
+                      },
+                      "replayed": {
+                        "type": "boolean"
+                      },
+                      "requestId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "lens",
+                      "requestId",
+                      "replayed",
+                      "provider",
+                      "model",
+                      "publishPending"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "model": {
                   "type": "string"
                 },
@@ -117533,6 +117583,15 @@ class RaviSchemas {
                   "type": "boolean"
                 },
                 "requestId": {
+                  "type": "string"
+                },
+                "riskReasons": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "runtimeNote": {
                   "type": "string"
                 },
                 "status": {

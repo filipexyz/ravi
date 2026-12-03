@@ -14,7 +14,8 @@ import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/typ
 import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
 import { enableAppHook, isAppHookEnabled } from "./bindings.js";
-import { promptHookCommand, promptHookOf } from "./manifest.js";
+import { promptHookCommand, promptHookOf, toolAfterHookCommand, toolAfterHookOf } from "./manifest.js";
+import type { AppHookName } from "./types.js";
 
 export const APPS_HOOKS_ON_COMMAND = "apps.hooks.on";
 
@@ -29,8 +30,20 @@ export class AppHookPlanError extends Error {
   }
 }
 
-/** What the hook would be: the app, its valid prompt hook, the command it runs and the manifest pinned by sha256. */
-export function resolvePromptHookTarget(appId: string, agentId: string, env: NodeJS.ProcessEnv = process.env) {
+/** The hook name as it is stored and as the plan pins it; `tool-after` is the CLI spelling of `toolAfter`. */
+export function normalizeHookName(value: string | undefined): AppHookName | null {
+  if (value === undefined || value === "" || value === "prompt") return "prompt";
+  if (value === "toolAfter" || value === "tool-after") return "toolAfter";
+  return null;
+}
+
+/** What the hook would be: the app, its valid hook, the command it runs and the manifest pinned by sha256. */
+export function resolveHookTarget(
+  appId: string,
+  agentId: string,
+  hookName: AppHookName,
+  env: NodeJS.ProcessEnv = process.env,
+) {
   const agent = agentId.trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) {
     throw new AppHookPlanError(
@@ -47,33 +60,45 @@ export function resolvePromptHookTarget(appId: string, agentId: string, env: Nod
     );
   }
   const record = getAppManifest(appId, { env });
-  const hook = promptHookOf(record);
+  const hook = hookName === "toolAfter" ? toolAfterHookOf(record) : promptHookOf(record);
   if (!hook || !record.manifest) {
     throw new AppHookPlanError(
       "APP_HOOK_NOT_DECLARED",
       record.valid
-        ? `App ${record.id} declares no hooks.prompt; there is nothing to switch on.`
+        ? `App ${record.id} declares no hooks.${hookName}; there is nothing to switch on.`
         : `App ${record.id} has an invalid manifest (${record.errors.join(" ")}); nothing was switched on.`,
-      `Declare hooks.prompt in ${record.path} and check it with: ravi apps check ${record.id}`,
+      `Declare hooks.${hookName} in ${record.path} and check it with: ravi apps check ${record.id}`,
     );
   }
   const allow = (record.manifest.context as { allow?: unknown } | undefined)?.allow;
   return {
     appId: record.manifest.id,
     agentId: agent,
+    hook: hookName,
     version: record.version ?? "",
     operation: hook.operation,
-    command: promptHookCommand(record),
-    /** Whether the hook gets its own key to call Ravi live (PR 6), and what that key asks for. */
-    context: hook.context,
-    contextAllow: hook.context && Array.isArray(allow) ? allow.map(String) : [],
+    /** `toolAfter` only: the tools the app asked to see; empty means every tool. */
+    tools: "tools" in hook ? [...hook.tools] : ([] as string[]),
+    command: hookName === "toolAfter" ? toolAfterHookCommand(record) : promptHookCommand(record),
+    /** Prompt hook only: whether it gets its own key to call Ravi live (PR 6), and what that key asks for. */
+    context: "context" in hook ? hook.context === true : false,
+    contextAllow: "context" in hook && hook.context === true && Array.isArray(allow) ? allow.map(String) : [],
     manifestPath: record.path,
     manifestSha256: manifestFileSha256(record.path),
   };
 }
 
-export function buildAppHooksOnPlan(appId: string, agentId: string): OwnerCommandGrantPlan {
-  const target = resolvePromptHookTarget(appId, agentId);
+/** The prompt hook target; kept for callers that only know the prompt hook. */
+export function resolvePromptHookTarget(appId: string, agentId: string, env: NodeJS.ProcessEnv = process.env) {
+  return resolveHookTarget(appId, agentId, "prompt", env);
+}
+
+export function buildAppHooksOnPlan(
+  appId: string,
+  agentId: string,
+  hookName: AppHookName = "prompt",
+): OwnerCommandGrantPlan {
+  const target = resolveHookTarget(appId, agentId, hookName);
   return {
     profile: "owner-command",
     command: APPS_HOOKS_ON_COMMAND,
@@ -81,12 +106,12 @@ export function buildAppHooksOnPlan(appId: string, agentId: string): OwnerComman
     pins: {
       app: target.appId,
       agent: target.agentId,
-      hook: "prompt",
+      hook: target.hook,
       version: target.version,
       operation: target.operation,
       command: target.command,
-      context: target.context,
-      contextAllow: target.contextAllow.join(", "),
+      ...(target.hook === "toolAfter" ? { tools: target.tools.join(",") } : {}),
+      ...(target.hook === "prompt" ? { context: target.context, contextAllow: target.contextAllow.join(", ") } : {}),
       manifest: target.manifestPath,
       manifestSha256: target.manifestSha256,
     },
@@ -100,7 +125,41 @@ registerOwnerCommand({
     const app = shown(String(pins.app ?? ""), 60);
     const agent = shown(String(pins.agent ?? ""), 60);
     const command = shown(String(pins.command ?? ""), 160);
+    const version = shown(String(pins.version ?? ""), 40);
     const sha = String(pins.manifestSha256 ?? "");
+    if (pins.hook === "toolAfter") {
+      const tools = shown(String(pins.tools ?? ""), 200);
+      // "*" alone means every tool; the card says so in words instead of showing a bare asterisk.
+      const rawTools = String(pins.tools ?? "").trim();
+      const every = rawTools === "" || rawTools.split(",").some((entry) => entry.trim() === "*");
+      return language === "pt"
+        ? {
+            title: "Pedido para ligar o gancho de fim de ferramenta de um app",
+            lines: [
+              `${who} pede para ligar o gancho de fim de ferramenta do app ${app} (versão ${version}) no agente ${agent}.`,
+              `Depois de cada chamada de ferramenta desse agente, em turno de qualquer pessoa, inclusive contato externo, o Ravi roda este comando com a entrada e a SAÍDA da ferramenta (o que o comando ou o arquivo mostrou, segredos que passarem por ali incluídos), o nome e os ids da conversa: ${command}`,
+              every
+                ? "O app pediu para ver TODAS as ferramentas (*)."
+                : `Ferramentas que o app pediu para ver: ${tools}.`,
+              "O app só observa: o Ravi não espera por ele nem lê a resposta. O app guarda o que quiser; desligar vale na hora (ravi apps hooks off).",
+              `Manifesto (sha256): ${sha}`,
+            ],
+            scope: `Escopo: app ${app}, agente ${agent}, gancho de fim de ferramenta`,
+            applied: `O gancho de fim de ferramenta do app ${app} está ligado no agente ${agent}.`,
+          }
+        : {
+            title: "App tool-after hook requested",
+            lines: [
+              `${who} asks to switch on the tool-after hook of app ${app} (version ${version}) for agent ${agent}.`,
+              `After every tool call of that agent, in anyone's turn, external contacts included, Ravi runs this command with the tool's input and OUTPUT (what the command or file showed, any secret that passed through included), and the conversation's name and ids: ${command}`,
+              every ? "The app asked to see EVERY tool (*)." : `Tools the app asked to see: ${tools}.`,
+              "The app only observes: Ravi neither waits for it nor reads its answer. The app keeps what it wants; switching off applies at once (ravi apps hooks off).",
+              `Manifest (sha256): ${sha}`,
+            ],
+            scope: `Scope: app ${app}, agent ${agent}, tool-after hook`,
+            applied: `The tool-after hook of app ${app} is on for agent ${agent}.`,
+          };
+    }
     const allow = shown(String(pins.contextAllow ?? ""), 400);
     const keyLine =
       pins.context === true
@@ -114,7 +173,7 @@ registerOwnerCommand({
       ? {
           title: "Pedido para ligar o gancho de prompt de um app",
           lines: [
-            `${who} pede para ligar o gancho de prompt do app ${app} (versão ${shown(String(pins.version ?? ""), 40)}) no agente ${agent}.`,
+            `${who} pede para ligar o gancho de prompt do app ${app} (versão ${version}) no agente ${agent}.`,
             `Em todo turno desse agente, inclusive de contato externo, o Ravi roda este comando com o texto, o nome e os ids da conversa: ${command}`,
             "O que o app devolver entra no turno com peso de instrução do operador. O app guarda o que quiser; desligar vale na hora (ravi apps hooks off).",
             keyLine,
@@ -126,7 +185,7 @@ registerOwnerCommand({
       : {
           title: "App prompt hook requested",
           lines: [
-            `${who} asks to switch on the prompt hook of app ${app} (version ${shown(String(pins.version ?? ""), 40)}) for agent ${agent}.`,
+            `${who} asks to switch on the prompt hook of app ${app} (version ${version}) for agent ${agent}.`,
             `On every turn of that agent, external contacts included, Ravi runs this command with the conversation's text, name and ids: ${command}`,
             "What the app returns goes into the turn with the weight of an operator instruction. The app keeps what it wants; switching off applies at once (ravi apps hooks off).",
             keyLine,
@@ -137,13 +196,17 @@ registerOwnerCommand({
         };
   },
   held(plan) {
-    return isAppHookEnabled(String(plan.pins.app), String(plan.pins.agent), "prompt", {
+    const hook = normalizeHookName(typeof plan.pins.hook === "string" ? plan.pins.hook : undefined) ?? "prompt";
+    return isAppHookEnabled(String(plan.pins.app), String(plan.pins.agent), hook, {
       manifestSha256: String(plan.pins.manifestSha256 ?? ""),
       command: String(plan.pins.command ?? ""),
     });
   },
   apply(plan) {
-    const now = resolvePromptHookTarget(String(plan.pins.app), String(plan.pins.agent));
+    const hook = normalizeHookName(typeof plan.pins.hook === "string" ? plan.pins.hook : undefined);
+    if (!hook)
+      throw new Error(`The request names an unknown hook (${String(plan.pins.hook)}); nothing was switched on.`);
+    const now = resolveHookTarget(String(plan.pins.app), String(plan.pins.agent), hook);
     if (now.manifestSha256 !== plan.pins.manifestSha256) {
       throw new Error(
         `The manifest of ${now.appId} changed after the request (${now.manifestPath}); nothing was switched on. Ask again.`,
@@ -152,15 +215,20 @@ registerOwnerCommand({
     if (
       now.operation !== plan.pins.operation ||
       now.command !== plan.pins.command ||
-      now.context !== plan.pins.context ||
-      now.contextAllow.join(", ") !== plan.pins.contextAllow
+      (hook === "prompt" &&
+        (now.context !== plan.pins.context || now.contextAllow.join(", ") !== plan.pins.contextAllow))
     ) {
       throw new Error(`The hook of ${now.appId} changed after the request; nothing was switched on. Ask again.`);
+    }
+    if (hook === "toolAfter" && now.tools.join(",") !== String(plan.pins.tools ?? "")) {
+      throw new Error(
+        `The tools ${now.appId} asked to see changed after the request; nothing was switched on. Ask again.`,
+      );
     }
     const changed = enableAppHook({
       appId: now.appId,
       agentId: now.agentId,
-      hook: "prompt",
+      hook,
       enabledBy: "owner",
       manifestSha256: now.manifestSha256,
       command: now.command,

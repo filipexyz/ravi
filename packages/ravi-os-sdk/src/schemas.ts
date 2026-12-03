@@ -10036,6 +10036,16 @@ export const AppsHooksListReturnSchema = {
               }
             ]
           },
+          "toolAfterOperation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "valid": {
             "type": "boolean"
           }
@@ -10044,6 +10054,7 @@ export const AppsHooksListReturnSchema = {
           "app",
           "hooks",
           "promptOperation",
+          "toolAfterOperation",
           "valid"
         ],
         "type": "object"
@@ -10123,7 +10134,7 @@ export const AppsHooksOffInputSchema = {
       "type": "string"
     },
     "hook": {
-      "description": "Only this hook (default: every hook)",
+      "description": "Only this hook: prompt or tool-after (default: every hook)",
       "type": "string"
     }
   },
@@ -10190,7 +10201,7 @@ export const AppsHooksOnInputSchema = {
       "type": "boolean"
     },
     "hook": {
-      "description": "Hook to switch on (only prompt in this version)",
+      "description": "Hook to switch on: prompt (default) or tool-after",
       "type": "string"
     }
   },
@@ -116148,6 +116159,45 @@ export const SessionsReportReturnSchema = {
                   ],
                   "type": "object"
                 },
+                "lenses": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lens": {
+                        "enum": [
+                          "security",
+                          "correctness"
+                        ],
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "publishPending": {
+                        "type": "boolean"
+                      },
+                      "replayed": {
+                        "type": "boolean"
+                      },
+                      "requestId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "lens",
+                      "requestId",
+                      "replayed",
+                      "provider",
+                      "model",
+                      "publishPending"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "model": {
                   "type": "string"
                 },
@@ -116161,6 +116211,15 @@ export const SessionsReportReturnSchema = {
                   "type": "boolean"
                 },
                 "requestId": {
+                  "type": "string"
+                },
+                "riskReasons": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "runtimeNote": {
                   "type": "string"
                 },
                 "status": {

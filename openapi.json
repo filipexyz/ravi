@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "16a2124e30b4b39e"
+    "version": "1c750743c970c487"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11309,6 +11309,16 @@
                               }
                             ]
                           },
+                          "toolAfterOperation": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "valid": {
                             "type": "boolean"
                           }
@@ -11317,6 +11327,7 @@
                           "app",
                           "hooks",
                           "promptOperation",
+                          "toolAfterOperation",
                           "valid"
                         ],
                         "type": "object"
@@ -11418,7 +11429,7 @@
                     "type": "string"
                   },
                   "hook": {
-                    "description": "Only this hook (default: every hook)",
+                    "description": "Only this hook: prompt or tool-after (default: every hook)",
                     "type": "string"
                   }
                 },
@@ -11513,7 +11524,7 @@
                     "type": "boolean"
                   },
                   "hook": {
-                    "description": "Hook to switch on (only prompt in this version)",
+                    "description": "Hook to switch on: prompt (default) or tool-after",
                     "type": "string"
                   }
                 },
@@ -11635,7 +11646,7 @@
           }
         },
         "security": [],
-        "summary": "Switch an app's prompt hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel",
+        "summary": "Switch an app's prompt or tool-after hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel",
         "tags": [
           "apps"
         ]
@@ -133112,6 +133123,45 @@
                                   ],
                                   "type": "object"
                                 },
+                                "lenses": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "lens": {
+                                        "enum": [
+                                          "security",
+                                          "correctness"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "model": {
+                                        "type": "string"
+                                      },
+                                      "provider": {
+                                        "type": "string"
+                                      },
+                                      "publishPending": {
+                                        "type": "boolean"
+                                      },
+                                      "replayed": {
+                                        "type": "boolean"
+                                      },
+                                      "requestId": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "lens",
+                                      "requestId",
+                                      "replayed",
+                                      "provider",
+                                      "model",
+                                      "publishPending"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
                                 "model": {
                                   "type": "string"
                                 },
@@ -133125,6 +133175,15 @@
                                   "type": "boolean"
                                 },
                                 "requestId": {
+                                  "type": "string"
+                                },
+                                "riskReasons": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                },
+                                "runtimeNote": {
                                   "type": "string"
                                 },
                                 "status": {

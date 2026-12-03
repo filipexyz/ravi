@@ -1809,6 +1809,7 @@ export type AppsHooksListReturn = {
     app: string;
     hooks: string[];
     promptOperation: string | null;
+    toolAfterOperation: string | null;
     valid: boolean;
   }>;
   pagination: {
@@ -22573,11 +22574,21 @@ export type SessionsReportReturn = ({
       completedAt: string | null;
       name: string;
     };
+    lenses?: Array<{
+      lens: "security" | "correctness";
+      model: string;
+      provider: string;
+      publishPending: boolean;
+      replayed: boolean;
+      requestId: string;
+    }>;
     model: string;
     provider: string;
     publishPending: boolean;
     replayed: boolean;
     requestId: string;
+    riskReasons?: string[];
+    runtimeNote?: string;
     status: "dispatched";
   }) | ({
     reason: string;
