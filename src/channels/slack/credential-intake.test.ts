@@ -35,6 +35,7 @@ import {
   CREDENTIAL_INTAKE_SUBMIT,
   CREDENTIAL_INTAKE_APP_BLOCK,
   CREDENTIAL_INTAKE_BOT_BLOCK,
+  credentialIntakeRefusalLevel,
   handleCredentialIntakeEnvelope,
   type CredentialIntakeDependencies,
   type CredentialIntakeRefusal,
@@ -750,15 +751,184 @@ describe("Slack private credential intake boundary", () => {
     await h.open("intake-request-that-does-not-exist");
 
     expect(refusals.map((refusal) => refusal.reason)).toEqual([
-      "request_mismatch",
+      "request_team_or_user_mismatch",
       "already_opened",
       "request_expired",
-      "request_mismatch",
+      "request_unknown",
     ]);
     expect(refusals.map((refusal) => refusal.requestFound)).toEqual([true, true, true, false]);
     expect(refusals.every((refusal) => refusal.accountId === "slack-test")).toBe(true);
     expect(JSON.stringify(refusals)).not.toContain(SECRET);
     expect(h.published).toEqual([]);
+  });
+
+  describe("names every refusal reason (review N1 of #1246)", () => {
+    function openEnvelope(id: string, patch: Record<string, unknown> = {}): SlackSocketEnvelope {
+      return {
+        envelope_id: "envelope-open",
+        type: "interactive",
+        payload: {
+          type: "block_actions",
+          team: { id: "T1" },
+          user: { id: "U1" },
+          channel: { id: "C1" },
+          trigger_id: "fresh-trigger",
+          actions: [{ action_id: CREDENTIAL_INTAKE_OPEN, value: id }],
+          response_url: RESPONSE_URL,
+          ...patch,
+        },
+      };
+    }
+
+    async function refusalsOf(
+      envelope: SlackSocketEnvelope,
+      options: {
+        directSocketMode?: boolean;
+        dependencies?: Partial<CredentialIntakeDependencies>;
+        viewsOpenOk?: boolean;
+      } = {},
+    ): Promise<CredentialIntakeRefusal[]> {
+      const refusals: CredentialIntakeRefusal[] = [];
+      const client = {
+        viewsOpen: mock(async () => (options.viewsOpenOk === false ? { ok: false } : { ok: true, view: { id: "V1" } })),
+        viewsUpdate: mock(async () => ({ ok: true, view: { id: "V1" } })),
+        postEphemeral: mock(async () => ({ channel: "C1", ts: "1.1", messageId: "1.1", raw: { ok: true } })),
+      } as unknown as SlackWebApiClient;
+      await handleCredentialIntakeEnvelope({
+        envelope,
+        accountId: "slack-test",
+        instanceId: "slack-test",
+        directSocketMode: options.directSocketMode ?? true,
+        client,
+        ack: async () => {},
+        dependencies: {
+          authorize: () => "contact-1",
+          ...options.dependencies,
+          refused: (refusal) => refusals.push(refusal),
+        },
+      });
+      return refusals;
+    }
+
+    async function opened(target = metadata.target, extra: Partial<IntakeMetadata> = {}): Promise<IntakeRequest> {
+      const request = createIntakeRequest({ ...metadata, target, ...extra });
+      expect(await refusalsOf(openEnvelope(request.id))).toEqual([]);
+      return request;
+    }
+
+    const emptySecret = (id: string) =>
+      submission(id, {
+        view: {
+          id: "V1",
+          callback_id: CREDENTIAL_INTAKE_SUBMIT,
+          private_metadata: id,
+          state: { values: { [CREDENTIAL_INTAKE_SECRET_BLOCK]: { [CREDENTIAL_INTAKE_SECRET_ACTION]: { value: "" } } } },
+        },
+      });
+
+    const cases: Array<[string, () => Promise<CredentialIntakeRefusal[]>]> = [
+      [
+        "not_direct_socket_mode",
+        async () => refusalsOf(openEnvelope(createIntakeRequest(metadata).id), { directSocketMode: false }),
+      ],
+      [
+        "missing_interaction_fields",
+        async () => refusalsOf(openEnvelope(createIntakeRequest(metadata).id, { user: undefined })),
+      ],
+      ["request_unknown", async () => refusalsOf(openEnvelope("intake-request-that-does-not-exist"))],
+      [
+        "request_account_mismatch",
+        async () => refusalsOf(openEnvelope(createIntakeRequest({ ...metadata, accountId: "slack-other" }).id)),
+      ],
+      [
+        "request_team_or_user_mismatch",
+        async () => refusalsOf(openEnvelope(createIntakeRequest(metadata).id, { user: { id: "U2" } })),
+      ],
+      [
+        "actor_not_authorized",
+        async () =>
+          refusalsOf(openEnvelope(createIntakeRequest(metadata).id), { dependencies: { authorize: () => null } }),
+      ],
+      ["view_mismatch", async () => refusalsOf(submission(createIntakeRequest(metadata).id))],
+      [
+        "missing_trigger",
+        async () => refusalsOf(openEnvelope(createIntakeRequest(metadata).id, { trigger_id: undefined })),
+      ],
+      [
+        "wrong_channel",
+        async () => refusalsOf(openEnvelope(createIntakeRequest(metadata).id, { channel: { id: "C2" } })),
+      ],
+      ["already_opened", async () => refusalsOf(openEnvelope((await opened()).id))],
+      [
+        "request_not_open",
+        async () => {
+          const request = createIntakeRequest(metadata);
+          return refusalsOf(openEnvelope(request.id), {
+            dependencies: { getRequest: () => ({ ...request, status: "cancelled" }) },
+          });
+        },
+      ],
+      [
+        "request_expired",
+        async () => refusalsOf(openEnvelope(createIntakeRequest(metadata, { now: Date.now() - 700_000 }).id)),
+      ],
+      [
+        "modal_not_opened",
+        async () => refusalsOf(openEnvelope(createIntakeRequest(metadata).id), { viewsOpenOk: false }),
+      ],
+      [
+        "unexpected_interaction",
+        async () => {
+          const request = createIntakeRequest(metadata);
+          return refusalsOf(
+            openEnvelope(request.id, {
+              actions: [{ action_id: `${CREDENTIAL_INTAKE_OPEN}-other`, value: request.id }],
+            }),
+          );
+        },
+      ],
+      [
+        "slack_tokens_invalid",
+        async () => refusalsOf(submission((await opened("connection:slack:table", { backend: "file" })).id)),
+      ],
+      ["secret_invalid", async () => refusalsOf(emptySecret((await opened()).id))],
+    ];
+
+    it.each(cases)("%s", async (reason, run) => {
+      const refusals = await run();
+      expect(refusals.map((refusal) => refusal.reason)).toEqual([reason]);
+      expect(JSON.stringify(refusals)).not.toContain(SECRET);
+    });
+
+    it("reports requestFound only after the request was looked up", async () => {
+      const before = await refusalsOf(openEnvelope(createIntakeRequest(metadata).id), { directSocketMode: false });
+      expect(before[0]).not.toHaveProperty("requestFound");
+      const after = await refusalsOf(openEnvelope("intake-request-that-does-not-exist"));
+      expect(after[0]?.requestFound).toBe(false);
+    });
+
+    it("logs routine refusals at info and the ones that suggest tampering at warn (review N2 of #1246)", () => {
+      for (const reason of [
+        "already_opened",
+        "request_expired",
+        "request_not_open",
+        "secret_invalid",
+        "slack_tokens_invalid",
+      ] as const) {
+        expect(credentialIntakeRefusalLevel(reason), reason).toBe("info");
+      }
+      for (const reason of [
+        "request_unknown",
+        "request_account_mismatch",
+        "request_team_or_user_mismatch",
+        "actor_not_authorized",
+        "view_mismatch",
+        "wrong_channel",
+        "not_direct_socket_mode",
+      ] as const) {
+        expect(credentialIntakeRefusalLevel(reason), reason).toBe("warn");
+      }
+    });
   });
 
   it("gives expired invitations private feedback only to the authorized bound human", async () => {

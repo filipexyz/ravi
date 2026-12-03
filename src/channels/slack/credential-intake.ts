@@ -34,7 +34,9 @@ const log = logger.child("channels:slack:credential-intake");
 export type CredentialIntakeRefusalReason =
   | "not_direct_socket_mode"
   | "missing_interaction_fields"
-  | "request_mismatch"
+  | "request_unknown"
+  | "request_account_mismatch"
+  | "request_team_or_user_mismatch"
   | "actor_not_authorized"
   | "view_mismatch"
   | "missing_trigger"
@@ -52,8 +54,27 @@ export interface CredentialIntakeRefusal {
   readonly accountId: string;
   /** Slack's interaction type when it is one the intake handles, "other" otherwise. */
   readonly interaction: "block_actions" | "view_submission" | "view_closed" | "other";
-  /** Whether the request id named an intake request that exists (a forged or stale id does not). */
-  readonly requestFound: boolean;
+  /**
+   * Whether the request id named an intake request that exists (a forged or stale id does not); absent when
+   * the refusal came before the lookup. The report is for diagnosis, not correlation: it carries no request id.
+   */
+  readonly requestFound?: boolean;
+}
+
+/**
+ * Refusals a person causes in normal use (a second click, an invitation that expired or closed, an empty or
+ * oversized field) log at info; the rest at warn, since they point at a forged or broken interaction.
+ */
+const ROUTINE_REFUSALS: ReadonlySet<CredentialIntakeRefusalReason> = new Set<CredentialIntakeRefusalReason>([
+  "already_opened",
+  "request_expired",
+  "request_not_open",
+  "secret_invalid",
+  "slack_tokens_invalid",
+]);
+
+export function credentialIntakeRefusalLevel(reason: CredentialIntakeRefusalReason): "info" | "warn" {
+  return ROUTINE_REFUSALS.has(reason) ? "info" : "warn";
 }
 
 class IntakeDenied extends Error {
@@ -85,7 +106,8 @@ const defaultDependencies: CredentialIntakeDependencies = {
   cancel: cancelIntakeRequest,
   complete: completeIntakeRequest,
   store: storeIntakeSecret,
-  refused: (refusal) => log.warn("Slack credential intake refused", { ...refusal }),
+  refused: (refusal) =>
+    log[credentialIntakeRefusalLevel(refusal.reason)]("Slack credential intake refused", { ...refusal }),
   authorize: (request, userId, instanceId) => {
     // The human handoff outlives its issuing turn; recheck the agent's current
     // authority, not the expired turn context or a client-supplied capability.
@@ -333,7 +355,7 @@ export async function handleCredentialIntakeEnvelope(input: {
   let openedViewId: string | undefined;
   let feedbackRequest: IntakeRequest | undefined;
   let replayView: Record<string, unknown> | undefined;
-  let requestFound = false;
+  let requestFound: boolean | undefined;
   const ack = async (response?: Record<string, unknown>) => {
     if (acknowledged) return;
     acknowledged = true;
@@ -343,14 +365,10 @@ export async function handleCredentialIntakeEnvelope(input: {
     if (!input.directSocketMode) throw new IntakeDenied("not_direct_socket_mode");
     if (!requestId || !teamId || !userId) throw new IntakeDenied("missing_interaction_fields");
     const authorizeRequest = (request: IntakeRequest | null): string => {
-      if (
-        !request ||
-        request.id !== requestId ||
-        request.accountId !== input.accountId ||
-        request.teamId !== teamId ||
-        request.userId !== userId
-      )
-        throw new IntakeDenied("request_mismatch");
+      if (!request || request.id !== requestId) throw new IntakeDenied("request_unknown");
+      if (request.accountId !== input.accountId) throw new IntakeDenied("request_account_mismatch");
+      if (request.teamId !== teamId || request.userId !== userId)
+        throw new IntakeDenied("request_team_or_user_mismatch");
       const actorContactId = deps.authorize(request, userId, input.instanceId);
       if (!actorContactId || (request.actorContactId && request.actorContactId !== actorContactId))
         throw new IntakeDenied("actor_not_authorized");
@@ -387,7 +405,7 @@ export async function handleCredentialIntakeEnvelope(input: {
     const request = deps.getRequest(requestId);
     requestFound = request !== null;
     const actorContactId = authorizeRequest(request);
-    if (!request) throw new IntakeDenied("request_mismatch");
+    if (!request) throw new IntakeDenied("request_unknown");
     feedbackRequest = request;
     const binding = { accountId: input.accountId, teamId, userId, actorContactId, ...(viewId ? { viewId } : {}) };
     if (kind === "view_closed") {
@@ -478,7 +496,7 @@ export async function handleCredentialIntakeEnvelope(input: {
           accountId: input.accountId,
           interaction:
             kind === "block_actions" || kind === "view_submission" || kind === "view_closed" ? kind : "other",
-          requestFound,
+          ...(requestFound === undefined ? {} : { requestFound }),
         });
       } catch {
         // no-cause: reporting a refusal to the operator never changes what the person reads.

@@ -751,7 +751,7 @@ export class SlackWebApiClient {
         error.host,
         error.connectionCode,
         error.cause,
-        "the file content was uploaded but not shared",
+        "the file content was uploaded but not shared, and a retry uploads it again",
       );
     }
     return { fileId, raw };
