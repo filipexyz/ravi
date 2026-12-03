@@ -38,6 +38,7 @@ ravi pr publish --execute --json \
 | `PUBLICATION_TIMEOUT` (`uncertain: true`) | pode ter subido parte: confira o head por REST (`gh api repos/<r>/git/ref/heads/<branch>`) e repita o **mesmo** comando com `--expect-sha` |
 | `PR_PUBLICATION_INCOMPLETE` | confira por REST o que já existe e repita o mesmo comando, sem upload novo |
 | `GITHUB_SECRET_DETECTED` (push protection, 422) | o blob tem algo com formato de token; em fixture, monte a string em tempo de execução |
+| `REMOTE_REF_CHANGED` / `NON_FAST_FORWARD` | o GitHub devolveu outro ref ou o remoto andou: confira por REST se o head remoto já é o seu SHA (a corrida interna às vezes publica e ainda assim reclama); se não é, integre o remoto por merge ou escolha outro branch |
 | `RUNTIME_CONTEXT_INACTIVE` | o turno fechou no meio; refaça com o turno aberto |
 | 403 `mutate:pr:publish` | a sessão não tem o grant; leve ao operador, não amplie por conta própria |
 | `PUBLICATION_SESSION_REQUIRED` / `SESSION_NOT_FOUND` | `--reply-session <sessão>` depende do tipo de turno: turno de `Execute` vindo do pai pede a flag com a sessão que recebe o follow de CI; turno de gatilho (gh-follow) recusa a flag; em sessão comum ela tem de ser a própria sessão. A flag não dá autoridade |
@@ -65,6 +66,7 @@ ravi sessions report "PR #123 pronta em <sha7>, QG verde" \
 - `--awaiting` aceita `review|merge|decision|dispatch|instruction`; o pai é lembrado aos 15 min e o dono aos 45.
 - Decisão do humano: `--awaiting decision --ask "<uma linha>" [--options "a; b"] [--recommend "<uma opção>"]`. Relatório longo sem `--ask` é recusado.
 - A revisão independente só é despachada pelo runtime com o `Quality Gate` verde no SHA. Se o `report` voltar `reviewDispatch: skipped` ("no quality gate check-run on this SHA" ou "thread does not follow <PR>"), espere o QG fechar e repita o `report`; se a thread não seguia a PR, o pai despacha à mão.
+- Em PR de **risco ALTO** (permissão, credencial, aprovação, contexto, hook, rede, remoção de validação, assinatura, CI) a revisão por lentes tem duas leituras no mesmo SHA: segurança e correção/spec, por modelos diferentes do autor. Nenhuma PR é mergeada sem veredito MERGEÁVEL no SHA do merge.
 - Revisão só vale **por SHA** e depois do `Quality Gate` verde nesse SHA. O revisor nunca é o autor (outro modelo). Achados vão em arquivo e o `report` aponta o caminho.
 - Termine **todo** turno de thread com uma linha de estado, mesmo que seja "ainda rodando: X".
 
@@ -83,6 +85,7 @@ ravi sessions close-thread --session <sessão> --return "<resultado curto>"
 - `--effort` é proporcional ao trabalho: `medium` para executar plano pronto; `high` para revisão e bug de causa desconhecida; `ultra` só para desenho do zero.
 - `--workspace-from <agente>` sobe a thread lendo as instruções (`AGENTS.md`) de outro agente, mantendo agente, permissões e pasta do pai; exige permissão de modificar esse agente e é recusado em turno de pessoa limitada. `--clean-context` sobe sem as instruções de workspace.
 - `thread-send` devolve `Receipt: queued|duplicate`; repetir o mesmo comando em 60 s é seguro com `--idempotency-key`. Saída vazia com exit 0 sob carga não é "entregue": confira em `sessions threads`.
+- `thread-send` enfileira atrás do turno em andamento (padrão). `--steer` e `--immediate` interrompem o turno vivo e **descartam** o trabalho dele: use só quando a instrução não pode esperar. Instrução enviada não se recolhe: uma mensagem nova fica atrás das antigas na fila.
 - `close-thread` pede `--session`; o posicional dá `USAGE_ERROR` sem barulho.
 - Trabalho de natureza nova abre thread nova; `thread-send` só continua o mesmo objetivo.
 
