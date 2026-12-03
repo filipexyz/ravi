@@ -364,6 +364,6 @@ ravi observers list --session <session>
 
 ### Limitações conhecidas
 
-- Bindings antigos não são removidos automaticamente quando a tag muda. O observer antigo continua bound até intervenção manual (`ravi observers refresh` depois de ajustar a rule, ou expiração natural).
+- Bindings antigos não são removidos automaticamente quando a tag muda. O observer antigo continua bound até intervenção manual (`ravi observers refresh <session> --reconcile full-reconcile`, ou expiração natural; o modo padrão `attach-missing` só anexa o que falta e NÃO remove o binding antigo).
 - Para sessões DM-per-peer (1 contato por sessão), o fluxo é determinístico. Em sessões `main` ou de grupo, vários contatos podem coexistir e cada um carrega suas tags.
 - `defaultContactTags` aplica só na criação. Se você precisa retaguear contatos existentes para inseri-los no fluxo, faça via `ravi contacts tag <id> <tag>` em lote.
