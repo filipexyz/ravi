@@ -143,6 +143,15 @@ export function findRecentlyRejectedGrantRequest(plan: GrantRequestPlan, since: 
  * An identical ask that is still open: same contact, chat and profile. Asking
  * twice must not send the approver two prompts.
  */
+/** Every request still waiting for a decision. */
+export function listOpenGrantRequests(now: number): GrantRequestRecord[] {
+  ensureTables();
+  const rows = getDb()
+    .prepare("SELECT * FROM permission_grant_requests WHERE status = 'pending' AND expires_at > ? ORDER BY created_at")
+    .all(now) as GrantRequestRow[];
+  return rows.map(rowToRecord);
+}
+
 export function findOpenGrantRequest(plan: GrantRequestPlan, now: number): GrantRequestRecord | null {
   ensureTables();
   const rows = getDb()

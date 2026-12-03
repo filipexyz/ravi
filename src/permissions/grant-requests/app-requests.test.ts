@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   APPROVAL_TEST_LEAD_PHONE,
@@ -16,11 +26,16 @@ import {
   buildAppRollbackPlan,
   buildAppTrustPlan,
   buildOfficialAppPlan,
+  OFFICIAL_REQUESTS_PENDING_MAX,
 } from "../../apps/owner-request.js";
 import { addBlock, buildIndex, signFile, writeKeysFile } from "../../apps/store/index-build.js";
 import {
   commitChange,
   prepareOfficialInstall,
+  pruneStagedChanges,
+  requestStagingRoot,
+  STAGED_REQUEST_MAX,
+  STAGED_REQUEST_TTL_MS,
   setExposure,
   type StoreOperationContext,
   uninstallApp,
@@ -83,6 +98,27 @@ function manifest(id: string, extra: Record<string, unknown> = {}) {
     permissions: { required: [], optional: [], mutating: [] },
     sandbox: { callableFromRestrictedTurns: true },
     ...extra,
+  };
+}
+
+/** A rollback plan whose grants change, as the store would describe it. */
+function buildAppRollbackPlanFixture(): import("./types.js").AppInstallGrantPlan {
+  return {
+    profile: "app-install",
+    origin: "rollback",
+    appId: "blog",
+    appLabel: "Blog",
+    sourceDir: "/store/packages/blog/0.1.0",
+    version: "0.1.0",
+    treeHash: "a".repeat(64),
+    appClass: "compose",
+    allowCode: false,
+    from: { version: "0.1.1", treeHash: "b".repeat(64) },
+    grantsAdded: [],
+    grantsRemoved: ["operation blog.extra"],
+    exposureDropped: ["nba"],
+    allowAgents: [],
+    trust: false,
   };
 }
 
@@ -662,7 +698,8 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(receipt?.source).toBe("official");
       expect(receipt?.treeHash).toBe(plan.treeHash);
       expect(receipt?.exposedTo).toEqual(["nba"]);
-      expect(existsSync(plan.sourceDir)).toBe(false);
+      // Another pending request may share the copy: it stays until the TTL.
+      expect(existsSync(plan.sourceDir)).toBe(true);
     }, 30_000);
 
     it("an official plan applies only from the store's staging folder, never from another path", async () => {
@@ -678,6 +715,74 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(decided.request.reason).toContain("not a staged copy");
       expect(readReceipt("blog", env)).toBeNull();
     }, 30_000);
+
+    it("review of #1247 N3: one agent keeps at most a few official requests waiting; another agent still can ask", async () => {
+      // The room check reads open requests at the real clock.
+      nowMs = Date.now();
+      const plan = await buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false }, store);
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      const variants = [[], ["nba"], ["sales"], ["nba", "sales"]].slice(0, OFFICIAL_REQUESTS_PENDING_MAX);
+      for (const allowAgents of variants) {
+        const { reused } = await requestGrant({ plan: { ...plan, allowAgents }, requester }, deps([adapter]));
+        expect(reused).toBe(false);
+      }
+      rmSync(requestStagingRoot(store), { recursive: true, force: true });
+      await expect(
+        buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false, askedBy: requester }, store),
+      ).rejects.toMatchObject({ code: "APP_OFFICIAL_REQUESTS_PENDING" });
+      // Refused before downloading or staging anything.
+      expect(existsSync(requestStagingRoot(store))).toBe(false);
+      const other = await buildOfficialAppPlan(
+        { id: "blog", allowAgents: [], trust: false, askedBy: { agentId: "sales" } },
+        store,
+      );
+      expect("upToDate" in other).toBe(false);
+    });
+
+    it("review of #1247 N2/N3: staged copies past the TTL or past the cap are pruned, oldest first", () => {
+      const root = requestStagingRoot(store);
+      const base = clock.getTime();
+      const make = (name: string, ageMs: number) => {
+        const dir = join(root, name);
+        mkdirSync(dir, { recursive: true });
+        const at = new Date(base - ageMs);
+        utimesSync(dir, at, at);
+      };
+      // Past the TTL alone, below the cap: only the expired copy goes.
+      make("expired", STAGED_REQUEST_TTL_MS + 1000);
+      make("fresh", 1000);
+      pruneStagedChanges(store);
+      expect(readdirSync(root).sort()).toEqual(["fresh"]);
+      rmSync(join(root, "fresh"), { recursive: true, force: true });
+      make("expired", STAGED_REQUEST_TTL_MS + 1000);
+      for (let index = 0; index < STAGED_REQUEST_MAX + 2; index += 1)
+        make(`copy-${String(index).padStart(2, "0")}`, (index + 1) * 1000);
+      pruneStagedChanges(store);
+      const left = readdirSync(root).sort();
+      expect(left).not.toContain("expired");
+      expect(left).toHaveLength(STAGED_REQUEST_MAX);
+      // The two oldest (largest age) went; the newest stay.
+      expect(left).toContain("copy-00");
+      expect(left).not.toContain(`copy-${String(STAGED_REQUEST_MAX + 1).padStart(2, "0")}`);
+    });
+
+    it("review of #1247 N1: two plans that differ only in --now or in who loses the app are different requests", async () => {
+      const plan = await buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false }, store);
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      const first = await requestGrant({ plan, requester }, deps([adapter]));
+      const now = await requestGrant({ plan: { ...plan, skipCooldown: true }, requester }, deps([adapter]));
+      const dropped = await requestGrant({ plan: { ...plan, exposureDropped: ["nba"] }, requester }, deps([adapter]));
+      expect(now.request.id).not.toBe(first.request.id);
+      expect(dropped.request.id).not.toBe(first.request.id);
+    });
+
+    it("review of #1247 N4: the card says every agent that sees the app loses it, not only the ones listed when asked", () => {
+      const plan = buildAppRollbackPlanFixture();
+      const pt = describeAppPlan(plan, "nba", "pt").lines.join("\n");
+      expect(pt).toContain("todo agente que vê o app deixa de vê-lo até um novo pedido (no pedido: nba)");
+      const en = describeAppPlan(plan, "nba", "en").lines.join("\n");
+      expect(en).toContain("every agent that sees it stops seeing it until asked again (when asked: nba)");
+    });
 
     it("a dry-run plan stages nothing", async () => {
       const plan = await buildOfficialAppPlan({ id: "blog", allowAgents: [], trust: false, dryRun: true }, store);

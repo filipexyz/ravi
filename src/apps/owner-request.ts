@@ -21,7 +21,14 @@ import { readReceipt } from "./store/receipts.js";
 import { manifestFileSha256, trustedManifestSha256 } from "./trust.js";
 import { describeGrantsDiff } from "../permissions/grant-requests/apply-app.js";
 import { safeLabel } from "../permissions/grant-requests/labels.js";
-import type { AppAllowGrantPlan, AppInstallGrantPlan, AppTrustGrantPlan } from "../permissions/grant-requests/types.js";
+import { listOpenGrantRequests } from "../permissions/grant-requests/store.js";
+import {
+  type AppAllowGrantPlan,
+  type AppInstallGrantPlan,
+  type AppTrustGrantPlan,
+  type GrantRequestRequester,
+  isAppInstallGrantPlan,
+} from "../permissions/grant-requests/types.js";
 
 export class AppRequestPlanError extends Error {
   constructor(
@@ -31,6 +38,7 @@ export class AppRequestPlanError extends Error {
       | "APP_SOURCE_INVALID"
       | "APP_ALLOW_AGENT_INVALID"
       | "APP_ALLOW_AGENT_NOT_FOUND"
+      | "APP_OFFICIAL_REQUESTS_PENDING"
       | "APP_NOT_INSTALLED",
     message: string,
     readonly suggestedAction: string,
@@ -198,6 +206,36 @@ function exposureDropped(prepared: { plan: { id: string; exposedTo: readonly str
   return before.filter((agent) => !prepared.plan.exposedTo.includes(agent)).sort();
 }
 
+/** Official requests one asker may keep waiting for the owner at once (each one stages a copy). */
+export const OFFICIAL_REQUESTS_PENDING_MAX = 3;
+
+function sameAsker(left: GrantRequestRequester, right: GrantRequestRequester): boolean {
+  if (left.agentId || right.agentId) return left.agentId === right.agentId;
+  return left.sessionName !== undefined && left.sessionName === right.sessionName;
+}
+
+/**
+ * A turn stages files in the store before anyone approves. One asker may keep
+ * only a few official requests waiting, so no agent can fill the staging
+ * folder; the owner's "yes" or "no", or the 10-minute expiry, frees room.
+ */
+function assertOfficialRequestRoom(askedBy: GrantRequestRequester): void {
+  const waiting = listOpenGrantRequests(Date.now()).filter(
+    (request) =>
+      isAppInstallGrantPlan(request.plan) &&
+      request.plan.origin === "official" &&
+      sameAsker(request.requester, askedBy),
+  );
+  if (waiting.length < OFFICIAL_REQUESTS_PENDING_MAX) return;
+  throw new AppRequestPlanError(
+    "APP_OFFICIAL_REQUESTS_PENDING",
+    `${waiting.length} official app requests from this agent are already waiting for the owner (${waiting
+      .map((request) => (isAppInstallGrantPlan(request.plan) ? request.plan.appId : "?"))
+      .join(", ")}); nothing was downloaded or requested.`,
+    "Wait for the owner to decide (or for the requests to expire in 10 minutes), then ask again.",
+  );
+}
+
 /**
  * The plan for installing or updating an app from the official index. Built in
  * the turn, which may wait on the network: the version is picked, downloaded
@@ -214,11 +252,14 @@ export async function buildOfficialAppPlan(
     trust: boolean;
     /** Show the plan only: the index cache is not saved and nothing is staged. */
     dryRun?: boolean;
+    /** Who asks: bounds how many official requests (and staged copies) they keep waiting. */
+    askedBy?: GrantRequestRequester;
   },
   ctx: StoreOperationContext = {},
 ): Promise<AppInstallGrantPlan | { upToDate: true; id: string; version: string }> {
   const env = ctx.env ?? process.env;
   const allowAgents = allowAgentsOf(input.allowAgents);
+  if (input.dryRun !== true && input.askedBy) assertOfficialRequestRoom(input.askedBy);
   const installed = readReceipt(input.id, env);
   let prepared: PreparedChange;
   if (installed) {

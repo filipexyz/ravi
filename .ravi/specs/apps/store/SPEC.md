@@ -126,11 +126,17 @@ can do without the operator's explicit, per-agent decision.
   SHA-256, tree hash, class and grants), applying the 24-hour wait unless
   `--now` is passed, which the owner's card states. The verified files are kept
   in the store's staging folder (`<store>/requests/`, one folder per version
-  and tree, removed once applied or after a day), so the approval downloads
-  nothing. At approval the staged copy MUST still hash to the approved tree,
+  and tree), so the approval downloads nothing. Two pending requests can share
+  a copy, so applying one MUST NOT remove it: copies are pruned when one is
+  staged or applied, after one hour (a request waits 10 minutes) and past 20
+  copies, oldest first. One asker (agent, or session when there is no agent)
+  MAY keep at most 3 official requests waiting; a fourth is refused with
+  `APP_OFFICIAL_REQUESTS_PENDING` before anything is downloaded or staged. At approval the staged copy MUST still hash to the approved tree,
   the version MUST NOT be in the cached blocklist, and the installed version
   MUST be the one the plan replaces; otherwise nothing is applied. When the
-  grants change, the agents that lose the app are listed on the card. Without
+  grants change, the card says that every agent that sees the app loses it,
+  and lists the ones that saw it when asked (an agent allowed in between
+  loses it too). Without
   `--execute` nothing is staged and the index cache is not saved.
 - `rollback` from a turn is an owner request (`origin: rollback`): the plan
   pins the kept version and its package folder. At approval the store's

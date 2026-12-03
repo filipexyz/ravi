@@ -225,7 +225,10 @@ export function planTargetKey(plan: GrantRequestPlan): string {
   }
 }
 
-/** Every field the approver sees: equal keys are the same request; anything else is a new one. */
+/**
+ * Every field the approver sees (for app installs also `--now` and the agents
+ * that lose the app): equal keys are the same request; anything else is a new one.
+ */
 export function planExactKey(plan: GrantRequestPlan): string {
   switch (plan.profile) {
     case "full-access":
@@ -261,6 +264,8 @@ export function planExactKey(plan: GrantRequestPlan): string {
         plan.allowAgents,
         plan.trust,
         plan.manifestSha256 ?? null,
+        plan.skipCooldown === true,
+        plan.exposureDropped ?? [],
       ]);
     case "app-allow":
       return JSON.stringify([plan.profile, plan.appId, plan.agentId, plan.treeHash]);
