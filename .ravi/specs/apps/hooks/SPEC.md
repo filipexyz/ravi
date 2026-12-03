@@ -61,7 +61,8 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 - The child process MUST run without a shell, in its own process group, in the manifest's folder, with the request on
   stdin. Its environment MUST be an allowlist, never a denylist: `PATH`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`,
   `TERM` from the daemon, and `HOME` set to the app's folder. Nothing else passes: no `RAVI_*` variable inherited (the
-  turn's context key and identity included; the hook's own key below is the one exception, added by the runner), no credential (`SSH_*`, `AWS_*`, `DATABASE_URL`, `*_TOKEN`, `*_KEY`,
+  turn's context key and identity included; the hook's own key below is the one exception, added by the runner with
+  the installation's `RAVI_STATE_DIR` so that key resolves while HOME is the app's folder), no credential (`SSH_*`, `AWS_*`, `DATABASE_URL`, `*_TOKEN`, `*_KEY`,
   `*_SECRET`...), no `NODE_OPTIONS`. The child MUST carry `RAVI_APP_HOOK=1`, and a `ravi` command started with it and
   no context key of its own MUST fail closed before any command runs (`APP_HOOK_NO_RAVI_ACCESS`): a hook never falls
   back to the operator's default credential nor to the operator's terminal path. A hook calling Ravi needs its own

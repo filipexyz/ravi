@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { resolveRaviAppCommand } from "../command.js";
 import { errorDiagnostic, redactDiagnosticText } from "../../utils/error-diagnostic.js";
+import { getRaviStateDir } from "../../utils/paths.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import {
   APP_HOOK_PROCESS_ENV,
@@ -51,6 +52,15 @@ export function buildAppHookEnv(source: NodeJS.ProcessEnv, home: string): NodeJS
   env.HOME = home;
   env[APP_HOOK_PROCESS_ENV] = "1";
   return env;
+}
+
+/**
+ * The env of a hook that holds its own key (PR 6): the allowlisted env plus that key and the installation's state
+ * directory. HOME is the app's folder, so without `RAVI_STATE_DIR` a `ravi` command in the hook would look for the
+ * state under the app and never find its own key. Nothing else is added: no turn identity, no credential.
+ */
+export function keyedAppHookEnv(source: NodeJS.ProcessEnv, home: string, contextKey: string): NodeJS.ProcessEnv {
+  return { ...buildAppHookEnv(source, home), RAVI_CONTEXT_KEY: contextKey, RAVI_STATE_DIR: getRaviStateDir(source) };
 }
 
 interface RawRun {
@@ -327,7 +337,7 @@ export async function runAppPromptHook(
   const run = await spawnHook(invocation.executable, invocation.argv, {
     cwd: dirname(app.path),
     env: options.contextKey
-      ? { ...buildAppHookEnv(options.env ?? process.env, dirname(app.path)), RAVI_CONTEXT_KEY: options.contextKey }
+      ? keyedAppHookEnv(options.env ?? process.env, dirname(app.path), options.contextKey)
       : buildAppHookEnv(options.env ?? process.env, dirname(app.path)),
     stdin: `${JSON.stringify(request)}\n`,
     timeoutMs: hook.timeoutMs,

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { enableAppHook } from "../apps/hooks/bindings.js";
-import { manifestFileSha256 } from "../apps/trust.js";
+import { resolvePromptHookTarget } from "../apps/hooks/owner-command.js";
 import { addContactTag, upsertContactFromPlatformIdentity } from "../contacts.js";
 import { APP_HOOK_PROMPT_RESPONSE_SCHEMA } from "../apps/hooks/types.js";
 import { canWithCapabilityContext } from "../permissions/capability-context.js";
@@ -117,13 +117,15 @@ beforeAll(async () => {
       status: "allowed",
     });
     addContactTag(owner.id, "permission-owner");
-    // Switched on the way `ravi apps hooks on` does it: pinned to the manifest approved (a later edit gets no key).
+    // Switched on the way `ravi apps hooks on` does it: pinned to the manifest and command on disk now.
+    const target = resolvePromptHookTarget(APP, booted.line.agentId);
     enableAppHook({
       appId: APP,
       agentId: booted.line.agentId,
       hook: "prompt",
       enabledBy: "operator",
-      manifestSha256: manifestFileSha256(join(appDir, "ravi.app.json")),
+      manifestSha256: target.manifestSha256,
+      command: target.command,
     });
   });
 }, 180_000);
