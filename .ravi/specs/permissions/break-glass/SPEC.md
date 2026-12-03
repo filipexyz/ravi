@@ -283,5 +283,13 @@ and agents may run, so it follows the same owner request as raising an agent:
 - `apps allow` (`app-allow`), official-index install and `update`
   (`app-install`, `origin: official`) and `rollback` (`app-install`, `origin:
   rollback`) go through the same owner request (spec apps/store).
-- Not covered here (follow-ups, design in the PR): ending `CLI_ONLY_COMMAND`
-  for every other command.
+- Operator commands a turn asks to run use one generic plan, `owner-command`
+  (`command`, `target`, `pins`). The core does not know the command: the
+  module that owns it registers a definition (`owner-commands.ts`) that
+  describes it to the owner, says whether it is already in place, and applies
+  it after re-checking every pin. A plan for a command with no definition in
+  the runtime fails closed. The cooldown after a "no" is per command and
+  target. Registered: `bridge.enroll`, `bridge.revoke` (spec
+  runtime/human-bridge) and `apps.index.sign` (spec apps/store).
+- Not covered here (follow-ups, design in the PR): `db prune` (its apply is
+  asynchronous), and ending `CLI_ONLY_COMMAND` for every other command.

@@ -36,6 +36,14 @@ owners:
   management path, never taken from a browser/SSH peer. Runtime proof signs the
   fresh connection nonce; Fleet checks it before issuing the delegation. The
   CLI accepts one active organization per runtime; replacement increases epoch.
+  "Operator reviewed" means the installation owner, not a terminal: from a
+  turn, `bridge enroll <absolute file>` and `bridge revoke <id>` are owner
+  requests (`owner-command` plans `bridge.enroll` and `bridge.revoke`). The
+  enroll plan pins the file's sha256, enrollment id, organization, issuer, key
+  id, epoch and the epoch it replaces; the revoke plan pins the current epoch.
+  The approval re-runs every enrollment check and applies nothing if a pin
+  moved. `bridge init` only creates the local identity and prints its public
+  material, so a turn runs it directly.
 - Conversations are NEW private `agent:<agent>:console:<uuid>` sessions. Existing
   channel sessions cannot be adopted. Every read, receipt and cursor is bound
   to the owner, enrollment, project and authorized agent. Name/email is not an ID.

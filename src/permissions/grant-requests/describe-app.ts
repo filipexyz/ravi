@@ -10,7 +10,14 @@
  * crafted path can never pass for a line the core wrote.
  */
 import { safeId } from "./labels.js";
-import type { AppAllowGrantPlan, AppInstallGrantPlan, AppTrustGrantPlan, GrantRequestRequester } from "./types.js";
+import { ownerCommandDefinition } from "./owner-commands.js";
+import type {
+  AppAllowGrantPlan,
+  AppInstallGrantPlan,
+  AppTrustGrantPlan,
+  GrantRequestRequester,
+  OwnerCommandGrantPlan,
+} from "./types.js";
 
 export type GrantPlanLanguage = "en" | "pt";
 
@@ -78,15 +85,37 @@ function askerWithoutAgent(requester: GrantRequestRequester, pt: boolean): strin
   return pt ? `Um pedido sem agente (${origin})` : `A request with no agent (${origin})`;
 }
 
+/** The asker as the owner reads it: the agent, or where an agent-less request came from. */
+export function whoAsks(asker: string | GrantRequestRequester | undefined, pt: boolean): string {
+  const requester = typeof asker === "string" ? { agentId: asker } : (asker ?? {});
+  const agent = requester.agentId ? safeId(requester.agentId) : "";
+  return agent ? (pt ? `O agente ${agent}` : `Agent ${agent}`) : askerWithoutAgent(requester, pt);
+}
+
+/** The description of any owner-described plan: an app plan, or an operator command from the registry. */
+export function describeOwnerPlan(
+  plan: AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan | OwnerCommandGrantPlan,
+  asker: string | GrantRequestRequester | undefined,
+  language: GrantPlanLanguage,
+): AppPlanDescription {
+  if (plan.profile !== "owner-command") return describeAppPlan(plan, asker, language);
+  return ownerCommandDefinition(plan.command).describe(plan, whoAsks(asker, language === "pt"), language);
+}
+
+/** The short capability text a card shows next to the description. */
+export function ownerPlanCapability(
+  plan: AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan | OwnerCommandGrantPlan,
+): string {
+  return plan.profile === "owner-command" ? `owner-command:${safeId(plan.command)}` : `${plan.profile}:${plan.appId}`;
+}
+
 export function describeAppPlan(
   plan: AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan,
   asker: string | GrantRequestRequester | undefined,
   language: GrantPlanLanguage,
 ): AppPlanDescription {
   const pt = language === "pt";
-  const requester = typeof asker === "string" ? { agentId: asker } : (asker ?? {});
-  const agent = requester.agentId ? safeId(requester.agentId) : "";
-  const who = agent ? (pt ? `O agente ${agent}` : `Agent ${agent}`) : askerWithoutAgent(requester, pt);
+  const who = whoAsks(asker, pt);
   const appId = safeId(plan.appId);
   if (plan.profile === "app-allow") {
     const target = safeId(plan.agentId);

@@ -33,8 +33,8 @@ import type {
   GrantRequestRecord,
   ReachableContact,
 } from "../../permissions/grant-requests/types.js";
-import { describeAppPlan } from "../../permissions/grant-requests/describe-app.js";
-import { isAppGrantPlan, isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
+import { describeOwnerPlan, ownerPlanCapability } from "../../permissions/grant-requests/describe-app.js";
+import { isContactChatGrantPlan, isOwnerDescribedPlan } from "../../permissions/grant-requests/types.js";
 import { listGrantRequestDeliveries } from "../../permissions/grant-requests/store.js";
 import { dbListInstances } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
@@ -145,11 +145,11 @@ function buildGrantRequestCard(request: GrantRequestRecord, userId: string) {
     adminUserIds: [userId],
     allowed: ["full-access"],
     scopes: ["chat"],
-    explicit: isAppGrantPlan(plan)
+    explicit: isOwnerDescribedPlan(plan)
       ? {
           described: {
-            ...describeAppPlan(plan, request.requester, "en"),
-            capabilityText: `${plan.profile}:${plan.appId}`,
+            ...describeOwnerPlan(plan, request.requester, "en"),
+            capabilityText: ownerPlanCapability(plan),
           },
         }
       : isContactChatGrantPlan(plan)
@@ -249,8 +249,8 @@ export async function handleSlackGrantRequestInteraction(
   const detail =
     request.outcome === "failed"
       ? "grant failed"
-      : isAppGrantPlan(request.plan)
-        ? describeAppPlan(request.plan, request.requester, "en").applied
+      : isOwnerDescribedPlan(request.plan)
+        ? describeOwnerPlan(request.plan, request.requester, "en").applied
         : isContactChatGrantPlan(request.plan)
           ? `Full access for ${request.plan.contactLabel} in ${request.plan.chatLabel}`
           : request.plan.profile === "agent-contact-sandbox"

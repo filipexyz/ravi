@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildAppTrustPlan } from "../../apps/owner-request.js";
+import { buildAppsIndexSignPlan } from "../../apps/store/sign-owner-command.js";
 import { getAppManifest } from "../../apps/service.js";
 import { isAppTrusted } from "../../apps/trust.js";
 import {
@@ -270,6 +272,34 @@ describe("whatsapp grant request adapter", () => {
       } finally {
         process.chdir(oldCwd);
       }
+    });
+
+    it("asks the owner to run an operator command in Portuguese and runs it on 'aprovo' (no terminal)", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const repo = join(stateDir!, "index-repo");
+      mkdirSync(repo, { recursive: true });
+      const file = join(repo, "index.json");
+      writeFileSync(file, '{"serial":1}\n');
+      const key = join(stateDir!, "publish.pem");
+      writeFileSync(key, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+      const asked = await requestGrant(
+        { plan: buildAppsIndexSignPlan(file, key), requester: { agentId: "nba", channel: "whatsapp" } },
+        serviceDeps(),
+      );
+      const text = String(sent.at(-1)?.data.text);
+      expect(text).toContain("Pedido para assinar um arquivo do índice de apps");
+      expect(text).toContain("O agente nba pede para assinar");
+      expect(text).toContain("aprovo");
+      expect(existsSync(`${file}.sig`)).toBe(false);
+
+      const outcome = await handleWhatsAppGrantRequestReply(
+        reply("wamid-1", "aprovo", APPROVAL_TEST_SLACK_OWNER_PHONE),
+        deps,
+      );
+      expect(outcome).toEqual({ handled: true, result: "approved" });
+      expect(getGrantRequest(asked.request.id)).toMatchObject({ status: "approved", outcome: "applied" });
+      expect(existsSync(`${file}.sig`)).toBe(true);
+      expect(String(sent.at(-1)?.data.text)).toContain("está assinado com a chave");
     });
 
     it("asks the owner for an agent's contact sandbox and turns it on on 'aprovo'", async () => {
