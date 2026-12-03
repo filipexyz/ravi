@@ -404,7 +404,7 @@ export async function runAppToolAfterHook(
   const { invocation } = resolved;
   const run = await spawnHook(invocation.executable, invocation.argv, {
     cwd: dirname(app.path),
-    env: buildAppHookEnv(options.env ?? process.env),
+    env: buildAppHookEnv(options.env ?? process.env, dirname(app.path)),
     stdin: `${JSON.stringify(request)}\n`,
     timeoutMs: hook.timeoutMs,
     maxStdoutBytes: 0,

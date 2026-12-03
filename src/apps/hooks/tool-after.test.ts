@@ -291,6 +291,31 @@ describe("the toolAfter runner", () => {
     expect(JSON.stringify(outcome)).not.toContain("SECRET-TOKEN-123");
   });
 
+  it("hands the child only the allowlisted environment: no secret, no RAVI_* and HOME is the app's directory", async () => {
+    const made = appWith(
+      `import { writeFileSync } from "node:fs"; await Bun.stdin.text(); writeFileSync(new URL("./env.json", import.meta.url), JSON.stringify(process.env));`,
+    );
+    const outcome = await runAppToolAfterHook(made.app, hook(), buildAppToolAfterRequest(call(), made.app, "Bash"), {
+      env: {
+        PATH: process.env.PATH,
+        LANG: "pt_BR.UTF-8",
+        HOME: "/Users/operator",
+        RAVI_CONTEXT_KEY: "rctx_should_not_pass",
+        RAVI_STATE_DIR: "/Users/operator/.ravi",
+        SLACK_BOT_TOKEN: "xoxb-not-for-you",
+        DATABASE_URL: "postgres://user:pass@db/x",
+        CLAUDE_CODE_OAUTH_TOKEN: "fake",
+      },
+    });
+    expect(outcome.ok).toBe(true);
+    const seen = JSON.parse(readFileSync(join(made.dir, "env.json"), "utf8")) as Record<string, string>;
+    const fromDaemon = Object.keys(seen).filter((key) => !key.startsWith("BUN_") && key !== "_");
+    expect(fromDaemon.sort()).toEqual(["HOME", "LANG", "PATH"]);
+    // The operator's HOME would let the child find ~/.ravi/credentials.json and act as the operator.
+    expect(seen.HOME).toBe(made.dir);
+    expect(JSON.stringify(seen)).not.toContain("not-for-you");
+  });
+
   it("says a silent failure wrote nothing to stderr", async () => {
     const { app } = appWith(`process.exit(4);`);
     const outcome = await runAppToolAfterHook(app, hook(), buildAppToolAfterRequest(call(), app, "Bash"));
