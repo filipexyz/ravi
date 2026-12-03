@@ -16,4 +16,7 @@
 - The baseline MUST equal the current count: `architecture.test.ts` MUST fail when it has slack (a baseline above the code).
 - `src/permissions/source/code-baseline.json` MUST be written by `scripts/permission-code-baseline.ts` and MUST carry the scanner's `method`; `--update` MUST refuse to raise a count without `--allow-raise`.
 - A turn MUST write exactly one `permissions.decision` event tied to its turn id, whose `hash` equals the hash of the capabilities of the context that turn ran with, and whose payload MUST NOT carry the capability list (`runtime/session-trace.test.ts`, `turn-decision-trace.test.ts`).
+- With `permissions.source.gateway` at `legacy` (default, or any value but the exact `source`) the media-send and knowledge-search checks MUST NOT ask the source; at `source` they MUST answer exactly what the old code answers for every snapshot of the matrix (`gateway-equivalence.test.ts`; answering `true` always fails it).
+- A snapshot question the source cannot answer MUST be a NO and MUST be logged; a non-permission error MUST be raised (`snapshot-ask.test.ts`; answering `true` on failure fails it).
+- A `snapshot-any` question with no candidates or an incomplete one MUST raise `ACCESS_QUERY_INVALID`; a source with no person-turn calculation MUST fail a person-turn question with `AUTHORITY_UNAVAILABLE`.
 - `bun test src/permissions/source` MUST pass.

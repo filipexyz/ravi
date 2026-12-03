@@ -51,3 +51,17 @@ ravi sessions trace <session> --only permissions.decision
 
 The `permissions.decision` event of the turn has the hash, the counts, the sources and the break-glass state. To see
 the capabilities behind a hash, ask `ravi permissions show <contact> --chat <chat> --agent <agent>` and compare hashes.
+
+## Turning on the `gateway` area (operator only)
+
+Do not turn it on from a PR or an agent. From the operator terminal, after `ravi permissions diff --replay --days 30`
+shows zero `different`, zero `unavailable` and zero `missingDecision`:
+
+```bash
+ravi settings set permissions.source.gateway source     # on
+ravi settings delete permissions.source.gateway          # back to the old code, immediately
+```
+
+The checks that move are the `media send` availability on a session's actions and the Knowledge section of the system
+prompt. A source that cannot answer refuses (the media action shows as unavailable, the Knowledge section is not added)
+and logs `The permission source could not answer a snapshot check; refusing`.
