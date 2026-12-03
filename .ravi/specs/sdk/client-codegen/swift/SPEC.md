@@ -220,7 +220,7 @@ When added, streaming MUST follow `sdk/streaming` and expose SSE as
 - A command without `@Returns` returns `RaviJSON`.
 - A binary command returns `RaviBinaryResponse`.
 - `RaviVersion.generated.swift` includes SDK version, registry hash, and source
-  Git SHA or `"unknown"`.
+  Git SHA; committed: `"unstamped"` and `"unknown"`, stamped only by `--stamp`.
 - `ravi sdk swift check` detects drift in generated Swift files.
 - If `swift` is available, `swift build` passes for
   `packages/ravi-os-swift-sdk`.
