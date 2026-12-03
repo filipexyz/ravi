@@ -566,6 +566,17 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/apps/youtube/client.test.ts",
     "src/apps/youtube/credential-authority.test.ts",
     "src/apps/omie-orders/conversation-authority.test.ts",
+    // App hooks: prompt preamble, runner, bindings and the hook's own context key.
+    "src/apps/hooks/prompt-preamble.test.ts",
+    "src/apps/hooks/runner.test.ts",
+    "src/apps/hooks/bindings.test.ts",
+    "src/apps/hooks/context-key.test.ts",
+  ],
+  "src/apps/hooks/": [
+    "src/apps/hooks/prompt-preamble.test.ts",
+    "src/apps/hooks/runner.test.ts",
+    "src/apps/hooks/bindings.test.ts",
+    "src/apps/hooks/context-key.test.ts",
   ],
   "src/apps/router.ts": ["src/apps/router.test.ts"],
   "src/apps/youtube/": ["src/apps/youtube/client.test.ts", "src/apps/youtube/credential-authority.test.ts"],
