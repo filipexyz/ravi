@@ -1,6 +1,6 @@
 ---
 id: sessions/clean-context/checks
-title: "A Thread Can Start Without the Workspace's Instructions — Checks"
+title: "A Thread Chooses Which Workspace Instructions It Starts With — Checks"
 kind: capability
 domain: sessions
 capability: clean-context
@@ -10,30 +10,8 @@ normative: false
 
 # Checks
 
-- `src/runtime/session-trace.test.ts` ("a thread asked for with/without --clean-context"): the runtime
-  start request is built end to end for a thread child whose request was created with and without
-  `workspaceInstructions: "skip"`. Clean: no AGENTS.md text, no `.ravi/rules`, no agent instructions, a
-  `Clean Context` section, `settingSources` without `project`, `workspaceInstructions: "skip"`, and the
-  traced system prompt and request blob say the same (`workspace_instructions: "skip"`). Normal: everything
-  loads as before. Mutants killed: mode always `load`; prompt builder ignoring the mode.
-- `src/cli/commands/sessions-create-thread-gateway.test.ts`: `--clean-context` through the gateway stores
-  `skip` on the request, returns `child.cleanContext`, is not a repeat of the same message without it, and
-  a key reused across modes is refused with `THREAD_IDEMPOTENCY_KEY_REUSED`.
-- `src/cli/commands/sessions.test.ts`: the automatic review dispatch creates the reviewer's thread request
-  with `workspaceInstructions: "skip"` (mutant `cleanContext: false` killed).
-- `src/runtime/codex-provider.test.ts`: `project_doc_max_bytes=0` only for `skip`; the Codex composer does
-  not add back the workspace instructions for `skip`.
-- `src/runtime/pi-provider.test.ts`: `--no-context-files` only for a clean-context session.
-- `src/runtime/session-trace.test.ts` ("a thread asked for with --workspace-from"): the child is materialized
-  with `resolveSlackThreadChildCwd` (the lifecycle's own function), resolved by `resolveRuntimeSessionIdentity`
-  to the parent's agent and the reviewer's directory, and the built runtime request starts in that directory
-  with the reviewer's AGENTS.md and without the parent's; the traced system prompt and request blob agree.
-  Mutant killed: child cwd always the parent's.
-- `src/cli/commands/sessions-create-thread-gateway.test.ts` ("create-thread --workspace-from"): through the
-  gateway and the real lifecycle finalization, the child session is `agentId` of the parent and `agentCwd` of
-  the chosen agent; a missing agent and an agent the caller cannot see are refused with their codes and
-  nothing is created (mutant without the visibility check killed); a thread in another workspace is not a
-  repeat.
-- `src/cli/commands/sessions.test.ts`: with the `reviewer` agent present, the review dispatch creates the
-  reviewer's request with `workspaceAgentId: "reviewer"`; `src/handoffs/review-dispatch.test.ts`
-  (`pickReviewerWorkspace`): configured agent, missing or not visible agent and `off` fall back to a clean context.
+- A `--clean-context` thread child MUST start without the workspace instructions, and a normal one MUST load them: `src/runtime/session-trace.test.ts` ("a thread asked for with/without --clean-context") builds the runtime start request end to end. Clean: no AGENTS.md text, no `.ravi/rules`, no agent instructions, a `Clean Context` section, `settingSources` without `project`, `workspaceInstructions: "skip"`, and the traced system prompt and request blob (`workspace_instructions: "skip"`) agree. The test fails with the mutants "mode always `load`" and "prompt builder ignores the mode".
+- A `--workspace-from` thread child MUST run in the chosen agent's directory with that workspace's AGENTS.md and not the parent's: `src/runtime/session-trace.test.ts` ("a thread asked for with --workspace-from") materializes the child with `resolveSlackThreadChildCwd`, resolves it with `resolveRuntimeSessionIdentity` (parent's agent, reviewer's directory) and checks the request and the trace. It fails with the mutant "child cwd always the parent's".
+- `create-thread` through the gateway MUST store the mode and the workspace agent, and MUST reject an unknown agent (`THREAD_WORKSPACE_AGENT_NOT_FOUND`) or one the caller cannot see (`THREAD_WORKSPACE_AGENT_NOT_ALLOWED`) without creating anything: `src/cli/commands/sessions-create-thread-gateway.test.ts`. The child session keeps `agentId` of the parent and gets `agentCwd` of the chosen agent; a clean or other-workspace request is not a repeat of a normal one; a key reused across modes returns `THREAD_IDEMPOTENCY_KEY_REUSED`. It fails without the visibility check.
+- The automatic review dispatch MUST open the reviewer's thread in the `reviewer` workspace when that agent exists: `src/cli/commands/sessions.test.ts` checks `workspaceAgentId: "reviewer"`; `src/handoffs/review-dispatch.test.ts` (`pickReviewerWorkspace`) checks the fallback to a clean context for a missing or invisible agent and for the setting `off`.
+- Codex MUST receive `project_doc_max_bytes=0` only for `skip` and its composer MUST NOT add back the workspace instructions (`src/runtime/codex-provider.test.ts`); Pi MUST receive `--no-context-files` only for `skip` (`src/runtime/pi-provider.test.ts`).

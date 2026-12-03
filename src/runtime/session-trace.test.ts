@@ -1165,7 +1165,7 @@ describe("runtime session trace instrumentation", () => {
         configModel: MODEL,
         runtimeResolution: {
           options: { model: MODEL },
-          sources: { model: "agent_default" },
+          sources: { model: "agent_default", effort: null, thinking: null },
           hasTaskRuntimeContext: false,
         },
         storedRuntimeSessionParams: undefined,
@@ -1251,7 +1251,7 @@ describe("runtime session trace instrumentation", () => {
       configModel: MODEL,
       runtimeResolution: {
         options: { model: MODEL },
-        sources: { model: "agent_default" },
+        sources: { model: "agent_default", effort: null, thinking: null },
         hasTaskRuntimeContext: false,
       },
       storedRuntimeSessionParams: undefined,

@@ -160,6 +160,8 @@ interface CodexJsonRpcMessage extends Record<string, unknown> {
 
 interface CodexCliTurnRequest {
   cwd: string;
+  /** `skip` for a clean-context session: the app-server starts with Codex's AGENTS.md discovery off. */
+  workspaceInstructions?: "load" | "skip";
   /** Sandbox and native tool switches for this agent's thread (contract §13.10). */
   security?: CodexThreadSecurity;
   /** The turn's person is held below the agent: this turn runs in the read-only sandbox. */
@@ -896,6 +898,7 @@ async function* normalizeCodexEvents(
         resume: previousSessionId,
         forkFrom: forkFromSessionId,
         systemPromptAppend,
+        ...(input.workspaceInstructions ? { workspaceInstructions: input.workspaceInstructions } : {}),
         allowedSkills: input.allowedSkills,
         ...(input.hiddenSkills?.length ? { hiddenSkills: input.hiddenSkills } : {}),
         approveRuntimeRequest: input.approveRuntimeRequest,

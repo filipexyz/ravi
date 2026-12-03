@@ -2898,7 +2898,7 @@ describe("pi provider with a missing binary", () => {
 
 describe("pi clean-context sessions", () => {
   it("passes --no-context-files only when the workspace instructions are skipped", () => {
-    expect(buildPiRpcProcessArgs({ cwd: "/tmp", disableContextFiles: true })).toContain("--no-context-files");
-    expect(buildPiRpcProcessArgs({ cwd: "/tmp" })).not.toContain("--no-context-files");
+    expect(buildPiRpcProcessArgs({ cwd: "/tmp", env: {}, disableContextFiles: true })).toContain("--no-context-files");
+    expect(buildPiRpcProcessArgs({ cwd: "/tmp", env: {} })).not.toContain("--no-context-files");
   });
 });
