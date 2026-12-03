@@ -20,6 +20,7 @@ class RaviClient {
   AudioNamespace get audio => AudioNamespace(_transport);
   AuthorityNamespace get authority => AuthorityNamespace(_transport);
   BasesNamespace get bases => BasesNamespace(_transport);
+  BridgeNamespace get bridge => BridgeNamespace(_transport);
   BridgesNamespace get bridges => BridgesNamespace(_transport);
   BugNamespace get bug => BugNamespace(_transport);
   CalendarsNamespace get calendars => CalendarsNamespace(_transport);
@@ -566,6 +567,8 @@ class AppsNamespace {
 
   final RaviTransport _transport;
 
+  AppsIndexNamespace get index => AppsIndexNamespace(_transport);
+
   Future<AppsAllowReturn> allow(String id, AppsAllowOptions options) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);
@@ -811,6 +814,24 @@ class AppsNamespace {
       command: "verify",
       body: requestBody,
       decode: appsVerifyReturnFromJson,
+    );
+  }
+}
+
+class AppsIndexNamespace {
+  const AppsIndexNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<AppsIndexSignReturn> sign(String file, [AppsIndexSignOptions options = const AppsIndexSignOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["file"] = RaviJson.from(file);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps", "index"],
+      command: "sign",
+      body: requestBody,
+      decode: appsIndexSignReturnFromJson,
     );
   }
 }
@@ -1689,6 +1710,46 @@ class BasesViewsNamespace {
       command: "update",
       body: requestBody,
       decode: basesViewsUpdateReturnFromJson,
+    );
+  }
+}
+
+class BridgeNamespace {
+  const BridgeNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<BridgeEnrollReturn> enroll(String file, [BridgeEnrollOptions options = const BridgeEnrollOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["file"] = RaviJson.from(file);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["bridge"],
+      command: "enroll",
+      body: requestBody,
+      decode: bridgeEnrollReturnFromJson,
+    );
+  }
+
+  Future<BridgeInitReturn> init() async {
+    final requestBody = <String, RaviJson>{};
+    return _transport.callJson(
+      groupSegments: const ["bridge"],
+      command: "init",
+      body: requestBody,
+      decode: bridgeInitReturnFromJson,
+    );
+  }
+
+  Future<BridgeRevokeReturn> revoke(String id, [BridgeRevokeOptions options = const BridgeRevokeOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["bridge"],
+      command: "revoke",
+      body: requestBody,
+      decode: bridgeRevokeReturnFromJson,
     );
   }
 }

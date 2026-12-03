@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "9717873fde2f6103"
+    "version": "b6f93923f85d645f"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11635,6 +11635,148 @@
         },
         "security": [],
         "summary": "Create a Ravi app draft from an existing CLI contract",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/v1/apps/index/sign": {
+      "post": {
+        "operationId": "apps.index.sign",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "execute": {
+                    "description": "From a turn: send the request to the owner (default shows the plan)",
+                    "type": "boolean"
+                  },
+                  "file": {
+                    "description": "File to sign; writes <file>.sig (absolute from a turn)",
+                    "type": "string"
+                  },
+                  "key": {
+                    "description": "Ed25519 private key (PKCS#8 PEM; absolute from a turn)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "publicKey": {
+                          "type": "string"
+                        },
+                        "signature": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "signature",
+                        "publicKey"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "type": "string"
+                        },
+                        "deliveries": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "channel": {
+                                "type": "string"
+                              },
+                              "contactId": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "channel"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "expiresAt": {
+                          "type": "number"
+                        },
+                        "hints": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "profile": {
+                          "const": "owner-command",
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "reused": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "const": "pending",
+                          "type": "string"
+                        },
+                        "target": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "requestId",
+                        "reused",
+                        "expiresAt",
+                        "profile",
+                        "command",
+                        "target",
+                        "deliveries",
+                        "hints"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [],
+        "summary": "Sign keys.json, index.json or blocklist.json with an Ed25519 key file. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
         "tags": [
           "apps"
         ]
@@ -32260,6 +32402,365 @@
         "summary": "Update a view from a partial JSON spec",
         "tags": [
           "bases"
+        ]
+      }
+    },
+    "/api/v1/bridge/enroll": {
+      "post": {
+        "operationId": "bridge.enroll",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "execute": {
+                    "description": "Apply the reviewed local enrollment (terminal), or send the request to the owner (turn)",
+                    "type": "boolean"
+                  },
+                  "file": {
+                    "description": "Enrollment JSON path (absolute from a turn)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "enrollmentId": {
+                          "type": "string"
+                        },
+                        "epoch": {
+                          "type": "number"
+                        },
+                        "success": {
+                          "const": true,
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "success",
+                        "enrollmentId",
+                        "epoch",
+                        "active"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "type": "string"
+                        },
+                        "deliveries": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "channel": {
+                                "type": "string"
+                              },
+                              "contactId": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "channel"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "expiresAt": {
+                          "type": "number"
+                        },
+                        "hints": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "profile": {
+                          "const": "owner-command",
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "reused": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "const": "pending",
+                          "type": "string"
+                        },
+                        "target": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "requestId",
+                        "reused",
+                        "expiresAt",
+                        "profile",
+                        "command",
+                        "target",
+                        "deliveries",
+                        "hints"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Pin the Console authority for a managed installation from a JSON file. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+        "tags": [
+          "bridge"
+        ]
+      }
+    },
+    "/api/v1/bridge/init": {
+      "post": {
+        "operationId": "bridge.init",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "publicKey": {
+                      "type": "string"
+                    },
+                    "runtimeId": {
+                      "type": "string"
+                    },
+                    "success": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "runtimeId",
+                    "publicKey"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Create a local bridge identity and print only its public enrollment material. It trusts nobody, so a turn may run it too",
+        "tags": [
+          "bridge"
+        ]
+      }
+    },
+    "/api/v1/bridge/revoke": {
+      "post": {
+        "operationId": "bridge.revoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "execute": {
+                    "description": "From a turn: send the request to the owner (default shows the plan)",
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "description": "Enrollment UUID",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "active": {
+                          "const": false,
+                          "type": "boolean"
+                        },
+                        "enrollmentId": {
+                          "type": "string"
+                        },
+                        "success": {
+                          "const": true,
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "success",
+                        "enrollmentId",
+                        "active"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "type": "string"
+                        },
+                        "deliveries": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "channel": {
+                                "type": "string"
+                              },
+                              "contactId": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "channel"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "expiresAt": {
+                          "type": "number"
+                        },
+                        "hints": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "profile": {
+                          "const": "owner-command",
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "reused": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "const": "pending",
+                          "type": "string"
+                        },
+                        "target": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "requestId",
+                        "reused",
+                        "expiresAt",
+                        "profile",
+                        "command",
+                        "target",
+                        "deliveries",
+                        "hints"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Disable an enrollment and expire its active human contexts. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+        "tags": [
+          "bridge"
         ]
       }
     },
@@ -115450,6 +115951,9 @@
                     "chatId": {
                       "type": "string"
                     },
+                    "command": {
+                      "type": "string"
+                    },
                     "contactId": {
                       "type": "string"
                     },
@@ -115502,7 +116006,8 @@
                         "agent-contact-sandbox",
                         "app-trust",
                         "app-install",
-                        "app-allow"
+                        "app-allow",
+                        "owner-command"
                       ],
                       "type": "string"
                     },
@@ -115530,6 +116035,9 @@
                         "expired",
                         "failed"
                       ],
+                      "type": "string"
+                    },
+                    "target": {
                       "type": "string"
                     }
                   },

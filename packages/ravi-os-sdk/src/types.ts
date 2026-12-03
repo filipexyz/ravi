@@ -1862,6 +1862,33 @@ export type AppsImportCliReturn = {
   warnings: string[];
 };
 
+/** Input shape for `apps.index.sign`. */
+export type AppsIndexSignInput = {
+  execute?: boolean;
+  file: string;
+  key?: string;
+};
+
+/** Return shape for `apps.index.sign`. */
+export type AppsIndexSignReturn = ({
+  file: string;
+  publicKey: string;
+  signature: string;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
 /** Input shape for `apps.install`. */
 export type AppsInstallInput = {
   allow?: string;
@@ -5747,6 +5774,69 @@ export type BasesViewsUpdateReturn = {
     version: number;
   };
 };
+
+/** Input shape for `bridge.enroll`. */
+export type BridgeEnrollInput = {
+  execute?: boolean;
+  file: string;
+};
+
+/** Return shape for `bridge.enroll`. */
+export type BridgeEnrollReturn = ({
+  active: boolean;
+  enrollmentId: string;
+  epoch: number;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
+/** Input shape for `bridge.init`. */
+export type BridgeInitInput = Record<string, never>;
+
+/** Return shape for `bridge.init`. */
+export type BridgeInitReturn = {
+  publicKey: string;
+  runtimeId: string;
+  success: true;
+};
+
+/** Input shape for `bridge.revoke`. */
+export type BridgeRevokeInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `bridge.revoke`. */
+export type BridgeRevokeReturn = ({
+  active: false;
+  enrollmentId: string;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
 
 /** Input shape for `bridges.create`. */
 export type BridgesCreateInput = {
@@ -19409,6 +19499,7 @@ export type PermissionsRequestStatusReturn = {
   app?: string;
   applied: boolean;
   chatId?: string;
+  command?: string;
   contactId?: string;
   decidedByContactId: string | null;
   decidedVia: string | null;
@@ -19417,11 +19508,12 @@ export type PermissionsRequestStatusReturn = {
     contactId: string;
   }>;
   expiresAt: number;
-  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox" | "app-trust" | "app-install" | "app-allow";
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox" | "app-trust" | "app-install" | "app-allow" | "owner-command";
   raiseExecutorCeiling?: boolean;
   reason?: string | null;
   requestId: string;
   status: "pending" | "approved" | "rejected" | "expired" | "failed";
+  target?: string;
 };
 
 /** Input shape for `permissions.resolve`. */
