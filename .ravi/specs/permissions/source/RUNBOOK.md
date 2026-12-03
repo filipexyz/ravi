@@ -66,8 +66,10 @@ Limits to remember: only the LAST decision of each (agent, person, chat) is comp
 
 ## Turning on the `gateway` area (operator only)
 
-Do not turn it on from a PR or an agent. From the operator terminal, after `ravi permissions diff --replay --days 30`
-shows zero `different`, zero `unavailable` and zero `missingDecision`:
+Do not turn it on from a PR or an agent. The parity replay does NOT measure this area: it compares the hash of the
+person-turn decision, not the `snapshot-any` questions these two checks ask. For `gateway` the proof is that the source
+and the old code use the same matcher over the same list (`gateway-equivalence.test.ts`, 18 snapshots); run
+`ravi permissions diff --replay --days 30` only as a general sanity check of the source. From the operator terminal:
 
 ```bash
 ravi settings set permissions.source.gateway source     # on
@@ -77,3 +79,5 @@ ravi settings delete permissions.source.gateway          # back to the old code,
 The checks that move are the `media send` availability on a session's actions and the Knowledge section of the system
 prompt. A source that cannot answer refuses (the media action shows as unavailable, the Knowledge section is not added)
 and logs `The permission source could not answer a snapshot check; refusing`.
+
+First boot after the release that adds `idx_session_events_permission_replay`: the daemon builds the index under the migration lock. Measured proxies on the real `ravi.db` (4 GB, 352 548 events): a full table scan that reads only `event_type` and `timestamp` takes 0.16 s (the wide payloads sit in overflow pages the scan skips), and building the same index on a 352 548-row table takes 0.13 s. Expect well under a few seconds; the real build was not run on the 4 GB file (no disk for a copy), so confirm on the first boot with `ravi daemon logs`.

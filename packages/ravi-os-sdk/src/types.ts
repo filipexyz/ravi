@@ -19531,6 +19531,7 @@ export type PermissionsDiffReturn = {
     agentId: string;
     chatId: string;
     contactId: string;
+    reason: "no_decision" | "decision_without_hash" | "decision_unreadable" | "request_unreadable";
     startedAt: number;
     turnId: string;
   }>;

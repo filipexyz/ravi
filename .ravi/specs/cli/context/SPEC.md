@@ -175,8 +175,11 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   branch, a comma or array that only contains the check, checking `p` and reading `q`,
   checking after the read, and a local function that only has the check's name (the check
   counts only when imported from `caller-cwd`) do not cover either. Reads seen:
-  `node:fs` and `fs/promises` by import, `require`, dynamic import, namespace or
-  destructuring, `Bun.file` (also `import { file } from "bun"` and `const B = Bun`), and the
+  `node:fs` and `fs/promises` by import, `require`, dynamic import (a module named by a value
+  counts as a read of that value), namespace or destructuring (also `const { readFileSync: r } = fs`
+  and `const r = fs.readFileSync`), a computed member (`fs["readFile" + "Sync"](p)`), `.call` and
+  `.apply`, `openAsBlob`, `Bun.file` (also `import { file } from "bun"` and `const B = Bun`),
+  ``Bun.$`...` `` (the interpolated values), a shell `-c` string, and the
   spawn of a reader command (`cat`, `cp`, `head`, `tar`, ...; a spawn whose command is built
   from a value counts as a read of that value). Every uncovered read is frozen in
   `src/cli/caller-file-read-baseline.json`, per `<file>::<function>` (file relative to
@@ -222,7 +225,8 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   module variable assigned in another function, a class field set by the constructor and
   `process.env` are not caller parameters and are not counted; WRITES of a caller path
   (`writeFileSync`, `rm`, `mkdir`, `rename`, `--out`) are not seen (the behavior tests pin
-  `--out`); a path rebuilt from strings (`p + ".md"`, a template) counts as derived from `p`
+  `--out`); an fs namespace handed to another function (`helper(fs)`), `eval`, `new Function`,
+  `process.binding("fs")` and a read hidden behind a getter are not seen; a path rebuilt from strings (`p + ".md"`, a template) counts as derived from `p`
   and is covered only if `p` was checked; a read through a library that opens files for you
   (a YAML or archive loader handed the path) is not a read of the scan; `src/apps`,
   `src/artifacts`, `src/pages` and the other directories outside `src/cli` and `src/sdk` are

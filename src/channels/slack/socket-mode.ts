@@ -1,3 +1,8 @@
+import {
+  consumeOwnerClaimAtIngress,
+  type OwnerClaimIngressInput,
+  type OwnerClaimIngressResult,
+} from "../../permissions/owner-claim/ingress.js";
 import { TrackedWorkDrain, type WorkDrainProof, type WorkDrainStatus } from "../../runtime/work-drain.js";
 import { guardedSessionForChat } from "../../knowledge/egress/guard.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -265,6 +270,8 @@ export interface SlackSocketModeServiceOptions {
   readonly credentialIntakeDependencies?: Partial<CredentialIntakeDependencies>;
   /** The MCP elicitation modal's store, claim and publish (tests). */
   readonly mcpElicitationDependencies?: Partial<SlackMcpElicitationHandlerDependencies>;
+  /** Reads an owner claim code at the first point of the inbound path (tests; default: the neutral ingress). */
+  readonly consumeOwnerClaim?: (input: OwnerClaimIngressInput) => OwnerClaimIngressResult;
   readonly openWebSocket?: WebSocketFactory;
   readonly reconnectDelayMs?: number;
   /** Interval between successful heartbeat round-trips. */
@@ -2166,6 +2173,39 @@ export class SlackSocketModeService {
       alternatePlatformUserIds: message.botId ? [message.botId] : [],
       senderKind: message.senderKind,
     });
+    // The owner claim, before any route, policy or owner guard: a DM that a closed or pairing policy, a missing route or
+    // the guard would hold for review still reaches the code (spec permissions/owner-claim). A DM thread is the same DM.
+    // Only a person: another app's bot, or an identity that is an agent's, never becomes the owner.
+    const slackSenderId = message.slackUserId ?? message.userId;
+    const ownerClaim = (this.options.consumeOwnerClaim ?? consumeOwnerClaimAtIngress)({
+      text: promptText,
+      isDirectMessage: peerKind === "dm",
+      verifiedHumanSender: message.senderKind === "user" && cloudChatActor.actorType !== "agent",
+      sender: {
+        channel: "slack",
+        senderId: slackSenderId,
+        senderAliases: message.userId && message.userId !== slackSenderId ? [message.userId] : [],
+        accountId: this.options.accountId,
+        instanceId,
+      },
+    });
+    if (ownerClaim.handled) {
+      try {
+        await this.webClient.postMessage({
+          channel: message.channelId,
+          ...(message.thread.outboundThreadTs ? { threadTs: message.thread.outboundThreadTs } : {}),
+          text: ownerClaim.reply,
+        });
+      } catch (error) {
+        // The claim is already decided; a reply that did not go out never holds the message.
+        log.warn("Owner claim reply did not go out", {
+          channelId: message.channelId,
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      }
+      return;
+    }
+
     if (
       cloudChatActor.actorType === "contact" &&
       cloudChatActor.contactId &&

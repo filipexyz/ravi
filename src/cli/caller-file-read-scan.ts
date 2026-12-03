@@ -54,6 +54,7 @@ const FS_READ_NAMES = new Set([
   "link",
   "symlinkSync",
   "symlink",
+  "openAsBlob",
 ]);
 /** Two-path operations: both arguments name a file. */
 const TWO_PATH_NAMES = new Set([
@@ -66,6 +67,7 @@ const TWO_PATH_NAMES = new Set([
   "symlinkSync",
   "symlink",
 ]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
 const SPAWN_NAMES = new Set(["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync"]);
 /** Commands that read a file named in their arguments. */
 const READER_COMMANDS = new Set([
@@ -189,6 +191,21 @@ function collectImports(sf: ts.SourceFile): ImportInfo {
           if (CHILD_MODULES.has(mod) && SPAWN_NAMES.has(imported)) spawnNames.add(el.name.text);
         }
       }
+      // `const r = fs.readFileSync` and `const file = Bun.file`: a member alias is the same read under another name.
+      if (ts.isIdentifier(n.name) && ts.isPropertyAccessExpression(init)) {
+        const root = receiverName(init.expression);
+        if (root && fsNamespaces.has(root) && FS_READ_NAMES.has(init.name.text))
+          fsNames.set(n.name.text, init.name.text);
+        if (root && bunNames.has(root) && init.name.text === "file") bunFileNames.add(n.name.text);
+      }
+      // `const { readFileSync: r } = fs`: namespace destructuring.
+      if (ts.isObjectBindingPattern(n.name) && ts.isIdentifier(init) && fsNamespaces.has(init.text)) {
+        for (const el of n.name.elements) {
+          if (!ts.isIdentifier(el.name)) continue;
+          const imported = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+          if (FS_READ_NAMES.has(imported)) fsNames.set(el.name.text, imported);
+        }
+      }
       if (ts.isIdentifier(n.name) && ts.isIdentifier(init)) {
         if (init.text === "Bun" || bunNames.has(init.text)) bunNames.add(n.name.text);
         if (checkNames.has(init.text)) checkNames.set(n.name.text, checkNames.get(init.text) as string);
@@ -235,9 +252,36 @@ function readOf(call: ts.CallExpression, imports: ImportInfo): ReadInfo | undefi
     const arg = call.arguments[0];
     if (arg && ts.isStringLiteralLike(arg) && FS_MODULES.has(arg.text))
       return { call: `import("${arg.text}")`, paths: [] };
+    if (arg && !ts.isStringLiteralLike(arg)) return { call: "import(<dynamic>)", paths: [arg] };
     return undefined;
   }
   const first = call.arguments[0];
+  // `require(name)` / `import(name)` of a module named by a value: the module may be fs.
+  if (ts.isIdentifier(callee) && callee.text === "require" && first && !ts.isStringLiteralLike(first)) {
+    return { call: "require(<dynamic>)", paths: [first] };
+  }
+  // `readFileSync.call(this, p)` and `.apply(this, [p])` are the same read.
+  if (ts.isPropertyAccessExpression(callee) && (callee.name.text === "call" || callee.name.text === "apply")) {
+    const target = callee.expression;
+    const name = ts.isIdentifier(target)
+      ? imports.fsNames.get(target.text)
+      : ts.isPropertyAccessExpression(target) && imports.fsNamespaces.has(receiverName(target.expression) ?? "")
+        ? target.name.text
+        : undefined;
+    if (name && FS_READ_NAMES.has(name)) {
+      const arg = call.arguments[1];
+      const paths =
+        callee.name.text === "apply" && arg && ts.isArrayLiteralExpression(arg)
+          ? arg.elements.slice(0, TWO_PATH_NAMES.has(name) ? 2 : 1)
+          : call.arguments.slice(1, TWO_PATH_NAMES.has(name) ? 3 : 2);
+      return { call: `${name}.${callee.name.text}`, paths };
+    }
+  }
+  // `fs["readFile" + "Sync"](p)`: a computed member of the fs namespace is a read whatever its name.
+  if (ts.isElementAccessExpression(callee)) {
+    const root = receiverName(callee.expression);
+    if (root && imports.fsNamespaces.has(root)) return { call: "fs[<computed>]", paths: call.arguments.slice(0, 2) };
+  }
   if (ts.isIdentifier(callee)) {
     const imported = imports.fsNames.get(callee.text);
     if (imported && FS_READ_NAMES.has(imported)) return { call: imported, paths: pathArgs(imported, call) };
@@ -262,12 +306,24 @@ function spawnRead(name: string, call: ts.CallExpression): ReadInfo | undefined 
   const [a, b] = call.arguments;
   if (!a) return undefined;
   if (ts.isArrayLiteralExpression(a)) {
+    const shell = stringArg(a.elements[0]);
+    if (shell && SHELLS.has(shell.split("/").pop() as string)) {
+      const dash = a.elements.findIndex((el) => stringArg(el) === "-c" || stringArg(el) === "-lc");
+      const script = dash >= 0 ? a.elements[dash + 1] : undefined;
+      if (script) return { call: `${name}(${shell} -c)`, paths: [script] };
+    }
     const cmd = stringArg(a.elements[0]);
     return cmd && READER_COMMANDS.has(cmd.split("/").pop() as string)
       ? { call: `${name}(${cmd})`, paths: a.elements.slice(1) }
       : undefined;
   }
   const cmd = stringArg(a);
+  // `sh -c "cat " + p`: a shell runs a string that may hold a reader; count the string as the read.
+  if (cmd && SHELLS.has(cmd.split("/").pop() as string) && b && ts.isArrayLiteralExpression(b)) {
+    const dash = b.elements.findIndex((el) => stringArg(el) === "-c" || stringArg(el) === "-lc");
+    const script = dash >= 0 ? b.elements[dash + 1] : undefined;
+    if (script) return { call: `${name}(${cmd} -c)`, paths: [script] };
+  }
   if (cmd) {
     const head = cmd.trim().split(/\s+/)[0] ?? "";
     if (!READER_COMMANDS.has(head.split("/").pop() as string)) return undefined;
@@ -613,8 +669,19 @@ export function scanFileReads(file: string, source: string): FileRead[] {
   const visit = (n: ts.Node) => {
     const fn = isFunctionLike(n);
     if (fn) stack.push(n);
-    if (ts.isCallExpression(n)) {
-      const read = readOf(n, imports);
+    // Bun.$`cat ${p}`: a shell template; the interpolated values are what the shell reads.
+    const taggedRead =
+      ts.isTaggedTemplateExpression(n) &&
+      ts.isPropertyAccessExpression(n.tag) &&
+      n.tag.name.text === "$" &&
+      imports.bunNames.has(receiverName(n.tag.expression) ?? "")
+        ? ({
+            call: "Bun.$",
+            paths: ts.isTemplateExpression(n.template) ? n.template.templateSpans.map((span) => span.expression) : [],
+          } satisfies ReadInfo)
+        : undefined;
+    if (ts.isCallExpression(n) || taggedRead) {
+      const read = taggedRead ?? readOf(n as ts.CallExpression, imports);
       if (read) {
         let name = "<module>";
         for (let i = stack.length - 1; i >= 0; i--) {
