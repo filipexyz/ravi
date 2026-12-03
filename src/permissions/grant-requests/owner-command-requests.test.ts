@@ -8,6 +8,7 @@ import {
   seedApprovalContact,
 } from "../../approval/test-support.js";
 import { addBlock } from "../../apps/store/index-build.js";
+import { APP_INDEX_SCHEMA } from "../../apps/store/types.js";
 import { applyAppsIndexSign, buildAppsIndexSignPlan } from "../../apps/store/sign-owner-command.js";
 import { ed25519PublicKeyFromPrivatePem, verifyDetachedSignature } from "../../apps/store/trust.js";
 import { runtimeIdentity } from "../../bridge/auth.js";
@@ -180,6 +181,18 @@ describe("operator commands a turn asks the owner to run", () => {
       expect(() => buildBridgeEnrollPlan(file)).toThrow(/higher epoch/);
     });
 
+    it("review N2 of #1251: after a revoke, the same file is refused (it does not turn the bridge back on)", async () => {
+      approve((await requestGrant({ plan: buildBridgeEnrollPlan(file), requester }, deps([adapter]))).request.id);
+      const revoke = await requestGrant(
+        { plan: buildBridgeRevokePlan(String(enrollment.id)), requester },
+        deps([adapter]),
+      );
+      approve(revoke.request.id);
+      expect(getBridgeStore().enrollment(String(enrollment.id))).toMatchObject({ active: false, epoch: 2 });
+      expect(() => buildBridgeEnrollPlan(file)).toThrow(/higher epoch/);
+      expect(getBridgeStore().enrollment(String(enrollment.id))?.active).toBe(false);
+    });
+
     it("review N3: an enrollment with the same id and epoch but another key or organization is not 'already in place'", async () => {
       const plan = buildBridgeEnrollPlan(file);
       approve((await requestGrant({ plan, requester }, deps([adapter]))).request.id);
@@ -195,7 +208,7 @@ describe("operator commands a turn asks the owner to run", () => {
       await expect(requestGrant({ plan: init, requester }, deps([adapter]))).rejects.toMatchObject({
         code: "already_held",
       });
-      expect(ownerCommandDefinition("bridge.init").apply(init).changed).toBe(false);
+      expect((await ownerCommandDefinition("bridge.init").apply(init)).changed).toBe(false);
       expect(runtimeIdentity(bridgeStateDir()).runtimeId).toBe(before);
       rmSync(join(bridgeStateDir(), "identity.json"));
       const { request } = await requestGrant({ plan: init, requester }, deps([adapter]));
@@ -314,6 +327,49 @@ describe("operator commands a turn asks the owner to run", () => {
       expect(a.pins.contentsDigest).not.toBe(b.pins.contentsDigest);
       expect(describeOwnerPlan(a, requester, "pt").lines.join("\n")).toContain(
         `Resumo das entradas (sha256 de id@versão:árvore, 16 hex): ${a.pins.contentsDigest}`,
+      );
+    });
+
+    it("review N1 of #1251: the index digest also covers each version's class and status and the index source", () => {
+      const write = (name: string, change: { klass?: string; status?: string; source?: string }) => {
+        const dir = join(stateDir, name);
+        mkdirSync(dir, { recursive: true });
+        const index = {
+          schema: APP_INDEX_SCHEMA,
+          source: change.source ?? "official",
+          serial: 1,
+          issuedAt: "2026-12-01T00:00:00.000Z",
+          expires: "2027-12-01T00:00:00.000Z",
+          apps: {
+            blog: {
+              name: "Blog",
+              publisher: "ravi",
+              versions: [
+                {
+                  version: "1.0.0",
+                  class: change.klass ?? "compose",
+                  treeHash: "a".repeat(64),
+                  bundle: { path: "bundles/blog-1.0.0.json", sha256: "b".repeat(64), size: 10 },
+                  grants: { contextAllow: [], operations: {} },
+                  publishedAt: "2026-12-01T00:00:00.000Z",
+                  status: change.status ?? "active",
+                },
+              ],
+            },
+          },
+        };
+        writeFileSync(join(dir, "index.json"), JSON.stringify(index));
+        return buildAppsIndexSignPlan(join(dir, "index.json"), keyPath);
+      };
+      const base = write("idx-base", {});
+      const yanked = write("idx-yanked", { status: "yanked" });
+      const code = write("idx-code", { klass: "code" });
+      const other = write("idx-source", { source: "mirror" });
+      expect(base.pins.entries).toBe(yanked.pins.entries);
+      const digests = new Set([base, yanked, code, other].map((plan) => plan.pins.contentsDigest));
+      expect(digests.size).toBe(4);
+      expect(describeOwnerPlan(base, requester, "pt").lines.join("\n")).toContain(
+        "sha256 da fonte e de id@versão:árvore:classe:estado",
       );
     });
 

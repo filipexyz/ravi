@@ -689,27 +689,15 @@ function applyApprovedContactSandboxPlan(
   );
 }
 
-function applyApprovedAppPlan(
+function emitOwnerRequestAudit(
   request: GrantRequestRecord,
   plan: Extract<GrantRequestPlan, { profile: "app-trust" | "app-install" | "app-allow" | "owner-command" }>,
   actor: VerifiedActor,
   approverContactId: string,
-  now: number,
-): GrantRequestRecord {
-  let changed = false;
-  let errorText: string | undefined;
-  try {
-    changed = isOwnerCommandGrantPlan(plan)
-      ? ownerCommandDefinition(plan.command).apply(plan).changed
-      : isAppTrustGrantPlan(plan)
-        ? applyAppTrustPlan(plan).changed
-        : isAppAllowGrantPlan(plan)
-          ? applyAppAllowPlan(plan).changed
-          : applyAppInstallPlan(plan).changed;
-  } catch (error) {
-    errorText = error instanceof Error ? error.message : String(error);
-    log.warn("Approved owner request could not be applied", { requestId: request.id, error: errorText });
-  }
+  changed: boolean,
+  errorText: string | undefined,
+  at: number,
+): void {
   emitPermissionGrantAudit({
     agentId: request.requester.agentId ?? "unknown",
     requestId: request.id,
@@ -725,8 +713,71 @@ function applyApprovedAppPlan(
     resolvedDenials: 0,
     operations: [],
     ...(errorText ? { error: errorText } : {}),
-    timestamp: new Date(now).toISOString(),
+    timestamp: new Date(at).toISOString(),
   });
+}
+
+/** Record the outcome of an approved command that ran in the background. Never throws. */
+async function settleBackgroundOwnerCommand(
+  request: GrantRequestRecord,
+  plan: Extract<GrantRequestPlan, { profile: "owner-command" }>,
+  actor: VerifiedActor,
+  approverContactId: string,
+  work: Promise<{ readonly changed: boolean }>,
+): Promise<void> {
+  let changed = false;
+  let errorText: string | undefined;
+  try {
+    changed = (await work).changed;
+  } catch (error) {
+    errorText = error instanceof Error ? error.message : String(error);
+    log.warn("Approved owner command failed in the background", { requestId: request.id, error: errorText });
+  }
+  try {
+    emitOwnerRequestAudit(request, plan, actor, approverContactId, changed, errorText, Date.now());
+    recordGrantRequestOutcome(
+      request.id,
+      errorText === undefined ? "applied" : "failed",
+      errorText === undefined ? undefined : "failed",
+      errorText === undefined ? undefined : errorText.slice(0, 500),
+    );
+  } catch (error) {
+    log.error("Could not record the outcome of an approved owner command", {
+      requestId: request.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+function applyApprovedAppPlan(
+  request: GrantRequestRecord,
+  plan: Extract<GrantRequestPlan, { profile: "app-trust" | "app-install" | "app-allow" | "owner-command" }>,
+  actor: VerifiedActor,
+  approverContactId: string,
+  now: number,
+): GrantRequestRecord {
+  let changed = false;
+  let errorText: string | undefined;
+  try {
+    if (isOwnerCommandGrantPlan(plan)) {
+      const result = ownerCommandDefinition(plan.command).apply(plan);
+      if (result instanceof Promise) {
+        // Background work: the approval stands now; the outcome is recorded when it settles.
+        void settleBackgroundOwnerCommand(request, plan, actor, approverContactId, result);
+        return getGrantRequest(request.id) ?? request;
+      }
+      changed = result.changed;
+    } else
+      changed = isAppTrustGrantPlan(plan)
+        ? applyAppTrustPlan(plan).changed
+        : isAppAllowGrantPlan(plan)
+          ? applyAppAllowPlan(plan).changed
+          : applyAppInstallPlan(plan).changed;
+  } catch (error) {
+    errorText = error instanceof Error ? error.message : String(error);
+    log.warn("Approved owner request could not be applied", { requestId: request.id, error: errorText });
+  }
+  emitOwnerRequestAudit(request, plan, actor, approverContactId, changed, errorText, now);
   return (
     recordGrantRequestOutcome(
       request.id,

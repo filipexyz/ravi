@@ -16,6 +16,8 @@ export interface OwnerCommandDescription {
   readonly scope: string;
   /** What changed, said after an approval that applied. */
   readonly applied: string;
+  /** For a command that applies in the background: what the owner reads right after approving. */
+  readonly running?: string;
 }
 
 export interface OwnerCommandDefinition {
@@ -31,9 +33,12 @@ export interface OwnerCommandDefinition {
   held(plan: OwnerCommandGrantPlan): boolean;
   /**
    * Apply the approved plan. Re-reads every pin and throws, with nothing
-   * written, when one moved since the request.
+   * written, when one moved since the request. A command whose work is
+   * asynchronous (batched deletes, VACUUM) returns a promise instead: the
+   * approval is recorded at once and the outcome (`applied` or `failed`) when
+   * the promise settles.
    */
-  apply(plan: OwnerCommandGrantPlan): { readonly changed: boolean };
+  apply(plan: OwnerCommandGrantPlan): { readonly changed: boolean } | Promise<{ readonly changed: boolean }>;
 }
 
 const definitions = new Map<string, OwnerCommandDefinition>();

@@ -290,6 +290,16 @@ and agents may run, so it follows the same owner request as raising an agent:
   it after re-checking every pin. A plan for a command with no definition in
   the runtime fails closed. The cooldown after a "no" is per command and
   target. Registered: `bridge.init`, `bridge.enroll`, `bridge.revoke` (spec
-  runtime/human-bridge) and `apps.index.sign` (spec apps/store).
-- Not covered here (follow-ups, design in the PR): `db prune` (its apply is
-  asynchronous), and ending `CLI_ONLY_COMMAND` for every other command.
+  runtime/human-bridge), `apps.index.sign` (spec apps/store) and `db.prune`.
+- A definition whose work is asynchronous returns a promise from `apply`. The
+  approval is recorded at once with no outcome; the adapters say the work
+  started (the definition's `running` text), and the outcome (`applied`, or
+  `failed` with its cause) is recorded when the promise settles. A daemon that
+  stops before that leaves the request approved without an outcome.
+- `db prune` from a turn is an owner request: the card shows the rows a dry
+  run counts per table when asked, and that it cannot be undone; the approval
+  deletes what is past retention at that moment, in batches that yield to the
+  daemon, then runs the WAL checkpoint and VACUUM the request named. `db prune
+  --dry-run` from a turn only counts and asks nobody.
+- Not covered here (follow-ups, design in the PR): ending `CLI_ONLY_COMMAND`
+  for every other command.

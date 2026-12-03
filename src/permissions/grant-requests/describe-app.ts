@@ -28,6 +28,8 @@ export interface AppPlanDescription {
   readonly scope: string;
   /** What changed, said after an approval that applied. */
   readonly applied: string;
+  /** For work that runs in the background: what the owner reads right after approving. */
+  readonly running?: string;
 }
 
 const MAX_LISTED = 12;
@@ -100,6 +102,11 @@ export function describeOwnerPlan(
 ): AppPlanDescription {
   if (plan.profile !== "owner-command") return describeAppPlan(plan, asker, language);
   return ownerCommandDefinition(plan.command).describe(plan, whoAsks(asker, language === "pt"), language);
+}
+
+/** What an approver reads after approving: the result, or that the work is still running. */
+export function ownerOutcomeText(description: AppPlanDescription, outcome: string | null): string {
+  return outcome === null && description.running ? description.running : description.applied;
 }
 
 /** The short capability text a card shows next to the description. */

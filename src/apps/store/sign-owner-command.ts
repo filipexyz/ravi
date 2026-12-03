@@ -87,8 +87,12 @@ function summarize(
       ([id, entry]) => `${id}@${entry.versions.map((version) => version.version).join("/")}`,
     );
     const trees = Object.entries(parsed.data.apps).flatMap(([id, entry]) =>
-      entry.versions.map((version) => `${id}@${version.version}:${version.treeHash}`),
+      entry.versions.map(
+        (version) => `${id}@${version.version}:${version.treeHash}:${version.class}:${version.status}`,
+      ),
     );
+    // The source the index names is part of what the signature vouches for.
+    trees.push(`source=${parsed.data.source}`);
     return { serial: parsed.data.serial, count: apps.length, entries: listed(apps), contentsDigest: digestOf(trees) };
   }
   const parsed = appBlocklistFileSchema.safeParse(document);
@@ -202,7 +206,11 @@ registerOwnerCommand({
               ? `Conteúdo, do arquivo informado pelo agente: índice serial ${serial} com ${count} app(s): ${entries || "nenhum"}.`
               : `Conteúdo, do arquivo informado pelo agente: blocklist serial ${serial} com ${count} bloqueio(s): ${entries || "nenhum"}.`,
             ...(digest
-              ? [`Resumo das entradas (sha256 de id@versão:árvore, 16 hex): ${digest}; muda se qualquer árvore mudar.`]
+              ? [
+                  index
+                    ? `Resumo das entradas (sha256 da fonte e de id@versão:árvore:classe:estado, 16 hex): ${digest}; muda se qualquer um desses mudar.`
+                    : `Resumo das entradas (sha256 de id@versão:árvore, 16 hex): ${digest}; muda se qualquer árvore mudar.`,
+                ]
               : []),
             `Chave (na pasta de chaves do Ravi): ${key}, pública ${publicKey}.`,
             index
@@ -220,7 +228,11 @@ registerOwnerCommand({
               ? `Contents, from the file the agent gave: index serial ${serial} with ${count} app(s): ${entries || "none"}.`
               : `Contents, from the file the agent gave: blocklist serial ${serial} with ${count} block(s): ${entries || "none"}.`,
             ...(digest
-              ? [`Entries digest (sha256 of id@version:tree, 16 hex): ${digest}; it changes if any tree changes.`]
+              ? [
+                  index
+                    ? `Entries digest (sha256 of the source and id@version:tree:class:status, 16 hex): ${digest}; it changes if any of them changes.`
+                    : `Entries digest (sha256 of id@version:tree, 16 hex): ${digest}; it changes if any tree changes.`,
+                ]
               : []),
             `Key (in the Ravi signing-key folder): ${key}, public ${publicKey}.`,
             index
