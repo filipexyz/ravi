@@ -1123,13 +1123,6 @@
       "count": 1
     },
     {
-      "id": "src/cli/commands/prox-calls.ts:6116dcd6b5064006e2ecf577",
-      "file": "src/cli/commands/prox-calls.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cli/commands/prox-calls.ts:fb030687fa118a84b786ec8c",
       "file": "src/cli/commands/prox-calls.ts",
       "boundary": "cli",
@@ -5674,7 +5667,7 @@
     }
   ],
   "totals": {
-    "violations": 849,
+    "violations": 848,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5693,7 +5686,7 @@
       "src/channels/slack": 14,
       "src/ci": 1,
       "src/cli": 32,
-      "src/cli/commands": 141,
+      "src/cli/commands": 140,
       "src/cloud-agents": 30,
       "src/cloud-auth": 11,
       "src/console-scope": 5,

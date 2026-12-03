@@ -4,10 +4,10 @@
 
 import "reflect-metadata";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import { z } from "zod";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { fail } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { contractFail } from "../agent-contract.js";
 import { SUPPORTED_AUDIO_EXTENSIONS, inferAudioMimeType, transcribeFile } from "../../transcribe/service.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
@@ -54,7 +54,8 @@ export class TranscribeCommands {
     if (!mimetype) {
       fail(`Unsupported audio format. Supported: ${SUPPORTED_AUDIO_EXTENSIONS.join(", ")}`);
     }
-    const absPath = resolve(filePath);
+    // The daemon reads the file with its own authority: the caller must be able to read it.
+    const absPath = resolveCallerPath(filePath, "read");
     if (!existsSync(absPath)) {
       contractFail("transcribe file", "FILE_NOT_FOUND", "Audio file was not found.", {
         ...{
