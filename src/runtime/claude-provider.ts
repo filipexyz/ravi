@@ -468,8 +468,9 @@ export function mergeClaudeMcpServers(
  */
 /**
  * Instruction files Claude Code must not load for a session whose workspace instructions Ravi chose
- * (`--clean-context`, `--workspace-from`). The setting sources stay as they are, so project settings
- * (permission denies, hooks) still apply; only the memory files are excluded.
+ * (`--clean-context`, `--workspace-from`): the workspace's and the user's (`~/.claude/CLAUDE.md`,
+ * `~/.claude/rules`). The setting sources stay as they are, so project settings (permission denies, hooks)
+ * still apply; only the memory files are excluded, and the project's auto-memory is turned off.
  */
 export const CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES = [
   "**/CLAUDE.md",
@@ -487,7 +488,9 @@ export function buildClaudeFlagSettings(callerSettings: unknown, workspaceInstru
   return {
     ...base,
     disableClaudeAiConnectors: true,
-    ...(workspaceInstructions === "skip" ? { claudeMdExcludes: [...CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES] } : {}),
+    ...(workspaceInstructions === "skip"
+      ? { claudeMdExcludes: [...CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES], autoMemoryEnabled: false }
+      : {}),
   };
 }
 

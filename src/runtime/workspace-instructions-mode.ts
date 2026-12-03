@@ -13,7 +13,7 @@ const log = logger.child("runtime:workspace-instructions");
  */
 export type WorkspaceInstructionsSource =
   | { mode: "load" }
-  | { mode: "skip" }
+  | { mode: "skip"; reason?: string }
   | { mode: "agent"; agentId: string; cwd: string };
 
 /** The provider-facing switch: any source other than the session's own directory turns native discovery off. */
@@ -31,12 +31,11 @@ export function resolveSessionWorkspaceInstructions(sessionKey: string): Workspa
   try {
     record = findSlackThreadLifecycleByChildSession(sessionKey);
   } catch (error) {
-    // The thread request could not be read: the session keeps the normal behavior, and the log says why.
-    log.warn("Could not read the thread request; loading the workspace instructions", {
-      sessionKey,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return { mode: "load" };
+    // The thread request could not be read: it may have asked for a clean or chosen workspace, so the session
+    // starts without workspace instructions rather than with the parent's, and the trace and the log say why.
+    const cause = error instanceof Error ? error.message : String(error);
+    log.warn("Could not read the thread request; starting without workspace instructions", { sessionKey, cause });
+    return { mode: "skip", reason: `thread request unreadable: ${cause}` };
   }
   if (record?.workspaceAgentId) {
     const agent = getAgent(record.workspaceAgentId) ?? loadRouterConfig().agents[record.workspaceAgentId] ?? null;
@@ -46,7 +45,7 @@ export function resolveSessionWorkspaceInstructions(sessionKey: string): Workspa
       sessionKey,
       workspaceAgentId: record.workspaceAgentId,
     });
-    return { mode: "skip" };
+    return { mode: "skip", reason: `workspace agent not found: ${record.workspaceAgentId}` };
   }
   return record?.workspaceInstructions === "skip" ? { mode: "skip" } : { mode: "load" };
 }

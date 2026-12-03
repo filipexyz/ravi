@@ -55,8 +55,10 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
   whatever its grants. Codes: `THREAD_WORKSPACE_AGENT_NOT_FOUND`, `THREAD_WORKSPACE_AGENT_NOT_ALLOWED`; nothing
   is created on a refusal.
 - The request stores it (`slack_thread_lifecycle.workspace_agent_id`, additive and nullable). The runtime
-  resolves the agent's directory on every runtime start; an agent removed since then starts the child with no
-  workspace instructions, never the parent's.
+  resolves the agent's directory on every runtime start, so it survives every message routed into the thread
+  (the router commits the session with the directory it already has: nothing resets, the provider session
+  survives). An agent removed since then starts the child with no workspace instructions, never the parent's,
+  and the trace records why (`workspace_instructions_reason`).
 - A thread with another workspace is another request: the repeat window and an `--idempotency-key` match
   only the same workspace agent.
 - The automatic review dispatch runs every review thread it opens (the single review, each lens of a
@@ -78,9 +80,12 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
 - Each provider is kept from loading the same files on its own:
   - Claude: the setting sources stay as they are, so project settings (permission denies, hooks) still apply;
     the flag settings add `claudeMdExcludes` for CLAUDE.md, CLAUDE.local.md, AGENTS.md, MEMORY.md and
-    `.claude/rules/**`.
-  - Codex: `-c project_doc_max_bytes=0` turns off Codex's AGENTS.md discovery, and the Codex prompt
-    composer does not add back the workspace instructions or rules the runtime prompt left out.
+    `.claude/rules/**`, which also covers the user's `~/.claude/CLAUDE.md` and `~/.claude/rules`, and turn the
+    project's auto-memory off (`autoMemoryEnabled: false`).
+  - Codex: `-c project_doc_max_bytes=0` turns off Codex's project AGENTS.md discovery, and the Codex prompt
+    composer does not add back the workspace instructions or rules the runtime prompt left out. Codex's own
+    user-level instructions (`$CODEX_HOME/AGENTS.md`, the same for every Codex session of the machine user) are
+    not a workspace file and are not cut.
   - Pi: `--no-context-files`.
 - The request record of each turn traces it: `workspace_instructions` (`load`|`skip`|`agent`),
   `workspace_agent_id`, `cwd` and `settings_sources` in the adapter request; the stored system prompt shows
@@ -89,5 +94,6 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
   `--idempotency-key` match only the same mode (a key reused across modes is `THREAD_IDEMPOTENCY_KEY_REUSED`).
 - The role anchor in the reviewer brief stays, for a runtime that loads the files anyway.
 - The capability lives in the core thread request and the runtime; no channel decides it. If the thread
-  request cannot be read the session loads the workspace instructions (the previous behavior) and the log
-  says why.
+  request cannot be read, the thread child starts without workspace instructions (it may have asked for a clean
+  or chosen workspace; the parent's is never the fallback), with the cause in the log and in the trace
+  (`workspace_instructions_reason`).

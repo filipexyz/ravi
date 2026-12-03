@@ -1302,8 +1302,10 @@ describe("registered-only MCP loading", () => {
     // Project settings (permission denies, hooks) still load; CLAUDE.md and the other instruction files do not.
     expect(chosen.settingSources).toEqual(["project"]);
     expect((chosen.settings as Record<string, unknown>).claudeMdExcludes).toEqual(
-      expect.arrayContaining(["**/CLAUDE.md", "**/AGENTS.md", "**/MEMORY.md"]),
+      expect.arrayContaining(["**/CLAUDE.md", "**/AGENTS.md", "**/MEMORY.md", "**/.claude/rules/**"]),
     );
+    // The project's auto-memory (~/.claude/projects/<cwd>/memory) is off too.
+    expect((chosen.settings as Record<string, unknown>).autoMemoryEnabled).toBe(false);
     const normal = buildClaudeQueryOptions(makeStartRequest(oneTurn(), { settingSources: ["project"] }), {}, {});
     expect(normal.settings).toEqual({ disableClaudeAiConnectors: true });
   });

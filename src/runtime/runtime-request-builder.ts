@@ -1165,6 +1165,9 @@ async function buildRuntimeStartRequestInternal(
       settingSources,
       workspaceInstructions: workspaceSource.mode,
       ...(workspaceSource.mode === "agent" ? { workspaceAgentId: workspaceSource.agentId } : {}),
+      ...(workspaceSource.mode === "skip" && workspaceSource.reason
+        ? { workspaceInstructionsReason: workspaceSource.reason }
+        : {}),
       hasHooks: Boolean(hooks && Object.keys(hooks).length > 0),
       pluginNames,
       mcpServerNames: turnMcpServers.map((server) => server.name),

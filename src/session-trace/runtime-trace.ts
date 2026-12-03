@@ -71,6 +71,8 @@ export interface RuntimeTraceAdapterRequestInput extends RuntimeTraceIdentity {
   workspaceInstructions?: "load" | "skip" | "agent";
   /** The agent whose workspace instructions were read, for `agent`. */
   workspaceAgentId?: string;
+  /** Why the instructions were skipped when nobody asked for it (an unreadable thread request, a removed agent). */
+  workspaceInstructionsReason?: string;
   hasHooks: boolean;
   pluginNames: string[];
   mcpServerNames: string[];
@@ -285,6 +287,7 @@ export function recordAdapterRequestTrace(input: RuntimeTraceAdapterRequestInput
       settings_sources: input.settingSources ?? [],
       workspace_instructions: input.workspaceInstructions ?? "load",
       workspace_agent_id: input.workspaceAgentId ?? null,
+      workspace_instructions_reason: input.workspaceInstructionsReason ?? null,
       has_hooks: input.hasHooks,
       plugin_count: input.pluginNames.length,
       plugin_names: input.pluginNames,

@@ -22,6 +22,7 @@ import {
 import {
   getOrCreateSession,
   getSession,
+  updateSdkSessionId,
   updateSessionName,
   updateSessionSource,
   updateRuntimeProviderState,
@@ -29,12 +30,13 @@ import {
   type SessionEntry,
 } from "../router/index.js";
 import { getSessionTurnUsageSummary } from "../router/sessions.js";
-import { dbCreateAgent, dbGetContext, dbSetSetting, dbUpsertChat, getDb } from "../router/router-db.js";
+import { dbCreateAgent, dbDeleteAgent, dbGetContext, dbSetSetting, dbUpsertChat, getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getSessionTraceBlob, getSessionTurn } from "../session-trace/session-trace-db.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
 import { providerConfigWriteDenial } from "../permissions/provider-config-paths.js";
+import { resolveSessionWorkspaceInstructions } from "./workspace-instructions-mode.js";
 import {
   claimSlackThreadCreation,
   completeSlackThreadCreation,
@@ -1304,6 +1306,52 @@ describe("runtime session trace instrumentation", () => {
         cwd: parentCwd,
         workspace_instructions: "agent",
         workspace_agent_id: "reviewer",
+      });
+
+      // A second message routed into the same thread: the router commits the session with the agent's own
+      // directory (commitMatchedRoute → getOrCreateSession), which is the one it already has. Nothing resets,
+      // the provider session survives, and the next runtime start reads the reviewer's instructions again.
+      updateSdkSessionId(threadKey, "sdk-review-1");
+      const afterRoute = getOrCreateSession(threadKey, AGENT_ID, makeAgent().cwd);
+      expect(afterRoute).toMatchObject({ agentCwd: parentCwd, sdkSessionId: "sdk-review-1" });
+      const second = await buildRuntimeStartRequest({
+        runId: "run-workspace-from-2",
+        sessionName: childName,
+        prompt: { prompt: "second message", source },
+        session: afterRoute,
+        agent: makeAgent({ systemPromptAppend: "Agent contract line." }),
+        runtimeProviderId: PROVIDER,
+        runtimeProvider: provider,
+        runtimeCapabilities: capabilities,
+        sessionCwd: afterRoute.agentCwd,
+        dbSessionKey: threadKey,
+        model: MODEL,
+        configModel: MODEL,
+        runtimeResolution: {
+          options: { model: MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: source,
+        streamingSession: makeStreamingSession({
+          sessionKey: threadKey,
+          pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "second message", source })],
+        }),
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
+      expect(second.runtimeRequest.systemPromptAppend).toContain("You are an independent reviewer");
+      expect(second.runtimeRequest.systemPromptAppend).not.toContain("You orchestrate");
+      expect(second.runtimeRequest.cwd).toBe(parentCwd);
+
+      // The chosen agent removed later: no workspace instructions, never the parent's, and the trace says why.
+      dbDeleteAgent("reviewer");
+      expect(resolveSessionWorkspaceInstructions(threadKey)).toEqual({
+        mode: "skip",
+        reason: "workspace agent not found: reviewer",
       });
     } finally {
       rmSync(reviewerCwd, { recursive: true, force: true });
