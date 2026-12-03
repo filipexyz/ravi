@@ -22,3 +22,12 @@
 - `src/permissions/source/no-owner.test.ts` ("the owner question goes through the permission source"): a source with
   no owner contacts wired is unknown; only-blocked owners give the "no usable owner" notice; a pending owner next to
   blocked ones is an owner.
+- `src/permissions/owner-claim/ingress.test.ts`: claimed by a verified human DM and answered; a code after the prompt
+  header; a group, an echo or an agent identity never read and the code stays live; more than a code, or too long,
+  goes on and spends no attempt; no live code is nothing; a wrong code counts and answers; a bound code from a
+  stranger is refused with NO pending contact created (mutant: remove the check before the contact is created).
+- Adapters: `src/channels/whatsapp/inbound.test.ts`, `src/omni/consumer-context.test.ts` and
+  `src/channels/slack/socket-mode.test.ts` ("owner claim"): the claim is read before the link flow, the cloud chat,
+  the dispatcher / route / hold (a colleague the owner guard holds still gets the code through), the reply goes out
+  through the adapter's own sender, and an echo or a bot is never offered as a verified human.
+

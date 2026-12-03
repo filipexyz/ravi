@@ -1807,6 +1807,70 @@ describe("OmniConsumer channel context", () => {
     expect(commitMatchedRouteCalls).toHaveLength(0);
   });
 
+  it("reads the owner claim before the link flow, the cloud chat, the route and any agent turn, answering in the chat", async () => {
+    const order: string[] = [];
+    const seen: Array<Record<string, unknown>> = [];
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+      consumeOwnerClaim: (input) => {
+        order.push("claim");
+        seen.push(input as unknown as Record<string, unknown>);
+        return {
+          handled: true,
+          reply: "Pronto: você agora é a dona ou o dono desta instalação.",
+          result: { kind: "claimed", contactId: "contact_x", codeId: "occ_1" },
+        };
+      },
+      answerLinkingDm: async () => {
+        order.push("link");
+        return false;
+      },
+      interceptCloudChat: async () => {
+        order.push("cloud");
+        return false;
+      },
+    });
+    const send = (id: string, rawPayload: Record<string, unknown> = { pushName: "Luis Filipe", isGroup: false }) =>
+      consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+        id: `evt-${id}`,
+        type: "message.received",
+        payload: {
+          externalId: `msg-${id}`,
+          chatId: "5511947879044@s.whatsapp.net",
+          from: "5511947879044@s.whatsapp.net",
+          content: { type: "text", text: "7KQ2-9XHM-4RTV" },
+          rawPayload,
+        },
+        metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+        timestamp: Date.now(),
+      });
+
+    await send("claim-dm");
+    expect(order).toEqual(["claim"]);
+    expect(seen[0]).toMatchObject({
+      text: "7KQ2-9XHM-4RTV",
+      isDirectMessage: true,
+      verifiedHumanSender: true,
+      sender: { channel: "whatsapp", senderId: "5511947879044", instanceId: "instance-1" },
+    });
+    expect(sender.send).toHaveBeenCalledWith(
+      "instance-1",
+      "5511947879044@s.whatsapp.net",
+      "Pronto: você agora é a dona ou o dono desta instalação.",
+    );
+    expect(promptCalls).toHaveLength(0);
+    expect(commitMatchedRouteCalls).toHaveLength(0);
+
+    // An echo of this account's own send is never a verified human sender.
+    await send("claim-echo", { pushName: "Luis Filipe", isGroup: false, isFromMe: true });
+    expect(seen.at(-1)).toMatchObject({ verifiedHumanSender: false });
+  });
+
   it("hands a cloud run's person's reply to the run, before any route or agent turn", async () => {
     contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
     platformIdentityByUser.set("5511947879044", {

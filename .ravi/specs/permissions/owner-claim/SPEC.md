@@ -49,11 +49,21 @@ every access request reaches that person in the chat.
   issuer and never logged. Twelve Crockford base32 symbols (60 bits), ten
   minutes, single use (one row update from `active` to `consumed`), one live
   code at a time (a new code revokes the old), locked after five wrong guesses.
-- **MUST** read the code before any agent: the session dispatcher takes a
-  direct channel message (context and source present, not a group, no turn
-  origin and no relay/task/decision/heartbeat/observation marker) whose only
-  content is the code, while a code is live. Anything else goes on untouched; a
-  code-shaped message with no live code is not a claim.
+- **MUST** read the code at the FIRST point of each channel adapter's inbound path (`consumeOwnerClaimAtIngress`:
+  WhatsApp native `inbound.ts`, the Omni consumer, Slack `routeMessage`), before the link flow, the cloud chat, the
+  route, `dmPolicy` (`closed`, `pairing`), the "no route" discard and the owner guard, so a DM those would hold for
+  review still reaches the code. It is taken only when the platform says it is a direct message (a thread inside a DM
+  is the same DM) from a verified human: not an echo of the account's own send, not an agent identity (WhatsApp native
+  waits, bounded, for Ravi's send record when the number is also an agent account of another instance; the Omni
+  path has no such proof and counts that number as an agent, so it fails closed), not a bot, not an edit, not a
+  history sync;
+  and only when the whole message is the code (explicit shape, at most 400 characters; a line before the code that is
+  not the channel's own header makes it a note, not a claim). The adapter answers in the
+  same chat and acknowledges the message; a reply that does not go out never holds a claim already decided. The
+  session dispatcher keeps reading the code as a reserve (`interceptOwnerClaimPrompt`): a code consumed at the channel
+  is no longer live there. Anything else goes on untouched; a code-shaped message with no live code is not a claim.
+- **MUST** check, for a code bound to a contact, that the sender IS that contact BEFORE any contact is created for
+  the sender: a stranger who sends a bound code is refused (`not_your_code`) and leaves no pending contact behind.
 - **MUST** take the claimant from the platform sender the channel verified
   (`resolveVerifiedSenderOwner`), never from text. An unresolved sender is
   refused (`unknown_sender`) and nothing is written.
@@ -69,8 +79,6 @@ every access request reaches that person in the chat.
   if it got in) and the code is live again.
 - **MAY** create the contact of a first-time sender from the platform sender the channel verified, pending,
   before approving it; a sender that cannot be a contact is refused (`unknown_sender`).
-- Known limit: on a line with DMs `closed` or `pairing`, a sender with no route is held for review before the
-  session dispatcher, so the claim is not read there. A new installation's lines default to `open`.
 - **MUST** report an installation with no owner instead of staying silent: at every daemon boot (a warning) and in
   `ravi doctor` (`permissions.owner_presence`, always `warn`, even after the grace period: nothing closes the DM yet
   and a doctor that exits 1 for it would turn a monitor red for no reason), naming the way out
