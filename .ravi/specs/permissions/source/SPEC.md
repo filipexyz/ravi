@@ -130,6 +130,12 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   nothing was recorded yet (`recordingStartedAt: null`). `windowCovered` is true only when the recording starts within
   `min(1 day, a tenth of the window)` of the window start: a recording of 2 days proves nothing about 30 and one of 1 hour nothing about 1 day, and the command does not print "zero
   difference" unless the window is covered. A human turn whose decision event says another origin counts as missing.
+  Every missing turn carries a `reason`: `no_decision`, `decision_without_hash`, `decision_unreadable` or
+  `request_unreadable`. A payload that cannot be read never stops the replay and is never skipped: it is listed with
+  its turn (payloads are read behind `json_valid`).
+  `coveredDays`/`windowCovered` are derived from the first decision event INSIDE the window: an installation that
+  records from before the window but had a silent first day reads as short (the safe direction: it blocks, never
+  releases).
 - The turn's channel and account are handed to the source (a chat that resolves only with them is not a false
   `different`). Only the latest decision per (agent, person, chat) is compared, and its hash is the one computed when
   the turn started: a grant changed during the turn shows up in the next one.

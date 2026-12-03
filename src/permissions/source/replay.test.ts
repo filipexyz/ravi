@@ -97,6 +97,9 @@ describe("the parity replay", () => {
     const report = replayPermissionDecisions({ source, days: 30, now: NOW });
     expect(report.compared).toBe(0);
     expect(report.different).toEqual([]);
+    // A human decision with no hash is not compared, and it is not silently dropped either.
+    expect(report.missingDecision).toHaveLength(1);
+    expect(report.missingDecision[0]).toMatchObject({ contactId: "c4", reason: "decision_without_hash" });
   });
 
   it("a read that fails is its own line, never same and never different", () => {
@@ -162,24 +165,37 @@ describe("the parity replay", () => {
     expect(replayPermissionDecisions({ source, days: 7, now: NOW }).windowCovered).toBe(true);
   });
 
-  it("raises on a payload it cannot read instead of skipping it", () => {
-    recordSessionEvent({
-      sessionKey: "agent:a:chat:chat_1",
-      sessionName: "replay-test",
+  it("a payload it cannot read does not stop the replay: the turn is reported with its reason", () => {
+    const source = sourceWithHash();
+    const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+    record({ agentId: "a", contactId: "good", chatId: "chat_1", hash, at: NOW - 5000, turnId: "ok" });
+    // A decision whose payload is not JSON, for a human turn: no usable decision.
+    record({
       agentId: "a",
-      turnId: "bad",
-      eventType: TURN_PERMISSION_DECISION_EVENT,
-      eventGroup: "runtime",
-      status: "ok",
       contactId: "c1",
-      canonicalChatId: "chat_1",
-      payloadJson: { hash: "1".repeat(64), turnOrigin: "human" },
-      timestamp: NOW,
-      createdAt: NOW,
+      chatId: "chat_1",
+      hash: "1".repeat(64),
+      at: NOW - 4000,
+      turnId: "bad-decision",
     });
+    adapterRequest({ turnId: "bad-decision", contactId: "c1", at: NOW - 4000 });
+    // A request whose own payload is not JSON: its origin is unknown, so it is never assumed not to be a person turn.
+    adapterRequest({ turnId: "bad-request", contactId: "c2", at: NOW - 3000 });
     const db = require("../../router/router-db.js").getDb();
-    db.prepare("UPDATE session_events SET payload_json = ? WHERE turn_id = ?").run("{not json", "bad");
-    expect(() => listReplayRows(NOW - DAY)).toThrow("could not be read");
+    db.prepare("UPDATE session_events SET payload_json = ? WHERE turn_id = ? AND event_type = ?").run(
+      "{not json",
+      "bad-decision",
+      TURN_PERMISSION_DECISION_EVENT,
+    );
+    db.prepare("UPDATE session_events SET payload_json = ? WHERE turn_id = ? AND event_type = 'adapter.request'").run(
+      "{not json",
+      "bad-request",
+    );
+    const report = replayPermissionDecisions({ source, days: 30, now: NOW });
+    expect(report.same).toBe(1);
+    const byTurn = Object.fromEntries(report.missingDecision.map((row) => [row.turnId, row.reason]));
+    // The unreadable decision is no decision: the readable human request is missing it. The unreadable request is its own line.
+    expect(byTurn).toEqual({ "bad-decision": "no_decision", "bad-request": "request_unreadable" });
   });
 
   function adapterRequest(input: {

@@ -211,6 +211,21 @@ describe("ravi permissions show and inventory", () => {
     const short = printed({ ...base, coveredDays: 2, windowCovered: false });
     expect(short).toContain("too short");
     expect(short).not.toContain("zero difference");
+    const unreadable = printed({
+      ...base,
+      missingDecision: [
+        {
+          agentId: "a",
+          contactId: "c",
+          chatId: "x",
+          turnId: "t1",
+          startedAt: 1,
+          reason: "request_unreadable",
+        },
+      ],
+    } as never);
+    expect(unreadable).toContain("origin is unknown");
+    expect(unreadable).not.toContain("zero difference");
     const cut = printed({ ...base, truncated: true });
     expect(cut).toContain("truncated");
     expect(cut).not.toContain("zero difference");
