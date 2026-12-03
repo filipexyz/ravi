@@ -44,10 +44,20 @@ export interface SeenPrompt {
   readonly env: Record<string, string>;
 }
 
+/** A tool call the agent makes before it answers: the loop sees `tool.started` and `tool.completed` for it. */
+export interface AgentToolCall {
+  readonly name: string;
+  readonly input: unknown;
+  readonly output: string;
+  readonly isError?: boolean;
+}
+
 /** A step a prompt that contains `marker` runs before the agent answers; its return replaces the answer text. */
 export interface AgentStep {
   readonly marker: string;
   readonly run: (prompt: SeenPrompt) => Promise<string | undefined>;
+  /** Tool calls the agent makes (in order) before it answers, as a real provider reports them. */
+  readonly tools?: readonly AgentToolCall[];
 }
 
 export class TestAgent {
@@ -87,6 +97,22 @@ export class TestAgent {
       let text = `eco ${answer}: ${firstLine(seen.content)}`;
       for (const step of this.steps) {
         if (!seen.content.includes(step.marker)) continue;
+        for (const [index, tool] of (step.tools ?? []).entries()) {
+          const toolUseId = `toolu_${answer}_${index}`;
+          yield {
+            type: "tool.started",
+            toolUse: { id: toolUseId, name: tool.name, input: tool.input },
+          } as RuntimeEvent;
+          yield {
+            type: "tool.completed",
+            toolUseId,
+            toolName: tool.name,
+            content: tool.output,
+            isError: tool.isError ?? false,
+          } as RuntimeEvent;
+          // A real provider reports the result reached it; the host loop clears its tool barrier on this event.
+          yield { type: "tool.result_delivered", toolCallId: toolUseId } as RuntimeEvent;
+        }
         const replaced = await step.run(seen);
         if (replaced !== undefined) text = replaced;
       }

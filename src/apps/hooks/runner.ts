@@ -5,6 +5,7 @@
  * a cause, never as a throw: a hook never takes the turn down.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { resolveRaviAppCommand } from "../command.js";
 import { errorDiagnostic, redactDiagnosticText } from "../../utils/error-diagnostic.js";
@@ -26,6 +27,9 @@ import {
   type AppPromptHookDeclaration,
   type AppPromptHookOutcome,
   type AppPromptHookRequest,
+  type AppToolAfterHookDeclaration,
+  type AppToolAfterHookOutcome,
+  type AppToolAfterHookRequest,
 } from "./types.js";
 
 /**
@@ -80,7 +84,15 @@ function killGroup(pid: number | undefined): void {
 function spawnHook(
   executable: string,
   argv: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; stdin: string; timeoutMs: number; maxStdoutBytes: number },
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    stdin: string;
+    timeoutMs: number;
+    maxStdoutBytes: number;
+    /** The answer is ignored (`toolAfter`): stdout is drained and thrown away, and its size is no failure. */
+    discardStdout?: boolean;
+  },
 ): Promise<RawRun> {
   return new Promise((resolveRun) => {
     let stdoutBytes = 0;
@@ -143,6 +155,7 @@ function spawnHook(
       settleAfterKill();
     }, options.timeoutMs);
     child.stdout?.on("data", (chunk: Buffer) => {
+      if (options.discardStdout) return;
       if (tooLarge) return;
       stdoutBytes += chunk.length;
       if (stdoutBytes > options.maxStdoutBytes) {
@@ -379,4 +392,102 @@ export async function runAppPromptHook(
     };
   }
   return { ok: true, blocks: parsed.blocks, ms, ...(parsed.cache ? { cache: parsed.cache } : {}) };
+}
+
+/** The command of an operation of the app, resolved, or the failure to report; shared by every hook. */
+function resolveHookInvocation(
+  app: RaviAppManifestRecord,
+  operationId: string,
+  elapsed: () => number,
+):
+  | { ok: true; invocation: ReturnType<typeof resolveRaviAppCommand> }
+  | { ok: false; code: "APP_HOOK_SPAWN_FAILED"; cause: string; ms: number } {
+  const operations = app.manifest?.operations;
+  const operation =
+    operations && typeof operations === "object" && !Array.isArray(operations)
+      ? (operations as Record<string, unknown>)[operationId]
+      : undefined;
+  const command = isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
+  if (!command) {
+    return {
+      ok: false,
+      code: "APP_HOOK_SPAWN_FAILED",
+      cause: `operation ${operationId} declares no command.`,
+      ms: elapsed(),
+    };
+  }
+  try {
+    return { ok: true, invocation: resolveRaviAppCommand(command) };
+  } catch (error) {
+    return hookSpawnFailure(
+      `cannot resolve the command of ${operationId}: ${appHookErrorCause(error, "apps.hooks.tool-after.resolve")}`,
+      elapsed(),
+    );
+  }
+}
+
+/** A `toolAfter` hook that could not start; a helper, so the cause text is built where the error is in hand. */
+function hookSpawnFailure(cause: string, ms: number) {
+  return { ok: false as const, code: "APP_HOOK_SPAWN_FAILED" as const, cause, ms };
+}
+
+/**
+ * Runs the `toolAfter` hook of `app` for one finished tool call. The app only observes: its stdout is thrown away and
+ * its exit status is the whole answer. Never throws; the caller does not wait for it (spec apps/hooks).
+ */
+export async function runAppToolAfterHook(
+  app: RaviAppManifestRecord,
+  hook: AppToolAfterHookDeclaration,
+  request: AppToolAfterHookRequest,
+  options: { env?: NodeJS.ProcessEnv; now?: () => number } = {},
+): Promise<AppToolAfterHookOutcome> {
+  const now = options.now ?? Date.now;
+  const startedAt = now();
+  const elapsed = () => Math.max(0, now() - startedAt);
+  const resolved = resolveHookInvocation(app, hook.operation, elapsed);
+  if (!resolved.ok) return resolved;
+  const { invocation } = resolved;
+  const run = await spawnHook(invocation.executable, invocation.argv, {
+    cwd: dirname(app.path),
+    env: buildAppHookEnv(options.env ?? process.env, dirname(app.path)),
+    stdin: `${JSON.stringify(request)}\n`,
+    timeoutMs: hook.timeoutMs,
+    maxStdoutBytes: 0,
+    discardStdout: true,
+  });
+  const ms = elapsed();
+  if (run.spawnError !== null && !run.timedOut) {
+    return {
+      ok: false,
+      code: "APP_HOOK_SPAWN_FAILED",
+      cause: `could not start ${invocation.displayCommand}: ${run.spawnError}`,
+      ms,
+    };
+  }
+  if (run.timedOut) {
+    return {
+      ok: false,
+      code: "APP_HOOK_TIMEOUT",
+      cause: `no end within ${hook.timeoutMs} ms; the process was killed.`,
+      ms,
+    };
+  }
+  if (run.exitCode !== 0) {
+    const how = run.exitCode === null ? `signal ${run.signal ?? "unknown"}` : `exit ${run.exitCode}`;
+    // The hook was handed tool output (secrets included): what it wrote to stderr may echo that output, and the trace
+    // has a wider audience than the app, so only its size and a hash are kept, enough to tell two failures apart.
+    const stderrBytes = Buffer.byteLength(run.stderr, "utf8");
+    const stderrNote =
+      stderrBytes === 0
+        ? " and wrote nothing to stderr"
+        : ` and wrote ${stderrBytes} bytes to stderr (sha256 ${createHash("sha256").update(run.stderr).digest("hex").slice(0, 16)}; not copied here because the hook was handed tool output, read it in the app's own log)`;
+    return {
+      ok: false,
+      code: "APP_HOOK_FAILED",
+      cause: `the hook ended with ${how}${stderrNote}.`,
+      ms,
+      exitCode: run.exitCode,
+    };
+  }
+  return { ok: true, ms };
 }
