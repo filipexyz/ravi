@@ -3,5 +3,5 @@
 // Drift is detected by `ravi sdk swift check`.
 
 public let RAVI_SDK_VERSION = "0.1.0"
-public let RAVI_REGISTRY_HASH = "sha256:38d0a1d2a825c063e086189aaf0e62ace12cc8d64e9ca493417ad6282613b5fe"
-public let RAVI_GIT_SHA = "46bcc2b1badf"
+public let RAVI_REGISTRY_HASH = "sha256:b8ee1a125c2557f0ca6e3bfc4c668da9133443e70cdc5fd21df8957352c023e8"
+public let RAVI_GIT_SHA = "419c58b8f836"
