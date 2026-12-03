@@ -7,9 +7,10 @@
 import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { resolveRaviAppCommand } from "../command.js";
-import { errorDiagnostic } from "../../utils/error-diagnostic.js";
+import { errorDiagnostic, redactDiagnosticText } from "../../utils/error-diagnostic.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import {
+  APP_HOOK_PROCESS_ENV,
   type AppHookFailureCode,
   APP_HOOK_PROMPT_RESPONSE_SCHEMA,
   APP_HOOK_STDERR_TAIL_BYTES,
@@ -23,32 +24,28 @@ import {
   type AppPromptHookRequest,
 } from "./types.js";
 
-/** Variables a hook child never inherits: who the turn is, and the key that would let it act as the turn. */
-const RAVI_TURN_ENV_KEYS = new Set([
-  "RAVI_CONTEXT_KEY",
-  "RAVI_SESSION_KEY",
-  "RAVI_SESSION_NAME",
-  "RAVI_AGENT_ID",
-  "RAVI_CHANNEL",
-  "RAVI_ACCOUNT_ID",
-  "RAVI_CHAT_ID",
-  "RAVI_SOURCE_CHAT_ID",
-]);
+/**
+ * The only variables a hook child gets from the daemon (allowlist, never a denylist): where to find programs, the
+ * locale, the time zone, a temp dir and the terminal type. Everything else stays out: credentials (SSH_*, AWS_*,
+ * DATABASE_URL, *_TOKEN, *_KEY, *_SECRET...), every RAVI_* variable (the turn's identity and context key included) and
+ * whatever else the daemon carries. HOME is the app's own directory, never the operator's, and RAVI_APP_HOOK=1 makes
+ * any `ravi` command the hook runs fail closed (no default credential, no operator terminal path).
+ */
+/** After a kill, how long the run waits for the pipes to close before it settles without them. */
+const APP_HOOK_KILL_GRACE_MS = 250;
 
-function isSensitiveKey(key: string): boolean {
-  return /(^|_|\b)(token|secret|password|credential|credentials|context[_-]?key|api[_-]?key|auth|bearer|cookie)(_|$|\b)/i.test(
-    key,
-  );
-}
+const APP_HOOK_ENV_ALLOWLIST = new Set(["PATH", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TERM"]);
+const APP_HOOK_ENV_LOCALE = /^LC_[A-Z]+$/;
 
-/** The child's environment: the daemon's, minus the turn's identity and anything that looks like a secret. */
-export function buildAppHookEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/** The child's environment: only the allowlist from `source`, and HOME set to `home` (the app's directory). */
+export function buildAppHookEnv(source: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined) continue;
-    if (RAVI_TURN_ENV_KEYS.has(key) || isSensitiveKey(key)) continue;
-    env[key] = value;
+    if (APP_HOOK_ENV_ALLOWLIST.has(key) || APP_HOOK_ENV_LOCALE.test(key)) env[key] = value;
   }
+  env.HOME = home;
+  env[APP_HOOK_PROCESS_ENV] = "1";
   return env;
 }
 
@@ -125,9 +122,21 @@ function spawnHook(
         spawnError,
       });
     };
+    // A process the hook started in a session of its own (setsid, a daemon) escapes the group kill and can hold the
+    // pipes open, so `close` never comes: after the kill, the run settles anyway once the grace is over.
+    const settleAfterKill = () => {
+      const grace = setTimeout(() => {
+        if (settled) return;
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(null, "SIGKILL");
+      }, APP_HOOK_KILL_GRACE_MS);
+      grace.unref?.();
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup(child.pid);
+      settleAfterKill();
     }, options.timeoutMs);
     child.stdout?.on("data", (chunk: Buffer) => {
       if (tooLarge) return;
@@ -135,6 +144,7 @@ function spawnHook(
       if (stdoutBytes > options.maxStdoutBytes) {
         tooLarge = true;
         killGroup(child.pid);
+        settleAfterKill();
         return;
       }
       stdout.push(chunk);
@@ -292,8 +302,8 @@ export async function runAppPromptHook(
   const run = await spawnHook(invocation.executable, invocation.argv, {
     cwd: dirname(app.path),
     env: options.contextKey
-      ? { ...buildAppHookEnv(options.env ?? process.env), RAVI_CONTEXT_KEY: options.contextKey }
-      : buildAppHookEnv(options.env ?? process.env),
+      ? { ...buildAppHookEnv(options.env ?? process.env, dirname(app.path)), RAVI_CONTEXT_KEY: options.contextKey }
+      : buildAppHookEnv(options.env ?? process.env, dirname(app.path)),
     stdin: `${JSON.stringify(request)}\n`,
     timeoutMs: hook.timeoutMs,
     maxStdoutBytes: APP_PROMPT_HOOK_MAX_APP_BYTES,
@@ -328,7 +338,8 @@ export async function runAppPromptHook(
   }
   if (run.exitCode !== 0) {
     const how = run.exitCode === null ? `signal ${run.signal ?? "unknown"}` : `exit ${run.exitCode}`;
-    const stderrTail = tail(run.stderr);
+    // Redacted like every Ravi diagnostic: the tail goes to the trace, and a hook may print a secret to stderr.
+    const stderrTail = redactDiagnosticText(tail(run.stderr));
     return {
       ok: false,
       code: "APP_HOOK_FAILED",

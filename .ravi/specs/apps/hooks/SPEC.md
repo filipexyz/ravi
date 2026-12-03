@@ -49,17 +49,26 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   whether the hook gets its own key to call Ravi live and, when it does, the `context.allow` it asks for and that each
   turn bounds it (the key holds that list ∩ what the turn may do), and the manifest's sha256; the approval MUST switch
   nothing on if the manifest, the operation, the command or the key request moved.
-- The binding MUST keep the manifest sha256 approved with it (owner approval or terminal `on`). A hook whose manifest
-  no longer has that sha, or whose binding has none (switched on before PR 6), MUST run without a key, with the reason in
-  the trace and the command to approve it again; a hook on for an older sha is not "already held", so the owner can be
-  asked again (review of #1260, N2).
+- A binding MUST be pinned to what was approved: the manifest file's sha256 and the hook's command (the command
+  string, not the contents of the script it runs: an edit of that script is the app's, which is trusted). On every turn the
+  runtime MUST compare both with the app on disk; if either changed, the hook MUST NOT run (`APP_HOOK_MANIFEST_CHANGED`,
+  with the unavailable line and the trace) until it is switched on again. A new approval re-pins the binding. The key
+  comes with the hook, so an edited manifest (a wider `context.allow` included) never gets a key without an approval.
 - `ravi apps hooks off` only takes power away: it MUST apply at once, from anywhere, without approval.
 - The runtime MUST run the prompt hook once per prompt in the session dispatcher, right after the Knowledge preamble,
   with every app on for the agent in parallel. A restart replay (`_daemonRestartResume`) and a stash drain
   (`_resumeStashedMessages`) MUST NOT run the hooks again; `_appHookPreamble` marks a prompt whose hooks already ran.
 - The child process MUST run without a shell, in its own process group, in the manifest's folder, with the request on
-  stdin. It MUST NOT receive the turn's `RAVI_CONTEXT_KEY`, the turn's identity variables (`RAVI_SESSION_*`,
-  `RAVI_AGENT_ID`, `RAVI_CHAT_ID`, ...) nor any variable whose name looks like a secret.
+  stdin. Its environment MUST be an allowlist, never a denylist: `PATH`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`,
+  `TERM` from the daemon, and `HOME` set to the app's folder. Nothing else passes: no `RAVI_*` variable inherited (the
+  turn's context key and identity included; the hook's own key below is the one exception, added by the runner), no credential (`SSH_*`, `AWS_*`, `DATABASE_URL`, `*_TOKEN`, `*_KEY`,
+  `*_SECRET`...), no `NODE_OPTIONS`. The child MUST carry `RAVI_APP_HOOK=1`, and a `ravi` command started with it and
+  no context key of its own MUST fail closed before any command runs (`APP_HOOK_NO_RAVI_ACCESS`): a hook never falls
+  back to the operator's default credential nor to the operator's terminal path. A hook calling Ravi needs its own
+  context key (PR 6), with which the command runs as that key.
+- At the timeout (or over the size limit) the runtime kills the hook's process group and MUST settle the run after a
+  short grace even if a process the hook started in a session of its own still holds the pipes.
+- The stderr tail that goes into a failure's cause and the trace MUST be redacted like every Ravi diagnostic.
 - Context key (PR 6, opt-in): a hook that declares `"context": true` (allowed only when the manifest's `context.allow`
   is a non-empty list) MUST get its own `RAVI_CONTEXT_KEY` to call Ravi live, never the turn's key. The key MUST be a
   child (kind `app-hook`, no inherited capabilities) of the authority this turn runs with, derived by the same function
@@ -94,11 +103,20 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   first.
 - The blocks MUST go after the `[session surface]` and `[knowledge]` lines and before the turn text, in `order` then id
   order, under one `[apps <nonce>]` line, each block fenced by `[app <app>/<block> <nonce>]` … `[/app <nonce>]`. The nonce
-  MUST change every turn. `prompt.prompt` (what chat.db stores) MUST NOT change.
+  MUST change every turn (8 random bytes). The `[apps <nonce>]` line MUST go on every turn of an agent with a prompt
+  hook on, even when no app sent a block or every app failed (then it says the turn has no app block), so a turn
+  never lacks the current nonce. In the turn text below it, every app fence the person typed (`[apps`, `[app`,
+  `[/app`, and their look-alikes: full-width bracket, spaces or zero-width characters inside, `[app-x`) MUST be
+  neutralized (`[texto: …`); only Ravi writes a real fence. A turn restored after a daemon restart MUST follow the same
+  rule: it does not run the apps again, but every restored text goes under the header with a fresh nonce and with its
+  fences neutralized, whether it was saved before the hooks ran (debounce, pending start) or after.
+- The block text is the app's and goes in as it came: an app MUST NOT echo the person's text (or any third party's)
+  in a block without marking where it came from, because the block has the weight of an operator instruction. `prompt.prompt` (what chat.db stores) MUST NOT change.
 - A hook failure MUST NOT fail the turn: the turn goes on without that app's blocks and the model reads one line
   `[app <app> indisponível neste turno: <reason>]`. The codes are `APP_HOOK_TIMEOUT` (with the ms), `APP_HOOK_FAILED`
   (exit or signal and the end of stderr), `APP_HOOK_OUTPUT_INVALID` (field and reason), `APP_HOOK_OUTPUT_TOO_LARGE`
-  (size and limit) and `APP_HOOK_SPAWN_FAILED` (the system's cause, a missing app or manifest).
+  (size and limit), `APP_HOOK_SPAWN_FAILED` (the system's cause, a missing app or manifest) and
+  `APP_HOOK_MANIFEST_CHANGED` (the manifest or the command is not the approved one).
 - Every app run on a turn MUST be recorded in the session trace as `apps.prompt_hook` (group `apps`, `--only apps`):
   app, version, ms, result, the code and cause on failure, and each delivered block with name, size, sha256 and full
   text.

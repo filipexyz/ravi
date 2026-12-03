@@ -8,7 +8,14 @@ import {
   seedApprovalContact,
 } from "../approval/test-support.js";
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
-import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextCapability } from "../router/router-db.js";
+import {
+  dbCreateAgent,
+  dbCreateContext,
+  dbSetSetting,
+  dbUpdateAgent,
+  type ContextCapability,
+} from "../router/router-db.js";
+import { resetDiskHeadroomCache } from "./disk-space.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { createRuntimeHostServices, flagAsCommandReason } from "./host-services.js";
 
@@ -167,6 +174,69 @@ describe("runtime command approval on Slack", () => {
     expect(delivered).toHaveLength(0);
     expect(result).toMatchObject({ approved: false });
     expect((result as { reason?: string }).reason).toContain("ravi whatsapp link");
+  });
+
+  // A critical disk refuses commands that write a lot before anyone is asked,
+  // and leaves every other command as it was (02/12: 226 MiB free).
+  it("refuses a heavy command without asking anyone when the state disk is critical", async () => {
+    // Bands far above any real disk put this disk in the critical band.
+    dbSetSetting("disk.warn_free_gib", "2000000");
+    dbSetSetting("disk.critical_free_gib", "1000000");
+    resetDiskHeadroomCache();
+    try {
+      const services = slackTurnServices();
+      const refused = await services.authorizeCommandExecution({ command: "cd /tmp && bun install" });
+      expect(delivered).toHaveLength(0);
+      expect(refused).toMatchObject({ approved: false });
+      expect((refused as { reason?: string }).reason).toContain("Disk space is critical");
+      expect((refused as { reason?: string }).reason).toContain("`bun install`");
+
+      const light = await services.authorizeCommandExecution({ command: "ls -la /tmp" });
+      expect(light).toMatchObject({ approved: true });
+    } finally {
+      resetDiskHeadroomCache();
+    }
+  });
+
+  it("refuses a heavy command in a bridge turn too when the state disk is critical", async () => {
+    dbSetSetting("disk.warn_free_gib", "2000000");
+    dbSetSetting("disk.critical_free_gib", "1000000");
+    resetDiskHeadroomCache();
+    try {
+      const context = dbCreateContext({
+        contextId: "ctx_bridge_disk_turn",
+        contextKey: "rctx_bridge_disk_turn",
+        kind: "turn-runtime",
+        agentId,
+        sessionName: "bridge-turn",
+        capabilities: bootstrapCaps,
+        metadata: { bridgeTurnId: "bridge-turn-1" },
+        createdAt: 1000,
+      });
+      expect(context.metadata?.bridgeTurnId).toBe("bridge-turn-1");
+      const services = createRuntimeHostServices({ context, agentId, sessionName: "bridge-turn", toolContext: {} });
+      const refused = await services.authorizeCommandExecution({ command: "bun install" });
+      expect(delivered).toHaveLength(0);
+      expect(refused).toMatchObject({ approved: false });
+      expect((refused as { reason?: string }).reason).toContain("Disk space is critical");
+    } finally {
+      resetDiskHeadroomCache();
+    }
+  });
+
+  it("lets a heavy command go through approval as before when the disk is fine", async () => {
+    dbSetSetting("disk.warn_free_gib", "0.001");
+    dbSetSetting("disk.critical_free_gib", "0.0001");
+    resetDiskHeadroomCache();
+    try {
+      const result = await slackTurnServices().authorizeCommandExecution({ command: "bun install" });
+      // Not refused for disk: `bun` is not in this agent's list, so the owner is asked as usual.
+      expect(delivered).toHaveLength(1);
+      expect(JSON.stringify(delivered[0])).toContain("bun");
+      expect(result).toMatchObject({ approved: true });
+    } finally {
+      resetDiskHeadroomCache();
+    }
   });
 
   it("does not ask for flags passed to an allowed executable", async () => {

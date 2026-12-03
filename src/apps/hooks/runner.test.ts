@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { RaviAppManifestRecord } from "../types.js";
 import { parsePromptHookResponse, runAppPromptHook } from "./runner.js";
 import {
@@ -111,29 +111,76 @@ describe("app prompt hook runner", () => {
     expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_OUTPUT_TOO_LARGE" });
   });
 
-  it("never hands the child the turn's context key or a secret-looking variable", async () => {
+  it("hands the child only the allowlisted environment, never a secret or a RAVI_* variable", async () => {
+    // The hook dumps its whole environment; the daemon's is full of secrets that must not pass.
     const app = appWith(`
-      const keys = Object.keys(process.env).filter((key) => key.startsWith("RAVI_") || key.includes("TOKEN") || key === "PATH");
-      process.stdout.write(JSON.stringify({ schema: "${APP_HOOK_PROMPT_RESPONSE_SCHEMA}", blocks: [{ name: "env", text: keys.sort().join(",") }] }));
+      process.stdout.write(JSON.stringify({ schema: "${APP_HOOK_PROMPT_RESPONSE_SCHEMA}", blocks: [{ name: "env", text: JSON.stringify(process.env) }] }));
     `);
     const outcome = await runAppPromptHook(app, hook(), request, {
       env: {
         PATH: process.env.PATH,
+        LANG: "pt_BR.UTF-8",
+        LC_ALL: "pt_BR.UTF-8",
+        TZ: "America/Sao_Paulo",
+        HOME: "/Users/operator",
         RAVI_CONTEXT_KEY: "rctx_should_not_pass",
         RAVI_SESSION_KEY: "agent:x:main",
+        RAVI_STATE_DIR: "/Users/operator/.ravi",
         SLACK_BOT_TOKEN: "xoxb-not-for-you",
-        RAVI_STATE_DIR: "/tmp/state",
+        SSH_PRIVATE_KEY: "-----BEGIN fake",
+        SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+        AWS_ACCESS_KEY_ID: "AKIAFAKE",
+        AWS_SECRET_ACCESS_KEY: "fake",
+        DATABASE_URL: "postgres://user:pass@db/x",
+        PGPASSWORD: "fake",
+        GITHUB_PAT: "ghp_fake",
+        STRIPE_SK: "sk_fake",
+        SLACK_SIGNING_KEY: "fake",
+        NODE_OPTIONS: "--require /tmp/evil.js",
+        CLAUDE_CODE_OAUTH_TOKEN: "fake",
       },
     });
     expect(outcome.ok).toBe(true);
-    if (outcome.ok) {
-      const seen = outcome.blocks[0]?.text.split(",") ?? [];
-      expect(seen).toContain("PATH");
-      expect(seen).toContain("RAVI_STATE_DIR");
-      expect(seen).not.toContain("RAVI_CONTEXT_KEY");
-      expect(seen).not.toContain("RAVI_SESSION_KEY");
-      expect(seen).not.toContain("SLACK_BOT_TOKEN");
-    }
+    if (!outcome.ok) return;
+    const seen = JSON.parse(outcome.blocks[0]?.text ?? "{}") as Record<string, string>;
+    // Bun may add its own variables to a child; none of them comes from the daemon's environment above.
+    const fromDaemon = Object.keys(seen).filter((key) => !key.startsWith("BUN_") && key !== "_");
+    expect(fromDaemon.sort()).toEqual(["HOME", "LANG", "LC_ALL", "PATH", "RAVI_APP_HOOK", "TZ"]);
+    expect(seen.HOME).toBe(dirname(app.path));
+    // The only RAVI_* variable is the mark that makes a `ravi` call from the hook fail closed.
+    expect(seen.RAVI_APP_HOOK).toBe("1");
+    expect(JSON.stringify(seen)).not.toContain("fake");
+    expect(JSON.stringify(seen)).not.toContain("rctx_");
+  });
+
+  it("settles at the timeout even when a process the hook started in its own session holds the pipes", async () => {
+    // The grandchild runs in a session of its own (detached), so the group kill cannot reach it, and it keeps stdout open.
+    const app = appWith(`
+      import { spawn } from "node:child_process";
+      spawn("sleep", ["5"], { detached: true, stdio: ["ignore", "inherit", "inherit"] }).unref();
+      await new Promise((r) => setTimeout(r, 20_000));
+    `);
+    const started = Date.now();
+    const outcome = await runAppPromptHook(app, hook(300), request);
+    const wall = Date.now() - started;
+    expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_TIMEOUT" });
+    // 300 ms of timeout, 250 ms of grace and room for a loaded machine; without the grace it waits for the 5 s sleep.
+    expect(wall).toBeLessThan(3_000);
+  }, 20_000);
+
+  it("redacts a secret the hook prints to stderr before it reaches the cause and the trace", async () => {
+    const app = appWith(`
+      const token = "xox" + "b-111111111111-222222222222-abcdefabcdefabcdefabcdef";
+      process.stderr.write("boom with " + token + " and Bearer abcdefghijklmnop1234\\n");
+      process.exit(1);
+    `);
+    const outcome = await runAppPromptHook(app, hook(), request);
+    expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_FAILED" });
+    if (outcome.ok) return;
+    expect(outcome.cause).toContain("boom with");
+    expect(outcome.cause).not.toContain("111111111111");
+    expect(outcome.cause).not.toContain("abcdefghijklmnop1234");
+    expect(outcome.stderrTail ?? "").not.toContain("111111111111");
   });
 
   it("hands the child its own key (PR 6), never the turn's, when one was issued", async () => {

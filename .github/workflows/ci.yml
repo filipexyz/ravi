@@ -175,7 +175,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       # Full history and tags: the fence adoption tests read legacy tags
@@ -193,6 +193,19 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      # Shard 5 runs `src/channels/`, whose outbound recovery suite starts a real nats-server (it fails, never skips, without one).
+      - name: Install a pinned NATS server
+        if: matrix.shard == 5
+        env:
+          NATS_VERSION: "2.12.5"
+          NATS_SHA256: "f1967bea3fbf6c86273f1a2edf5be65165d795716ae1ac2a14824f19cdc35c20"
+        run: |
+          archive="nats-server-v${NATS_VERSION}-linux-amd64.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/$archive" "https://github.com/nats-io/nats-server/releases/download/v${NATS_VERSION}/$archive"
+          echo "${NATS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "NATS_SERVER_BIN=$RUNNER_TEMP/nats-server-v${NATS_VERSION}-linux-amd64/nats-server" >> "$GITHUB_ENV"
 
       - name: Test
         run: bun run test:shard-${{ matrix.shard }}

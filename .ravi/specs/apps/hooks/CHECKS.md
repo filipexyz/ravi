@@ -16,11 +16,31 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
 ```
 
 - `runner.test.ts`: request on stdin, timeout kills the hook (mutant without the timer fails), exit ≠ 0 with the stderr
-  tail, stdout that is not the response, stdout over 64 KiB, no `RAVI_CONTEXT_KEY` / turn identity / secret-looking
-  variable in the child, a command that cannot start.
-- `prompt-preamble.test.ts`: position after the surface and Knowledge lines with the nonce, order, the unavailable line,
+  tail, stdout that is not the response, stdout over 64 KiB, a command that cannot start, and the environment: a hook
+  that dumps `env` from a daemon full of fake secrets sees only the allowlist and `HOME` in its own folder (mutant
+  that lets non-`RAVI_*` variables through fails); the child carries `RAVI_APP_HOOK=1`; a grandchild in its own
+  session holding stdout does not hold the run past the timeout plus the grace (mutant without the grace fails); a
+  secret printed to stderr is redacted in the cause (mutant without the redactor fails).
+- `src/cli/app-hook-guard.test.ts`: the real CLI entry with the hook's environment exits 3 with
+  `APP_HOOK_NO_RAVI_ACCESS` before any command (mutant without the guard prints the version); outside a hook it runs.
+- `prompt-preamble.test.ts`: the nonce is 8 random bytes, new on every turn, and a block that forges a delimiter with a
+  guessed nonce stays inside its real block (mutant with a constant nonce fails); position after the surface and
+  Knowledge lines with the nonce, order, the unavailable line,
   an untouched turn with no hook on, no second run, the 96 KiB per-turn limit (mutant without it fails), a missing app.
-- `bindings.test.ts`: on per agent, off at once (mutant without the agent filter fails), manifest validation.
+- `prompt-preamble.test.ts`, forgery: a person's text with a header, a block and a closing fence in the exact format
+  never passes for an app when the app sent nothing, timed out or sent a block: the real header is always there and
+  the person's fences are neutralized (mutants without the header on an empty turn and without the neutralization
+  fail).
+- `prompt-preamble.test.ts`: fence look-alikes (full-width bracket, spaces, zero-width characters, `[app-x`) are
+  neutralized and ordinary text is not; a restored turn goes under the empty-turn header below the host lines.
+- `session-dispatcher.test.ts`: a contact's forged header and block saved before a daemon restart come back under a
+  fresh header with the fences neutralized when a hook is on, and as saved when none is (mutant without the fencing
+  fails).
+- `bindings.test.ts`: on per agent, off at once (mutant without the agent filter fails), pinned to the manifest sha
+  and the command (on for another manifest is not "held"; a new approval re-pins), manifest validation.
+- `prompt-preamble.test.ts` and `app-prompt-hook.test.ts`: a hook whose manifest or command changed after it was
+  switched on does not run and the turn reads `APP_HOOK_MANIFEST_CHANGED`; switched on again, it runs (mutant without
+  the comparison fails in both).
 - `app-prompt-hook.test.ts`: real dispatcher, real CLI child, deterministic provider: the block in the agent's prompt
   and `apps.prompt_hook` in the trace; `APP_HOOK_TIMEOUT` and the unavailable line; no call after `hooks off`.
 - `context-key.test.ts` (PR 6, real registry): the hook authority equals the turn's for the same contact prompt (same
@@ -39,8 +59,8 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
   chat grants and a held relay; the operator's relay stays unheld. Mutant without the inherited marks fails.
 - `owner-command.test.ts` (review N1, N2): the card shows, in pt and en, that the hook gets its own key, the
   `context.allow` it asks for and that the turn bounds it, or that it gets no key; approve, edit the manifest to ask for
-  more, and the hook runs without a key (trace reason) until a new approval, which is not "already held" (mutants:
-  card line removed, sha check off, `held` ignoring the sha: each fails).
+  more, and no key is issued (the hook waits, `APP_HOOK_MANIFEST_CHANGED`) until a new approval, which is not "already
+  held" (mutant: card line removed fails).
 - `prompt-preamble.test.ts` / `context-key.test.ts` (review N3, N4): the loop guard skips with `APP_HOOK_SKIPPED` and
   fails closed on an unreadable or missing lineage (mutants: preamble fail-open, lineage `return false`); a
   `context.allow` entry that is a wildcard, malformed or not a string gives no key and no borrowed authority (mutant

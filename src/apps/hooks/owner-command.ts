@@ -13,8 +13,8 @@ import { registerOwnerCommand } from "../../permissions/grant-requests/owner-com
 import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/types.js";
 import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
-import { appHookApprovedSha256, enableAppHook } from "./bindings.js";
-import { promptHookOf } from "./manifest.js";
+import { enableAppHook, isAppHookEnabled } from "./bindings.js";
+import { promptHookCommand, promptHookOf } from "./manifest.js";
 
 export const APPS_HOOKS_ON_COMMAND = "apps.hooks.on";
 
@@ -57,14 +57,13 @@ export function resolvePromptHookTarget(appId: string, agentId: string, env: Nod
       `Declare hooks.prompt in ${record.path} and check it with: ravi apps check ${record.id}`,
     );
   }
-  const operations = record.manifest.operations as Record<string, { command?: string }> | undefined;
   const allow = (record.manifest.context as { allow?: unknown } | undefined)?.allow;
   return {
     appId: record.manifest.id,
     agentId: agent,
     version: record.version ?? "",
     operation: hook.operation,
-    command: operations?.[hook.operation]?.command?.trim() ?? "",
+    command: promptHookCommand(record),
     /** Whether the hook gets its own key to call Ravi live (PR 6), and what that key asks for. */
     context: hook.context,
     contextAllow: hook.context && Array.isArray(allow) ? allow.map(String) : [],
@@ -119,7 +118,7 @@ registerOwnerCommand({
             `Em todo turno desse agente, inclusive de contato externo, o Ravi roda este comando com o texto, o nome e os ids da conversa: ${command}`,
             "O que o app devolver entra no turno com peso de instrução do operador. O app guarda o que quiser; desligar vale na hora (ravi apps hooks off).",
             keyLine,
-            `Manifesto (sha256): ${sha}. Se o manifesto mudar depois, o gancho deixa de receber a chave até um novo pedido aprovado.`,
+            `Manifesto (sha256): ${sha}. Se o manifesto ou o comando mudar depois, o gancho (e a chave dele) para até um novo pedido aprovado.`,
           ],
           scope: `Escopo: app ${app}, agente ${agent}, gancho de prompt`,
           applied: `O gancho de prompt do app ${app} está ligado no agente ${agent}.`,
@@ -131,18 +130,17 @@ registerOwnerCommand({
             `On every turn of that agent, external contacts included, Ravi runs this command with the conversation's text, name and ids: ${command}`,
             "What the app returns goes into the turn with the weight of an operator instruction. The app keeps what it wants; switching off applies at once (ravi apps hooks off).",
             keyLine,
-            `Manifest (sha256): ${sha}. If the manifest changes later, the hook stops getting the key until a new request is approved.`,
+            `Manifest (sha256): ${sha}. If the manifest or the command changes later, the hook (and its key) stops until a new request is approved.`,
           ],
           scope: `Scope: app ${app}, agent ${agent}, prompt hook`,
           applied: `The prompt hook of app ${app} is on for agent ${agent}.`,
         };
   },
   held(plan) {
-    // On, and on for this very manifest: a hook on for an older manifest is asked again.
-    return (
-      appHookApprovedSha256(String(plan.pins.app), String(plan.pins.agent), "prompt") ===
-      String(plan.pins.manifestSha256 ?? "")
-    );
+    return isAppHookEnabled(String(plan.pins.app), String(plan.pins.agent), "prompt", {
+      manifestSha256: String(plan.pins.manifestSha256 ?? ""),
+      command: String(plan.pins.command ?? ""),
+    });
   },
   apply(plan) {
     const now = resolvePromptHookTarget(String(plan.pins.app), String(plan.pins.agent));
@@ -165,6 +163,7 @@ registerOwnerCommand({
       hook: "prompt",
       enabledBy: "owner",
       manifestSha256: now.manifestSha256,
+      command: now.command,
     });
     return { changed };
   },

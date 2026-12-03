@@ -14,7 +14,7 @@ import type { GrantApprovalChannelAdapter, ReachableContact } from "../../permis
 import { dbCreateAgent } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
-import { appHookApprovedSha256, isAppHookEnabled } from "./bindings.js";
+import { isAppHookEnabled } from "./bindings.js";
 import { buildAppHooksOnPlan } from "./owner-command.js";
 import { type AppPromptHookTraceEvent, withAppPromptHooks } from "./prompt-preamble.js";
 
@@ -135,11 +135,16 @@ describe("switching an app's prompt hook on from a turn", () => {
     expect(noKey).toContain("não recebe chave");
   });
 
-  it("a manifest changed after the approval runs the hook without a key until the owner approves it again (N2)", async () => {
+  it("a manifest changed after the approval gets no key (nor hook) until the owner approves it again (N2)", async () => {
     const path = writeApp("bun ./hook.ts", { allow: ["execute:group:bases"] });
     const first = buildAppHooksOnPlan("hookdemo", "nba");
     expect(approve((await requestGrant({ plan: first, requester }, deps())).request.id).outcome).toBe("applied");
-    expect(appHookApprovedSha256("hookdemo", "nba", "prompt")).toBe(String(first.pins.manifestSha256));
+    expect(
+      isAppHookEnabled("hookdemo", "nba", "prompt", {
+        manifestSha256: String(first.pins.manifestSha256),
+        command: String(first.pins.command),
+      }),
+    ).toBe(true);
 
     const issued: string[] = [];
     const traces: AppPromptHookTraceEvent[] = [];
@@ -160,16 +165,15 @@ describe("switching an app's prompt hook on from a turn", () => {
     await turn();
     expect(issued).toEqual(["hookdemo"]);
 
-    // The app widens what its key asks for after the approval: the hook still runs, but gets no key.
+    // The app widens what its key asks for after the approval: the hook (and so its key) waits for a new approval.
     writeFileSync(
       path,
       readFileSync(path, "utf8").replace('"execute:group:bases"', '"execute:group:bases","execute:group:sessions"'),
     );
     await turn();
     expect(issued).toEqual(["hookdemo"]);
-    const last = traces.at(-1)?.context;
-    expect(last?.issued).toBe(false);
-    expect(last && !last.issued ? last.reason : "").toContain("the manifest changed after the hook was switched on");
+    const last = traces.at(-1)?.outcome;
+    expect(last && !last.ok ? last.code : "").toBe("APP_HOOK_MANIFEST_CHANGED");
 
     // Asking again is not "already held", and the new approval brings the key back.
     const second = buildAppHooksOnPlan("hookdemo", "nba");
