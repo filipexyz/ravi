@@ -187,4 +187,26 @@ describe("dbPruneStaleRows batched TTL deletes", () => {
     expect(rest.messageMetadata + rest.sessionEvents).toBe(4);
     expect(rest.limitReached).toBeUndefined();
   });
+
+  it("keeps the permission-replay index on session_events, which pruning must not strand", async () => {
+    stateDir = await createIsolatedRaviState("ttl-prune-replay-index");
+    insertSessionEvents([NOW - 1, 1]);
+    const indexes = (getDb().prepare("PRAGMA index_list(session_events)").all() as { name: string }[]).map(
+      (row) => row.name,
+    );
+    expect(indexes).toContain("idx_session_events_permission_replay");
+    const columns = (
+      getDb().prepare("PRAGMA index_info(idx_session_events_permission_replay)").all() as { name: string }[]
+    ).map((row) => row.name);
+    expect(columns).toEqual(["event_type", "timestamp"]);
+
+    await dbPruneStaleRows({ now: NOW, batchSize: 10, yieldBetweenBatches: false });
+    expect(countTable("session_events")).toBe(1);
+    const left = getDb()
+      .prepare(
+        "SELECT COUNT(*) AS c FROM session_events INDEXED BY idx_session_events_permission_replay WHERE event_type = 'turn.complete'",
+      )
+      .get() as { c: number };
+    expect(left.c).toBe(1);
+  });
 });

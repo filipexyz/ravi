@@ -82,8 +82,9 @@ wherever it runs, shared session or not, a group included (spec
   the session being theirs alone; this guard is not a privacy check.
 - No owner tagged: the guard does not block (a fresh installation has nobody
   to protect the session for and nobody to review a held message). This is
-  fail-open and nothing reports it yet: an installation is protected only once
-  its owner contact is tagged.
+  fail-open, and it is now reported at boot and in `ravi doctor`
+  (spec permissions/owner-claim) with a grace period; the guard itself still does not
+  block until an owner contact is tagged.
 - Owner set unreadable: fail closed, the DM is held.
 - The omni path records the rejection as `route.rejected` with reason
   `dm_owner_session_non_owner`.

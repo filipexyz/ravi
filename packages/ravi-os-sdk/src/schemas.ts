@@ -103218,6 +103218,9 @@ export const PermissionsDiffReturnSchema = {
     "compared": {
       "type": "number"
     },
+    "coveredDays": {
+      "type": "number"
+    },
     "days": {
       "type": "number"
     },
@@ -103225,8 +103228,28 @@ export const PermissionsDiffReturnSchema = {
       "items": {
         "additionalProperties": false,
         "properties": {
+          "accountId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agentId": {
             "type": "string"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "chatId": {
             "type": "string"
@@ -103258,6 +103281,8 @@ export const PermissionsDiffReturnSchema = {
           "agentId",
           "contactId",
           "chatId",
+          "channel",
+          "accountId",
           "turnId",
           "recordedHash",
           "recordedAt",
@@ -103321,8 +103346,28 @@ export const PermissionsDiffReturnSchema = {
       "items": {
         "additionalProperties": false,
         "properties": {
+          "accountId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agentId": {
             "type": "string"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "chatId": {
             "type": "string"
@@ -103357,6 +103402,8 @@ export const PermissionsDiffReturnSchema = {
           "agentId",
           "contactId",
           "chatId",
+          "channel",
+          "accountId",
           "turnId",
           "recordedHash",
           "recordedAt",
@@ -103366,6 +103413,9 @@ export const PermissionsDiffReturnSchema = {
         "type": "object"
       },
       "type": "array"
+    },
+    "windowCovered": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -103377,6 +103427,8 @@ export const PermissionsDiffReturnSchema = {
     "unavailable",
     "missingDecision",
     "recordingStartedAt",
+    "coveredDays",
+    "windowCovered",
     "truncated"
   ],
   "type": "object"

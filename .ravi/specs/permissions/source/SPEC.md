@@ -121,15 +121,22 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   window, the most recent `permissions.decision` of a direct person turn (`turnOrigin: human`), asks the permission
   source what it decides NOW for the same person, agent and chat, and compares the hash with the recorded one.
 - The report has `compared`, `same`, `different` (ids and the two hashes, never a capability list), `unavailable`,
-  `missingDecision`, `recordingStartedAt` and `truncated`. Zero `different`, zero `unavailable` and zero
-  `missingDecision` is the criterion to move an area behind the source (PRs 1b to 1g).
+  `missingDecision`, `recordingStartedAt`, `coveredDays`, `windowCovered` and `truncated`. Zero `different`, zero
+  `unavailable` and zero `missingDecision`, with `windowCovered` true and `truncated` false, is the criterion to move an area behind the source (PRs 1b to 1g).
 - The decision event is "at most one per turn": a turn whose summary or write failed has none, and that is unknown, not
   parity. `missingDecision` lists the direct person turns (`adapter.request`, origin `human`, with a person and a chat)
   that started at or after the first recorded decision of the window and have no decision of their own. Turns before
   `recordingStartedAt` were never recorded and are not counted; with no decision at all in the window the report says
-  nothing was recorded yet (`recordingStartedAt: null`), and the command does not print "zero difference".
+  nothing was recorded yet (`recordingStartedAt: null`). `windowCovered` is true only when the recording starts within
+  `min(1 day, a tenth of the window)` of the window start: a recording of 2 days proves nothing about 30 and one of 1 hour nothing about 1 day, and the command does not print "zero
+  difference" unless the window is covered. A human turn whose decision event says another origin counts as missing.
+- The turn's channel and account are handed to the source (a chat that resolves only with them is not a false
+  `different`). Only the latest decision per (agent, person, chat) is compared, and its hash is the one computed when
+  the turn started: a grant changed during the turn shows up in the next one.
 - A read that fails is `unavailable` with its code, never `same` and never `different`. A window with more events than
-  the scan reads (20 000) says `truncated`. A payload that cannot be parsed raises. Turns of a job, a relay or an
+  the scan reads (20 000) says `truncated`, for the compared turns and for the missing ones alike: the origin filter runs
+  in the query before the limit, so turns of other origins never push a person turn out of the scan; the window is read
+  through `idx_session_events_permission_replay` (`event_type`, `timestamp`), which the replay queries pin with `INDEXED BY`. A payload that cannot be parsed raises. Turns of a job, a relay or an
   overlay are not compared (their marks are not built by the person-turn calculation).
 
 ## Not in this version
