@@ -620,6 +620,8 @@ function buildDerivedContextMetadata(
   // that it borrowed it.
   delete derived.approvalSource;
   if (approvalSource !== undefined) derived.approvalSource = approvalSource;
+  // Host-set at the channel entry only (`isDirectHumanTurn`): a child context never carries it, whatever the caller passed.
+  delete derived.directHumanTurn;
   delete derived.approvalSourceOnly;
   // Lineage is host-owned. A CLI child must not erase its ancestry and pose
   // as a runtime-issued human turn when it dispatches a relay or bootstrap.

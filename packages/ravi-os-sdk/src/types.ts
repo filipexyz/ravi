@@ -11215,6 +11215,7 @@ export type ContactsBackfillReturn = Record<string, unknown>;
 /** Input shape for `contacts.block`. */
 export type ContactsBlockInput = {
   contact: string;
+  dryRun?: boolean;
 };
 
 /** Return shape for `contacts.block`. */

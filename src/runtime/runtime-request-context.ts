@@ -600,6 +600,7 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
     capabilities: options.capabilities,
     actorPrincipal,
     actorResolution,
+    directHumanTurn: isDirectHumanTurn(options.prompt, actorPrincipal, actorResolution, options.resolvedSource),
     surfacePrincipal,
     actorDisplayName,
     surfaceDisplayName,
@@ -723,6 +724,8 @@ function buildAgentIdentityRuntimeContextInput(options: {
   capabilities: ContextCapability[];
   actorPrincipal: AuthorityPrincipal | null;
   actorResolution: "resolved" | "missing_contact" | "not_applicable";
+  /** Host-set, see `isDirectHumanTurn`; absent (the safe default) for every other caller. */
+  directHumanTurn?: boolean;
   surfacePrincipal: AuthorityPrincipal | null;
   actorDisplayName?: string;
   surfaceDisplayName?: string;
@@ -823,6 +826,7 @@ function buildAgentIdentityRuntimeContextInput(options: {
       executorAgentId: options.agentId,
       actorPrincipal: options.actorPrincipal ? formatPrincipal(options.actorPrincipal) : "unknown",
       actorResolution: options.actorResolution,
+      ...(options.directHumanTurn ? { directHumanTurn: true } : {}),
       actorAuthorizationMode: userOverlay
         ? USER_OVERLAY_AUTHORIZATION_MODE
         : options.actorResolution === "not_applicable"
@@ -1260,6 +1264,28 @@ function hasPromptExternalAuthoritySurface(prompt: RuntimeLaunchPrompt): boolean
   // A resolved source may be only the session's persisted reply target. Missing
   // actor identity is fail-closed only when the producer supplied the surface.
   return isExternalAuthoritySurface(prompt.source) || isExternalAuthoritySurface(prompt.context);
+}
+
+/**
+ * The host's own stamp that this turn is a person typing on a verified platform surface (spec permissions/block, "the
+ * owner"): the sender was resolved to a contact from the channel's inbound identity, and nothing produced the turn but
+ * that message. A relay, a handoff, a thread bootstrap, a cron, a trigger, a follow-up, an observer, a person credential,
+ * a Console bridge turn or a turn that continues another one never gets it. Written here only, from fields the host sets.
+ */
+function isDirectHumanTurn(
+  prompt: RuntimeLaunchPrompt,
+  actorPrincipal: AuthorityPrincipal | null,
+  actorResolution: "resolved" | "missing_contact" | "not_applicable",
+  resolvedSource?: RuntimeMessageTarget,
+): boolean {
+  if (actorResolution !== "resolved" || actorPrincipal?.subjectType !== "contact") return false;
+  if (resolveRuntimeTurnOrigin(prompt._turnOrigin)) return false;
+  if (prompt._bridgeTurnId) return false;
+  if (resolveAutomationPromptPrincipal(prompt, resolvedSource ?? prompt.source, prompt.context)) return false;
+  if (resolveHumanRequestCaller(prompt) || resolvePersonCredentialCaller(prompt)) return false;
+  const relay = resolveRelayCaller(prompt);
+  if (relay.narrowing !== undefined || relay.contactId || relay.ownerContactId) return false;
+  return hasPromptExternalAuthoritySurface(prompt);
 }
 
 function resolveActorPrincipal(actorMetadata: MessageActorMetadata | undefined): AuthorityPrincipal | null {
