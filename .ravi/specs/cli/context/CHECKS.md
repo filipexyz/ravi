@@ -84,7 +84,7 @@
   (a count above today's) or an entry without a reason; and removing the check from
   `slack canvas-create --markdown-file`, `sandbox --task-file`, `artifacts publish` or
   `sdk openapi check` MUST fail it. It MUST fail for "check p, read q", a check after the read, a
-  local function named like the check, a check of `opts.a` with a read of `opts.b`, a conditional, comma or array that only contains the check, a reassignment after the check, a check in a branch that does not dominate the read, `require("node:fs")`, `Bun` aliased and `import { file }
+  local function named like the check, a check of `opts.a` with a read of `opts.b`, a conditional, comma or array that only contains the check, a reassignment after the check, a check in a branch that does not dominate the read, a namespace destructuring or member alias of fs, `fs[...]`, `.call`/`.apply`, `Bun.$`, a shell `-c` string, a `require`/`import` of a module named by a value, `openAsBlob`, `require("node:fs")`, `Bun` aliased and `import { file }
   from "bun"`, and `spawn("cat", [p])`; a check that only appears in a comment or a string MUST
   NOT count; an aliased check and an aliased read MUST be seen. Making the covered test ignore
   the flow (any check in the function covers) MUST fail the self-tests.

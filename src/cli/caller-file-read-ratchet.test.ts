@@ -334,3 +334,41 @@ describe("scanner (flow: the false greens a security review proved)", () => {
     ).toEqual({ "x.ts::a": 1 });
   });
 });
+
+describe("scanner (the blind spots a review listed are seen)", () => {
+  const head = `import fs from "node:fs";\nimport { readFileSync, openAsBlob } from "node:fs";\nimport { execSync, spawnSync } from "node:child_process";\n`;
+  const count = (body: string) => countUncovered(scanFileReads("x.ts", `${head}${body}`));
+  const seen = { "x.ts::a": 1 };
+
+  it("namespace destructuring, a member alias and a computed fs member are reads", () => {
+    expect(count(`function a(p: string) { const { readFileSync: r } = fs; return r(p); }`)).toEqual(seen);
+    expect(count(`function a(p: string) { const r = fs.readFileSync; return r(p); }`)).toEqual(seen);
+    expect(count(`function a(p: string) { return fs["readFile" + "Sync"](p); }`)).toEqual(seen);
+  });
+
+  it(".call, .apply and openAsBlob are reads", () => {
+    expect(count(`function a(p: string) { return readFileSync.call(null, p); }`)).toEqual(seen);
+    expect(count(`function a(p: string) { return readFileSync.apply(null, [p]); }`)).toEqual(seen);
+    expect(count(`function a(p: string) { return fs.readFileSync.call(null, p); }`)).toEqual(seen);
+    expect(count(`async function a(p: string) { return openAsBlob(p); }`)).toEqual(seen);
+  });
+
+  it("Bun.$ and a shell -c string are reads of what they interpolate", () => {
+    expect(count(`async function a(p: string) { return await Bun.$\`cat $` + `{p}\`.text(); }`)).toEqual(seen);
+    expect(count(`function a(p: string) { return spawnSync("sh", ["-c", "cat " + p]); }`)).toEqual(seen);
+    expect(count(`function a(p: string) { return Bun.spawn(["bash", "-lc", "cat " + p]); }`)).toEqual(seen);
+    expect(count(`function a(p: string) { return execSync("cat " + p); }`)).toEqual(seen);
+  });
+
+  it("require(name) and import(name) of a module named by a value are reads of that value", () => {
+    expect(count(`function a(p: string, m: string) { const f = require(m); return f.readFileSync(p); }`)).toEqual(seen);
+    expect(
+      count(`async function a(p: string, m: string) { const f = await import(m); return f.readFileSync(p); }`),
+    ).toEqual(seen);
+  });
+
+  it("a constant command or a constant module is still not a caller path", () => {
+    expect(count(`function a() { return Bun.spawn(["sh", "-c", "git status"]); }`)).toEqual({});
+    expect(count(`async function a() { const m = "node:path"; return import(m); }`)).toEqual({});
+  });
+});
