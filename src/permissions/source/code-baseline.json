@@ -112,7 +112,7 @@
       "src/approval/grant-metadata.ts": 1,
       "src/apps/restricted-turn.ts": 4,
       "src/bash/hook.ts": 5,
-      "src/cli/caller-cwd.ts": 5,
+      "src/cli/caller-cwd.ts": 2,
       "src/cli/commands/cron.ts": 4,
       "src/cli/commands/permissions.ts": 3,
       "src/cli/commands/sessions.ts": 2,
