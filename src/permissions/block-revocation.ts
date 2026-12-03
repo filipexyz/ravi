@@ -1,7 +1,7 @@
 import { removeContactTag, type ContactPolicyActor } from "../contacts.js";
 import { contactPermissionPolicyTags } from "./contact-policy-permissions-provider.js";
-import { dbDeleteContactChatGrant, dbListContactChatGrants } from "./contact-chat-grants.js";
 import { revokeLiveRuntimeContextsForContactGrant } from "../runtime/context-registry.js";
+import { dbDeleteContactChatGrant, dbListContactChatGrants } from "./contact-chat-grants.js";
 
 /**
  * What blocking a contact takes away (permission design, PR 2): every chat-scoped permission grant and every global

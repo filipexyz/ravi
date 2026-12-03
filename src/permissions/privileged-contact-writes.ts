@@ -24,6 +24,7 @@ import {
 import { dbListContactChatGrants, dbListContactChatGrantsCoveringChat } from "./contact-chat-grants.js";
 import { contactPermissionPolicyTags } from "./contact-policy-permissions-provider.js";
 import { isPermissionPolicyTag, normalizePermissionTag } from "./permission-tags.js";
+import { registerOwnerSideCheck } from "./block-policy.js";
 import { getScopeContext, isScopeEnforced } from "./scope.js";
 import { logger } from "../utils/logger.js";
 
@@ -35,6 +36,9 @@ export { isPermissionPolicyTag };
 export function callerHasAdminAuthority(): boolean {
   return !isScopeEnforced(getScopeContext());
 }
+
+// Spec permissions/block: the contacts store judges "who may block or lift a block" with this same check.
+registerOwnerSideCheck(callerHasAdminAuthority);
 
 /** Contacts whose tags or chat grants confer capabilities. */
 export function contactHoldsPermissionAuthority(contactId: string): boolean {

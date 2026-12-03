@@ -61586,8 +61586,8 @@ class RaviSchemas {
       "description": "Contact ID or identity",
       "type": "string"
     },
-    "execute": {
-      "description": "Apply the block. With permissions.block.revokes on, the default is a dry-run that shows the access the block takes away (exit 3)",
+    "dryRun": {
+      "description": "Show the access the block takes away (with permissions.block.revokes on) and write nothing (exit 3)",
       "type": "boolean"
     }
   },

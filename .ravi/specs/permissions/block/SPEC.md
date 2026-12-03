@@ -25,7 +25,7 @@ Behind the setting `permissions.block.revokes` (default off; exactly `on` turns 
 
 ## Rules (with the setting on)
 
-1. **Block revokes.** `contacts block` removes every chat-scoped permission grant and every global permission tag of the contact, and revokes the live runtime contexts running on them. It is a dry-run (exit 3, `WRITE_REQUIRES_EXECUTE`) that shows the grants and tags to remove, and applies only with `--execute`. Each step is idempotent: running it again finishes a run that stopped half way.
+1. **Block revokes.** `contacts block` removes every chat-scoped permission grant and every global permission tag of the contact, and revokes the live runtime contexts running on them. `contacts block --dry-run` (exit 3, `WRITE_REQUIRES_EXECUTE`) shows the grants and tags to remove and writes nothing; without it the command applies the block and the removal. Each step is idempotent: running it again finishes a run that stopped half way.
 2. **Only the owner blocks and unblocks.** The owner side is the local operator or a principal holding `admin:system:*`. A limited turn is refused with `OWNER_REQUIRED_TO_BLOCK` or `OWNER_REQUIRED_TO_UNBLOCK`, with the next step in the error.
 3. **Every door.** The rule is judged where a contact's status is written (`upsertCanonicalContactPolicy`), so `allow`, `approve`, an update that sets `status`, a merge and any other writer pass the same check. Inbound intake never changes a blocked contact (`shouldApplyInboundIntakeStatus`).
 4. **The owner is never blocked.** A contact carrying the `permission-owner` tag is refused with `OWNER_PROTECTED`, for the owner too.

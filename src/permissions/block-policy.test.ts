@@ -138,7 +138,7 @@ describe("blocking takes the access away", () => {
     expect(second.grantsRevoked).toBe(0);
   });
 
-  it("the block command shows the plan first and only applies it with --execute", () => {
+  it("the block command previews with --dry-run and applies by default", () => {
     flagOn();
     const contact = seed("5511900008203", "Pedro");
     dbEnsureContactChatGrant({
@@ -149,12 +149,12 @@ describe("blocking takes the access away", () => {
     });
     const commands = new ContactsCommands();
     runWithContext(OWNER, () => {
-      expect(codeOf(() => commands.block(contact.id, true))).toBe("WRITE_REQUIRES_EXECUTE");
+      expect(codeOf(() => commands.block(contact.id, true, true))).toBe("WRITE_REQUIRES_EXECUTE");
     });
     expect(getContact(contact.phone)?.status).toBe("allowed");
     expect(dbListContactChatGrants({ contactId: contact.id })).toHaveLength(1);
 
-    runWithContext(OWNER, () => commands.block(contact.id, true, true));
+    runWithContext(OWNER, () => commands.block(contact.id, true));
     expect(getContact(contact.phone)?.status).toBe("blocked");
     expect(dbListContactChatGrants({ contactId: contact.id })).toHaveLength(0);
   });

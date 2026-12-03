@@ -4096,7 +4096,7 @@ export class RaviClient {
     },
     /** Block a contact */
     block: async (contact: string, options?: {
-      execute?: boolean;
+      dryRun?: boolean;
     }): Promise<ContactsBlockReturn> => {
       return this.transport.call({
         groupSegments: ["contacts"],

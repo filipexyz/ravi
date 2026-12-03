@@ -1000,11 +1000,11 @@ export class ContactsCommands {
     @Arg("contact", { description: "Contact ID or identity" }) contactRef: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
     @Option({
-      flags: "--execute",
+      flags: "--dry-run",
       description:
-        "Apply the block. With permissions.block.revokes on, the default is a dry-run that shows the access the block takes away (exit 3)",
+        "Show the access the block takes away (with permissions.block.revokes on) and write nothing (exit 3)",
     })
-    execute?: boolean,
+    dryRun?: boolean,
   ) {
     failIfChatContact(contactRef);
     const contact = getContact(contactRef);
@@ -1012,18 +1012,23 @@ export class ContactsCommands {
       failContactNotFound("contacts block", contactRef, asJson);
     }
     failIfChatContact(contactRef, contact);
-    const revokes = blockRevokesEnabled();
-    const plan = revokes ? planBlockRevocation(contact.id) : null;
-    if (plan && execute !== true) {
-      // Write brake: blocking now takes the contact's access away, so show it first and exit 3.
+    const plan = blockRevokesEnabled() ? planBlockRevocation(contact.id) : null;
+    if (dryRun === true) {
       contractDryRun(
         "contacts block",
         {
           contact: contact.id,
-          chatGrantsToRevoke: plan.grants.length,
-          permissionTagsToRemove: plan.tags,
+          chatGrantsToRevoke: plan?.grants.length ?? 0,
+          permissionTagsToRemove: plan?.tags ?? [],
+          revokesAccess: plan !== null,
         },
-        { asJson },
+        {
+          asJson,
+          rerun: {
+            message: "Re-run without --dry-run to block.",
+            suggestedAction: "Re-run 'contacts block' without --dry-run",
+          },
+        },
       );
     }
     blockContact(contact.phone, resolveContactPolicyActor());

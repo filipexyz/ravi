@@ -1,6 +1,5 @@
 import { CliExpectedError } from "../cli/expected-error.js";
 import { dbGetSetting } from "../router/router-db.js";
-import { getScopeContext, isScopeEnforced } from "./scope.js";
 
 /**
  * "Block revokes, and only the owner lifts it" (permission design, PR 2).
@@ -23,9 +22,20 @@ export function blockRevokesEnabled(): boolean {
   }
 }
 
+let ownerSideCheck: () => boolean = () => true;
+
+/**
+ * The owner-side predicate is registered by `privileged-contact-writes.ts` (it already holds the scope machinery), so
+ * the contacts store does not import the scope chain just to judge a status write. Until it is registered (a process that
+ * never loaded the contact commands: the daemon's own intake, a test) there is no limited caller to refuse.
+ */
+export function registerOwnerSideCheck(check: () => boolean): void {
+  ownerSideCheck = check;
+}
+
 /** The caller is the owner side: the local operator or a principal that holds admin on system:*. */
 export function callerIsOwnerSide(): boolean {
-  return !isScopeEnforced(getScopeContext());
+  return ownerSideCheck();
 }
 
 export type BlockPolicyCode =

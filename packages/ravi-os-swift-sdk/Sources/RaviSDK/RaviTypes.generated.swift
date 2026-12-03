@@ -12362,19 +12362,19 @@ public struct ContactsBackfillOptions: Codable, Sendable {
 public typealias ContactsBackfillReturn = [String: RaviJSON]
 
 public struct ContactsBlockOptions: Codable, Sendable {
-  public var execute: Bool?
+  public var dryRun: Bool?
 
-  public init(execute: Bool? = nil) {
-    self.execute = execute
+  public init(dryRun: Bool? = nil) {
+    self.dryRun = dryRun
   }
 
   enum CodingKeys: String, CodingKey {
-    case execute = "execute"
+    case dryRun = "dryRun"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.execute {
-      body["execute"] = try RaviJSON.fromEncodable(value)
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
