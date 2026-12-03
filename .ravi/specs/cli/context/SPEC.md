@@ -209,6 +209,14 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   context, or a session without a cwd) nothing is a workspace: only the session temp
   directory is reachable (none without a session), and the refusal says the workspace is unknown. The
   caller's declared cwd never stands in for it (fail closed).
+- Forms the ratchet does NOT see YET (a gap, not a choice; each is pinned by a test in
+  `caller-file-read-ratchet.test.ts` and listed in the backlog `catraca-de-leitura-formas-que-ainda-nao-vemos`):
+  `.bind` (the path bound or the function called later), `util.promisify(fs.readFile)`,
+  `$` imported or destructured from `bun` (`import { $ } from "bun"`, `const { $: sh } = Bun`,
+  `B.$`; only `Bun.$` is seen), `sh -c` with the caller path as a POSITIONAL argument
+  (`sh -c 'cat "$1"' x <path>`; only a path concatenated into the script is seen) and the
+  combined short flags `-ec` / `-xc` (only a bare `-c` is read as "a script follows").
+  Until they are seen, a review of a new read must look for them by hand.
 - What the ratchet does NOT see, on purpose: the flow is inside ONE function. A value that
   crosses a function or a module is not followed, so a read in a helper that every caller
   guards (`readDestinationSshConfig`, `checkLocalPath`) is frozen in the baseline with that
