@@ -257,13 +257,30 @@ Evidence per target MUST be bounded and sanitized:
 Evidence MUST NOT expose secrets, env values, context keys, or raw private
 paths.
 
-Thresholds (applied per target; worst target wins):
+Thresholds (applied per target; worst target wins) are absolute free space,
+never a percentage: 10% of a 460 GiB disk is 46 GiB and says nothing about
+running out (02/12/2026: a 15%-free notice opened on 01/12, never closed, and
+the drop to 226 MiB free warned nobody). The bands are shared with the owner
+notice and the heavy-command guard (`src/runtime/disk-space.ts`):
 
 - `error` when a target cannot create and remove a minimal temp file, or when
-  free space is below the critical threshold (`< 1 GiB` free or `>= 97%` used);
-- `warn` when free space is below the operational margin (`< 5 GiB` free or
-  `>= 90%` used);
+  free space is below the critical band (`disk.critical_free_gib`, default
+  `5` GiB);
+- `warn` when free space is below the warning band (`disk.warn_free_gib`,
+  default `15` GiB);
 - `pass` otherwise.
+
+A critical band at or above the warning band MUST fall back to the defaults.
+`percentUsed` stays in the evidence for context only.
+
+When the state disk is out of the `ok` band, `runDoctor` MUST also report, under
+a time budget and at low priority, what uses the disk (`data.storage.areas`),
+each area labelled `state` (never cleaned by hand: databases, JetStream,
+credentials, backups, loose `backup-*.db` copies), `retention` (owned by a
+service: update snapshots, tasks, artifacts, jobs, logs) or `cache`
+(rebuildable, outside `~/.ravi`), and the dry-run retention candidates counted
+by age (`data.storage.retentionCandidates`). It MUST NOT delete anything
+(`data.storage.deletes` says so).
 
 When free space cannot be measured on the platform, the target degrades to
 `warn` rather than silently passing. A target whose path does not yet exist is
