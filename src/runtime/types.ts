@@ -98,6 +98,7 @@ export interface RuntimeToolPermissionResult {
 export type RuntimeToolPermissionHandler = (
   toolName: string,
   input: Record<string, unknown>,
+  options?: RuntimeAppHookCallOptions,
 ) => Promise<RuntimeToolPermissionResult>;
 
 export type RuntimeApprovalKind = "command_execution" | "file_change" | "permission" | "user_input";
@@ -122,6 +123,8 @@ export interface RuntimeApprovalRequest {
   input?: Record<string, unknown>;
   rawRequest?: Record<string, unknown>;
   metadata?: RuntimeEventMetadata;
+  /** Run the app tool-before chain on this approval (see RuntimeAppHookCallOptions). */
+  runAppHooks?: boolean;
 }
 
 export interface RuntimeApprovalResult {
@@ -161,14 +164,30 @@ export interface RuntimeCapabilityAuthorizationResult {
   reason?: string;
 }
 
-export interface RuntimeCommandAuthorizationRequest {
+/**
+ * App tool-before hooks on one authorization (spec apps/hooks). The chain runs only where a provider authorizes a
+ * call the model really made (`runAppHooks`), never on a capability probe (Grok asks `canUseTool(name, {})` to build
+ * its rules) nor on the second check of the same shell call. A hook may change the input; the change only counts if
+ * the caller actually runs the changed input (`inputRewritable`); otherwise a change is refused instead of letting
+ * the input the app did not want run.
+ */
+export interface RuntimeAppHookCallOptions {
+  /** This authorization is for a call the model made: run the app tool-before chain on it. */
+  runAppHooks?: boolean;
+  /** The caller runs `updatedInput` (Claude `canUseTool`, Pi's shell rewrite). */
+  inputRewritable?: boolean;
+  /** The provider's id for the call, repeated to the hook and kept in the trace. */
+  callId?: string;
+}
+
+export interface RuntimeCommandAuthorizationRequest extends RuntimeAppHookCallOptions {
   command: string;
   input?: Record<string, unknown>;
   eventData?: Record<string, unknown>;
   beforeExternalApproval?: RuntimeBeforeExternalApproval;
 }
 
-export interface RuntimeToolUseAuthorizationRequest {
+export interface RuntimeToolUseAuthorizationRequest extends RuntimeAppHookCallOptions {
   toolName: string;
   input?: Record<string, unknown>;
   eventData?: Record<string, unknown>;

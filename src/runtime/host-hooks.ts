@@ -12,6 +12,7 @@ import { createPreCompactHook } from "../hooks/index.js";
 import { createRtkRewriteHook } from "../hooks/rtk-rewrite.js";
 import { createJobPromotionHook } from "../hooks/jobs-promote.js";
 import { createPagesLinkGuardHook } from "../hooks/pages-link-guard.js";
+import { createAppToolBeforePreToolUseHook } from "./app-tool-before-hook.js";
 import { nats } from "../nats.js";
 import type { AgentConfig } from "../router/index.js";
 import { getSpecState, isSpecModeActive } from "../spec/server.js";
@@ -91,17 +92,23 @@ export function createRuntimeHostHooks({
 
   const attemptSafety = { streamingSession, crashRecovery };
   const hookOpts = { getAgentId: () => agent.id };
+  // Ravi's own checks, also run again by the app tool-before hook over an input an app changed.
+  const raviChecks: RuntimeHookMatcher[] = [
+    // Ravi Page links go to `ravi pages read`, not a browser or fetch.
+    createPagesLinkGuardHook(),
+    createToolPermissionHook({ ...hookOpts, hostMcpServers, gatewayMcpServers }),
+    createBashPermissionHook(hookOpts),
+  ];
   const hooks: Record<string, RuntimeHookMatcher[]> = {
     PreToolUse: [
-      // Ravi Page links go to `ravi pages read`, not a browser or fetch.
-      createPagesLinkGuardHook(),
-      createToolPermissionHook({ ...hookOpts, hostMcpServers, gatewayMcpServers }),
-      createBashPermissionHook(hookOpts),
+      // App tool-before hooks (spec apps/hooks): the chain of the apps on for this agent, first.
+      createAppToolBeforePreToolUseHook({ getAgentId: () => agent.id, sessionName, recheck: raviChecks }),
+      ...raviChecks,
       // No secret-stripping hook here: rewriting the command cannot remove
       // secrets (hooks' updatedInput does not compose, and the parent env stays
       // readable with `ps -E`). The provider process env is filtered at spawn,
       // in buildRuntimeEnv (see runtime/agent-env-policy.ts).
-      createRtkRewriteHook(),
+      createRtkRewriteHook({ getAgentId: () => agent.id }),
       // Comando que se declara longo vira job em background em vez de prender o turno.
       createJobPromotionHook({ sessionName, agentId: agent.id, cwd: sessionCwd }),
     ],

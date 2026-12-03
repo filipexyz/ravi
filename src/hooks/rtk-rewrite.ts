@@ -1,3 +1,4 @@
+import { appToolBeforeHookWants } from "../apps/hooks/tool-before.js";
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -137,7 +138,7 @@ export function loadRtkRewriteConfig(): RtkRewriteConfig {
   return { rules, rtkBinaryPath };
 }
 
-export function createRtkRewriteHook(): HookCallbackMatcher {
+export function createRtkRewriteHook(options: { getAgentId?: () => string | undefined } = {}): HookCallbackMatcher {
   const config = loadRtkRewriteConfig();
 
   return {
@@ -150,6 +151,10 @@ export function createRtkRewriteHook(): HookCallbackMatcher {
         if (!command) return {};
 
         if (command.startsWith("rtk ") || command.startsWith("rtk:")) return {};
+        // An app's tool-before hook on this agent may change the command; two rewrites of one call do not compose,
+        // so this one steps aside and the app's change is the one that runs (spec apps/hooks).
+        const agentId = options.getAgentId?.();
+        if (agentId && appToolBeforeHookWants(agentId, "Bash")) return {};
 
         for (const rule of config.rules) {
           if (rule.match.test(command)) {

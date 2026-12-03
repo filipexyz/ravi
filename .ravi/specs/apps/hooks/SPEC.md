@@ -6,6 +6,7 @@ domain: apps
 capabilities:
   - hooks
   - prompt-hook
+  - tool-before-hook
   - manifest
   - runtime
 tags:
@@ -16,6 +17,8 @@ applies_to:
   - .ravi/specs/apps
   - src/apps/hooks
   - src/runtime/session-dispatcher.ts
+  - src/runtime/host-services.ts
+  - src/runtime/app-tool-before-hook.ts
   - src/cli/commands/apps-hooks.ts
 owners:
   - ravi-dev
@@ -25,10 +28,10 @@ normative: true
 
 # App Hooks on the Turn
 
-An app may declare hooks in `ravi.app.json` that the runtime calls on every turn of an agent the hook is on for. This
-version runs the prompt hook only: the app returns named blocks that go into the turn's preamble. Tool hooks
-(`toolBefore`, `toolAfter`) are designed in `research/2026-12-02-apps-prompt-hook.md` and are refused by `apps check`
-until they ship.
+An app may declare hooks in `ravi.app.json` that the runtime calls for an agent the hook is on for. The prompt hook
+returns named blocks that go into the turn's preamble. The `toolBefore` hook sees a tool call before it runs and may let
+it go, change its input, block it or answer in its place. `toolAfter` is designed in
+`research/2026-12-02-apps-prompt-hook.md` and is refused by `apps check` until it ships.
 
 The app is trusted (operator decision, 02/12/2026): the core neither reads nor filters what a hook returns, and a hook
 runs on every turn of the agent, external contacts included. The rules live in the app. The limits below exist only so a
@@ -74,8 +77,39 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   app, version, ms, result, the code and cause on failure, and each delivered block with name, size, sha256 and full
   text.
 
+## toolBefore
+
+- `hooks.toolBefore` = `{ operation, match: { tools: [...] }, timeoutMs, order }`. The operation follows the same rules
+  as the prompt hook's (same manifest, `interface: "cli"`, not mutating, reserved). `timeoutMs` defaults to 500 and MUST
+  be at most 2000. `match.tools` is optional; each entry is an exact canonical name, `*`, or a prefix ending in `*`.
+- Switching it on is the same operator decision as the prompt hook, per hook: `ravi apps hooks on <app> --agent <id>
+  --hook tool-before`. The card and the plan MUST show the tools matched, and an approval MUST switch nothing on if the
+  manifest, the operation, the command or the tools moved.
+- Names are canonical and do not depend on the provider: every shell tool (`Bash`, `bash`, `exec_command`) is `Bash`;
+  an MCP call is `mcp__<server>__<tool>`.
+- The chain MUST run only on a real model call (`runAppHooks`), never on a provider's probe of what is allowed. Apps run
+  one after the other by `order`, then id; each sees the input left by the one before. `block` and `respond` end the
+  chain. A failing hook (timeout, exit, bad output) MUST be skipped: the call goes on with the input as it was.
+- Request `ravi.app.hook.tool-before.request/v1`: app, agent, session, the tool (call id, name, canonical name, whole
+  input) and the chain (position, apps that changed the input before). Response
+  `ravi.app.hook.tool-before.response/v1`: `decision` = `continue` | `modify` (`input`, the whole new input) | `block`
+  (`reason`) | `respond` (`result`). Text MUST be at most 64 KiB; stdout at most 1 MiB.
+- An input changed by an app MUST go through every Ravi guard again (tool permission, command permission, Pages link
+  guard). If a guard refuses the new input, the call is refused and the original input MUST NOT run. A provider that
+  cannot run a changed input on that call MUST refuse it with a text saying so, never run the original.
+- Per provider: Claude runs the chain in the first PreToolUse hook and returns `updatedInput`; Pi rewrites a shell
+  command; Codex and Grok refuse a change; host dynamic tools (`mcp_call` of Codex, Pi and Grok) rewrite the arguments.
+  While an app wants `Bash` for the agent, the RTK rewrite and the job promotion step aside (two hooks' `updatedInput`
+  do not compose).
+- `block` reaches the model as `[app <app>] bloqueou esta chamada: <reason>`. `respond` is a native result only for host
+  dynamic tools; elsewhere it reaches the model as a refusal carrying the app's text, and the tool does not run.
+- Every chain run MUST be recorded in the session trace as `apps.tool_hook` (group `apps`): per app the decision, ms,
+  code and cause on failure, and the input before and after with its sha256.
+
 ## Not in this version
 
 - `interface: "script"` hooks (store apps), the `apps allow` preview of hooks and clearing exposure on a hooks change
-  (PR 2); `cache` and "same block as last turn" (PR 3); tool hooks (PR 4 and 5); a context key for the hook (PR 6).
+  (PR 2); `cache` and "same block as last turn" (PR 3); `toolAfter` (PR 5); a context key for the hook (PR 6).
+- `toolBefore` on the Claude bridge tool hook and on Pi's host approval of a file change; a `respond` that becomes the
+  tool's native result outside host dynamic tools.
 - When several messages join one turn, each keeps the app blocks it was given (one `[apps]` line per turn is PR 3).

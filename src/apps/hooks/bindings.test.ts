@@ -39,7 +39,7 @@ describe("hooks in the manifest", () => {
   });
 
   it("refuses what this version does not run and what would not work", () => {
-    expect(validateAppHooks(base({ toolBefore: { operation: "crm.hooks.prompt" } }))[0]).toContain("not supported yet");
+    expect(validateAppHooks(base({ toolAfter: { operation: "crm.hooks.prompt" } }))[0]).toContain("not supported yet");
     expect(validateAppHooks(base({ prompt: { operation: "crm.missing" } }))[0]).toContain("not declared");
     expect(validateAppHooks(base({ prompt: { operation: "crm.hooks.prompt", timeoutMs: 9000 } }))[0]).toContain(
       "at most 5000",

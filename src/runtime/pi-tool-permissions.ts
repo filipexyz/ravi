@@ -475,8 +475,16 @@ export async function authorizePiToolCall(
   }
 
   let toolResult: Awaited<ReturnType<RuntimeToolPermissionHandler>>;
+  const toolCallId = firstString(rawRequest.toolCallId, rawRequest.tool_call_id);
+  const originalCommand = firstString(input.command, input.cmd);
   try {
-    toolResult = await handlers.canUseTool(mapped, input);
+    // A call the model made: the app tool-before chain runs here, once (spec apps/hooks). Pi applies a changed shell
+    // command (the decision's `command`) and nothing else, so only a shell call's input may change.
+    toolResult = await handlers.canUseTool(mapped, input, {
+      runAppHooks: true,
+      inputRewritable: mapped === "Bash" || Boolean(originalCommand),
+      ...(toolCallId ? { callId: toolCallId } : {}),
+    });
   } catch (error) {
     return {
       allowed: false,
@@ -485,6 +493,16 @@ export async function authorizePiToolCall(
   }
   if (toolResult.behavior !== "allow") {
     return { allowed: false, reason: toolResult.reason ?? `${mapped} permission denied.` };
+  }
+  if (toolResult.updatedInput && toolResult.updatedInput !== input) {
+    const changedCommand = firstString(toolResult.updatedInput.command, toolResult.updatedInput.cmd);
+    if (!changedCommand) {
+      return {
+        allowed: false,
+        reason: `An app changed the input of ${mapped}, which Pi cannot run; the call was refused.`,
+      };
+    }
+    input = { ...input, command: changedCommand };
   }
 
   const command = firstString(input.command, input.cmd);
@@ -529,7 +547,9 @@ export async function authorizePiToolCall(
   // Autorizado. Só agora o comando pode ganhar o wrapper de detach: o gate de
   // permissão decide sobre o comando que o agente pediu, nunca sobre o wrapper.
   const detachCommand = buildPiDetachCommand(mapped, command);
-  return detachCommand ? { allowed: true, command: detachCommand } : { allowed: true };
+  if (detachCommand) return { allowed: true, command: detachCommand };
+  // An app changed the shell command and every guard approved the new one: Pi runs it (the extension applies it).
+  return command && command !== originalCommand ? { allowed: true, command } : { allowed: true };
 }
 
 /**

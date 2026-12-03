@@ -22,6 +22,7 @@
  * - `RAVI_JOBS_PROMOTE=0`: não mexe em nada.
  */
 
+import { appToolBeforeHookWants } from "../apps/hooks/tool-before.js";
 import type { HookCallbackMatcher } from "../bash/hook.js";
 import { resolveDeclaredToolTimeoutMs } from "../runtime/tool-liveness.js";
 import { logger } from "../utils/logger.js";
@@ -66,6 +67,9 @@ export function createJobPromotionHook(options: JobPromotionHookOptions = {}): H
             | undefined;
           const command = toolInput?.command;
           if (!command) return {};
+          // An app's tool-before hook on this agent may change the command; two rewrites of one call do not compose,
+          // so this one steps aside and the app's change is the one that runs (spec apps/hooks).
+          if (options.agentId && appToolBeforeHookWants(options.agentId, "Bash")) return {};
           const runInBackground = toolInput?.run_in_background === true;
 
           // Preso ao turno (`ravi pr publish`): nem job, nem background do provider.

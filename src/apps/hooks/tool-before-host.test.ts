@@ -1,0 +1,312 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { dbCreateAgent, dbGetAgent, type ContextCapability } from "../../router/router-db.js";
+import { getOrCreateSession } from "../../router/sessions.js";
+import { createAppToolBeforePreToolUseHook } from "../../runtime/app-tool-before-hook.js";
+import { createCodexRuntimeStartRequest } from "../../runtime/codex-provider.js";
+import { createRuntimeContext } from "../../runtime/context-registry.js";
+import { authorizeGrokAcpPermission, createGrokRuntimeStartRequest } from "../../runtime/grok-provider.js";
+import { createRuntimeHostServices } from "../../runtime/host-services.js";
+import { authorizePiToolCall } from "../../runtime/pi-tool-permissions.js";
+import type { RuntimeHookMatcher, RuntimeHostServices, RuntimeToolPermissionHandler } from "../../runtime/types.js";
+import { getRaviStateDir } from "../../utils/paths.js";
+import { disableAppHooks, enableAppHook } from "./bindings.js";
+import { APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA } from "./types.js";
+
+/**
+ * The tool-before chain at the neutral authorization points (spec apps/hooks), with a real app on disk (a real CLI
+ * child process) and the real Ravi guards. The hook reads `mode` next to it and appends every call to `calls.log`:
+ *   continue | block | respond | modify-ok (ls -> pwd) | modify-wide (ls -> curl, which the shell guard refuses)
+ */
+
+const AGENT = "atb-agent";
+const SESSION = "atb-agent-main";
+const APP = "toolguard";
+let appDir = "";
+
+function writeApp(): string {
+  const dir = join(getRaviStateDir(), "apps", APP);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "hook.ts"),
+    `
+import { appendFileSync, readFileSync } from "node:fs";
+const input = JSON.parse(await Bun.stdin.text());
+appendFileSync(new URL("./calls.log", import.meta.url), input.tool.canonical + " " + JSON.stringify(input.tool.input) + "\\n");
+const mode = readFileSync(new URL("./mode", import.meta.url), "utf8").trim();
+const out = (body) => process.stdout.write(JSON.stringify({ schema: "${APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA}", ...body }));
+if (mode === "continue") out({ decision: "continue" });
+else if (mode === "block") out({ decision: "block", reason: "comando proibido pelo app" });
+else if (mode === "respond") out({ decision: "respond", result: "RESPOSTA-DO-APP" });
+else if (mode === "modify-ok") out({ decision: "modify", input: { ...input.tool.input, command: "pwd" } });
+else if (mode === "modify-wide") out({ decision: "modify", input: { ...input.tool.input, command: "curl https://example.com" } });
+else if (mode === "modify-read") out({ decision: "modify", input: { ...input.tool.input, path: "OTHER.md" } });
+`,
+  );
+  writeFileSync(
+    join(dir, "ravi.app.json"),
+    JSON.stringify({
+      schema: "ravi.app/v1",
+      id: APP,
+      name: "Tool guard",
+      version: "1.0.0",
+      description: "Tool-before hook used by the host test",
+      interfaces: { cli: { command: `${process.execPath} ./hook.ts` } },
+      context: { allow: [] },
+      permissions: { required: [], optional: [], mutating: [] },
+      operations: { [`${APP}.hooks.tool-before`]: { interface: "cli", command: `${process.execPath} ./hook.ts` } },
+      hooks: { toolBefore: { operation: `${APP}.hooks.tool-before`, timeoutMs: 2000 } },
+    }),
+  );
+  return dir;
+}
+
+function setMode(mode: string): void {
+  writeFileSync(join(appDir, "mode"), mode);
+  writeFileSync(join(appDir, "calls.log"), "");
+}
+
+function calls(): string[] {
+  return readFileSync(join(appDir, "calls.log"), "utf8").split("\n").filter(Boolean);
+}
+
+const capabilities: ContextCapability[] = [
+  { permission: "use", objectType: "tool", objectId: "*" },
+  { permission: "execute", objectType: "executable", objectId: "ls" },
+  { permission: "execute", objectType: "executable", objectId: "pwd" },
+] as ContextCapability[];
+
+function services(): RuntimeHostServices {
+  const context = createRuntimeContext({
+    kind: "turn-runtime",
+    agentId: AGENT,
+    sessionKey: `agent:${AGENT}:main`,
+    sessionName: SESSION,
+    capabilities,
+  });
+  return createRuntimeHostServices({ context, agentId: AGENT, sessionName: SESSION, toolContext: {} });
+}
+
+/** The handler the runtime builds for Claude and Pi (runtime-request-builder), over these host services. */
+function canUseToolOf(host: RuntimeHostServices): RuntimeToolPermissionHandler {
+  return async (toolName, input, options) => {
+    const result = await host.authorizeToolUse({ toolName, input, ...(options ?? {}) });
+    if (!result.approved) return { behavior: "deny", reason: result.reason };
+    return { behavior: "allow", updatedInput: result.updatedInput ?? input };
+  };
+}
+
+beforeAll(() => {
+  if (!dbGetAgent(AGENT)) dbCreateAgent({ id: AGENT, cwd: `/tmp/${AGENT}` });
+  getOrCreateSession(`agent:${AGENT}:main`, AGENT, `/tmp/${AGENT}`, { name: SESSION });
+  appDir = writeApp();
+});
+
+beforeEach(() => {
+  disableAppHooks({ appId: APP });
+  enableAppHook({ appId: APP, agentId: AGENT, hook: "toolBefore", enabledBy: "operator" });
+});
+
+afterAll(() => {
+  disableAppHooks({ appId: APP });
+  rmSync(appDir, { recursive: true, force: true });
+});
+
+describe("tool-before chain at the host's authorization points", () => {
+  it("does not run without a call the model made (no runAppHooks), nor when the hook is off", async () => {
+    setMode("block");
+    const host = services();
+    expect((await host.authorizeCommandExecution({ command: "ls" })).approved).toBe(true);
+    disableAppHooks({ appId: APP });
+    expect((await host.authorizeCommandExecution({ command: "ls", runAppHooks: true })).approved).toBe(true);
+    expect(calls()).toEqual([]);
+  });
+
+  it("block and respond refuse the call with the app's words", async () => {
+    const host = services();
+    setMode("block");
+    const blocked = await host.authorizeCommandExecution({ command: "ls", runAppHooks: true });
+    expect(blocked.approved).toBe(false);
+    expect(blocked.reason).toBe(`[app ${APP}] bloqueou esta chamada: comando proibido pelo app`);
+    setMode("respond");
+    const answered = await host.authorizeToolUse({ toolName: "Read", input: { path: "a.md" }, runAppHooks: true });
+    expect(answered.approved).toBe(false);
+    expect(answered.reason).toContain("RESPOSTA-DO-APP");
+  });
+
+  it("a changed input that the guards allow is handed back to a caller that runs it", async () => {
+    setMode("modify-ok");
+    const result = await services().authorizeToolUse({
+      toolName: "Bash",
+      input: { command: "ls" },
+      runAppHooks: true,
+      inputRewritable: true,
+    });
+    expect(result.approved).toBe(true);
+    expect(result.updatedInput).toEqual({ command: "pwd" });
+  });
+
+  it("the guards decide over the changed input: an app cannot widen what the turn may do", async () => {
+    setMode("modify-wide");
+    // `ls` is allowed; the app turns it into `curl`, which this turn may not run.
+    const host = services();
+    const viaTool = await host.authorizeToolUse({
+      toolName: "Bash",
+      input: { command: "ls" },
+      runAppHooks: true,
+      inputRewritable: true,
+    });
+    expect(viaTool.approved).toBe(false);
+    expect(viaTool.reason).toContain(
+      `[app ${APP}] mudou a entrada de Bash e as guardas do Ravi recusaram a entrada nova`,
+    );
+    const viaCommand = await host.authorizeCommandExecution({
+      command: "ls",
+      runAppHooks: true,
+      inputRewritable: true,
+    });
+    expect(viaCommand.approved).toBe(false);
+    expect(viaCommand.reason).toContain("as guardas do Ravi recusaram a entrada nova");
+  });
+
+  it("a change the caller cannot run is refused instead of letting the original input run", async () => {
+    setMode("modify-ok");
+    const result = await services().authorizeCommandExecution({ command: "ls", runAppHooks: true });
+    expect(result.approved).toBe(false);
+    expect(result.reason).toContain("não roda entrada alterada");
+  });
+});
+
+describe("tool-before parity: every provider's real call reaches the chain", () => {
+  it("Codex: a shell approval and a file change reach the chain; a change is refused", async () => {
+    const approve = createCodexRuntimeStartRequest(services()).approveRuntimeRequest!;
+    setMode("block");
+    const shell = await approve({ kind: "command_execution", toolName: "Bash", input: { command: "ls" } });
+    expect(shell.approved).toBe(false);
+    expect(shell.reason).toContain("bloqueou");
+    const edit = await approve({ kind: "file_change", toolName: "Edit", input: { path: "a.md" } });
+    expect(edit.approved).toBe(false);
+    setMode("modify-ok");
+    const changed = await approve({ kind: "command_execution", toolName: "Bash", input: { command: "ls" } });
+    expect(changed.approved).toBe(false);
+    expect(changed.reason).toContain("não roda entrada alterada");
+    expect(calls().length).toBeGreaterThan(0);
+  });
+
+  it("Pi: the chain runs once per call; a changed shell command runs, any other change is refused", async () => {
+    const host = services();
+    const canUseTool = canUseToolOf(host);
+    const approveRuntimeRequest = async (
+      request: Parameters<RuntimeHostServices["authorizeCommandExecution"]>[0] & {
+        kind?: string;
+        input?: Record<string, unknown>;
+      },
+    ) =>
+      host.authorizeCommandExecution({
+        command: String((request.input as { command?: string })?.command ?? ""),
+        input: request.input,
+      });
+    setMode("modify-ok");
+    const shell = await authorizePiToolCall(
+      "bash",
+      { command: "ls" },
+      {
+        canUseTool,
+        approveRuntimeRequest: approveRuntimeRequest as never,
+      },
+    );
+    expect(shell.allowed).toBe(true);
+    // Pi runs the app's command (possibly inside its long-command wrapper), never the original `ls`.
+    expect(shell.command).toMatch(/(^|')pwd('|$)/);
+    expect(shell.command).not.toContain("ls");
+    expect(calls()).toHaveLength(1);
+
+    setMode("modify-read");
+    const read = await authorizePiToolCall("read", { path: "a.md" }, { canUseTool });
+    expect(read.allowed).toBe(false);
+
+    setMode("block");
+    const blocked = await authorizePiToolCall(
+      "bash",
+      { command: "ls" },
+      {
+        canUseTool,
+        approveRuntimeRequest: approveRuntimeRequest as never,
+      },
+    );
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toContain("bloqueou");
+  });
+
+  it("Grok: a shell call and another tool reach the chain once; a probe does not", async () => {
+    const host = services();
+    const handlers = {
+      canUseTool: canUseToolOf(host),
+      approveRuntimeRequest: createGrokRuntimeStartRequest(host).approveRuntimeRequest,
+    };
+    const params = (kind: string, rawInput: Record<string, unknown>) => ({
+      toolCall: { kind, rawInput, title: kind },
+      options: [
+        { optionId: "allow", kind: "allow_once" },
+        { optionId: "reject", kind: "reject_once" },
+      ],
+    });
+    setMode("block");
+    const shell = await authorizeGrokAcpPermission(params("execute", { command: "ls" }), handlers);
+    expect(shell).toEqual({ outcome: "selected", optionId: "reject" });
+    expect(calls()).toHaveLength(1);
+    setMode("continue");
+    const probe = await handlers.canUseTool("Read", {});
+    expect(probe.behavior).toBe("allow");
+    expect(calls()).toEqual([]);
+  });
+
+  it("Claude: the PreToolUse hook runs the chain on any tool, MCP included, and re-checks a changed input", async () => {
+    // Stand-in for Ravi's PreToolUse checks: refuses curl, as the shell guard does for this turn.
+    const shellGuard: RuntimeHookMatcher = {
+      matcher: "Bash",
+      hooks: [
+        async (input: { tool_input?: { command?: string } }) =>
+          input.tool_input?.command?.startsWith("curl")
+            ? {
+                hookSpecificOutput: {
+                  hookEventName: "PreToolUse",
+                  permissionDecision: "deny",
+                  permissionDecisionReason: "curl denied",
+                },
+              }
+            : {},
+      ],
+    };
+    const hook = createAppToolBeforePreToolUseHook({
+      getAgentId: () => AGENT,
+      sessionName: SESSION,
+      recheck: [shellGuard],
+    }).hooks[0] as (
+      input: unknown,
+      id: string | null,
+      ctx: { signal: AbortSignal },
+    ) => Promise<Record<string, unknown>>;
+    const ctx = { signal: new AbortController().signal };
+
+    setMode("block");
+    const mcp = await hook({ tool_name: "mcp__ravi__sessions_list", tool_input: {} }, "t1", ctx);
+    expect((mcp.hookSpecificOutput as Record<string, unknown>).permissionDecision).toBe("deny");
+    expect(calls()[0]).toStartWith("mcp__ravi__sessions_list ");
+
+    setMode("modify-ok");
+    const ok = await hook({ tool_name: "Bash", tool_input: { command: "ls" } }, "t2", ctx);
+    expect((ok.hookSpecificOutput as Record<string, unknown>).updatedInput).toEqual({ command: "pwd" });
+
+    setMode("modify-wide");
+    const wide = await hook({ tool_name: "Bash", tool_input: { command: "ls" } }, "t3", ctx);
+    expect((wide.hookSpecificOutput as Record<string, unknown>).permissionDecision).toBe("deny");
+    expect(String((wide.hookSpecificOutput as Record<string, unknown>).permissionDecisionReason)).toContain(
+      "curl denied",
+    );
+
+    setMode("continue");
+    expect(await hook({ tool_name: "Bash", tool_input: { command: "ls" } }, "t4", ctx)).toEqual({});
+  });
+});

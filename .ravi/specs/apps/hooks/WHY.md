@@ -11,3 +11,7 @@ block in the trace so the operator can see what the app did.
 
 Switching a hook on hands every conversation of that agent to the app's code, so it is the operator's call: the
 terminal applies it, a turn asks the owner. Switching off only takes power away and applies at once.
+
+The operator also asked (02/12/2026, 17:47Z) that apps see tool calls. `toolBefore` lets the app keep a rule at the
+point where the agent acts, not only in the text it reads. A changed input goes through every Ravi guard again, so an
+app can narrow or fix a call but never widen what the agent may do: the app is trusted with rules, not with power.

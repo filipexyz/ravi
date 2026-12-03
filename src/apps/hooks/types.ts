@@ -8,8 +8,8 @@
 export const APP_HOOK_PROMPT_REQUEST_SCHEMA = "ravi.app.hook.prompt.request/v1";
 export const APP_HOOK_PROMPT_RESPONSE_SCHEMA = "ravi.app.hook.prompt.response/v1";
 
-/** The hooks a manifest may declare. Only `prompt` runs in this version; the others are refused by `apps check`. */
-export const APP_HOOK_NAMES = ["prompt"] as const;
+/** The hooks a manifest may declare. `toolAfter` is not supported yet and is refused by `apps check`. */
+export const APP_HOOK_NAMES = ["prompt", "toolBefore"] as const;
 export type AppHookName = (typeof APP_HOOK_NAMES)[number];
 
 export const APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS = 1_500;
@@ -25,6 +25,53 @@ export const APP_PROMPT_HOOK_MAX_BLOCKS = 16;
 export const APP_PROMPT_HOOK_BLOCK_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** How much of a failing hook's stderr the trace keeps. */
 export const APP_HOOK_STDERR_TAIL_BYTES = 2 * 1024;
+
+export const APP_HOOK_TOOL_BEFORE_REQUEST_SCHEMA = "ravi.app.hook.tool-before.request/v1";
+export const APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA = "ravi.app.hook.tool-before.response/v1";
+export const APP_TOOL_BEFORE_HOOK_DEFAULT_TIMEOUT_MS = 500;
+export const APP_TOOL_BEFORE_HOOK_MAX_TIMEOUT_MS = 2_000;
+/** Everything one app returns on stdout for one tool call (a modified input included). */
+export const APP_TOOL_BEFORE_HOOK_MAX_APP_BYTES = 1024 * 1024;
+/** `block` and `respond` text the model reads; longer answers are refused whole, never cut. */
+export const APP_TOOL_BEFORE_HOOK_MAX_TEXT_BYTES = 64 * 1024;
+/** A `match.tools` entry: a canonical tool name, `*`, or a prefix ending in `*` (`mcp__ravi__*`). */
+export const APP_TOOL_MATCH_PATTERN = /^(\*|[A-Za-z0-9_.:-]+\*?)$/;
+
+export interface AppToolBeforeHookDeclaration {
+  readonly operation: string;
+  readonly timeoutMs: number;
+  readonly order: number;
+  /** Canonical tool names (or `prefix*`) the app wants to see; null = every tool. */
+  readonly tools: readonly string[] | null;
+}
+
+export type AppToolBeforeDecision =
+  | { readonly decision: "continue" }
+  | { readonly decision: "modify"; readonly input: Record<string, unknown> }
+  | { readonly decision: "block"; readonly reason: string }
+  | { readonly decision: "respond"; readonly result: string };
+
+export type AppToolBeforeHookOutcome =
+  | { readonly ok: true; readonly decision: AppToolBeforeDecision; readonly ms: number }
+  | Extract<AppPromptHookOutcome, { ok: false }>;
+
+/** One tool call the hook is told about (stdin): the turn's context plus the tool and the chain so far. */
+export interface AppToolBeforeHookRequest {
+  readonly schema: typeof APP_HOOK_TOOL_BEFORE_REQUEST_SCHEMA;
+  readonly requestId: string;
+  readonly app: { readonly id: string; readonly version: string | null };
+  readonly agent: { readonly id: string };
+  readonly session: { readonly name: string; readonly key: string | null };
+  readonly tool: {
+    readonly callId: string | null;
+    /** The name the provider used (`exec_command`, `bash`, `Bash`, `mcp__ravi__…`). */
+    readonly name: string;
+    /** The canonical name `match.tools` is matched against (`Bash` for every shell). */
+    readonly canonical: string;
+    readonly input: Record<string, unknown>;
+  };
+  readonly chain: { readonly position: number; readonly modifiedBy: readonly string[] };
+}
 
 export interface AppPromptHookDeclaration {
   /** An operation of the same manifest, `interface: "cli"`. Reserved: it never runs as `ravi <app> <op>`. */
