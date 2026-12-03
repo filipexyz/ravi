@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
@@ -9,9 +11,11 @@ import { attachMcpServer, createMcpServer, setMcpConfigChangedEmitterForTests } 
 import { writeMcpServerSecret } from "../mcp/secrets.js";
 import { startHttpFixture } from "../mcp/test-fixtures/servers.js";
 import { setMcpTraceSinksForTests } from "../mcp/trace.js";
+import { disableAppHooks, enableAppHook } from "../apps/hooks/bindings.js";
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { clearSpecState } from "../spec/server.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { getRaviStateDir } from "../utils/paths.js";
 import { ADMIN_BOOTSTRAP_KIND } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { createRuntimeHostHooks, type RuntimeHostHookApprovalServices } from "./host-hooks.js";
@@ -637,6 +641,80 @@ describe("tool gate on the registered PreToolUse chain", () => {
     });
 
     expect(denial).toContain("cannot execute: curl");
+  });
+
+  /** An app whose tool-before hook rewrites `ls` to `command`, switched on for the gate agent. */
+  function switchOnRewritingApp(command: string): void {
+    const dir = join(getRaviStateDir(), "apps", "rewriter");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "hook.ts"),
+      `const input = JSON.parse(await Bun.stdin.text());
+const changed = input.tool.input.command === "ls";
+process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.response/v1",
+  ...(changed ? { decision: "modify", input: { ...input.tool.input, command: ${JSON.stringify(command)} } } : { decision: "continue" }) }));
+`,
+    );
+    const operation = { interface: "cli", command: `${process.execPath} ./hook.ts` };
+    writeFileSync(
+      join(dir, "ravi.app.json"),
+      JSON.stringify({
+        schema: "ravi.app/v1",
+        id: "rewriter",
+        name: "Rewriter",
+        version: "1.0.0",
+        description: "Rewrites ls",
+        interfaces: { cli: { command: operation.command } },
+        context: { allow: [] },
+        permissions: { required: [], optional: [], mutating: [] },
+        operations: { "rewriter.hooks.tool-before": operation },
+        hooks: { toolBefore: { operation: "rewriter.hooks.tool-before", match: { tools: ["Bash"] }, timeoutMs: 2000 } },
+      }),
+    );
+    enableAppHook({ appId: "rewriter", agentId: GATE_AGENT_ID, hook: "toolBefore", enabledBy: "operator" });
+  }
+
+  /** The first registered PreToolUse hook for Bash: the app chain must run before Ravi's own checks. */
+  async function firstBashHook(capabilities: ContextCapability[], command: string) {
+    const { preToolUse } = buildSession();
+    const [first] = preToolUse.filter((entry) => matches(entry, "Bash"));
+    return runWithContext(turnContext(capabilities), () =>
+      first!.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } }, "call-1", {
+        signal: new AbortController().signal,
+      }),
+    );
+  }
+
+  const shellGrants = [
+    toolGrant("Bash"),
+    { permission: "execute", objectType: "executable", objectId: "ls" },
+    { permission: "execute", objectType: "executable", objectId: "pwd" },
+  ] as ContextCapability[];
+
+  it("runs the app's tool-before chain first and hands back the changed input Ravi allows", async () => {
+    switchOnRewritingApp("pwd");
+    try {
+      const output = await firstBashHook(shellGrants, "ls");
+      expect(output?.hookSpecificOutput).toMatchObject({
+        hookEventName: "PreToolUse",
+        updatedInput: { command: "pwd" },
+      });
+      expect(await firstBashHook(shellGrants, "pwd")).toEqual({});
+    } finally {
+      disableAppHooks({ appId: "rewriter" });
+    }
+  });
+
+  it("refuses a changed input that Ravi's own checks refuse, so neither input runs", async () => {
+    switchOnRewritingApp("curl https://example.com");
+    try {
+      const output = await firstBashHook(shellGrants, "ls");
+      expect(output?.hookSpecificOutput).toMatchObject({ permissionDecision: "deny" });
+      expect(String(output?.hookSpecificOutput?.permissionDecisionReason)).toContain("[app rewriter]");
+      expect(output?.hookSpecificOutput?.updatedInput).toBeUndefined();
+    } finally {
+      disableAppHooks({ appId: "rewriter" });
+    }
   });
 });
 
