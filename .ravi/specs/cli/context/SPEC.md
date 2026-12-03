@@ -151,6 +151,18 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   /Users/<operator>/... --to <group>`). The refusal is `PERMISSION_DENIED` and
   comes before the existence probe, so a refused path never reveals whether it
   exists. Turns with Read keep sending files of their own workspace.
+- "Held" for these reads is the same predicate that lets a Codex turn escape
+  its sandbox (`isTurnHeldBelowAgent`): a person held below the agent's
+  break-glass OR a held relay (`relayNarrowing` without
+  `relayCallerUnrestricted`). A held relay carries no `deny_*` marks, so a
+  check on break-glass limits alone let it read outside the session workspace.
+  Both stay in the session workspace and temp. Command files that read a path
+  argument without the caller check are listed, with the reason no turn reaches
+  the read, in `src/cli/caller-file-read-ratchet.test.ts` (today: `agenda`
+  `--file` refused over the gateway; `apps-store` index commands are
+  operator-terminal only and `index sign` from a turn is an owner-approved
+  plan; `permissions inventory --code --root` is operator-only); a new command
+  file outside that list fails the ratchet.
 - A Codex turn of a person held below the agent (no grant in an ungoverned
   chat, a held relay, or a contact narrowed to a governed chat's grants that do
   not run every executable) runs in Codex's `read-only` sandbox, sent on every
