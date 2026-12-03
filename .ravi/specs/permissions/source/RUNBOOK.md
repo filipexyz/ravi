@@ -42,3 +42,12 @@ bun scripts/permission-code-baseline.ts --update
 
 Raising a count (`--update --allow-raise`) is for the rare change that cannot wait for its area to migrate, and the PR
 body says why.
+
+## What permission did a turn run with
+
+```bash
+ravi sessions trace <session> --only permissions.decision
+```
+
+The `permissions.decision` event of the turn has the hash, the counts, the sources and the break-glass state. To see
+the capabilities behind a hash, ask `ravi permissions show <contact> --chat <chat> --agent <agent>` and compare hashes.

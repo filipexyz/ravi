@@ -90,7 +90,17 @@ changes no behaviour.
   current counts and refuses to raise any; `--update --allow-raise` raises, and the PR must say why. The way of counting
   (`method`) is part of the file, so changing the scanner forces regenerating it.
 
+## The decision in the trace
+
+- Every turn writes one `permissions.decision` event (group `runtime`) tied to its `turnId` and `runId`, from the
+  context the turn was issued: the hash of the canonical capability set, the number of grants and of `deny_*` entries,
+  the sources, whether break-glass is held, withheld or absent, the authority mode and the actor resolution.
+- The event keeps the hash and the sources, never the capability list (rebuild it with `ravi permissions show`). The
+  parity replay and the shadow compare by this hash.
+- Writing it MUST NOT stop a turn: a failure to summarize is logged and the turn goes on; the trace write is
+  fail-safe like every other runtime trace.
+
 ## Not in this version
 
-The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, the per-turn decision hash in the trace, the
+The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, the
 parity replay, and moving any caller. Each is a later PR of the same design, behind the flag of its area.

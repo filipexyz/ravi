@@ -14,4 +14,5 @@
 - `ravi permissions inventory --code` MUST be refused to an agent turn (`CODE_INVENTORY_OPERATOR_ONLY`), MUST NOT follow a symlink (a loop or a link out of the tree) and MUST refuse a tree with more than 20 000 entries.
 - A new file that matches a permission family outside `src/permissions/source/`, or more matching lines in a baselined file, MUST fail `architecture.test.ts` naming the file; lower counts MUST NOT fail (`architecture.test.ts`).
 - `src/permissions/source/code-baseline.json` MUST be written by `scripts/permission-code-baseline.ts` and MUST carry the scanner's `method`; `--update` MUST refuse to raise a count without `--allow-raise`.
+- A turn MUST write exactly one `permissions.decision` event tied to its turn id, whose `hash` equals the hash of the capabilities of the context that turn ran with, and whose payload MUST NOT carry the capability list (`runtime/session-trace.test.ts`, `turn-decision-trace.test.ts`).
 - `bun test src/permissions/source` MUST pass.

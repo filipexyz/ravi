@@ -1,3 +1,5 @@
+import { capabilitySetHash } from "../permissions/source/canonical.js";
+import { resolveRuntimeContext } from "./context-registry.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -1531,6 +1533,71 @@ describe("runtime session trace instrumentation", () => {
     streaming.done = true;
     streaming.onTurnComplete?.();
     await runtimeRequest.prompt.return?.(undefined);
+  });
+
+  it("records the hash of the permission a turn runs with, tied to that turn, and it matches the turn's own capabilities", async () => {
+    const streaming = makeStreamingSession({
+      pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "hello permission trace", source })],
+    });
+    const provider: SessionRuntimeProvider = {
+      id: PROVIDER,
+      getCapabilities: () => capabilities,
+      startSession: () => makeRuntimeSession([]),
+    };
+    const { runtimeRequest } = await buildRuntimeStartRequest({
+      runId: "run-permission-trace",
+      sessionName: SESSION_NAME,
+      prompt: { prompt: "hello permission trace", source },
+      session: makeSession(),
+      agent: makeAgent(),
+      runtimeProviderId: PROVIDER,
+      runtimeProvider: provider,
+      runtimeCapabilities: capabilities,
+      sessionCwd: stateDir ?? "/tmp",
+      dbSessionKey: SESSION_KEY,
+      model: MODEL,
+      configModel: MODEL,
+      runtimeResolution: {
+        options: { model: MODEL },
+        sources: { model: "agent_default", effort: null, thinking: null },
+        hasTaskRuntimeContext: false,
+      },
+      storedRuntimeSessionParams: undefined,
+      canResumeStoredSession: false,
+      resolvedSource: source,
+      streamingSession: streaming,
+      stashedMessages: new Map(),
+      defaultRuntimeProviderId: "claude",
+      crashRecovery,
+    });
+    try {
+      await runtimeRequest.prompt.next();
+      const turnId = streaming.currentTraceTurnId;
+      expect(turnId).toBeTruthy();
+      const decisions = listSessionEventsForTest(SESSION_KEY).filter(
+        (event) => event.eventType === "permissions.decision",
+      );
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]).toMatchObject({
+        turnId,
+        runId: "run-permission-trace",
+        eventGroup: "runtime",
+        status: "ok",
+      });
+
+      const context = resolveRuntimeContext(streaming.currentRuntimeContextKey ?? "");
+      expect(context).toBeTruthy();
+      expect(decisions[0]!.payloadJson).toMatchObject({
+        hash: capabilitySetHash(context!.capabilities),
+        breakGlass: expect.stringMatching(/^(held|withheld|none)$/),
+      });
+      // The trace keeps the hash and the sources, never the capability list.
+      expect(JSON.stringify(decisions[0]!.payloadJson)).not.toContain("objectId");
+    } finally {
+      streaming.done = true;
+      streaming.onTurnComplete?.();
+      await runtimeRequest.prompt.return?.(undefined);
+    }
   });
 
   it("serializes attached surfaces and snapshots the reply target for each turn", async () => {
