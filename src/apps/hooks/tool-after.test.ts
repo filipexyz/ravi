@@ -310,7 +310,10 @@ describe("the toolAfter runner", () => {
     expect(outcome.ok).toBe(true);
     const seen = JSON.parse(readFileSync(join(made.dir, "env.json"), "utf8")) as Record<string, string>;
     const fromDaemon = Object.keys(seen).filter((key) => !key.startsWith("BUN_") && key !== "_");
-    expect(fromDaemon.sort()).toEqual(["HOME", "LANG", "PATH"]);
+    // RAVI_APP_HOOK=1 is Ravi's own marker: any `ravi` command the hook runs fails closed (no credential, no terminal path).
+    expect(fromDaemon.sort()).toEqual(["HOME", "LANG", "PATH", "RAVI_APP_HOOK"]);
+    expect(seen.RAVI_APP_HOOK).toBe("1");
+    expect(seen.RAVI_CONTEXT_KEY).toBeUndefined();
     // The operator's HOME would let the child find ~/.ravi/credentials.json and act as the operator.
     expect(seen.HOME).toBe(made.dir);
     expect(JSON.stringify(seen)).not.toContain("not-for-you");

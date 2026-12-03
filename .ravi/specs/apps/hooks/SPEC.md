@@ -60,7 +60,12 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   stdin. Its environment MUST be an allowlist, never a denylist: `PATH`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`,
   `TERM` from the daemon, and `HOME` set to the app's folder. Nothing else passes: no `RAVI_*` variable (the context
   key and the turn's identity included), no credential (`SSH_*`, `AWS_*`, `DATABASE_URL`, `*_TOKEN`, `*_KEY`,
-  `*_SECRET`...), no `NODE_OPTIONS`.
+  `*_SECRET`...), no `NODE_OPTIONS`. The child MUST carry `RAVI_APP_HOOK=1`, and a `ravi` command started with it
+  MUST fail closed before any command runs (`APP_HOOK_NO_RAVI_ACCESS`): a hook never falls back to the operator's
+  default credential nor to the operator's terminal path. A hook calling Ravi needs its own context key (PR 6).
+- At the timeout (or over the size limit) the runtime kills the hook's process group and MUST settle the run after a
+  short grace even if a process the hook started in a session of its own still holds the pipes.
+- The stderr tail that goes into a failure's cause and the trace MUST be redacted like every Ravi diagnostic.
 - The request (`ravi.app.hook.prompt.request/v1`) carries the app, the turn kind (from the prompt's own marks), the
   turn text as the model reads it below the host lines (the channel's envelope, sender and `mid`, comes with it), the
   agent, the session, the chat (id, canonical id, dm/group, opaque channel, thread) and the actor (type, contact or agent
@@ -72,7 +77,10 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   first.
 - The blocks MUST go after the `[session surface]` and `[knowledge]` lines and before the turn text, in `order` then id
   order, under one `[apps <nonce>]` line, each block fenced by `[app <app>/<block> <nonce>]` … `[/app <nonce>]`. The nonce
-  MUST change every turn (8 random bytes). `prompt.prompt` (what chat.db stores) MUST NOT change.
+  MUST change every turn (8 random bytes). The `[apps <nonce>]` line MUST go on every turn of an agent with a prompt
+  hook on, even when no app sent a block or every app failed (then it says the turn has no app block), so a turn
+  never lacks the current nonce. In the turn text below it, every app fence the person typed (`[apps`, `[app`,
+  `[/app`) MUST be neutralized (`[texto: …`); only Ravi writes a real fence. `prompt.prompt` (what chat.db stores) MUST NOT change.
 - A hook failure MUST NOT fail the turn: the turn goes on without that app's blocks and the model reads one line
   `[app <app> indisponível neste turno: <reason>]`. The codes are `APP_HOOK_TIMEOUT` (with the ms), `APP_HOOK_FAILED`
   (exit or signal and the end of stderr), `APP_HOOK_OUTPUT_INVALID` (field and reason), `APP_HOOK_OUTPUT_TOO_LARGE`
