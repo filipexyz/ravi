@@ -151,10 +151,42 @@ describe("app prompt hook runner", () => {
     const seen = JSON.parse(outcome.blocks[0]?.text ?? "{}") as Record<string, string>;
     // Bun may add its own variables to a child; none of them comes from the daemon's environment above.
     const fromDaemon = Object.keys(seen).filter((key) => !key.startsWith("BUN_") && key !== "_");
-    expect(fromDaemon.sort()).toEqual(["HOME", "LANG", "LC_ALL", "PATH", "TZ"]);
+    expect(fromDaemon.sort()).toEqual(["HOME", "LANG", "LC_ALL", "PATH", "RAVI_APP_HOOK", "TZ"]);
     expect(seen.HOME).toBe(dirname(app.path));
+    // The only RAVI_* variable is the mark that makes a `ravi` call from the hook fail closed.
+    expect(seen.RAVI_APP_HOOK).toBe("1");
     expect(JSON.stringify(seen)).not.toContain("fake");
     expect(JSON.stringify(seen)).not.toContain("rctx_");
+  });
+
+  it("settles at the timeout even when a process the hook started in its own session holds the pipes", async () => {
+    // The grandchild runs in a session of its own (detached), so the group kill cannot reach it, and it keeps stdout open.
+    const app = appWith(`
+      import { spawn } from "node:child_process";
+      spawn("sleep", ["5"], { detached: true, stdio: ["ignore", "inherit", "inherit"] }).unref();
+      await new Promise((r) => setTimeout(r, 20_000));
+    `);
+    const started = Date.now();
+    const outcome = await runAppPromptHook(app, hook(300), request);
+    const wall = Date.now() - started;
+    expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_TIMEOUT" });
+    // 300 ms of timeout, 250 ms of grace and room for a loaded machine; without the grace it waits for the 5 s sleep.
+    expect(wall).toBeLessThan(3_000);
+  }, 20_000);
+
+  it("redacts a secret the hook prints to stderr before it reaches the cause and the trace", async () => {
+    const app = appWith(`
+      const token = "xox" + "b-111111111111-222222222222-abcdefabcdefabcdefabcdef";
+      process.stderr.write("boom with " + token + " and Bearer abcdefghijklmnop1234\\n");
+      process.exit(1);
+    `);
+    const outcome = await runAppPromptHook(app, hook(), request);
+    expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_FAILED" });
+    if (outcome.ok) return;
+    expect(outcome.cause).toContain("boom with");
+    expect(outcome.cause).not.toContain("111111111111");
+    expect(outcome.cause).not.toContain("abcdefghijklmnop1234");
+    expect(outcome.stderrTail ?? "").not.toContain("111111111111");
   });
 
   it("reports a command that cannot start", async () => {
