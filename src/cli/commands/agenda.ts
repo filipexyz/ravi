@@ -28,6 +28,7 @@ import {
   renderContractError,
 } from "../agent-contract.js";
 import { cloudErrorToContractError } from "../cloud-error-contract.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { getContextValue } from "../context.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
@@ -594,11 +595,13 @@ function resolveProject(
   );
 }
 
-function readBriefingFile(op: string, path: string, asJson: boolean | undefined): string {
+function readBriefingFile(op: string, rawPath: string, asJson: boolean | undefined): string {
   // A gateway caller would read a file on the daemon's machine; it sends the text instead.
   if (getContextValue("transport") === "gateway") {
     usage(op, "--file is not available over the gateway. Pass the briefing with --text.", asJson);
   }
+  // Any other runtime context still reads only what it could read itself.
+  const path = resolveCallerPath(rawPath, "read");
   try {
     if (statSync(path).size > CALENDAR_BRIEFING_MAX_CHARS * 4) {
       usage(op, `The file is larger than the ${CALENDAR_BRIEFING_MAX_CHARS}-character limit.`, asJson);

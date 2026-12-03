@@ -72,6 +72,15 @@
   held reader and the operator reach the write brake; replacing the
   `resolveCallerPath` call in `media send` with a plain `resolve` MUST fail it.
 
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse a held relay
+  (`relayNarrowing` without `relayCallerUnrestricted`, with `use:tool:Read`) a
+  read outside the session workspace and let an unrestricted relay read it;
+  computing "held" from break-glass limits alone MUST fail it.
+
+- `bun test src/cli/caller-file-read-ratchet.test.ts` MUST fail when a command
+  file reads a path argument without `resolveCallerPath`/`assertCallerFileAccess`
+  and is not in its allowlist, and when an allowlist entry is stale.
+
 - `bun test src/automation/shell-workspace-exposure.test.ts
   src/cli/commands/doctor.test.ts` MUST flag a shell cron or trigger whose
   command runs a file under an agent `cwd`, and `ravi doctor` MUST warn with

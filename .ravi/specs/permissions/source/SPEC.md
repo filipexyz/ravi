@@ -83,12 +83,22 @@ changes no behaviour.
   evaluation, the per-chat grants table and module, owner and admin tags, the agent ceiling, the turn marks) are
   scanned in production sources, and what already reads is frozen in `src/permissions/source/code-baseline.json`, per
   family and per file.
+- The baseline equals the current count (zero slack): `architecture.test.ts` fails when the baseline is above what the
+  code has, so the PR that moves code behind the source lowers the baseline in the same PR, and a number cannot be
+  raised without the change showing in that PR's diff.
 - The baseline MAY only go down: a new file in a family, or more matching lines in a file the baseline lists, fails
   `architecture.test.ts` (it runs in an existing shard, with no check or gate of its own). Each migration PR (1b to 1g)
   moves a group of files behind `PermissionSource` and lowers the baseline in the same PR.
 - The baseline is generated, never typed: `bun scripts/permission-code-baseline.ts --update` rewrites it down to the
   current counts and refuses to raise any; `--update --allow-raise` raises, and the PR must say why. The way of counting
   (`method`) is part of the file, so changing the scanner forces regenerating it.
+
+### What the ratchet does not catch
+
+It counts lines that match an identifier, so it is a net for the mistake, not a proof. Known gaps (backlog
+`follow-ups-da-1286-…`): two calls on one line count once; a use through an `as` alias is not seen after the import;
+the permission source itself is ignored, so it could re-export a symbol and another file import the new name; and only
+production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`, `workers/`, `scripts/`).
 
 ## Not in this version
 
