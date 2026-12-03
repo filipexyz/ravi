@@ -112,8 +112,17 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - Writing it MUST NOT stop a turn: a failure to summarize is logged and the turn goes on; the trace write is
   fail-safe like every other runtime trace.
 
+## The parity replay
+
+- `ravi permissions diff --replay [--days N]` (1 to 90, default 30) takes, for each (agent, person, chat) seen in the
+  window, the most recent `permissions.decision` of a direct person turn (`turnOrigin: human`), asks the permission
+  source what it decides NOW for the same person, agent and chat, and compares the hash with the recorded one.
+- The report has `compared`, `same`, `different` (ids and the two hashes, never a capability list), `unavailable` and
+  `truncated`. Zero `different` and zero `unavailable` is the criterion to move an area behind the source (PRs 1b to 1g).
+- A read that fails is `unavailable` with its code, never `same` and never `different`. A window with more events than
+  the scan reads (20 000) says `truncated`. A payload that cannot be parsed raises. Turns of a job, a relay or an
+  overlay are not compared (their marks are not built by the person-turn calculation).
 
 ## Not in this version
 
-The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, the
-parity replay, and moving any caller. Each is a later PR of the same design, behind the flag of its area.
+The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving any caller. Each is a later PR of the same design, behind the flag of its area.

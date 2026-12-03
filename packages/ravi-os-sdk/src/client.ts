@@ -560,6 +560,7 @@ import type {
   PermissionsAllowReturn,
   PermissionsCheckReturn,
   PermissionsDenyReturn,
+  PermissionsDiffReturn,
   PermissionsInventoryReturn,
   PermissionsListReturn,
   PermissionsMaterializeReturn,
@@ -8011,6 +8012,17 @@ export class RaviClient {
         groupSegments: ["permissions"],
         command: "deny",
         body: { profile, ...(options ?? {}) },
+      });
+    },
+    /** Replay the permission source over recent person turns and list the ones whose permission would change */
+    diff: async (options?: {
+      days?: string;
+      replay?: boolean;
+    }): Promise<PermissionsDiffReturn> => {
+      return this.transport.call({
+        groupSegments: ["permissions"],
+        command: "diff",
+        body: { ...(options ?? {}) },
       });
     },
     /** Count what this installation holds in permissions (data) and where code still decides (--code) */

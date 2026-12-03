@@ -16,4 +16,6 @@
 - The baseline MUST equal the current count: `architecture.test.ts` MUST fail when it has slack (a baseline above the code).
 - `src/permissions/source/code-baseline.json` MUST be written by `scripts/permission-code-baseline.ts` and MUST carry the scanner's `method`; `--update` MUST refuse to raise a count without `--allow-raise`.
 - A turn MUST write exactly one `permissions.decision` event tied to its turn id, whose `hash` equals the hash of the capabilities of the context that turn ran with, and whose payload MUST NOT carry the capability list (`runtime/session-trace.test.ts`, `turn-decision-trace.test.ts`).
+- The parity replay MUST count a recorded hash equal to the current one as `same` and a different one as `different`; take only the latest decision per (agent, person, chat); ignore turns outside the window and turns that are not `human`; list a failed read as `unavailable` (never `same`); say `truncated` when the window is larger than the scan; and raise on an unreadable payload (`replay.test.ts`; two mutants die: the origin filter, and counting a failed read as `same`).
+- `ravi permissions diff` MUST refuse a call without `--replay` and a window outside 1 to 90 days.
 - `bun test src/permissions/source` MUST pass.

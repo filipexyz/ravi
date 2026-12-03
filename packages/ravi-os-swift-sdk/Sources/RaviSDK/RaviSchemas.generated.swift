@@ -104296,6 +104296,152 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let PermissionsDiffInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "days": {
+        "description": "Window in days (default: 30, max: 90)",
+        "type": "string"
+      },
+      "replay": {
+        "description": "Compare what recent person turns ran with (the trace) against what the source decides now",
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let PermissionsDiffReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "compared": {
+        "type": "number"
+      },
+      "days": {
+        "type": "number"
+      },
+      "different": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "chatId": {
+              "type": "string"
+            },
+            "contactId": {
+              "type": "string"
+            },
+            "currentHash": {
+              "type": "string"
+            },
+            "recordedAt": {
+              "type": "number"
+            },
+            "recordedHash": {
+              "type": "string"
+            },
+            "turnId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "agentId",
+            "contactId",
+            "chatId",
+            "turnId",
+            "recordedHash",
+            "recordedAt",
+            "currentHash"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "same": {
+        "type": "number"
+      },
+      "sinceMs": {
+        "type": "number"
+      },
+      "truncated": {
+        "type": "boolean"
+      },
+      "unavailable": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "chatId": {
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "contactId": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "recordedAt": {
+              "type": "number"
+            },
+            "recordedHash": {
+              "type": "string"
+            },
+            "turnId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "agentId",
+            "contactId",
+            "chatId",
+            "turnId",
+            "recordedHash",
+            "recordedAt",
+            "code",
+            "message"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "days",
+      "sinceMs",
+      "compared",
+      "same",
+      "different",
+      "unavailable",
+      "truncated"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let PermissionsInventoryInputSchema = #"""
   {
     "additionalProperties": false,

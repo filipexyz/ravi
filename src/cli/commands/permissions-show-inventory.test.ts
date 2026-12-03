@@ -12,6 +12,9 @@ import {
   createIsolatedRaviState,
 } from "../../test/ravi-state.js";
 import { ContractError } from "../agent-contract.js";
+import { getLocalPermissionSource } from "../../permissions/source/local-default.js";
+import { TURN_PERMISSION_DECISION_EVENT } from "../../permissions/source/turn-decision-trace.js";
+import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { runWithContext } from "../context.js";
 
 afterAll(() => mock.restore());
@@ -130,6 +133,50 @@ describe("ravi permissions show and inventory", () => {
       ).toBeNull();
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("diff --replay compares what recent person turns ran with against what the source decides now", () => {
+    const finance = chat("120363400000003020@g.us");
+    const ana = createContact({ phone: "5511900003020", name: "Ana", status: "allowed" });
+    const commands = new PermissionsCommands();
+
+    const empty = commands.diff(true, undefined, true);
+    expect(empty).toMatchObject({ days: 30, compared: 0, same: 0, truncated: false });
+
+    const hash = getLocalPermissionSource().decide({
+      kind: "person-turn",
+      agentId: "show-agent",
+      contactId: ana.id,
+      chatId: finance.id,
+    }).hash;
+    const record = (recordedHash: string, turnId: string) =>
+      recordSessionEvent({
+        sessionKey: "agent:show-agent:replay",
+        sessionName: "replay",
+        agentId: "show-agent",
+        turnId,
+        eventType: TURN_PERMISSION_DECISION_EVENT,
+        eventGroup: "runtime",
+        status: "ok",
+        contactId: ana.id,
+        canonicalChatId: finance.id,
+        payloadJson: { hash: recordedHash, turnOrigin: "human" },
+      });
+    record(hash, "t1");
+    expect(commands.diff(true, "7", true)).toMatchObject({ days: 7, compared: 1, same: 1, different: [] });
+
+    record("0".repeat(64), "t2");
+    const changed = commands.diff(true, undefined, true);
+    expect(changed.different).toHaveLength(1);
+    expect(changed.different[0]).toMatchObject({ contactId: ana.id, chatId: finance.id, currentHash: hash });
+  });
+
+  it("diff refuses a call without --replay and a window outside 1 to 90 days, with a code and a next step", () => {
+    const commands = new PermissionsCommands();
+    expect(contractError(() => commands.diff(false, undefined, true)).code).toBe("USAGE_ERROR");
+    for (const days of ["0", "91", "abc", "1.5"]) {
+      expect(contractError(() => commands.diff(true, days, true)).code).toBe("USAGE_ERROR");
     }
   });
 

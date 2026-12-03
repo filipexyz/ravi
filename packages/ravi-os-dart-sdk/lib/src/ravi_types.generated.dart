@@ -22443,6 +22443,52 @@ class PermissionsDenyReturn {
 
 PermissionsDenyReturn permissionsDenyReturnFromJson(Object? json) => PermissionsDenyReturn.fromJsonValue(json);
 
+class PermissionsDiffOptions {
+  const PermissionsDiffOptions({this.days, this.replay});
+
+  final String? days;
+  final bool? replay;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (days != null) {
+      into["days"] = RaviJson.from(days);
+    }
+    if (replay != null) {
+      into["replay"] = RaviJson.from(replay);
+    }
+  }
+}
+
+class PermissionsDiffReturn {
+  const PermissionsDiffReturn({required this.compared, required this.days, required this.different, required this.same, required this.sinceMs, required this.truncated, required this.unavailable});
+
+  final double compared;
+  final double days;
+  final List<RaviJson> different;
+  final double same;
+  final double sinceMs;
+  final bool truncated;
+  final List<RaviJson> unavailable;
+
+  factory PermissionsDiffReturn.fromJson(Map<String, Object?> json) {
+    return PermissionsDiffReturn(
+      compared: raviJsonAsDouble(json["compared"]),
+      days: raviJsonAsDouble(json["days"]),
+      different: raviJsonAsList(json["different"], RaviJson.from),
+      same: raviJsonAsDouble(json["same"]),
+      sinceMs: raviJsonAsDouble(json["sinceMs"]),
+      truncated: raviJsonAsBool(json["truncated"]),
+      unavailable: raviJsonAsList(json["unavailable"], RaviJson.from),
+    );
+  }
+
+  static PermissionsDiffReturn fromJsonValue(Object? json) {
+    return PermissionsDiffReturn.fromJson(raviJsonObject(json, "PermissionsDiffReturn"));
+  }
+}
+
+PermissionsDiffReturn permissionsDiffReturnFromJson(Object? json) => PermissionsDiffReturn.fromJsonValue(json);
+
 class PermissionsInventoryOptions {
   const PermissionsInventoryOptions({this.code, this.root});
 

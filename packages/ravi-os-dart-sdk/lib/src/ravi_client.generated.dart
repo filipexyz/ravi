@@ -7478,6 +7478,17 @@ class PermissionsNamespace {
     );
   }
 
+  Future<PermissionsDiffReturn> diff([PermissionsDiffOptions options = const PermissionsDiffOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["permissions"],
+      command: "diff",
+      body: requestBody,
+      decode: permissionsDiffReturnFromJson,
+    );
+  }
+
   Future<PermissionsInventoryReturn> inventory([PermissionsInventoryOptions options = const PermissionsInventoryOptions()]) async {
     final requestBody = <String, RaviJson>{};
     options.encodeBody(requestBody);
