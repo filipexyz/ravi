@@ -91,14 +91,15 @@ function readTextFileOption(path: string | undefined): string | undefined {
     fail("--text-file must be inside the current working directory.");
   }
 
-  // The daemon reads it with its own authority: the caller must be able to read it.
-  resolveCallerPath(absolutePath, "read");
+  // The daemon reads it with its own authority: the caller must be able to read it, and what is read is the
+  // path the check returned.
+  const checkedPath = resolveCallerPath(absolutePath, "read");
 
   let text: string;
   try {
-    const stat = statSync(absolutePath);
+    const stat = statSync(checkedPath);
     if (!stat.isFile()) fail("--text-file must point to a regular file.");
-    text = readFileSync(absolutePath, "utf8");
+    text = readFileSync(checkedPath, "utf8");
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("--text-file")) throw error;
     fail(`Cannot read --text-file: ${rawPath}`);

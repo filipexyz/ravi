@@ -1,170 +1,206 @@
 {
   "version": 1,
-  "method": "AST scan of src/cli/commands/*.ts: per read, not per file; covered when an enclosing function calls resolveCallerPath or assertCallerFileAccess",
+  "method": "AST flow scan of src/cli and src/sdk: per read of a caller-derived path, not per file; covered only when the same value passed through resolveCallerPath (or assertCallerFileAccess on the same name) before the read; see caller-file-read-scan.ts",
   "reads": {
-    "agents.ts::debug": {
+    "cli/commands/agents.ts::debug": {
       "count": 1,
       "reason": "the provider transcript path from the session store; not a caller path argument"
     },
-    "channels.ts::normalizeComparablePath": {
+    "cli/commands/artifacts.ts::blob": {
+      "count": 1,
+      "reason": "streams the file of an artifact found by ledger id (resolveArtifactBlob); the caller names an id, not a path"
+    },
+    "cli/commands/channels.ts::normalizeComparablePath": {
       "count": 1,
       "reason": "compares the daemon bundle paths of the service summary; not a caller path argument"
     },
-    "context.ts::parseCodexHookPayload": {
+    "cli/commands/cloud-agents.ts::outputs": {
       "count": 1,
-      "reason": "reads the hook payload from stdin (fd 0), not a file named by the caller"
+      "reason": "existence check of the download targets after `--download` passed resolveCallerPath(write) and every target path passed assertCallerFileAccess in the same command; the flow scan cannot follow the values through the callback"
     },
-    "credential-destinations.ts::checkLocalPath": {
-      "count": 1,
-      "reason": "helper under `--config`: every caller passes the path through resolveCallerPath first (the callers are covered)"
-    },
-    "credential-destinations.ts::readDestinationSshConfig": {
+    "cli/commands/credential-destinations.ts::checkLocalPath": {
       "count": 1,
       "reason": "helper under `--config`: every caller passes the path through resolveCallerPath first (the callers are covered)"
     },
-    "daemon.ts::cleanupLegacyServices": {
-      "count": 2,
-      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
+    "cli/commands/credential-destinations.ts::readDestinationSshConfig": {
+      "count": 1,
+      "reason": "helper under `--config`: every caller passes the path through resolveCallerPath first (the callers are covered)"
     },
-    "daemon.ts::dev": {
+    "cli/commands/daemon.ts::dev": {
       "count": 1,
       "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
     },
-    "daemon.ts::env": {
+    "cli/commands/daemon.ts::isRaviProjectRoot": {
       "count": 2,
       "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
     },
-    "daemon.ts::isRaviProjectRoot": {
+    "cli/commands/daemon.ts::normalizeRootSearchStart": {
       "count": 2,
       "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
     },
-    "daemon.ts::normalizeRootSearchStart": {
+    "cli/commands/daemon.ts::readRestartReason": {
       "count": 2,
       "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
     },
-    "daemon.ts::readRestartReason": {
+    "cli/commands/daemon.ts::resolveExistingFile": {
       "count": 2,
       "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
     },
-    "daemon.ts::resolveExistingFile": {
-      "count": 2,
-      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
-    },
-    "daemon.ts::spawnDetachedRestart": {
-      "count": 1,
-      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
-    },
-    "db.ts::fileSize": {
+    "cli/commands/db.ts::fileSize": {
       "count": 2,
       "reason": "sizes and locks of the state databases under the state dir; no path argument"
     },
-    "db.ts::locks": {
-      "count": 1,
-      "reason": "sizes and locks of the state databases under the state dir; no path argument"
-    },
-    "doctor.ts::defaultStatDisk": {
+    "cli/commands/doctor.ts::defaultStatDisk": {
       "count": 1,
       "reason": "diagnostics read the install and state tree; no path argument names a file to read"
     },
-    "doctor.ts::listFilesUnder": {
+    "cli/commands/doctor.ts::listFilesUnder": {
       "count": 1,
       "reason": "diagnostics read the install and state tree; no path argument names a file to read"
     },
-    "doctor.ts::readDir": {
+    "cli/commands/doctor.ts::readDir": {
       "count": 1,
       "reason": "diagnostics read the install and state tree; no path argument names a file to read"
     },
-    "doctor.ts::readFile": {
+    "cli/commands/doctor.ts::readFile": {
       "count": 1,
       "reason": "diagnostics read the install and state tree; no path argument names a file to read"
     },
-    "doctor.ts::readPackageVersion": {
+    "cli/commands/doctor.ts::visit": {
       "count": 1,
       "reason": "diagnostics read the install and state tree; no path argument names a file to read"
     },
-    "doctor.ts::visit": {
-      "count": 1,
-      "reason": "diagnostics read the install and state tree; no path argument names a file to read"
-    },
-    "heartbeat.ts::serializeHeartbeatAgent": {
+    "cli/commands/heartbeat.ts::serializeHeartbeatAgent": {
       "count": 1,
       "reason": "the agent HEARTBEAT.md under the agent cwd from the registry; no path argument"
     },
-    "heartbeat.ts::trigger": {
+    "cli/commands/heartbeat.ts::trigger": {
       "count": 2,
       "reason": "the agent HEARTBEAT.md under the agent cwd from the registry; no path argument"
     },
-    "meetings.ts::isExecutable": {
+    "cli/commands/meetings.ts::isExecutable": {
       "count": 1,
       "reason": "looks up a vendor binary on PATH; no path argument"
     },
-    "permissions.ts::buildPermissionInventory": {
+    "cli/commands/meetings.ts::runGoogleMeetProviderCommand": {
+      "count": 1,
+      "reason": "spawns the configured Google Meet provider command with arguments the command builds; the spawn names no caller path (the command's own `--out` is checked with resolveCallerPath before)"
+    },
+    "cli/commands/permissions.ts::buildPermissionInventory": {
       "count": 1,
       "reason": "`inventory --code --root` is operator-only (callerIsAgentOrRemote refuses a turn or a remote caller)"
     },
-    "permissions.ts::findSourceTreeRoot": {
+    "cli/commands/permissions.ts::findSourceTreeRoot": {
       "count": 1,
       "reason": "`inventory --code --root` is operator-only (callerIsAgentOrRemote refuses a turn or a remote caller)"
     },
-    "security.ts::lstat": {
+    "cli/commands/security.ts::lstat": {
       "count": 1,
       "reason": "the audit reads the install tree through injected deps; no path argument names a file to read"
     },
-    "security.ts::readDir": {
+    "cli/commands/security.ts::readDir": {
       "count": 1,
       "reason": "the audit reads the install tree through injected deps; no path argument names a file to read"
     },
-    "security.ts::readFile": {
+    "cli/commands/security.ts::readFile": {
       "count": 1,
       "reason": "the audit reads the install tree through injected deps; no path argument names a file to read"
     },
-    "setup.ts::parseEnvFile": {
+    "cli/commands/setup.ts::parseEnvFile": {
       "count": 2,
       "reason": "the setup wizard reads the env and omni config under the state dir; no path argument"
     },
-    "setup.ts::stepEnvironment": {
-      "count": 1,
-      "reason": "the setup wizard reads the env and omni config under the state dir; no path argument"
-    },
-    "setup.ts::stepOmni": {
-      "count": 1,
-      "reason": "the setup wizard reads the env and omni config under the state dir; no path argument"
-    },
-    "slack.ts::hashFileContent": {
+    "cli/commands/slack.ts::hashFileContent": {
       "count": 1,
       "reason": "the path comes from the artifact ledger (blob or file path stored by Ravi), not from the caller; the caller-named paths are covered above"
     },
-    "slack.ts::readMarkdownFromArtifact": {
+    "cli/commands/slack.ts::readMarkdownFromArtifact": {
       "count": 1,
       "reason": "the path comes from the artifact ledger (blob or file path stored by Ravi), not from the caller; the caller-named paths are covered above"
     },
-    "stickers.ts::send": {
+    "cli/commands/stickers.ts::send": {
       "count": 1,
       "reason": "the sticker library file stored at `stickers add` (checked there); no path argument at send"
     },
-    "update.ts::closeRunThatNeverStarted": {
+    "cli/commands/update.ts::closeRunThatNeverStarted": {
       "count": 1,
       "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
     },
-    "update.ts::readUpdateConfig": {
+    "cli/commands/update.ts::readUpdateConfig": {
       "count": 1,
       "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
     },
-    "update.ts::refineGlobalInstall": {
+    "cli/commands/update.ts::refineGlobalInstall": {
       "count": 1,
       "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
     },
-    "update.ts::resolveSourceRoot": {
+    "cli/commands/update.ts::runCommand": {
+      "count": 1,
+      "reason": "spawns the fixed update commands (git, bun, npm) of `ravi update`; the arguments are the command's own, no caller path"
+    },
+    "cli/commands/update.ts::runCommandSilent": {
+      "count": 1,
+      "reason": "spawns the fixed update commands (git, bun, npm) of `ravi update`; the arguments are the command's own, no caller path"
+    },
+    "cli/commands/update.ts::safeRealpath": {
       "count": 1,
       "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
     },
-    "update.ts::safeRealpath": {
+    "cli/commands/update.ts::sourceRootFromPackageRoot": {
       "count": 1,
       "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
     },
-    "update.ts::sourceRootFromPackageRoot": {
+    "cli/daemon-process-tree.ts::procParentPid": {
       "count": 1,
-      "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
+      "reason": "reads /proc/<pid>/stat for a numeric pid of the daemon's own process tree walk; no caller path is named"
+    },
+    "cli/daemon-process-tree.ts::psParentPid": {
+      "count": 1,
+      "reason": "runs `ps -o ppid= -p <pid>` for a numeric pid of the daemon's own process tree walk; the spawn reads no file the caller names"
+    },
+    "cli/host-cli-gateway.ts::startHostCliGateway": {
+      "count": 1,
+      "reason": "checks the daemon's own host CLI socket path from its state directory; not a caller argument"
+    },
+    "cli/host-cli-gateway.ts::stop": {
+      "count": 1,
+      "reason": "checks the daemon's own host CLI socket path from its state directory; not a caller argument"
+    },
+    "cli/media-send.ts::sendMediaWithOmniCli": {
+      "count": 1,
+      "reason": "existence check of the file this helper is handed: `ravi media send` passes the path it got from resolveCallerPath and the image/audio commands pass the file they just wrote; the helper reads no caller-named path itself"
+    },
+    "cli/media-send.ts::sendStickerThroughNativeChannel": {
+      "count": 1,
+      "reason": "existence check of a sticker file from the sticker library (a stored library path, not a caller argument)"
+    },
+    "cli/omni-executable.ts::isExecutableFile": {
+      "count": 2,
+      "reason": "checks candidate omni binaries from PATH and the install layout; not a caller argument"
+    },
+    "cli/operator-runtime.ts::isInstalledOperatorOnRealState": {
+      "count": 2,
+      "reason": "checks the daemon's own install root (src and .git markers) to tell an installed operator from a checkout; the root is not a caller argument"
+    },
+    "cli/provenance.ts::readProcLink": {
+      "count": 1,
+      "reason": "reads the /proc/<pid>/<fixed name> link for the pid of the daemon's own provenance walk; no caller path is named"
+    },
+    "cli/provenance.ts::readProcText": {
+      "count": 1,
+      "reason": "reads /proc/<pid>/<fixed name> for the pid of the daemon's own provenance walk; no caller path is named"
+    },
+    "cli/runtime-target.ts::safeRealpath": {
+      "count": 1,
+      "reason": "resolves the pm2 exec path and cwd of the daemon's own process info for `ravi runtime`; not a caller path argument"
+    },
+    "cli/tui-launcher.ts::resolveTuiEntrypoint": {
+      "count": 1,
+      "reason": "looks for the TUI entrypoint in the install layout candidates; not a caller argument"
+    },
+    "cli/update-run.ts::spawnDetachedUpdateProcess": {
+      "count": 1,
+      "reason": "opens the update log in the daemon's own state directory; not a caller argument"
     }
   }
 }

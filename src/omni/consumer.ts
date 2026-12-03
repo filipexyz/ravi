@@ -7,6 +7,11 @@
  * Replaces the channel plugin inbound subscriptions in gateway.ts.
  */
 
+import {
+  consumeOwnerClaimAtIngress,
+  type OwnerClaimIngressInput,
+  type OwnerClaimIngressResult,
+} from "../permissions/owner-claim/ingress.js";
 import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetStreamManager } from "nats";
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
@@ -238,6 +243,8 @@ export class OmniConsumer {
       abortRuntimeSession?: (sessionName: string, provenance: RuntimeAbortProvenance) => boolean;
       /** Answers a private message of a person in the `ravi link` flow; true when it took the message. */
       answerLinkingDm?: (message: LinkingDirectMessage) => Promise<boolean>;
+      /** Reads an owner claim code at the first point of the inbound path (spec permissions/owner-claim). */
+      consumeOwnerClaim?: (input: OwnerClaimIngressInput) => OwnerClaimIngressResult;
       /** Hands a cloud run's person's reply to the run; true when it took the message. */
       interceptCloudChat?: typeof interceptCloudChatMessage;
       /** Whether a quote-reply answers a question Ravi asked that person and still waits on. */
@@ -885,6 +892,41 @@ export class OmniConsumer {
       nats
         .emit("ravi.inbound.reply", quoteReplyAnnouncement)
         .catch((error: unknown) => this.logQuoteReplyEmitFailure(error));
+    }
+
+    // The owner claim first, before the link flow, the cloud chat, the route, the DM policy and the owner guard: a DM
+    // any of those would hold still reaches the code. Only a direct message (not an edit) from a person: an echo of
+    // this account's own send, or an identity of an agent, never becomes the owner.
+    const ownerClaim = (this.options.consumeOwnerClaim ?? consumeOwnerClaimAtIngress)({
+      text: payload.content.text ?? "",
+      isDirectMessage: !isGroup,
+      verifiedHumanSender: !providerSelfEcho && !editInfo && effectiveActorType !== "agent",
+      sender: {
+        channel: sessionChannel,
+        senderId: senderPhone,
+        senderAliases: [
+          ...new Set(
+            [effectiveRawSenderId, effectiveNormalizedSenderId, resolvedSenderPhone, payload.from].filter(
+              (value): value is string => Boolean(value) && value !== senderPhone,
+            ),
+          ),
+        ],
+        accountId: effectiveAccountId,
+        instanceId,
+      },
+    });
+    if (ownerClaim.handled) {
+      try {
+        await this.sender.send(instanceId, chatJid, ownerClaim.reply);
+      } catch (error) {
+        // The claim is already decided; a reply that did not go out never holds the message.
+        log.warn("Owner claim reply did not go out", {
+          instanceId,
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      }
+      this.completeInboundMessage(dedupKey);
+      return;
     }
 
     const linkingDm = linkingDirectMessage({
