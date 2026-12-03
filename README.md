@@ -156,3 +156,5 @@ Building from source, tests, the git hooks and pull requests are covered in [CON
 ## License
 
 The daemon, the CLI and the SDKs in this repository are [MIT](LICENSE). The Ravi Console and `ravi.page` are hosted services.
+
+<!-- ci docs fast path proof (stacked on #1298): this pull request only changes markdown and must run changes, fast-checks and docs-tests, not the shards. -->
