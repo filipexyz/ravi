@@ -38,7 +38,18 @@ export interface ReplayMissing {
   readonly chatId: string;
   readonly turnId: string;
   readonly startedAt: number;
+  /**
+   * Why the turn has no usable decision: nothing was written (or none says `human`), the decision has no readable
+   * hash, or the payload of the decision or of the request could not be read at all.
+   */
+  readonly reason: ReplayMissingReason;
 }
+
+export type ReplayMissingReason =
+  | "no_decision"
+  | "decision_without_hash"
+  | "decision_unreadable"
+  | "request_unreadable";
 
 export interface ReplayReport {
   readonly sinceMs: number;
@@ -91,48 +102,48 @@ interface EventRow {
  * The most recent `permissions.decision` of each (agent, person, chat) among direct person turns in the window.
  *
  * The origin filter is in the query, before the limit, so the limit counts only the turns the replay compares: a window
- * with more of them than the scan reads says `truncated` instead of silently hiding some. The window is read through the
- * `timestamp` index.
+ * with more of them than the scan reads says `truncated` instead of silently hiding some. The window is read through
+ * `idx_session_events_permission_replay`. A decision whose payload cannot be read, or that carries no hash, is not
+ * skipped: it comes back in `unusable`, so the turn is reported as having no usable decision.
  */
 export function listReplayRows(
   sinceMs: number,
   maxEvents = REPLAY_MAX_EVENTS,
-): { rows: ReplayRow[]; truncated: boolean } {
-  let events: EventRow[];
-  try {
-    events = getDb()
-      .prepare(
-        `SELECT agent_id, contact_id, canonical_chat_id, source_channel, source_account_id, turn_id, timestamp, payload_json
-         FROM session_events INDEXED BY idx_session_events_permission_replay
-         WHERE event_type = 'permissions.decision' AND timestamp >= ?
-           AND contact_id IS NOT NULL AND canonical_chat_id IS NOT NULL AND agent_id IS NOT NULL
-           AND json_extract(payload_json, '$.turnOrigin') = 'human'
-         ORDER BY timestamp DESC
-         LIMIT ?`,
-      )
-      .all(sinceMs, maxEvents + 1) as EventRow[];
-  } catch (error) {
-    // SQLite refuses json_extract on a malformed payload: the replay must stop, never skip what it cannot read.
-    // Any other failure (a missing index, a locked store) keeps its own message.
-    if (error instanceof Error && /malformed JSON/i.test(error.message)) {
-      throw new Error("A permissions.decision payload could not be read (the event store refused it).", {
-        cause: error,
-      });
-    }
-    throw error;
-  }
+): { rows: ReplayRow[]; unusable: ReplayMissing[]; truncated: boolean } {
+  const events = getDb()
+    .prepare(
+      `SELECT agent_id, contact_id, canonical_chat_id, source_channel, source_account_id, turn_id, timestamp, payload_json
+       FROM session_events INDEXED BY idx_session_events_permission_replay
+       WHERE event_type = 'permissions.decision' AND timestamp >= ?
+         AND contact_id IS NOT NULL AND canonical_chat_id IS NOT NULL AND agent_id IS NOT NULL
+         AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.turnOrigin') END = 'human'
+       ORDER BY timestamp DESC
+       LIMIT ?`,
+    )
+    .all(sinceMs, maxEvents + 1) as EventRow[];
   const truncated = events.length > maxEvents;
   const latest = new Map<string, ReplayRow>();
+  const unusable: ReplayMissing[] = [];
   for (const event of events.slice(0, maxEvents)) {
-    let payload: { hash?: unknown } | null = null;
+    let hash: unknown = null;
+    let reason: ReplayMissingReason = "decision_without_hash";
     try {
-      payload = event.payload_json ? (JSON.parse(event.payload_json) as { hash?: unknown }) : null;
-    } catch (error) {
-      throw new Error(`A permissions.decision payload could not be read (turn ${event.turn_id ?? "?"}).`, {
-        cause: error,
-      });
+      hash = event.payload_json ? (JSON.parse(event.payload_json) as { hash?: unknown }).hash : null;
+    } catch {
+      // no-cause: the turn is reported with reason `decision_unreadable`; the parser's own message says nothing more about it.
+      reason = "decision_unreadable";
     }
-    if (typeof payload?.hash !== "string") continue;
+    if (typeof hash !== "string") {
+      unusable.push({
+        agentId: event.agent_id!,
+        contactId: event.contact_id!,
+        chatId: event.canonical_chat_id!,
+        turnId: event.turn_id ?? "?",
+        startedAt: event.timestamp,
+        reason,
+      });
+      continue;
+    }
     const key = `${event.agent_id}\u0000${event.contact_id}\u0000${event.canonical_chat_id}`;
     if (latest.has(key)) continue;
     latest.set(key, {
@@ -142,11 +153,11 @@ export function listReplayRows(
       channel: event.source_channel,
       accountId: event.source_account_id,
       turnId: event.turn_id,
-      recordedHash: payload.hash,
+      recordedHash: hash,
       recordedAt: event.timestamp,
     });
   }
-  return { rows: [...latest.values()], truncated };
+  return { rows: [...latest.values()], unusable, truncated };
 }
 
 interface MissingRow {
@@ -155,13 +166,17 @@ interface MissingRow {
   contact_id: string;
   canonical_chat_id: string;
   timestamp: number;
+  unreadable: number;
 }
 
 /**
  * Direct person turns (an `adapter.request` with a person and a chat whose origin is `human`) that started at or after
- * the first decision event of the window and have no usable decision of their own: none at all, or one whose origin is
- * not `human` while the turn's is. Before that first event nothing was recording.
+ * the first decision event of the window and have no usable decision of their own: none at all, one whose origin is
+ * not `human` while the turn's is, or one whose payload cannot be read. A request whose own payload cannot be read is
+ * listed too (`request_unreadable`): its origin is unknown, so it is never assumed not to be a person turn. Before the
+ * first decision event nothing was recording.
  *
+ * Payloads are read behind `json_valid`, so one malformed row is reported with its turn instead of stopping the replay.
  * The origin is filtered in the query, before the limit, and a cut is reported (`truncated`).
  */
 export function listMissingDecisions(
@@ -178,15 +193,19 @@ export function listMissingDecisions(
   if (recordingStartedAt === null) return { missing: [], recordingStartedAt, truncated: false };
   const rows = db
     .prepare(
-      `SELECT a.turn_id, a.agent_id, a.contact_id, a.canonical_chat_id, a.timestamp
+      `SELECT a.turn_id, a.agent_id, a.contact_id, a.canonical_chat_id, a.timestamp,
+              NOT COALESCE(json_valid(a.payload_json), 0) AS unreadable
        FROM session_events a INDEXED BY idx_session_events_permission_replay
        WHERE a.event_type = 'adapter.request' AND a.timestamp >= ? AND a.turn_id IS NOT NULL
          AND a.contact_id IS NOT NULL AND a.canonical_chat_id IS NOT NULL AND a.agent_id IS NOT NULL
-         AND json_extract(a.payload_json, '$.turn_provenance.origin') = 'human'
+         AND CASE
+           WHEN COALESCE(json_valid(a.payload_json), 0) = 0 THEN 1
+           ELSE json_extract(a.payload_json, '$.turn_provenance.origin') = 'human'
+         END
          AND NOT EXISTS (
            SELECT 1 FROM session_events d
            WHERE d.turn_id = a.turn_id AND d.event_type = 'permissions.decision'
-             AND json_extract(d.payload_json, '$.turnOrigin') = 'human'
+             AND CASE WHEN json_valid(d.payload_json) THEN json_extract(d.payload_json, '$.turnOrigin') END = 'human'
          )
        ORDER BY a.timestamp DESC
        LIMIT ?`,
@@ -199,6 +218,7 @@ export function listMissingDecisions(
     chatId: row.canonical_chat_id,
     turnId: row.turn_id,
     startedAt: row.timestamp,
+    reason: (row.unreadable ? "request_unreadable" : "no_decision") as ReplayMissingReason,
   }));
   return { missing, recordingStartedAt, truncated };
 }
@@ -246,7 +266,7 @@ export function replayPermissionDecisions(input: {
     same,
     different,
     unavailable,
-    missingDecision: absent.missing,
+    missingDecision: [...absent.missing, ...decisions.unusable],
     recordingStartedAt: absent.recordingStartedAt,
     coveredDays: Math.round(Math.min(coveredMs, input.days * DAY_MS) / (DAY_MS / 10)) / 10,
     windowCovered:

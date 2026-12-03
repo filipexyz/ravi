@@ -103305,6 +103305,15 @@ export const PermissionsDiffReturnSchema = {
           "contactId": {
             "type": "string"
           },
+          "reason": {
+            "enum": [
+              "no_decision",
+              "decision_without_hash",
+              "decision_unreadable",
+              "request_unreadable"
+            ],
+            "type": "string"
+          },
           "startedAt": {
             "type": "number"
           },
@@ -103317,7 +103326,8 @@ export const PermissionsDiffReturnSchema = {
           "contactId",
           "chatId",
           "turnId",
-          "startedAt"
+          "startedAt",
+          "reason"
         ],
         "type": "object"
       },
