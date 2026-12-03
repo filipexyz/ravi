@@ -3,6 +3,8 @@ import { dbCreateAgent, dbDeleteAgent, dbGetContext, getDb } from "../router/rou
 import { getOrCreateSession } from "../router/sessions.js";
 import { JOB_CONTINUATION_ALLOWED_READS, jobContinuationAllowsCommand } from "./job-continuation-meta.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
+import { automationHoldCause } from "../permissions/user-overlay-automation.js";
 import {
   DELEGATED_SESSION_ACTOR_REQUIRES_SESSION,
   DELEGATED_SESSION_ACTOR_UNAVAILABLE,
@@ -13,6 +15,7 @@ import {
 import {
   ADMIN_BOOTSTRAP_KIND,
   createRuntimeContext,
+  inheritedTurnLimits,
   issueRuntimeContext,
   LEGACY_AGENT_RUNTIME_CONTEXT_KIND,
   listLiveAdminContexts,
@@ -800,6 +803,112 @@ describe("runtime context registry", () => {
     expect(testAgentAdminContextIds).toEqual([bootstrap.contextId]);
     expect(testAgentAdminContextIds).not.toContain(nonAdminBootstrap.contextId);
     expect(testAgentAdminContextIds).not.toContain(expiredBootstrap.contextId);
+  });
+});
+
+describe("a child context carries the marks that hold its parent below the agent (review of #1260, B1)", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-runtime-context-limits-");
+    cleanup();
+    dbCreateAgent({ id: TEST_AGENT_ID, cwd: "/tmp/test-context-agent" });
+  });
+
+  afterEach(async () => {
+    cleanup();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  const cron = { permission: "execute", objectType: "group", objectId: "cron" };
+  const denyAdmin = { permission: "deny_admin", objectType: "system", objectId: "*" };
+  const denyExec = { permission: "deny_execute", objectType: "executable", objectId: "*" };
+  const turns: Array<{ name: string; capabilities: Array<typeof cron>; metadata: Record<string, unknown> }> = [
+    {
+      name: "person held below break-glass",
+      capabilities: [cron, denyAdmin, denyExec],
+      metadata: { actorBreakGlassWithheld: ["admin:system:*"] },
+    },
+    {
+      name: "contact chat overlay",
+      capabilities: [cron],
+      metadata: { actorAuthorizationMode: "user-overlay", userOverlayChat: "chat:c_1" },
+    },
+    { name: "held relay", capabilities: [cron], metadata: { relayNarrowing: true } },
+    {
+      name: "operator relay",
+      capabilities: [cron],
+      metadata: { relayNarrowing: true, relayCallerUnrestricted: true },
+    },
+    { name: "plain turn", capabilities: [cron], metadata: {} },
+  ];
+
+  for (const turn of turns) {
+    it(`${turn.name}: every child kind is held exactly like the turn`, () => {
+      const parent = createRuntimeContext({
+        kind: "turn-runtime",
+        agentId: TEST_AGENT_ID,
+        capabilities: turn.capabilities,
+        metadata: turn.metadata,
+      });
+      for (const kind of ["app-hook", "app-runtime", "cli-runtime"]) {
+        const child = issueRuntimeContext({
+          parent,
+          cliName: `test:${kind}`,
+          kind,
+          capabilities: [cron],
+          inheritCapabilities: false,
+        });
+        expect(automationHoldCause(child), `${turn.name} ${kind}`).toBe(automationHoldCause(parent));
+        expect(isTurnHeldBelowAgent(child), `${turn.name} ${kind}`).toBe(isTurnHeldBelowAgent(parent));
+        // A grandchild keeps them too.
+        const grandchild = issueRuntimeContext({
+          parent: child,
+          cliName: "test:grandchild",
+          kind,
+          capabilities: [cron],
+        });
+        expect(automationHoldCause(grandchild)).toBe(automationHoldCause(parent));
+      }
+    });
+  }
+
+  it("caller metadata cannot drop or forge the marks", () => {
+    const held = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: TEST_AGENT_ID,
+      capabilities: [cron, denyAdmin],
+      metadata: { relayNarrowing: true, actorAuthorizationMode: "user-overlay", userOverlayChat: "chat:c_1" },
+    });
+    const child = issueRuntimeContext({
+      parent: held,
+      cliName: "test:forge",
+      capabilities: [cron],
+      metadata: {
+        relayCallerUnrestricted: true,
+        relayNarrowing: false,
+        actorAuthorizationMode: "invoke-only",
+        userOverlayChat: "chat:other",
+        actorBreakGlassWithheld: [],
+      },
+    });
+    expect(child.metadata).toMatchObject({
+      relayNarrowing: true,
+      actorAuthorizationMode: "user-overlay",
+      userOverlayChat: "chat:c_1",
+    });
+    expect(child.metadata?.relayCallerUnrestricted).toBeUndefined();
+    expect(child.metadata?.actorBreakGlassWithheld).toBeUndefined();
+    expect(child.capabilities).toContainEqual(denyAdmin);
+    expect(automationHoldCause(child)).toBe(automationHoldCause(held));
+  });
+
+  it("an unheld parent passes nothing a caller could not already see", () => {
+    const plain = createRuntimeContext({ kind: "turn-runtime", agentId: TEST_AGENT_ID, capabilities: [cron] });
+    expect(inheritedTurnLimits(plain)).toEqual({ capabilities: [], metadata: {} });
+    // A bridge's own authorization mode is not a limit mark and does not travel.
+    expect(
+      inheritedTurnLimits({ capabilities: [], metadata: { actorAuthorizationMode: "console-bridge" } }).metadata,
+    ).toEqual({});
   });
 });
 
