@@ -214,6 +214,9 @@ describe("app prompt hook context key (PR 6)", () => {
       capabilities: ["execute:group:bases"],
       dropped: [],
     });
+    // The key's value never reaches the trace or the prompt, only its id (review of #1260, N5).
+    expect(JSON.stringify(t.traces)).not.toContain("rctx_hook");
+    expect(JSON.stringify(out)).not.toContain("rctx_hook");
   });
 
   it("revokes the key even when the hook throws", async () => {

@@ -62,9 +62,17 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   cannot grant MUST be dropped, never widened. When the turn grants none, the hook MUST run without a key. The key and
   the borrowed authority MUST be revoked, with their children, when the hook ends (success, failure, timeout or
   throw); both also expire on their own short TTL. A Console bridge turn MUST NOT lend its authority. The trace MUST
-  record, per app, `context: { issued, contextId, capabilities, dropped }` or `{ issued: false, reason }`.
+  record, per app, `context: { issued, contextId, capabilities, dropped }` or `{ issued: false, reason }`; the key's
+  value MUST NOT reach the trace or the prompt.
+- The key MUST be held exactly like the turn it serves (review of #1260, B1): it carries the turn's `deny_*`
+  capabilities and its limit marks (`actorBreakGlassWithheld`, `relayNarrowing`, `relayCallerUnrestricted`, a
+  `user-overlay` authorization mode and its chat), so the automation, cron, workspace and break-glass guards, which read
+  the caller's own context, refuse with the key what they refuse in the turn. This is a core rule for every child
+  context (`issueRuntimeContext`, `inheritedTurnLimits`), not a hook rule: caller metadata cannot drop or forge the
+  marks.
 - Loop guard (PR 6): a turn whose origin caller context descends from an app hook's key (a relay, execute or ask the
-  hook sent; any depth of children) MUST NOT run app hooks; the guard reads the turn's origin, never text.
+  hook sent; any depth of children) MUST NOT run app hooks; the guard reads the turn's origin, never text. In this
+  version it skips every app's hook on that turn, not only the app whose key started it.
 - The request (`ravi.app.hook.prompt.request/v1`) carries the app, the turn kind (from the prompt's own marks), the
   turn text as the model reads it below the host lines (the channel's envelope, sender and `mid`, comes with it), the
   agent, the session, the chat (id, canonical id, dm/group, opaque channel, thread) and the actor (type, contact or agent
@@ -90,4 +98,6 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 - `interface: "script"` hooks (store apps), the `apps allow` preview of hooks and clearing exposure on a hooks change
   (PR 2); `cache` and "same block as last turn" (PR 3); tool hooks (PR 4 and 5). Tool hooks do not get a context key
   in this version (PR 6 covers the prompt hook).
+- Per-app loop guard (skip only the hooks of the app whose key started the turn) and a trace line when the loop guard
+  cannot read the lineage (it lets the hooks run today): follow-ups of #1260 (N1, N2).
 - When several messages join one turn, each keeps the app blocks it was given (one `[apps]` line per turn is PR 3).

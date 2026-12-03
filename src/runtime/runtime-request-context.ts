@@ -609,12 +609,9 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
 }
 
 /**
- * For the authority parity report (spec cloud/authority), which decides nothing: what a turn of `contactId` in the
- * Ravi chat `chatId` gets from `agentId` today, computed as a live turn from that person is (agent identity, their chat
- * grants, owner authority, break-glass), with no relay, automation or observation; and the agent identity's own
- * capabilities there, the ceiling any person's power is cut by.
+ * How long the authority an app hook borrows for one turn may live. It outlives the hook's key (the longest hook
+ * timeout, `APP_PROMPT_HOOK_MAX_TIMEOUT_MS`, plus 5 s): the key is its child and dies with it.
  */
-/** How long the authority an app hook borrows for one turn may live: the longest hook timeout plus a margin. */
 export const APP_HOOK_TURN_AUTHORITY_TTL_MS = 30_000;
 
 /**
@@ -659,6 +656,12 @@ export function issueTurnAuthorityForAppHook(options: {
   });
 }
 
+/**
+ * For the authority parity report (spec cloud/authority), which decides nothing: what a turn of `contactId` in the
+ * Ravi chat `chatId` gets from `agentId` today, computed as a live turn from that person is (agent identity, their chat
+ * grants, owner authority, break-glass), with no relay, automation or observation; and the agent identity's own
+ * capabilities there, the ceiling any person's power is cut by.
+ */
 export function contactTurnAuthority(input: {
   agentId: string;
   contactId: string;

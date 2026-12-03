@@ -11,7 +11,12 @@ import type { TaskRuntimeResolution } from "../../tasks/types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { createRuntimeContext, resolveRuntimeContext } from "../../runtime/context-registry.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
-import { buildRuntimeRequestContext, issueTurnAuthorityForAppHook } from "../../runtime/runtime-request-context.js";
+import {
+  APP_HOOK_TURN_AUTHORITY_TTL_MS,
+  buildRuntimeRequestContext,
+  issueTurnAuthorityForAppHook,
+} from "../../runtime/runtime-request-context.js";
+import { APP_PROMPT_HOOK_MAX_TIMEOUT_MS } from "./types.js";
 import { buildSessionRelayTurnOrigin } from "../../runtime/turn-origin.js";
 import { canWithCapabilityContext } from "../../permissions/capability-context.js";
 import type { RaviAppManifestRecord } from "../types.js";
@@ -93,6 +98,12 @@ const cap = (permission: string, objectType: string, objectId: string): ContextC
   permission,
   objectType,
   objectId,
+});
+
+describe("app hook context key: lifetimes", () => {
+  it("the borrowed turn authority outlives the longest hook key, so the key never outlives its parent (review of #1260, N3)", () => {
+    expect(APP_HOOK_TURN_AUTHORITY_TTL_MS).toBeGreaterThanOrEqual(APP_PROMPT_HOOK_MAX_TIMEOUT_MS + 5_000);
+  });
 });
 
 describe("app hook context key: never more than the turn", () => {

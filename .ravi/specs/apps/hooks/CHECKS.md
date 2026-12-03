@@ -31,7 +31,14 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
   after revocation too, and through grandchildren.
 - `prompt-preamble.test.ts` (PR 6): the key is handed only to a hook that asked, revoked after the run and after a
   throw (mutant without the `finally` fails), the trace keeps what was issued or why not; a loop turn runs no hook
-  (mutant without the guard fails).
+  (mutant without the guard fails); the key's value is in neither
+  the trace nor the prompt.
+- `context-key-forgery.test.ts` (PR 6, review B1, real stores): with the hook's key and with the turn, a cron job, a
+  trigger, a followup, a hook, a signal, a task automation, an observer rule, a new agent workspace and a break-glass
+  grant end the same way, for a person held below a full-access agent (real turn derivation), a contact narrowed to its
+  chat grants and a held relay; the operator's relay stays unheld. Mutant without the inherited marks fails.
+- `context-registry.test.ts` (review B1): every child kind (`app-hook`, `app-runtime`, `cli-runtime`) and its children
+  are held exactly like the parent turn; caller metadata cannot drop or forge the marks (mutant letting it fails).
 - `app-hook-context-key.test.ts` (PR 6, full loop): on a real turn the hook, in its own process, resolves a live
   `app-hook` key holding exactly the turn ∩ `context.allow`, never admin unless the turn holds it; the key is dead
   after the hook.

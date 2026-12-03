@@ -136,7 +136,7 @@ function outcome(context: ContextRecord, run: () => unknown): string {
   }
 }
 
-function keyFor(authority: () => ContextRecord, prompt: RuntimeLaunchPrompt): ContextRecord {
+function keyFor(authority: typeof issueTurnAuthorityForAppHook, prompt: RuntimeLaunchPrompt): ContextRecord {
   const result = issueAppHookContextKey(
     { app: app(), appId: "forge", agentId: agent.id, sessionName: SESSION, prompt, timeoutMs: 2_000 },
     { issueAuthority: authority },
