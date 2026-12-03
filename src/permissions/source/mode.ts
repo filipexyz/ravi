@@ -1,4 +1,6 @@
-import { dbGetSetting } from "../../router/router-db.js";
+// A namespace import on purpose: callers of the flag (media send, Knowledge) sit in modules whose tests replace
+// router-db with a partial mock, and a named import of a missing export fails at link time instead of reading `legacy`.
+import * as routerDb from "../../router/router-db.js";
 
 /**
  * Which implementation answers a permission question in one area. Every area starts on `legacy`, the code that decides
@@ -21,7 +23,7 @@ export function permissionSourceSettingKey(area: PermissionSourceArea): string {
 export function permissionSourceMode(area: PermissionSourceArea): PermissionSourceMode {
   let value: string | null = null;
   try {
-    value = dbGetSetting(permissionSourceSettingKey(area));
+    value = routerDb.dbGetSetting(permissionSourceSettingKey(area));
   } catch {
     // no-cause: an unreadable setting means "not switched on", which is the unchanged behaviour (`legacy`).
     return "legacy";
