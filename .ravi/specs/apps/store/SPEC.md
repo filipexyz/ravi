@@ -74,11 +74,91 @@ can do without the operator's explicit, per-agent decision.
 
 ### Install
 
-- `install`, `update`, `rollback`, `allow` MUST be `@CliOnly`, dry-run by
-  default (exit 3) and act only with `--execute`. `uninstall` and `revoke`
-  reduce authority and act immediately. All of them, and `apps index *`, MUST
-  refuse a runtime context (agent turn, gateway, or `RAVI_*` session env) with
+- `install`, `update`, `rollback`, `allow` are dry-run by default (exit 3) and
+  act only with `--execute`. `uninstall` and `revoke` reduce authority and act
+  immediately; they are gateway and SDK commands, and a turn runs them
+  directly (nothing to approve when power only goes down). `uninstall` removes
+  the app for every agent (its files go to the store trash, which only the
+  operator restores); from a turn it publishes `ravi.audit.app_uninstall` with
+  the agent and session that did it. That event stays in the audit stream:
+  nothing notifies the owner, so a description MUST NOT promise that the owner
+  sees it. From a turn, `revoke` answers only what it changed, not which
+  agents still see the app. `apps index sign` is a gateway and SDK command:
+  from a turn it is an owner request (`owner-command` plan `apps.index.sign`)
+  for `index.json` or `blocklist.json` only, by absolute path. `keys.json`
+  (the root of trust) MUST NOT be signed from a turn. The key MUST be inside
+  the Ravi signing-key folder (`RAVI_APP_SIGNING_KEYS_DIR`, default
+  `~/.ravi-keys`). The card shows the resolved path, size, full sha256 and
+  what the signature vouches for (serial and the apps and versions, or the
+  blocked entries), marked as from the file the agent gave, plus a digest
+  of every entry with its tree (`sha256` of the sorted `id@version:tree`,
+  16 hex), so two files with the same names and other trees read
+  differently. The approval
+  reads the file once, checks the sha256 of those bytes and signs those same
+  bytes (no second read), and writes the `.sig` atomically; a changed key
+  signs nothing. The private key never leaves the host. The other `apps index *`
+  commands are still `@CliOnly` and refuse a runtime context with
   `APP_STORE_OPERATOR_ONLY`, exit 3.
+- An agent an `allow` or `install --allow` plan names MUST exist when the plan
+  is built (`APP_ALLOW_AGENT_NOT_FOUND`, nobody is asked) and when it is
+  applied. The exposure write checks the installed tree hash on the same
+  receipt read it writes (`setExposure(..., { expectedTreeHash })`), so an
+  approval never exposes a version the owner did not see.
+- A request with no agent behind it (a contact's turn, an automation) shows
+  the owner its session, channel and contact instead of "an agent".
+- `allow` is a gateway and SDK command. From a turn it never exposes the app by
+  itself: `ravi apps allow <id> --agent <agent> --execute` records an
+  `app-allow` plan (app, target agent, installed version and tree hash, the
+  operations and `context.allow` the app carries, and its class) and offers it
+  to the owner like `install`. A "no" closes that app for that agent for 30
+  minutes, not for other agents. At approval the receipt is read again: an app
+  that is gone, or whose tree hash is not the plan's, applies nothing and the
+  request reads `failed` with the reason. From the operator's terminal it
+  applies as before.
+- `install` is not CLI-only: it is a gateway and SDK command. From a turn it
+  never installs by itself and is never refused or sent to a terminal: `ravi
+  apps install --from <absolute folder> [--allow <agents>] [--trust] --execute`
+  records the exact plan (app, version, folder tree hash, the version it
+  replaces, the grants it adds or drops, the agents that will see it, whether
+  it is trusted) and offers it to the installation owner on the channel that
+  reaches them (card on Slack, "aprovo" on WhatsApp; the core does not know the
+  channel), and returns `pending` with the request id. Only a contact tagged
+  `permission-owner` that holds admin decides; an agent never does. The plan is
+  used once, expires in 10 minutes, and a "no" closes the same app (trust or
+  install) for 30 minutes. At approval the folder is read again: a different
+  tree hash, or an installed version that is no longer the one the plan
+  replaces, applies nothing and the request reads `failed` with the reason.
+  With `--trust`, the folder's manifest is checked against the approved sha256
+  before anything is written, so a changed manifest installs nothing; a trust
+  that still fails after the install (disk, permission) reads `failed` with
+  "installed but not trusted", never as if nothing happened.
+  From the operator's terminal `install` applies directly, `--allow` and
+  `--trust` included.
+- An official-index `install <id>` and `update <id>` from a turn are owner
+  requests too (`app-install` plan, `origin: official`). The turn picks the
+  version, downloads it and verifies it against the signed index (size,
+  SHA-256, tree hash, class and grants), applying the 24-hour wait unless
+  `--now` is passed, which the owner's card states. The verified files are kept
+  in the store's staging folder (`<store>/requests/`, one folder per version
+  and tree), so the approval downloads nothing. Two pending requests can share
+  a copy, so applying one MUST NOT remove it: copies are pruned when one is
+  staged or applied, after one hour (a request waits 10 minutes) and past 20
+  copies, oldest first. One asker (agent, or session when there is no agent)
+  MUST NOT keep more than 3 official requests waiting; a fourth is refused
+  with `APP_OFFICIAL_REQUESTS_PENDING` before anything is downloaded or
+  staged. The quota is the agent's, not the person's: on a shared agent one
+  contact can hold the three places. At approval the staged copy MUST still
+  hash to the approved tree,
+  the version MUST NOT be in the cached blocklist, and the installed version
+  MUST be the one the plan replaces; otherwise nothing is applied. When the
+  grants change, the card says that every agent that sees the app loses it,
+  and lists the ones that saw it when asked (an agent allowed in between
+  loses it too). Without
+  `--execute` nothing is staged and the index cache is not saved.
+- `rollback` from a turn is an owner request (`origin: rollback`): the plan
+  pins the kept version and its package folder. At approval the store's
+  rollback target MUST still be that version and folder, and the installed
+  version the one the plan replaces.
 - Installing MUST check the bundle's size and SHA-256 against the index, the
   tree hash, the manifest id and version, and that the derived class and grants
   equal the ones the index shows.
@@ -92,7 +172,8 @@ can do without the operator's explicit, per-agent decision.
 ### Exposure
 
 - Installing MUST expose the app to no agent. Only `ravi apps allow <id>
-  --agent <agent> --execute` exposes it.
+  --agent <agent> --execute` exposes it, or `install --allow <agents>` (from a
+  turn, an owner-approved plan that names those agents).
 - For an agent caller, a store app that is not exposed to that agent, or is
   quarantined, MUST be denied before any grant is consulted, including
   `full-access` and `use:app:*`.

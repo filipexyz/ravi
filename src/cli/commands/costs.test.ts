@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 let pricingUpdates: unknown[] = [];
 
@@ -25,15 +26,7 @@ let sessionCostMock: MockCostSummary = zeroSummary();
 let topSessionsMock: Array<Record<string, unknown>> = [];
 let knownAgentIds: string[] = [];
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 const actualCliContextModule = await import("../context.js");
 

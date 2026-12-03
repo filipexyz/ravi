@@ -66,7 +66,8 @@ export function publicationTimeoutError(timeout: PublicationTimeout, details: Re
     "PUBLICATION_TIMEOUT",
     `Publication exceeded its ${Math.round(timeout.budgetMs / 1000)}s budget in phase ${timeout.phase}, ${progress}. ` +
       `Rerun with the same --expect-sha: objects GitHub already holds are skipped. ` +
-      `${PUBLICATION_TIMEOUT_ENV} raises the budget up to ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.`,
+      `${PUBLICATION_TIMEOUT_ENV} in the environment of the process that publishes (the daemon, for a session turn) ` +
+      `raises the budget up to ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.`,
     { ...details, retryable: true, timeout },
   );
 }

@@ -100,7 +100,27 @@ export function slackApprovalDecisionFromActionId(actionId: string | undefined):
  * Who gets access and where, for a request someone asked for on purpose. Labels
  * are already plain text; ids are always shown next to them.
  */
-export type SlackExplicitGrantTarget = SlackExplicitContactGrantTarget | SlackExplicitAgentGrantTarget;
+export type SlackExplicitGrantTarget =
+  | SlackExplicitContactGrantTarget
+  | SlackExplicitAgentGrantTarget
+  | SlackExplicitDescribedGrantTarget;
+
+/**
+ * A plan the core already described (app install or trust): the card shows its
+ * title, lines and scope as plain text, escaped here.
+ */
+export interface SlackExplicitDescribedGrantTarget {
+  readonly described: {
+    readonly title: string;
+    readonly lines: readonly string[];
+    readonly scope: string;
+    readonly capabilityText: string;
+  };
+}
+
+function isDescribedGrantTarget(target: SlackExplicitGrantTarget): target is SlackExplicitDescribedGrantTarget {
+  return "described" in target;
+}
 
 /** Full access for one contact in one chat. */
 export interface SlackExplicitContactGrantTarget {
@@ -127,6 +147,10 @@ export interface SlackExplicitAgentGrantTarget {
 
 function isAgentGrantTarget(target: SlackExplicitGrantTarget): target is SlackExplicitAgentGrantTarget {
   return "agentId" in target;
+}
+
+function isContactGrantTarget(target: SlackExplicitGrantTarget): target is SlackExplicitContactGrantTarget {
+  return "contactId" in target;
 }
 
 export interface SlackPermissionGrantMessageInput {
@@ -160,9 +184,11 @@ const GRANT_SCOPE_LABELS: Record<string, string> = {
 export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMessageInput): SlackBlockKitMessagePayload {
   const explicit = input.explicit;
   const title = explicit
-    ? isAgentGrantTarget(explicit) && explicit.contactSandbox
-      ? "Contact sandbox requested"
-      : "Full access requested"
+    ? isDescribedGrantTarget(explicit)
+      ? explicit.described.title
+      : isAgentGrantTarget(explicit) && explicit.contactSandbox
+        ? "Contact sandbox requested"
+        : "Full access requested"
     : "Permission needed";
   const selectedScope = resolveSelectedScope(input);
   const bodyLines: string[] = [];
@@ -170,7 +196,9 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
   const requester = slackMention(input.requesterUserId);
   const who = requester ?? "someone";
   const mentionPrefix = mentions.length > 0 ? `${mentions.slice(0, 5).join(" ")} — ` : "";
-  if (explicit && isAgentGrantTarget(explicit) && explicit.contactSandbox) {
+  if (explicit && isDescribedGrantTarget(explicit)) {
+    bodyLines.push(`${mentionPrefix}${explicit.described.lines.map(escapeSlackText).join("\n")}`);
+  } else if (explicit && isAgentGrantTarget(explicit) && explicit.contactSandbox) {
     const asker = input.agentId ? `agent \`${safeId(input.agentId)}\`` : "an agent";
     bodyLines.push(
       `${mentionPrefix}${asker} asks to let the people who talk to agent *${explicit.agentLabel}* (\`agent:${safeId(explicit.agentId)}\`) run in the agent's own sandbox (\`contactSandbox: agent\`); today it is \`${safeId(explicit.beforeProfile)}\`.`,
@@ -186,7 +214,7 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
     bodyLines.push(
       "That reaches *every chat* this agent serves. If its profile changes before you approve, nothing is applied.",
     );
-  } else if (explicit) {
+  } else if (explicit && isContactGrantTarget(explicit)) {
     const asker = input.agentId ? `agent \`${safeId(input.agentId)}\`` : "an agent";
     bodyLines.push(
       `${mentionPrefix}${asker} asks for *full access* for *${explicit.contactLabel}* (\`contact:${explicit.contactId}\`) in *${explicit.chatLabel}* (\`chat:${explicit.chatId}\`) only.`,
@@ -201,21 +229,25 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
   } else {
     bodyLines.push(`${mentionPrefix}${who} hit a permission failure in this chat.`);
   }
-  bodyLines.push(`*Needed:* \`${input.capabilityText}\``);
+  bodyLines.push(
+    `*Needed:* \`${explicit && isDescribedGrantTarget(explicit) ? explicit.described.capabilityText : input.capabilityText}\``,
+  );
   const reason = sanitizeReason(input.reason);
   // An explicit request states its target above, from stored ids and cleaned labels.
   if (reason && !explicit) bodyLines.push(`_${reason}_`);
   bodyLines.push("");
   bodyLines.push(
-    explicit && isAgentGrantTarget(explicit)
-      ? "Approving changes that agent's own profile, nothing else. Only the owner can approve it, once. Nothing changes until then."
-      : explicit && explicit.raiseExecutorCeiling
-        ? "Approving grants the admin profile to that contact in that chat and admin to the executor in every chat it serves. Only the owner can approve it. Nothing changes until then."
-        : explicit
-          ? "Approving grants the admin profile to that contact in that chat, nothing else: no agent's permissions change. Nothing changes until an admin approves."
-          : input.allowed.includes("full-access")
-            ? adminActivityHint(mentions.length)
-            : "Full access is not offered here: it needs a Slack-linked admin contact.",
+    explicit && isDescribedGrantTarget(explicit)
+      ? "Only the owner can approve it, once. Nothing changes until then."
+      : explicit && isAgentGrantTarget(explicit)
+        ? "Approving changes that agent's own profile, nothing else. Only the owner can approve it, once. Nothing changes until then."
+        : explicit && isContactGrantTarget(explicit) && explicit.raiseExecutorCeiling
+          ? "Approving grants the admin profile to that contact in that chat and admin to the executor in every chat it serves. Only the owner can approve it. Nothing changes until then."
+          : explicit
+            ? "Approving grants the admin profile to that contact in that chat, nothing else: no agent's permissions change. Nothing changes until an admin approves."
+            : input.allowed.includes("full-access")
+              ? adminActivityHint(mentions.length)
+              : "Full access is not offered here: it needs a Slack-linked admin contact.",
   );
 
   const blocks: SlackBlockKitBlock[] = [
@@ -252,9 +284,11 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
       {
         type: "mrkdwn",
         text: explicit
-          ? isAgentGrantTarget(explicit)
-            ? `Scope: every chat of \`agent:${safeId(explicit.agentId)}\``
-            : `Scope: *${explicit.chatLabel}* only`
+          ? isDescribedGrantTarget(explicit)
+            ? escapeSlackText(explicit.described.scope)
+            : isAgentGrantTarget(explicit)
+              ? `Scope: every chat of \`agent:${safeId(explicit.agentId)}\``
+              : `Scope: *${explicit.chatLabel}* only`
           : input.scopes.length > 0
             ? `Scope: *${describeScopeLabel(selectedScope)}* (default: this chat)`
             : "Scope: agent ceiling only — this turn has no resolved contact.",
@@ -267,7 +301,12 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
     elements.push({
       type: "button",
       action_id: SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
-      text: { type: "plain_text", text: "Full access", emoji: true },
+      // An app plan is not full access: its button says what it does (same action, same gate).
+      text: {
+        type: "plain_text",
+        text: explicit && isDescribedGrantTarget(explicit) ? "Approve" : "Full access",
+        emoji: true,
+      },
       style: "primary",
       value: buildSlackGrantActionValue(input.requestId, scopesHaveSelection(input) ? selectedScope : undefined),
     });
@@ -337,6 +376,11 @@ function adminActivityHint(adminCount: number): string {
   return adminCount > 0
     ? "Full access grants the admin profile; only what is needed grants this capability only."
     : "Only what is needed grants this capability to the contact in the selected scope.";
+}
+
+/** Plain text inside mrkdwn: the three characters Slack parses as markup, escaped. */
+function escapeSlackText(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 function sanitizeReason(value: string | undefined): string | undefined {

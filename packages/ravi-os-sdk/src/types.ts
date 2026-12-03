@@ -1653,6 +1653,33 @@ export type AgentsUpdateReturn = {
   written: string[];
 };
 
+/** Input shape for `apps.allow`. */
+export type AppsAllowInput = {
+  agent: string;
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.allow`. */
+export type AppsAllowReturn = ({
+  agent: string;
+  changed: boolean;
+  exposedTo?: string[];
+  id: string;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
 /** Input shape for `apps.check`. */
 export type AppsCheckInput = {
   id?: string;
@@ -1834,6 +1861,66 @@ export type AppsImportCliReturn = {
   specPath: string | null;
   warnings: string[];
 };
+
+/** Input shape for `apps.index.sign`. */
+export type AppsIndexSignInput = {
+  execute?: boolean;
+  file: string;
+  key?: string;
+};
+
+/** Return shape for `apps.index.sign`. */
+export type AppsIndexSignReturn = ({
+  file: string;
+  publicKey: string;
+  signature: string;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
+/** Input shape for `apps.install`. */
+export type AppsInstallInput = {
+  allow?: string;
+  allowCode?: boolean;
+  execute?: boolean;
+  from?: string;
+  id?: string;
+  trust?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.install`. */
+export type AppsInstallReturn = ({
+  exposedTo: string[];
+  id: string;
+  installed: true;
+  treeHash: string;
+  trusted: boolean;
+  version: string;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
 
 /** Input shape for `apps.list`. */
 export type AppsListInput = {
@@ -2025,6 +2112,109 @@ export type AppsRefreshReturn = {
   source: string;
 };
 
+/** Input shape for `apps.revoke`. */
+export type AppsRevokeInput = {
+  agent: string;
+  id: string;
+};
+
+/** Return shape for `apps.revoke`. */
+export type AppsRevokeReturn = {
+  agent: string;
+  changed: boolean;
+  exposedTo?: string[];
+  id: string;
+};
+
+/** Input shape for `apps.rollback`. */
+export type AppsRollbackInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.rollback`. */
+export type AppsRollbackReturn = ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    from: ({
+      treeHash: string;
+      version: string;
+    }) | null;
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    grantsDiff: ({
+      contextAllow: {
+        added: string[];
+        removed: string[];
+      };
+      operations: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+    }) | null;
+    id: string;
+    notes: string[];
+    packagePath: string;
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+  };
+  receipt: {
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    id: string;
+    installedAt: string;
+    packagePath: string;
+    previous: Array<{
+      class: "compose" | "connector" | "code";
+      packagePath: string;
+      treeHash: string;
+      version: string;
+    }>;
+    quarantine: ({
+      at: string;
+      reason: string;
+    }) | null;
+    schema: "ravi.app-receipt/v1";
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    treeHash: string;
+    version: string;
+  };
+  rolledBack: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -2213,6 +2403,150 @@ export type AppsShowReturn = {
     warnings: string[];
   };
 };
+
+/** Input shape for `apps.trust`. */
+export type AppsTrustInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.trust`. */
+export type AppsTrustReturn = ({
+  changed: boolean;
+  id: string;
+  trusted: boolean;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
+/** Input shape for `apps.uninstall`. */
+export type AppsUninstallInput = {
+  id: string;
+};
+
+/** Return shape for `apps.uninstall`. */
+export type AppsUninstallReturn = {
+  id: string;
+  trash: string;
+  uninstalled: true;
+  version: string;
+};
+
+/** Input shape for `apps.untrust`. */
+export type AppsUntrustInput = {
+  id: string;
+};
+
+/** Return shape for `apps.untrust`. */
+export type AppsUntrustReturn = {
+  changed: boolean;
+  id: string;
+  trusted: boolean;
+};
+
+/** Input shape for `apps.update`. */
+export type AppsUpdateInput = {
+  execute?: boolean;
+  id: string;
+  now?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.update`. */
+export type AppsUpdateReturn = ({
+  id: string;
+  updated: false;
+  version: string;
+}) | ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    from: ({
+      treeHash: string;
+      version: string;
+    }) | null;
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    grantsDiff: ({
+      contextAllow: {
+        added: string[];
+        removed: string[];
+      };
+      operations: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+    }) | null;
+    id: string;
+    notes: string[];
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+  };
+  receipt: {
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    id: string;
+    installedAt: string;
+    packagePath: string;
+    previous: Array<{
+      class: "compose" | "connector" | "code";
+      packagePath: string;
+      treeHash: string;
+      version: string;
+    }>;
+    quarantine: ({
+      at: string;
+      reason: string;
+    }) | null;
+    schema: "ravi.app-receipt/v1";
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    treeHash: string;
+    version: string;
+  };
+  updated: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
 
 /** Input shape for `apps.verify`. */
 export type AppsVerifyInput = {
@@ -5441,6 +5775,84 @@ export type BasesViewsUpdateReturn = {
   };
 };
 
+/** Input shape for `bridge.enroll`. */
+export type BridgeEnrollInput = {
+  execute?: boolean;
+  file: string;
+};
+
+/** Return shape for `bridge.enroll`. */
+export type BridgeEnrollReturn = ({
+  active: boolean;
+  enrollmentId: string;
+  epoch: number;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
+/** Input shape for `bridge.init`. */
+export type BridgeInitInput = {
+  execute?: boolean;
+};
+
+/** Return shape for `bridge.init`. */
+export type BridgeInitReturn = ({
+  publicKey: string;
+  runtimeId: string;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
+/** Input shape for `bridge.revoke`. */
+export type BridgeRevokeInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `bridge.revoke`. */
+export type BridgeRevokeReturn = ({
+  active: false;
+  enrollmentId: string;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
 /** Input shape for `bridges.create`. */
 export type BridgesCreateInput = {
   allow?: string;
@@ -6398,7 +6810,9 @@ export type ChannelsBackendIngressReturn = {
     category: "validation" | "authentication" | "authorization" | "capacity" | "availability" | "internal";
     code: "INVALID_REQUEST" | "IDEMPOTENCY_CONFLICT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "LOCAL_PERMISSION_DENIED" | "NOT_FOUND" | "RATE_LIMITED" | "OVERLOADED" | "UNAVAILABLE" | "INTERNAL";
     correlationId?: string;
+    reason?: "usage_limit" | "rate_limited" | "provider_unavailable" | "no_credit" | "access_blocked" | "access_unavailable" | "account_problem" | "model_unavailable" | "runtime_unavailable" | "invalid_request" | "internal" | "unknown";
     retryAfterMs?: number;
+    retryAt?: number;
     retryable: boolean;
   };
   protocol: "ravi.channel.backend";
@@ -6434,7 +6848,9 @@ export type ChannelsBackendRuntimeInterruptReturn = {
     category: "validation" | "authentication" | "authorization" | "capacity" | "availability" | "internal";
     code: "INVALID_REQUEST" | "IDEMPOTENCY_CONFLICT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "LOCAL_PERMISSION_DENIED" | "NOT_FOUND" | "RATE_LIMITED" | "OVERLOADED" | "UNAVAILABLE" | "INTERNAL";
     correlationId?: string;
+    reason?: "usage_limit" | "rate_limited" | "provider_unavailable" | "no_credit" | "access_blocked" | "access_unavailable" | "account_problem" | "model_unavailable" | "runtime_unavailable" | "invalid_request" | "internal" | "unknown";
     retryAfterMs?: number;
+    retryAt?: number;
     retryable: boolean;
   };
   protocol: "ravi.channel.runtime-events";
@@ -6513,7 +6929,9 @@ export type ChannelsBackendRuntimeReadbackReturn = {
         category: "validation" | "authentication" | "authorization" | "capacity" | "availability" | "internal";
         code: "INVALID_REQUEST" | "IDEMPOTENCY_CONFLICT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "LOCAL_PERMISSION_DENIED" | "NOT_FOUND" | "RATE_LIMITED" | "OVERLOADED" | "UNAVAILABLE" | "INTERNAL";
         correlationId?: string;
+        reason?: "usage_limit" | "rate_limited" | "provider_unavailable" | "no_credit" | "access_blocked" | "access_unavailable" | "account_problem" | "model_unavailable" | "runtime_unavailable" | "invalid_request" | "internal" | "unknown";
         retryAfterMs?: number;
+        retryAt?: number;
         retryable: boolean;
       };
       state: "completed" | "failed" | "interrupted";
@@ -6651,10 +7069,13 @@ export type ChannelsRestartReturn = {
       warnings: string[];
     };
     health?: {
+      attempts?: number;
       checkedAt: number;
+      detail?: string;
       reachable: boolean;
       reason?: string;
       status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+      waitedMs?: number;
     };
     pm2Available: boolean;
     processName: string;
@@ -6674,6 +7095,15 @@ export type ChannelsRestartReturn = {
         channelId: string;
         connectedAt?: number;
         detail?: string;
+        held?: {
+          count: number;
+          lastHeldAt?: number;
+          oldestHeldAt?: number;
+          reasons: Array<{
+            count: number;
+            reason: string;
+          }>;
+        };
         id: string;
         lastPongAt?: number;
         reason?: string;
@@ -6891,10 +7321,13 @@ export type ChannelsStartReturn = {
       warnings: string[];
     };
     health?: {
+      attempts?: number;
       checkedAt: number;
+      detail?: string;
       reachable: boolean;
       reason?: string;
       status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+      waitedMs?: number;
     };
     pm2Available: boolean;
     processName: string;
@@ -6914,6 +7347,15 @@ export type ChannelsStartReturn = {
         channelId: string;
         connectedAt?: number;
         detail?: string;
+        held?: {
+          count: number;
+          lastHeldAt?: number;
+          oldestHeldAt?: number;
+          reasons: Array<{
+            count: number;
+            reason: string;
+          }>;
+        };
         id: string;
         lastPongAt?: number;
         reason?: string;
@@ -7031,10 +7473,13 @@ export type ChannelsStatusReturn = {
     warnings: string[];
   };
   health?: {
+    attempts?: number;
     checkedAt: number;
+    detail?: string;
     reachable: boolean;
     reason?: string;
     status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+    waitedMs?: number;
   };
   pm2Available: boolean;
   processName: string;
@@ -7054,6 +7499,15 @@ export type ChannelsStatusReturn = {
       channelId: string;
       connectedAt?: number;
       detail?: string;
+      held?: {
+        count: number;
+        lastHeldAt?: number;
+        oldestHeldAt?: number;
+        reasons: Array<{
+          count: number;
+          reason: string;
+        }>;
+      };
       id: string;
       lastPongAt?: number;
       reason?: string;
@@ -7175,10 +7629,13 @@ export type ChannelsStopReturn = {
       warnings: string[];
     };
     health?: {
+      attempts?: number;
       checkedAt: number;
+      detail?: string;
       reachable: boolean;
       reason?: string;
       status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+      waitedMs?: number;
     };
     pm2Available: boolean;
     processName: string;
@@ -7198,6 +7655,15 @@ export type ChannelsStopReturn = {
         channelId: string;
         connectedAt?: number;
         detail?: string;
+        held?: {
+          count: number;
+          lastHeldAt?: number;
+          oldestHeldAt?: number;
+          reasons: Array<{
+            count: number;
+            reason: string;
+          }>;
+        };
         id: string;
         lastPongAt?: number;
         reason?: string;
@@ -13141,6 +13607,40 @@ export type DaemonUpdateReturn = {
   success: true;
 };
 
+/** Input shape for `db.prune`. */
+export type DbPruneInput = {
+  checkpoint?: boolean;
+  dryRun?: boolean;
+  execute?: boolean;
+  vacuum?: boolean;
+};
+
+/** Return shape for `db.prune`. */
+export type DbPruneReturn = ({
+  auditLog: number;
+  costEvents: number;
+  expiredSessions: number;
+  messageMetadata: number;
+  sessionEvents: number;
+  sessionTraceBlobs: number;
+  vacuumed: boolean;
+  vacuumedBytesReclaimed?: number;
+  walCheckpointed: boolean;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
 /** Input shape for `decisions.answer`. */
 export type DecisionsAnswerInput = {
   by?: string;
@@ -17985,6 +18485,22 @@ export type ObserversShowReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `owner.claim`. */
+export type OwnerClaimInput = {
+  execute?: boolean;
+};
+
+/** Return shape for `owner.claim`. */
+export type OwnerClaimReturn = {
+  boundToContactId: string | null;
+  code: string;
+  codeId: string;
+  expiresAt: string;
+  hints: string[];
+  issuedBy: "operator-terminal" | "contact";
+  status: "issued";
+};
+
 /** Input shape for `pages.access`. */
 export type PagesAccessInput = {
   console?: string;
@@ -19029,8 +19545,10 @@ export type PermissionsRequestStatusInput = {
 /** Return shape for `permissions.request-status`. */
 export type PermissionsRequestStatusReturn = {
   agent: string;
+  app?: string;
   applied: boolean;
   chatId?: string;
+  command?: string;
   contactId?: string;
   decidedByContactId: string | null;
   decidedVia: string | null;
@@ -19039,10 +19557,12 @@ export type PermissionsRequestStatusReturn = {
     contactId: string;
   }>;
   expiresAt: number;
-  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox";
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox" | "app-trust" | "app-install" | "app-allow" | "owner-command";
   raiseExecutorCeiling?: boolean;
+  reason?: string | null;
   requestId: string;
   status: "pending" | "approved" | "rejected" | "expired" | "failed";
+  target?: string;
 };
 
 /** Input shape for `permissions.resolve`. */
@@ -22678,6 +23198,7 @@ export type SessionsThreadSendReturn = {
     handoffId: string;
   }>;
   receipt?: {
+    confirmedAfterTimeout?: true;
     dedupeWindowSeconds: number;
     deduplicatedBy: "key" | "content";
     idempotencyKey: string | null;
@@ -24250,6 +24771,7 @@ export type SkillsInspectReturn = {
     baseline: string[];
     fromCapabilities: string[];
     fromGrants: string[];
+    fromPins: string[];
   };
 };
 
@@ -25568,6 +26090,12 @@ export type SlackTopologyReturn = {
   channels: unknown[];
   connection: string;
   ok: true;
+  pagination: {
+    cursor: string | null;
+    hasMore: boolean;
+    limit: number;
+    nextCursor: string | null;
+  };
   provider: "slack";
   source: string;
   ungroupedChannelIds: string[];

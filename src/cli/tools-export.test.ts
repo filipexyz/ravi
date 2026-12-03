@@ -309,7 +309,7 @@ describe("tools export contract errors", () => {
       op: "contract boom",
       error: {
         code: "UNHANDLED_ERROR",
-        message: "contract boom failed internally. Report the operation to the operator before retrying.",
+        message: "contract boom failed: HTTP 503: transcription service unavailable; token=[redacted:token]",
         retryable: false,
       },
     });

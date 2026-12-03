@@ -61,7 +61,7 @@ import { turnLinkContract } from "../identity-link/turn-link-copy.js";
 import { isSafeLocalPayloadMessage, looksLikeProviderDump } from "./payload-error-message.js";
 import { projectPublicIssues, sanitizePublicValue } from "./redaction.js";
 import { AUTOMATION_HOLD_SUGGESTED_ACTION, isAutomationHoldCause } from "../permissions/automation-hold.js";
-import { projectPublicationDetails, publicationRecoveryAction } from "../pr/contracts.js";
+import { projectPublicationDetails, publicationFailureHeadline, publicationRecoveryAction } from "../pr/contracts.js";
 
 export { CALLER_CWD_HEADER } from "./caller-cwd.js";
 
@@ -289,9 +289,29 @@ export function requiresRemoteGateway(env: NodeJS.ProcessEnv = process.env): boo
  */
 const SANDBOX_CONNECT_ERRORS = new Set(["ECONNREFUSED", "EACCES", "EPERM"]);
 
+/**
+ * Whether this process runs inside a provider sandbox that may cut the network. Codex exports
+ * `CODEX_SANDBOX_NETWORK_DISABLED=1` for a network-less sandbox and `CODEX_SANDBOX` (e.g.
+ * `seatbelt`) for any sandbox it spawns a command in. Only used to explain an error, never to grant.
+ */
+export function isInsideProviderSandbox(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CODEX_SANDBOX_NETWORK_DISABLED === "1" || Boolean(env.CODEX_SANDBOX?.trim());
+}
+
+/**
+ * Connect errors raised before the request left this process: the socket was never opened, so the
+ * daemon ran nothing. Bun reports a refused or forbidden unix socket as `FailedToOpenSocket`.
+ */
+const GATEWAY_PRE_SEND_ERRORS = new Set(["ECONNREFUSED", "EACCES", "EPERM", "ConnectionRefused", "FailedToOpenSocket"]);
+
+function errorCodeOf(error: unknown): string | null {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && code ? code : null;
+}
+
 export function isProviderSandboxBlockingGateway(env: NodeJS.ProcessEnv = process.env): boolean {
   const failure = getLastHostGatewayFailure();
-  if (env.CODEX_SANDBOX_NETWORK_DISABLED !== "1" || !failure) return false;
+  if (!isInsideProviderSandbox(env) || !failure) return false;
   // Only a connect the sandbox refuses outright. A timeout is a busy daemon and
   // keeps the transient retry path; a missing socket is a stopped daemon.
   return failure.reason === "refused" || (failure.reason === "error" && SANDBOX_CONNECT_ERRORS.has(failure.code ?? ""));
@@ -303,6 +323,23 @@ function sandboxEscalationAction(): string {
   return `Nothing was run. Ask once to run the same literal ravi command with escalated permissions, outside the sandbox${fallback}; the daemon still checks it against your access. If that escalation is refused, report the block and do not repeat the command.`;
 }
 
+/**
+ * The provider sandbox kept this command from reaching the gateway. Nothing was run and a retry
+ * inside the same sandbox fails the same way, so it is not retryable; the cause (the connect
+ * error) is in the message, not only in the details.
+ */
+function sandboxBlockedGatewayError(op: string, cause: string | null): ContractError {
+  const message = `The provider sandbox blocked this command from reaching the Ravi gateway${cause ? ` (connect failed: ${cause})` : ""}; nothing was run and retrying inside the sandbox will not help. Ask once to run the same literal ravi command with escalated permissions; if that is refused, report the block and do not repeat it. If this is a contact turn, the agent runs its contacts in the restricted sandbox (contactSandbox restricted): only the operator or the owner lifts it.`;
+  return new ContractError(op, "GATEWAY_REQUIRED", message, 1, {
+    ...errorDiagnostic(message, { operation: op }),
+    ...{
+      retryable: false,
+      transient: false,
+      suggestedAction: sandboxEscalationAction(),
+    },
+  });
+}
+
 export function gatewayRequiredError(
   op: string,
   installedOperator = false,
@@ -310,16 +347,7 @@ export function gatewayRequiredError(
 ): ContractError {
   const failure = getLastHostGatewayFailure();
   if (isProviderSandboxBlockingGateway(env)) {
-    const message =
-      "The provider sandbox blocked this command from reaching the Ravi gateway; retrying inside the sandbox will not help. Ask once to run the same literal ravi command with escalated permissions; if that is refused, report the block and do not repeat it.";
-    return new ContractError(op, "GATEWAY_REQUIRED", message, 1, {
-      ...errorDiagnostic(message, { operation: op }),
-      ...{
-        retryable: false,
-        transient: false,
-        suggestedAction: sandboxEscalationAction(),
-      },
-    });
+    return sandboxBlockedGatewayError(op, failure?.code ?? failure?.reason ?? null);
   }
   let detail = "";
   if (failure) {
@@ -355,7 +383,18 @@ export function gatewayRequiredError(
  * so the outcome is unknown: transient, but never "nothing was run", and a
  * command that changes state is checked before it is repeated.
  */
-export function gatewayTransportFailureError(op: string, caughtError: unknown): ContractError {
+export function gatewayTransportFailureError(
+  op: string,
+  caughtError: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): ContractError {
+  if (caughtError instanceof GatewayResponseTimeoutError) return gatewayResponseTimeoutError(op, caughtError);
+  const code = errorCodeOf(caughtError);
+  // Inside a provider sandbox a connect that never opened is the sandbox, not a busy daemon:
+  // say so, and do not ask for a retry that can only fail the same way.
+  if (code && GATEWAY_PRE_SEND_ERRORS.has(code) && isInsideProviderSandbox(env)) {
+    return sandboxBlockedGatewayError(op, code);
+  }
   return new ContractError(op, "SERVER_UNAVAILABLE", "Remote gateway request failed.", 1, {
     ...errorDiagnostic(caughtError, { operation: op }),
     ...{
@@ -364,6 +403,37 @@ export function gatewayTransportFailureError(op: string, caughtError: unknown): 
       mayHaveRun: true,
       suggestedAction:
         "The command may have run. Retry only a read-only command; for one that changes state, check the state first.",
+    },
+  });
+}
+
+/**
+ * The gateway accepted the request and did not answer within the client's wait. The command was sent, so the daemon
+ * may still be running it (an app operation, a publish): the outcome is unknown and the caller checks the state
+ * before repeating anything that changes state. Distinct from a refused connect, which is GATEWAY_REQUIRED.
+ */
+export class GatewayResponseTimeoutError extends Error {
+  readonly timeoutMs: number;
+  constructor(timeoutMs: number, options?: { cause?: unknown }) {
+    super(`The Ravi gateway did not answer within ${formatWait(timeoutMs)}.`, options);
+    this.name = "GatewayResponseTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+function formatWait(ms: number): string {
+  return ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`;
+}
+
+export function gatewayResponseTimeoutError(op: string, error: GatewayResponseTimeoutError): ContractError {
+  const message = `The Ravi gateway did not answer within ${formatWait(error.timeoutMs)}; the command may still be running.`;
+  return new ContractError(op, "GATEWAY_TIMEOUT", message, 1, {
+    ...errorDiagnostic(message, { operation: op }),
+    ...{
+      retryable: false,
+      mayHaveRun: true,
+      suggestedAction:
+        "Do not repeat it blindly: check the state the command changes (its log, list or show) before running it again.",
     },
   });
 }
@@ -390,6 +460,19 @@ export function cliOnlyCommandError(op: string): ContractError {
       },
     },
   );
+}
+
+/**
+ * An `@Entrypoint` command from a runtime session: it is a process, not a
+ * call, so there is nothing to run remotely. The refusal names the control
+ * operation that is a gateway and SDK command (never "use a terminal").
+ */
+export function entrypointCommandError(op: string, control: string): ContractError {
+  const message = `\`ravi ${op}\` starts a process on the host (it is an entry point, not a call). From a turn or the SDK, use \`${control}\`.`;
+  return new ContractError(op, "ENTRYPOINT_COMMAND", message, 2, {
+    ...errorDiagnostic(message, { operation: op }),
+    ...{ retryable: false, suggestedAction: control },
+  });
 }
 
 export function parseUnixGatewayUrl(raw: string): string | null {
@@ -539,6 +622,7 @@ export function remoteGatewayErrorToContractError(op: string, result: RemoteDisp
           projectPublicIssues(body.error.issues),
           body.error.message,
           body.error.code,
+          body.error,
         );
         // An issue-first projection already names the field; refusal copy only replaces the generic line.
         const generic = projected === remoteFailureMessage(op, body.error.code) || projected === REMOTE_GENERIC_BLOCKED;
@@ -1248,6 +1332,7 @@ function remoteContractFailureMessage(
   issues?: ReturnType<typeof projectPublicIssues>,
   sourceMessage?: string,
   code?: string,
+  remote?: Record<string, unknown>,
 ): string {
   if (outcome === "denied") return sanitizePublicContractMessage(sourceMessage) ?? "Remote gateway denied the command.";
   if (outcome === "usage_error") return remoteValidationFailureMessage(issues, sourceMessage, true);
@@ -1276,7 +1361,13 @@ function remoteContractFailureMessage(
     const catalog = cloudContractCatalogCopy(code);
     if (catalog) return catalog.message;
   }
-  if (op === "pr publish") return remoteFailureMessage(op, code);
+  // The daemon's text never crosses for a publication; a known code still reads what happened, from typed fields.
+  if (op === "pr publish") {
+    return (
+      (code && publicationFailureHeadline(code, projectPublicationDetails(remote ?? {}))) ||
+      remoteFailureMessage(op, code)
+    );
+  }
   const safe = boundedRemoteLine(sourceMessage, LIBRARY_REMOTE_MESSAGE_MAX);
   return safe &&
     !/^(?:Remote command failed\.?|Command could not be completed\.?|Command failed unexpectedly\.?)$/.test(safe)
@@ -1696,7 +1787,11 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     const fetchFn = input.fetchImpl ?? fetch;
     const response = await fetchFn(url, {
@@ -1707,6 +1802,9 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
       ...(socketPath ? { unix: socketPath } : {}),
     } as RequestInit);
     return await remoteResultFromResponse(response);
+  } catch (error) {
+    if (timedOut) throw new GatewayResponseTimeoutError(timeoutMs, { cause: error });
+    throw error;
   } finally {
     clearTimeout(timeout);
   }
@@ -1719,23 +1817,44 @@ async function fetchViaUnixSocket(input: {
   body: string;
   timeoutMs: number;
 }): Promise<RemoteDispatchResult> {
+  // Settles exactly once. Bun emits `timeout` but no `error` after `req.destroy(error)`, so a promise that waited for
+  // `error` never settled and the CLI exited 0 with no output while the daemon kept running the command (02/12, app
+  // operations longer than the 30 s default). The timer and every terminal event reject through `fail` themselves.
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      reject(error);
+    };
+    const succeed = (value: RemoteDispatchResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(value);
+    };
+    const deadline = setTimeout(() => {
+      const error = new GatewayResponseTimeoutError(input.timeoutMs);
+      fail(error);
+      req.destroy(error);
+    }, input.timeoutMs);
     const req = httpRequest(
       {
         socketPath: input.socketPath,
         path: input.path,
         method: "POST",
         headers: input.headers,
-        timeout: input.timeoutMs,
       },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk) => {
           chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         });
+        res.on("error", (error) => fail(error));
         res.on("end", () => {
           const bytes = new Uint8Array(Buffer.concat(chunks));
-          resolve({
+          succeed({
             status: res.statusCode ?? 500,
             ok: (res.statusCode ?? 500) >= 200 && (res.statusCode ?? 500) < 300,
             body: new TextDecoder().decode(bytes),
@@ -1746,10 +1865,7 @@ async function fetchViaUnixSocket(input: {
         });
       },
     );
-    req.on("error", reject);
-    req.on("timeout", () => {
-      req.destroy(new Error("Host CLI gateway request timed out"));
-    });
+    req.on("error", (error) => fail(error));
     req.write(input.body);
     req.end();
   });

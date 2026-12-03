@@ -3095,6 +3095,21 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       generated_at INTEGER NOT NULL
     );
 
+    -- Messages a channel line holds (answered retry) and has not accepted since (WA-6). Additive; pruned by age and
+    -- capped per line. Holds an opaque reference (a hash of the provider's redelivery key) and a stable reason, never the
+    -- chat, the sender or the text.
+    CREATE TABLE IF NOT EXISTS channel_held_messages (
+      channel_instance TEXT NOT NULL,
+      message_ref TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      first_held_at INTEGER NOT NULL,
+      last_held_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (channel_instance, message_ref)
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_held_messages_instance_last
+      ON channel_held_messages(channel_instance, last_held_at);
+
     CREATE TABLE IF NOT EXISTS contexts (
       context_id TEXT PRIMARY KEY,
       context_key TEXT NOT NULL UNIQUE,
@@ -4725,7 +4740,7 @@ function parseAgentDefaultsRecord(value: string | null): Record<string, unknown>
 function runtimePermissionsForBreakGlass(value: unknown): {
   profile?: string;
   capabilities?: Array<string | Record<string, string>>;
-  contactSandbox?: string;
+  contactSandbox?: unknown;
 } {
   if (typeof value === "string") return { profile: value };
   const record = parseAgentRuntimePermissionsRecord(value);
@@ -4734,7 +4749,8 @@ function runtimePermissionsForBreakGlass(value: unknown): {
     ...(Array.isArray(record.capabilities)
       ? { capabilities: record.capabilities as Array<string | Record<string, string>> }
       : {}),
-    ...(typeof record.contactSandbox === "string" ? { contactSandbox: record.contactSandbox } : {}),
+    // Raw, any type: the guard reads it with the runtime's rule, so an unknown value counts as restricted.
+    ...(record.contactSandbox !== undefined ? { contactSandbox: record.contactSandbox } : {}),
   };
 }
 
@@ -11202,6 +11218,147 @@ export function dbListShadowObservations(account: string, sinceMs: number): Shad
 export function dbPruneShadowObservations(beforeMs: number): number {
   getDb().prepare("DELETE FROM channel_shadow_observations WHERE observed_at < ?").run(beforeMs);
   return getDbChanges();
+}
+
+export interface HeldMessageRecord {
+  channelInstance: string;
+  messageRef: string;
+  reason: string;
+  heldAt: number;
+}
+
+export interface HeldMessageReasonCount {
+  reason: string;
+  count: number;
+}
+
+export interface HeldMessageSummaryRecord {
+  channelInstance: string;
+  count: number;
+  /** When the oldest message still held was first held. */
+  oldestHeldAt: number | null;
+  /** The last time any message of the line was held. */
+  lastHeldAt: number | null;
+  /** The reasons, most frequent first (at most `reasonLimit`). */
+  reasons: HeldMessageReasonCount[];
+}
+
+/** One more hold of a message: the first hold creates the row; a redelivery bumps `attempts` and keeps the first time. */
+export function dbRecordHeldMessage(input: HeldMessageRecord): void {
+  getDb()
+    .prepare(
+      `INSERT INTO channel_held_messages (channel_instance, message_ref, reason, first_held_at, last_held_at, attempts)
+       VALUES (?, ?, ?, ?, ?, 1)
+       ON CONFLICT(channel_instance, message_ref) DO UPDATE SET
+         reason = excluded.reason,
+         last_held_at = MAX(channel_held_messages.last_held_at, excluded.last_held_at),
+         attempts = channel_held_messages.attempts + 1`,
+    )
+    .run(input.channelInstance, input.messageRef, input.reason, input.heldAt, input.heldAt);
+}
+
+/** The message went through (or is gone for good): it is no longer held. Returns whether a row was removed. */
+export function dbClearHeldMessage(channelInstance: string, messageRef: string): boolean {
+  getDb()
+    .prepare("DELETE FROM channel_held_messages WHERE channel_instance = ? AND message_ref = ?")
+    .run(channelInstance, messageRef);
+  return getDbChanges() > 0;
+}
+
+/**
+ * Retention: drops rows last held before `beforeMs`, then keeps only the `maxPerInstance` most recent of the line.
+ * Returns how many rows went.
+ */
+export function dbPruneHeldMessages(channelInstance: string, beforeMs: number, maxPerInstance: number): number {
+  const db = getDb();
+  db.prepare("DELETE FROM channel_held_messages WHERE last_held_at < ?").run(beforeMs);
+  let removed = getDbChanges();
+  db.prepare(
+    `DELETE FROM channel_held_messages
+      WHERE channel_instance = ?
+        AND message_ref NOT IN (
+          SELECT message_ref FROM channel_held_messages
+           WHERE channel_instance = ?
+           ORDER BY last_held_at DESC, message_ref DESC
+           LIMIT ?
+        )`,
+  ).run(channelInstance, channelInstance, Math.max(0, Math.floor(maxPerInstance)));
+  removed += getDbChanges();
+  return removed;
+}
+
+/** What a line holds now, newer than `sinceMs`. */
+export function dbSummarizeHeldMessages(
+  channelInstance: string,
+  sinceMs: number,
+  reasonLimit = 5,
+): HeldMessageSummaryRecord {
+  const db = getDb();
+  const totals = db
+    .prepare(
+      `SELECT COUNT(*) AS count, MIN(first_held_at) AS oldest, MAX(last_held_at) AS last
+         FROM channel_held_messages
+        WHERE channel_instance = ? AND last_held_at >= ?`,
+    )
+    .get(channelInstance, sinceMs) as { count: number | null; oldest: number | null; last: number | null } | undefined;
+  const reasons = db
+    .prepare(
+      `SELECT reason, COUNT(*) AS count
+         FROM channel_held_messages
+        WHERE channel_instance = ? AND last_held_at >= ?
+        GROUP BY reason
+        ORDER BY count DESC, reason ASC
+        LIMIT ?`,
+    )
+    .all(channelInstance, sinceMs, Math.max(1, Math.floor(reasonLimit))) as Array<{ reason: string; count: number }>;
+  return {
+    channelInstance,
+    count: Number(totals?.count ?? 0),
+    oldestHeldAt: totals?.oldest ?? null,
+    lastHeldAt: totals?.last ?? null,
+    reasons: reasons.map((row) => ({ reason: row.reason, count: Number(row.count) })),
+  };
+}
+
+/** Every row a line holds, most recently held first (tests and diagnostics; never message data). */
+export function dbListHeldMessages(channelInstance: string): Array<{
+  messageRef: string;
+  reason: string;
+  firstHeldAt: number;
+  lastHeldAt: number;
+  attempts: number;
+}> {
+  const rows = getDb()
+    .prepare(
+      `SELECT message_ref, reason, first_held_at, last_held_at, attempts
+         FROM channel_held_messages
+        WHERE channel_instance = ?
+        ORDER BY last_held_at DESC, message_ref DESC`,
+    )
+    .all(channelInstance) as Array<{
+    message_ref: string;
+    reason: string;
+    first_held_at: number;
+    last_held_at: number;
+    attempts: number;
+  }>;
+  return rows.map((row) => ({
+    messageRef: row.message_ref,
+    reason: row.reason,
+    firstHeldAt: row.first_held_at,
+    lastHeldAt: row.last_held_at,
+    attempts: row.attempts,
+  }));
+}
+
+/** The lines that hold at least one message newer than `sinceMs`. */
+export function dbListHeldMessageInstances(sinceMs: number): string[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT DISTINCT channel_instance FROM channel_held_messages WHERE last_held_at >= ? ORDER BY channel_instance`,
+    )
+    .all(sinceMs) as Array<{ channel_instance: string }>;
+  return rows.map((row) => row.channel_instance);
 }
 
 export function dbSaveShadowVerdict(input: ShadowVerdictRecord): void {

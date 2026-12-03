@@ -30,9 +30,13 @@ import {
   getConfiguredPermissionProviders,
 } from "../../permissions/provider-registry.js";
 import {
+  agentContactSandboxMode,
   getAgentRuntimePermissionsConfigFromDefaults,
   isToolOrExecCapability,
 } from "../../permissions/agent-default-capabilities-provider.js";
+import { isUnknownContactSandboxValue } from "../../permissions/contact-sandbox-mode.js";
+import type { AgentConfig } from "../../router/types.js";
+import { resolveAgentRuntimeDefaultProvider } from "../../runtime/agent-session-runtime-sync.js";
 import {
   authorizePermission,
   canWithCapabilities,
@@ -69,6 +73,7 @@ import {
   getRaviDbPath,
 } from "../../router/router-db.js";
 import { probeChannelRunnerHealth, type ChannelAdapterHealth } from "../../channels/health.js";
+import { listHeldMessageSummaries, type ChannelHeldMessagesSummary } from "../../channels/held-messages.js";
 import { inspectNativeChannelRuntime, type NativeChannelRuntimeSnapshot } from "../../channels/native-readiness.js";
 import {
   type AgentContactIdentityConflict,
@@ -333,6 +338,8 @@ type DoctorDeps = {
   inspectRuntimeCredentialPools: () => RuntimeCredentialPoolInspection[];
   listRetiredAgentPlatformIdentities: () => PlatformIdentity[];
   listAgentContactIdentityConflicts: () => AgentContactIdentityConflict[];
+  /** What each channel line holds (answered `retry`, not accepted since), read from the store, not from the runner. */
+  listHeldMessageSummaries: () => HeldMessageSummaryRow[];
   /** The daemon and the channel runner as PM2 and their boot receipts show them; null when PM2 is unavailable. */
   inspectManagedRuntime: () => Pick<ManagedRuntimeIdentity, "daemon" | "channels"> | null;
   /** The adapter health the runner with this PM2 PID reports over NATS; null when it does not answer. */
@@ -452,6 +459,7 @@ const DEFAULT_DEPS: DoctorDeps = {
   inspectRuntimeCredentialPools: () => inspectRuntimeCredentialPools(),
   listRetiredAgentPlatformIdentities: () => listRetiredAgentPlatformIdentities(),
   listAgentContactIdentityConflicts: () => listAgentContactIdentityConflicts(),
+  listHeldMessageSummaries: () => listHeldMessageSummaries(),
   inspectManagedRuntime: () =>
     isPm2Available()
       ? buildManagedRuntimeIdentity(getPm2Processes({ strict: true }), process.env.RAVI_BUNDLE ?? process.argv[1])
@@ -703,6 +711,11 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
       return buildAgentInstructionCheck(agents, deps);
     });
 
+    addCheck(checks, () => {
+      if (!agents) agents = deps.dbListAgents();
+      return buildContactSandboxCheck(agents);
+    });
+
     addCheck(checks, () => buildTaskAutomationsCheck(deps));
     addCheck(checks, () => buildCronTargetsCheck(deps));
     addCheck(checks, () => buildRuntimeSchemaCheck(deps));
@@ -721,6 +734,7 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
     });
     addCheck(checks, () => buildInboundIdentityResolutionCheck(deps));
     addCheck(checks, () => buildAgentIdentityHygieneCheck(deps));
+    addCheck(checks, () => buildHeldMessagesReport(deps.listHeldMessageSummaries(), deps.now().getTime()));
     addCheck(checks, () => buildNativeChannelRuntimeCheck(deps.inspectNativeChannelRuntime()));
     addCheck(checks, () => buildRuntimeCredentialPoolsCheck(deps.inspectRuntimeCredentialPools()));
     addCheck(checks, () => {
@@ -2120,6 +2134,86 @@ function buildRegisteredAgentsCheck(agents: ReturnType<typeof dbListAgents>): Le
   };
 }
 
+/**
+ * The contact sandbox is off unless an agent sets `contactSandbox: "restricted"` (02/12/2026). After an
+ * update, the operator learns here which codex agents run their contacts in the agent's own sandbox
+ * (disk and network of the agent; every ravi call still bounded by the contact's ceiling), and how to
+ * turn the sandbox on for one of them. Informational: nothing is wrong by default.
+ */
+export function buildContactSandboxCheck(
+  agents: ReadonlyArray<Pick<AgentConfig, "id" | "provider" | "model" | "modelPresetId" | "defaults">>,
+  resolveProvider: (
+    agent: Pick<AgentConfig, "provider" | "model" | "modelPresetId">,
+  ) => string = resolveAgentRuntimeDefaultProvider,
+): LegacyDoctorCheck {
+  const unresolved: string[] = [];
+  const codex = agents.filter((agent) => {
+    try {
+      return resolveProvider(agent) === "codex";
+    } catch (error) {
+      // The provider could not be resolved (defaults unreadable, bad preset): fall back to the stored
+      // provider and say so in the check, instead of hiding the agent. Only the error name and a short
+      // message: no stack, no paths beyond what the message itself carries.
+      const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      unresolved.push(`${agent.id}: ${reason.slice(0, 200)}`);
+      return agent.provider === "codex";
+    }
+  });
+  // A stored value nobody understands keeps the sandbox on (fail closed); the operator should find it.
+  const unknownValue = codex.filter((agent) => {
+    const permissions = agent.defaults?.runtimePermissions;
+    const raw =
+      permissions && typeof permissions === "object" && !Array.isArray(permissions)
+        ? (permissions as Record<string, unknown>).contactSandbox
+        : undefined;
+    return isUnknownContactSandboxValue(raw);
+  });
+  const open = codex.filter(
+    (agent) =>
+      agentContactSandboxMode(getAgentRuntimePermissionsConfigFromDefaults(agent.defaults ?? null)) === "agent",
+  );
+  const restricted = codex.length - open.length;
+  const extraDetails = [
+    ...unknownValue.map(
+      (agent) => `unknown contactSandbox value kept as restricted (fail closed): ${agent.id}; set agent or restricted`,
+    ),
+    ...unresolved.map((line) => `provider unresolved, used stored value: ${line}`),
+  ];
+  const data = {
+    codexAgents: codex.length,
+    openAgents: open.map((agent) => agent.id),
+    restrictedAgents: restricted,
+    unknownValueAgents: unknownValue.map((agent) => agent.id),
+    unresolved,
+  };
+  if (open.length === 0) {
+    return {
+      id: "agents.contact_sandbox",
+      domain: "permissions",
+      title: "Codex contact sandbox",
+      status: "ok",
+      ...(extraDetails.length ? { severity: "info" as const, details: extraDetails } : {}),
+      summary:
+        codex.length === 0
+          ? "no codex agents"
+          : `all ${codex.length} codex agent(s) run their contacts in the restricted sandbox`,
+      data,
+    };
+  }
+  return {
+    id: "agents.contact_sandbox",
+    domain: "permissions",
+    title: "Codex contact sandbox",
+    status: "ok",
+    severity: "info",
+    summary: `${open.length} codex agent(s) run their contacts in the agent's own sandbox (contact sandbox off by default since 02/12): ${open.map((agent) => agent.id).join(", ")}`,
+    details: [...open.map((agent) => agent.id), ...extraDetails],
+    fixHint:
+      "to keep a contact read-only and without network on an agent: ravi agents permissions <id> --contact-sandbox restricted --execute",
+    data,
+  };
+}
+
 function buildAgentVisibilityMigrationCheck(
   agents: ReturnType<typeof dbListAgents>,
   deps: DoctorDeps,
@@ -2591,6 +2685,37 @@ export interface AgentOriginDropRow {
  * answer (02/12, native WhatsApp line). Show those drops, and the agent
  * identities left behind by deleted instances that cause them.
  */
+export type HeldMessageSummaryRow = { channelInstance: string } & ChannelHeldMessagesSummary;
+
+/**
+ * Messages a channel line holds: it answered the provider `retry` and has not accepted them since. Before WA-6 a line
+ * stayed `connected` while every redelivery failed the same way and nothing counted them. Any held message is a
+ * warning with its reasons; one held for more than a day says the line will not heal by itself.
+ */
+export function buildHeldMessagesReport(rows: readonly HeldMessageSummaryRow[], nowMs: number): LegacyDoctorCheck {
+  const base = { id: "channels.held_messages", domain: "channels", title: "Held channel messages" } as const;
+  const held = rows.filter((row) => row.count > 0);
+  if (held.length === 0) {
+    return { ...base, status: "ok", summary: "no channel line holds a message" };
+  }
+  const total = held.reduce((sum, row) => sum + row.count, 0);
+  const details = held.map((row) => {
+    const reasons = row.reasons.map((entry) => `${entry.reason} ${entry.count}`).join(", ");
+    const oldest =
+      row.oldestHeldAt !== undefined ? `, oldest held ${Math.round((nowMs - row.oldestHeldAt) / 60000)} min ago` : "";
+    return `${row.channelInstance}: ${row.count} held (${reasons || "no reason"})${oldest}`;
+  });
+  return {
+    ...base,
+    status: "warn",
+    summary: `${total} message(s) held across ${held.length} channel line(s)`,
+    details,
+    fixHint:
+      "a held message is redelivered by the provider and refused the same way each time: read the reason, fix its cause; see ravi channels status",
+    data: { lines: held.map((row) => ({ ...row })) },
+  };
+}
+
 export function buildAgentIdentityHygieneReport(
   retired: readonly PlatformIdentity[],
   drops: readonly AgentOriginDropRow[],

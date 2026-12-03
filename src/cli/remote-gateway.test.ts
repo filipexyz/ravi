@@ -1,4 +1,5 @@
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
+import { PUBLICATION_RECOVERY_CODES, publicationFailureHeadline } from "../pr/contracts.js";
 import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { enforceRaviAppRunResult } from "../apps/error-contract.js";
@@ -15,7 +16,7 @@ import {
   connectorNotLinkedError,
 } from "../link/connectors.js";
 import { cloudErrorToContractError } from "./cloud-error-contract.js";
-import { ContractError, expectedErrorToContractError } from "./agent-contract.js";
+import { ContractError, expectedErrorToContractError, mapExecutionErrorToContractError } from "./agent-contract.js";
 import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import { threadSendPublishTimeoutError } from "../sessions/thread-send-timeout.js";
 import { presentationProfile, withPresentationContract } from "./library-contract.js";
@@ -1803,6 +1804,124 @@ describe("remote gateway exit taxonomy", () => {
     expect(JSON.stringify(error?.envelope())).not.toContain("SECRET");
   });
 
+  function failedPublication(error: Record<string, unknown>) {
+    return remoteGatewayErrorToContractError(
+      "pr publish",
+      result({
+        status: 500,
+        body: JSON.stringify({
+          success: false,
+          op: "pr publish",
+          exitCode: 1,
+          outcome: "failed",
+          error: {
+            message: "PRIVATE_REMOTE_TEXT_9X",
+            retryable: false,
+            suggestedAction: "PRIVATE_REMOTE_ACTION_9X",
+            ...error,
+          },
+        }),
+      }),
+    )?.envelope().error;
+  }
+
+  // E12 (02/12): every failed publication used to read "pr publish failed (<code>). Check the input ...".
+  it("reads a publication timeout from its typed fields and says where the budget is set", () => {
+    const envelope = failedPublication({
+      code: "PUBLICATION_TIMEOUT",
+      retryable: true,
+      timeout: {
+        phase: "objects",
+        budgetMs: 184_000,
+        objectsUploaded: 6,
+        objectCount: 11,
+        bytesUploaded: 1_258_291,
+        uploadBytes: 6_291_456,
+      },
+    });
+    expect(envelope?.message).toBe(
+      "pr publish ran out of its 184s budget in phase objects, after GitHub confirmed 6 of 11 objects (1.2 MiB of 6.0 MiB).",
+    );
+    expect(envelope?.suggestedAction).toContain("same --expect-sha");
+    expect(envelope?.suggestedAction).toContain("does not cross the gateway");
+    expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  it("reads an expired turn context as such, with a next step the agent can take", () => {
+    const envelope = failedPublication({ code: "CONTEXT_EXPIRED" });
+    expect(envelope?.message).toBe("The turn's runtime context expired, so pr publish did not run.");
+    expect(envelope?.suggestedAction).toContain("from a new turn");
+    expect(envelope?.suggestedAction).not.toContain("--help");
+    expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  // Each code reads its own headline; swapping two of them fails here (review N2 of #1239).
+  it.each([
+    [
+      "PUBLICATION_REQUEST_TIMEOUT",
+      "One git or GitHub request of pr publish passed its own time limit while the publication still had budget left.",
+    ],
+    ["PR_PUBLICATION_INCOMPLETE", "pr publish stopped before it finished; part of it may already be on GitHub."],
+    [
+      "RUNTIME_CONTEXT_INACTIVE",
+      "The turn that started pr publish is no longer live, so the publication stopped; part of it may already be on GitHub.",
+    ],
+    ["GITHUB_SECRET_DETECTED", "GitHub push protection refused the upload: a secret was detected."],
+    [
+      "NON_FAST_FORWARD",
+      "The remote branch has commits the local head does not contain; pr publish never forces a ref.",
+    ],
+    ["REMOTE_REF_CHANGED", "The remote branch changed during publication; no ref update was attempted."],
+    ["LOCAL_HEAD_CHANGED", "The local branch or HEAD is not the expected commit (--expect-sha)."],
+    ["WORKTREE_DIRTY", "The worktree has uncommitted changes, so pr publish did not start."],
+    ["PUBLICATION_LIMIT", "The branch exceeds a publication limit (commits, objects or bytes)."],
+    ["GIT_FORMAT_UNSUPPORTED", "The branch uses a git format pr publish does not support."],
+    [
+      "PR_CONFLICT",
+      "An existing PR for this branch does not fit this publication; there is no automatic retarget or reopen.",
+    ],
+    ["PUBLICATION_BUSY", "Another publication is active for this repository and branch."],
+    ["FOLLOW_RUNTIME_UNAVAILABLE", "The PR's CI follow could not be set up because the Ravi runtime is not available."],
+    [
+      "GIT_OBJECT_MISMATCH",
+      "A local git object does not match its identity, so pr publish stopped before moving the ref.",
+    ],
+    [
+      "PUBLICATION_AUDIT_FAILED",
+      "pr publish could not write its publication record in the Ravi database; check the remote state before retrying.",
+    ],
+    [
+      "PUBLICATION_RESPONSE_TOO_LARGE",
+      "A git or GitHub response of pr publish exceeded the output limit; a rerun hits the same limit.",
+    ],
+  ])("reads %s as what happened, never as an input error", (code, headline) => {
+    const envelope = failedPublication({ code });
+    expect(envelope?.message).toBe(headline);
+    expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  // A code that gains a next step without a headline would fall back to "Check the input" (review N1 of #1239).
+  it("gives every code with its own next step its own headline", () => {
+    const generic = publicationFailureHeadline("SOMETHING_NEW");
+    expect(generic).toBeUndefined();
+    const missing = PUBLICATION_RECOVERY_CODES.filter((code) => publicationFailureHeadline(code) === undefined);
+    expect(missing).toEqual([]);
+  });
+
+  it("keeps the generic headline for a publication code it does not know", () => {
+    const envelope = failedPublication({ code: "SOMETHING_NEW" });
+    expect(envelope?.message).toBe(
+      "pr publish failed (SOMETHING_NEW). Check the input with 'pr publish --help'; report the requestId if it persists.",
+    );
+    expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  it("names the push-protection fix instead of pointing at --help", () => {
+    const envelope = failedPublication({ code: "GITHUB_SECRET_DETECTED" });
+    expect(envelope?.message).toBe("GitHub push protection refused the upload: a secret was detected.");
+    expect(envelope?.suggestedAction).toContain("Remove the secret from the commit");
+  });
+
   it.each([
     [MEDIA_SEND_FAILED_CODE, true, MEDIA_SEND_FAILED_MESSAGE, MEDIA_SEND_FAILED_SUGGESTED_ACTION],
     [OMNI_AUTH_FAILED_CODE, false, OMNI_AUTH_FAILED_MESSAGE, OMNI_AUTH_FAILED_SUGGESTED_ACTION],
@@ -2612,6 +2731,56 @@ describe("gateway requirement for runtime context keys", () => {
     expect(text).toContain("SERVER_UNAVAILABLE: transient Ravi failure. The command may have run");
     expect(text).toContain("check the state before repeating it");
     expect(text).not.toContain("Nothing was run");
+  });
+
+  it("names the provider sandbox when a connect never opened inside it, and asks for no retry", () => {
+    const sandboxes = [{ CODEX_SANDBOX_NETWORK_DISABLED: "1" }, { CODEX_SANDBOX: "seatbelt" }];
+    for (const env of sandboxes) {
+      for (const code of ["FailedToOpenSocket", "ECONNREFUSED", "EPERM", "EACCES", "ConnectionRefused"]) {
+        const error = gatewayTransportFailureError(
+          "nba sql",
+          Object.assign(new Error("Was there a typo in the url or port?"), { code }),
+          env,
+        );
+        expect(error.code).toBe("GATEWAY_REQUIRED");
+        expect(error.message).toContain("provider sandbox blocked");
+        expect(error.message).toContain(`connect failed: ${code}`);
+        expect(error.message).toContain("nothing was run");
+        expect(error.message).toContain("contactSandbox restricted");
+        expect(error.details.retryable).toBe(false);
+        expect(error.details.transient).toBe(false);
+        expect(error.details.mayHaveRun).toBeUndefined();
+      }
+    }
+  });
+
+  it("keeps the may-have-run transport error outside a sandbox, and for a failure after the connect", () => {
+    const refused = Object.assign(new Error("refused"), { code: "FailedToOpenSocket" });
+    // No sandbox: a refused connect is a daemon restarting, retried as before.
+    expect(gatewayTransportFailureError("nba sql", refused, {}).code).toBe("SERVER_UNAVAILABLE");
+    // In a sandbox, a reset or timeout after the request left is not the sandbox.
+    const reset = Object.assign(new Error("socket reset"), { code: "ECONNRESET" });
+    const late = gatewayTransportFailureError("nba sql", reset, { CODEX_SANDBOX_NETWORK_DISABLED: "1" });
+    expect(late.code).toBe("SERVER_UNAVAILABLE");
+    expect(late.details.mayHaveRun).toBe(true);
+    expect(gatewayTransportFailureError("nba sql", new Error("no code"), { CODEX_SANDBOX: "seatbelt" }).code).toBe(
+      "SERVER_UNAVAILABLE",
+    );
+  });
+
+  it("blames the sandbox on a refused probe under CODEX_SANDBOX too, not only CODEX_SANDBOX_NETWORK_DISABLED", async () => {
+    await resolveAutoHostCliGateway(
+      {},
+      {
+        installedOperator: true,
+        stateDir: "/home/user/.ravi",
+        probeSocketDetailed: async () => ({ ok: false, reason: "refused" }),
+      },
+    );
+    expect(isProviderSandboxBlockingGateway({ CODEX_SANDBOX: "seatbelt" })).toBe(true);
+    const error = gatewayRequiredError("pages published", true, { CODEX_SANDBOX: "seatbelt" });
+    expect(error.details.retryable).toBe(false);
+    expect(error.message).toContain("connect failed: refused");
   });
 
   it("carries mayHaveRun into the JSON envelope", () => {
@@ -3575,7 +3744,13 @@ describe("Ravi app CLI failures over the gateway", () => {
 describe("thread-send under a saturated daemon", () => {
   it("turns a prompt publish that never got its ack into a typed, retryable, may-have-run failure", async () => {
     const op = "sessions thread-send";
-    const timeout = new SessionPromptPublishTimeoutError(3, "slack-thread-send:r:k", new Error("TIMEOUT"));
+    const timeout = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "slack-thread-send:r:k",
+      waitedMs: 21_500,
+      cause: new Error("TIMEOUT"),
+    });
     const contract = expectedErrorToContractError(op, threadSendPublishTimeoutError(timeout));
     expect(contract).not.toBeNull();
     // What the agent in the turn sees after the gateway round-trip.
@@ -3621,5 +3796,70 @@ describe("a 2xx gateway answer with no body", () => {
         bodyBytes: new Uint8Array(),
       }),
     ).toBeNull();
+  });
+});
+
+describe("any command whose session prompt was not confirmed in time", () => {
+  it("names the operation, where it stopped, whether it may have run and whether repeating is safe", async () => {
+    const op = "sessions report";
+    const timeout = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 1,
+      messageId: undefined,
+      waitedMs: 5_000,
+      cause: Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" }),
+    });
+    const contract = mapExecutionErrorToContractError(op, timeout);
+    expect(contract.code).toBe("PROMPT_PUBLISH_TIMEOUT");
+    const response = contractErrorResponse(contract);
+    const wire = JSON.parse(await response.text());
+    expect(wire.error.message).not.toContain("failed internally");
+    expect(wire.error.message).toContain("sessions report");
+    expect(wire.error.retryable).toBe(true);
+    expect(wire.error.transient).toBe(true);
+    expect(wire.error.mayHaveRun).toBe(true);
+    // No message id: a blind repeat could queue it twice, so the advice is to check first.
+    expect(wire.error.suggestedAction).toContain("check the session's history");
+  });
+
+  it("does not call a repeat safe when the command's id is new on every run, and does when it is stable", () => {
+    // `sessions report` publishes `automation-run-report:<run>:<random>`: a repeat is a second report.
+    const random = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "automation-run-report:run:9b1f",
+      waitedMs: 21_000,
+      cause: new Error("TIMEOUT"),
+    });
+    const randomAdvice = mapExecutionErrorToContractError("sessions report", random).envelope().error.suggestedAction;
+    expect(randomAdvice).toContain("check the session's history");
+    expect(randomAdvice).not.toContain("never queues twice");
+    // An id derived from the content or the caller's key: the same command repeated carries it again.
+    const stable = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "automation-run-return:run",
+      repeatable: true,
+      waitedMs: 21_000,
+      cause: new Error("TIMEOUT"),
+    });
+    const stableAdvice = mapExecutionErrorToContractError("sessions close-thread", stable).envelope().error
+      .suggestedAction;
+    expect(stableAdvice).toContain("never queues twice");
+  });
+
+  it("says nothing was queued when it stopped before the publish", () => {
+    const timeout = new SessionPromptPublishTimeoutError({
+      phase: "infrastructure",
+      attempts: 0,
+      messageId: "m",
+      waitedMs: 5_000,
+      cause: new Error("TIMEOUT"),
+    });
+    const contract = mapExecutionErrorToContractError("sessions send", timeout);
+    const envelope = contract.envelope();
+    expect(envelope.error.mayHaveRun).toBe(false);
+    expect(envelope.error.retryable).toBe(true);
+    expect(envelope.error.suggestedAction).toContain("Nothing was queued");
   });
 });

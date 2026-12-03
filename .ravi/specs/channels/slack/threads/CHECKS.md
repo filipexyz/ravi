@@ -128,7 +128,7 @@
       (`src/cli/commands/sessions.test.ts`, `src/channels/slack/thread-lifecycle.test.ts`).
 - [ ] `thread-configure`, `close-thread`, `report`, and `thread-send` MUST pass
       the original throwable and nested cause to the shared CLI boundary.
-      Verify `UNHANDLED_ERROR`, `SQLITE_CAPACITY`, and unchanged typed refusal
+      Verify `UNHANDLED_ERROR`, `DISK_FULL` for `SQLITE_FULL`, and unchanged typed refusal
       codes, exit codes, and suggested actions (`src/cli/commands/sessions.test.ts`).
 - [ ] `thread.list` MUST mark an open thread whose child session is gone with
       `childSessionMissing: true`, and `thread-send` to it MUST fail with

@@ -8,6 +8,7 @@
  */
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { hashForAudit } from "../provenance.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 const previousActorType = process.env.RAVI_ACTOR_TYPE;
 // Keep inferActorAdminPhones deterministic: agent actors contribute no phones.
@@ -92,16 +93,7 @@ function findMockContact(ref: string): MockContact | null {
 // Module mocks (must be installed before importing the modules under test)
 // ---------------------------------------------------------------------------
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   getContext: () => (mockContextSource ? { source: mockContextSource } : undefined),

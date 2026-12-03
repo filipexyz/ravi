@@ -34,6 +34,7 @@ import { deliverSignalOutboxRow, drainSignalOutbox, reserveSignalOob } from "./o
 import { readSignalObservation } from "./observation.js";
 import { closeSignal, oobEnabled, unmuteSignal } from "./service.js";
 import { runDiskWatcher } from "./watch/disk.js";
+import { runCloudLoginOwnerAlert } from "./watch/cloud-login-owner-alert.js";
 import { clearDiskOwnerAlertOnRecovery, runDiskOwnerAlert } from "./watch/disk-owner-alert.js";
 
 const TICK_ACTOR = "signals.tick";
@@ -141,6 +142,33 @@ export async function tickSignals(deps: SignalTickDependencies = {}): Promise<Ti
     watchers: [],
     tickState: { ...dbGetTickStateSafe(), tickIntervalMs },
   };
+
+  if (deps.runWatchers !== false) {
+    // A lost Console login is an owner notice whether signals are on or off:
+    // every Console command fails quietly until the operator logs in again (02/12).
+    try {
+      const login = await runCloudLoginOwnerAlert({
+        execute,
+        ...(deps.notifyOwner ? { notifyOwner: deps.notifyOwner } : {}),
+        ...(deps.readCloudLoginLost ? { readLost: deps.readCloudLoginLost } : {}),
+      });
+      // Logged in: nothing to report, so a sweep's watcher list stays as it was.
+      if (login.skipped !== "logged_in") {
+        result.watchers.push({
+          id: login.id,
+          raised: login.notified,
+          resolved: false,
+          ...(login.error ? { error: login.error } : {}),
+        });
+      }
+      if (login.error) result.errors.push({ id: login.id, error: login.error });
+    } catch (error) {
+      result.errors.push({
+        id: "signals.watch.cloud_login.owner",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   if (!signalsEnabled()) {
     // Signals off still must not mean a silent full disk: that stalls every

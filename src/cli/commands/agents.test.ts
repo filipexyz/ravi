@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { noopDecorators } from "../../test/noop-decorators.js";
 const actualCliContextModule = await import("../context.js");
 const { mergeAgentDefaultsPatch, rebaseAgentDefaultsObject } = await import("../../router/agent-defaults-patch.js");
 const actualRouterDbModule = await import("../../router/router-db.js");
@@ -87,16 +88,7 @@ beforeEach(() => {
   sessionTurnUsageSummaries.clear();
 });
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   ...actualCliContextModule,

@@ -3,6 +3,7 @@ import { chmodSync, linkSync, mkdtempSync, rmSync, statSync, symlinkSync, writeF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getRaviStateDir } from "../../utils/paths.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => mock.restore());
 const actualRouterDbModule = await import("../../router/router-db.js");
@@ -55,16 +56,7 @@ function mockHasGrant(relation: string, resourceAgentId: string): boolean {
   );
 }
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 let mockToolContext: unknown;
 mock.module("../context.js", () => ({

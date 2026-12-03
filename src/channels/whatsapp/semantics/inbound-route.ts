@@ -57,6 +57,7 @@ import {
   recordRouteResolvedTrace,
 } from "../../../session-trace/channel-trace.js";
 import { logger } from "../../../utils/logger.js";
+import { logRef } from "../../log-ref.js";
 import { evaluateOwnerDmGuard } from "../../owner-dm-guard.js";
 import { type PendingReviewInput, pendingReviewEvents } from "../../pending-review-event.js";
 import { resolveSubscriptionPrecedence } from "../../subscription-precedence.js";
@@ -212,7 +213,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
       instanceId,
       accountId: effectiveAccountId,
       channelType,
-      routePhone,
+      peer: logRef(routePhone),
       canonicalChatId,
       reviewKind: isGroup ? "chat" : "contact",
       isNew,
@@ -258,8 +259,8 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
     if (!compatibleSession) {
       log.warn("Subscription override would jump instances — ignoring subscription, using route resolution", {
         chatId: canonicalChatId,
-        subscriptionSessionKey: existingSubscription.sessionKey,
-        routeSessionKey: matched.sessionKey,
+        subscriptionSession: logRef(existingSubscription.sessionKey),
+        routeSession: logRef(matched.sessionKey),
       });
     } else if (ownerSession && ownerAgent) {
       const precedence = resolveSubscriptionPrecedence({
@@ -274,9 +275,9 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
       if (precedence.kind === "route-wins") {
         log.info("Route session replaces automatic chat subscription", {
           chatId: canonicalChatId,
-          subscriptionSessionKey: existingSubscription.sessionKey,
+          subscriptionSession: logRef(existingSubscription.sessionKey),
           subscriptionAgentId: ownerSession.agentId,
-          routeSession: precedence.routeSession,
+          routeSession: logRef(precedence.routeSession),
           routeAgentId: matched.agentId,
         });
         staleSubscription = existingSubscription;
@@ -284,8 +285,8 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
         if (precedence.rerouted) {
           log.info("Inbound rerouted by session subscription", {
             chatId: canonicalChatId,
-            fromSessionKey: matched.sessionKey,
-            toSessionKey: existingSubscription.sessionKey,
+            fromSession: logRef(matched.sessionKey),
+            toSession: logRef(existingSubscription.sessionKey),
           });
         }
         // The original route stays (minus a forced session that is not the
@@ -297,7 +298,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
     } else {
       log.warn("Subscription points to a missing session or agent — falling back to route resolution", {
         chatId: canonicalChatId,
-        subscriptionSessionKey: existingSubscription.sessionKey,
+        subscriptionSession: logRef(existingSubscription.sessionKey),
         hasSession: !!ownerSession,
         hasAgent: !!ownerAgent,
       });
@@ -330,7 +331,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
     try {
       return fn();
     } catch (error) {
-      log.warn(description, { sessionKey: matched.sessionKey, messageId: input.externalId, error });
+      log.warn(description, { session: logRef(matched.sessionKey), messageId: input.externalId, error });
       return null;
     }
   };
@@ -405,11 +406,11 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
     log.info("Agent-origin channel message observed; suppressing runtime dispatch", {
       instanceId,
       accountId: effectiveAccountId,
-      chatId: chatJid,
-      senderId: senderPhone,
+      chat: logRef(chatJid),
+      sender: logRef(senderPhone),
       actorAgentId: effectiveActorAgentId,
       providerSelfEcho,
-      routeSessionKey: matched.sessionKey,
+      routeSession: logRef(matched.sessionKey),
     });
     return { kind: "ignored", reason: "agent_actor_observed" };
   }
@@ -439,7 +440,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
   if (isGroup && !hasExplicitRoute) {
     const groupPolicy = resolvePolicy("groupPolicy", matched.route?.policy, "open");
     if (groupPolicy === "closed") {
-      log.info("Group rejected by policy (closed)", { chatJid, accountId: effectiveAccountId });
+      log.info("Group rejected by policy (closed)", { chat: logRef(chatJid), accountId: effectiveAccountId });
       rejectRoute("group_closed", { groupPolicy, chatJid, accountId: effectiveAccountId });
       return { kind: "ignored", reason: "group_closed" };
     }
@@ -452,7 +453,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
           name: getContactName(chatJid) ?? undefined,
         });
         log.info("Group not in allowlist, saved as pending", {
-          chatJid,
+          chat: logRef(chatJid),
           accountId: effectiveAccountId,
           canonicalChatId,
           reviewKind: "chat",
@@ -483,7 +484,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
   if (!isGroup) {
     const dmPolicy = resolvePolicy("dmPolicy", matched.route?.policy, "open");
     if (dmPolicy === "closed") {
-      log.info("DM rejected by policy (closed)", { senderPhone, accountId: effectiveAccountId });
+      log.info("DM rejected by policy (closed)", { sender: logRef(senderPhone), accountId: effectiveAccountId });
       rejectRoute("dm_closed", { dmPolicy, senderPhone, accountId: effectiveAccountId });
       return { kind: "ignored", reason: "dm_closed" };
     }
@@ -495,7 +496,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
           isGroup: false,
         });
         log.info("DM contact not approved (pairing policy), saved as pending", {
-          senderPhone,
+          sender: logRef(senderPhone),
           accountId: effectiveAccountId,
           canonicalChatId,
           reviewKind: "contact",
@@ -541,10 +542,10 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
         isGroup: false,
       });
       log.warn("DM from a non-owner held: it would land in the owner's shared session", {
-        senderPhone,
+        sender: logRef(senderPhone),
         accountId: effectiveAccountId,
         canonicalChatId,
-        sessionKey: landingSessionKey,
+        session: logRef(landingSessionKey),
         reviewKind: "contact",
         isNew,
       });
@@ -572,7 +573,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
   if (agentMode !== "sentinel") {
     const checkId = isGroup ? chatJid : senderPhone;
     if (!isContactAllowedForAgent(checkId, matched.agent.id)) {
-      log.info("Contact not allowed for agent", { checkId, agentId: matched.agent.id });
+      log.info("Contact not allowed for agent", { check: logRef(checkId), agentId: matched.agent.id });
       rejectRoute("agent_contact_scope_denied", { checkId, agentId: matched.agent.id, isGroup });
       return { kind: "ignored", reason: "agent_contact_scope_denied" };
     }
@@ -629,7 +630,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
     // are the sole attach source of truth.
     log.warn("Failed to record session_chat_subscription", {
       chatId: canonicalChatId,
-      sessionKey: resolved.sessionKey,
+      session: logRef(resolved.sessionKey),
       error: error instanceof Error ? error.message : String(error),
     });
   }

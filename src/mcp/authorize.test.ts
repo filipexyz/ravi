@@ -332,8 +332,12 @@ describe("authorizeMcpUse denial records", () => {
       expect(denial.subjectId).toBe(AGENT);
       expect(denial.detail?.mcpServer).toEqual({ name: "github", source: "gateway" });
     }
-    expect(denials[0]?.detail).toMatchObject({ mcpCode: "audience", mcpSurface: "call" });
-    expect(denials[1]?.detail).toMatchObject({ mcpCode: "capability", mcpTool: "create_issue" });
+    expect(denials[0]?.detail).toMatchObject({ mcpCode: "audience", mcpSurface: "call", blockType: "mcp_audience" });
+    expect(denials[1]?.detail).toMatchObject({
+      mcpCode: "capability",
+      mcpTool: "create_issue",
+      blockType: "mcp_capability",
+    });
   });
 
   it("passes the code, surface and exposed name to the recorder", () => {

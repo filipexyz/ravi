@@ -12,10 +12,12 @@ import {
   buildChannelRunnerReleaseCheck,
   buildNativeChannelRuntimeCheck,
   buildAgentIdentityHygieneReport,
+  buildHeldMessagesReport,
   buildRuntimeCredentialPoolsCheck,
   inspectDoctor,
   probeDoctorRunnerAdapters,
   runDoctor,
+  buildContactSandboxCheck,
 } from "./doctor.js";
 
 const tempDirs: string[] = [];
@@ -269,6 +271,7 @@ function makeHealthyDeps() {
     inspectRuntimeCredentialPools: () => [],
     listRetiredAgentPlatformIdentities: () => [],
     listAgentContactIdentityConflicts: () => [],
+    listHeldMessageSummaries: () => [],
     inspectManagedRuntime: () => null,
     probeChannelRunnerAdapters: async () => null,
   };
@@ -2016,6 +2019,38 @@ describe("mcp.native_unregistered", () => {
   });
 });
 
+describe("buildHeldMessagesReport", () => {
+  const NOW = 1_800_000_000_000;
+
+  it("is ok when no line holds a message", () => {
+    expect(buildHeldMessagesReport([], NOW)).toMatchObject({ id: "channels.held_messages", status: "ok" });
+    expect(buildHeldMessagesReport([{ channelInstance: "hana", count: 0, reasons: [] }], NOW).status).toBe("ok");
+  });
+
+  it("warns with the count, the reasons and the age of the oldest held message, never message data", () => {
+    const check = buildHeldMessagesReport(
+      [
+        {
+          channelInstance: "hana",
+          count: 4,
+          oldestHeldAt: NOW - 90 * 60_000,
+          lastHeldAt: NOW - 60_000,
+          reasons: [
+            { reason: "ingress_failed", count: 3 },
+            { reason: "native_media_unsupported", count: 1 },
+          ],
+        },
+      ],
+      NOW,
+    );
+    expect(check.status).toBe("warn");
+    expect(check.summary).toBe("4 message(s) held across 1 channel line(s)");
+    expect(check.details).toEqual([
+      "hana: 4 held (ingress_failed 3, native_media_unsupported 1), oldest held 90 min ago",
+    ]);
+  });
+});
+
 describe("buildAgentIdentityHygieneReport", () => {
   const retired = {
     id: "pi_retired1",
@@ -2150,5 +2185,59 @@ describe("buildRuntimeCredentialPoolsCheck", () => {
 
   it("passes with no managed credentials", () => {
     expect(buildRuntimeCredentialPoolsCheck([], NOW).status).toBe("ok");
+  });
+});
+
+describe("doctor: codex contact sandbox (off by default since 02/12)", () => {
+  it("lists the codex agents whose contacts run in the agent's own sandbox, and how to turn it on", () => {
+    const check = buildContactSandboxCheck([
+      { id: "nba-front", provider: "codex", defaults: null },
+      { id: "cassia", provider: "codex", defaults: { runtimePermissions: { contactSandbox: "agent" } } },
+      { id: "locked", provider: "codex", defaults: { runtimePermissions: { contactSandbox: "restricted" } } },
+      { id: "chat", provider: "claude", defaults: null },
+    ]);
+    expect(check.id).toBe("agents.contact_sandbox");
+    expect(check.status).toBe("ok");
+    expect(check.severity).toBe("info");
+    expect(check.details).toEqual(["nba-front", "cassia"]);
+    expect(check.fixHint).toContain("--contact-sandbox restricted --execute");
+    expect(check.data).toMatchObject({ codexAgents: 3, restrictedAgents: 1 });
+  });
+
+  it("says nothing to fix when every codex agent is restricted or there is none", () => {
+    expect(buildContactSandboxCheck([{ id: "chat", provider: "claude", defaults: null }]).summary).toBe(
+      "no codex agents",
+    );
+    const all = buildContactSandboxCheck([
+      { id: "locked", provider: "codex", defaults: { runtimePermissions: { contactSandbox: "restricted" } } },
+    ]);
+    expect(all.severity).toBeUndefined();
+    expect(all.details).toBeUndefined();
+  });
+});
+
+describe("doctor: contact sandbox check, unknown values and unresolved providers", () => {
+  it("names a codex agent whose stored contactSandbox nobody understands, kept as restricted", () => {
+    const check = buildContactSandboxCheck([
+      { id: "typo", provider: "codex", defaults: { runtimePermissions: { contactSandbox: "yes" } } },
+      { id: "bool", provider: "codex", defaults: { runtimePermissions: { contactSandbox: false } } },
+    ]);
+    expect(check.data).toMatchObject({ openAgents: [], unknownValueAgents: ["typo", "bool"], restrictedAgents: 2 });
+    expect(check.severity).toBe("info");
+    expect(check.details?.join("\n")).toContain("unknown contactSandbox value kept as restricted (fail closed): typo");
+  });
+
+  it("falls back to the stored provider when the provider cannot be resolved, and says why", () => {
+    const check = buildContactSandboxCheck(
+      [
+        { id: "broken", provider: "codex", defaults: null },
+        { id: "other", provider: "claude", defaults: null },
+      ],
+      () => {
+        throw new Error("model preset not found");
+      },
+    );
+    expect(check.data).toMatchObject({ codexAgents: 1, openAgents: ["broken"] });
+    expect(check.details).toContain("provider unresolved, used stored value: broken: Error: model preset not found");
   });
 });

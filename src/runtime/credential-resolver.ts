@@ -5,6 +5,7 @@ import { selectRuntimeCredential, type RuntimeCredentialSelectionResult } from "
 import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import { applyRuntimeCredentialShapeInvalid } from "./credential-store.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
+import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.js";
 import type {
   RuntimeCredentialAttemptBinding,
   RuntimeCredentialRecord,
@@ -26,9 +27,60 @@ export interface RuntimeCredentialResolveOptions extends RuntimeCredentialSelect
   refreshPool?: boolean;
 }
 
-export async function resolveRuntimeCredentialAttemptBinding(
+/**
+ * The selection request every caller sends the pool. A request without an
+ * upstream gets the one a real turn derives for its provider and model
+ * (`credential-upstream`): the probe used to omit it, so a credential pinned to
+ * `anthropic` was refused as `upstream_mismatch` while the next real turn would
+ * have used it.
+ */
+export function normalizeRuntimeCredentialSelectionRequest<T extends RuntimeCredentialSelectionRequest>(
+  request: T,
+  env: Record<string, string | undefined> = process.env,
+): T & { upstreamProvider?: string } {
+  if (request.upstreamProvider?.trim()) return request;
+  const upstreamProvider = resolveRuntimeCredentialUpstreamProvider(request.runtimeProvider, request.model, env);
+  return upstreamProvider ? { ...request, upstreamProvider } : request;
+}
+
+export interface RuntimeCredentialResolutionPreview {
+  request: RuntimeCredentialSelectionRequest;
+  /** The credential a start with this request would bind, after the same secret checks. */
+  selected: RuntimeCredentialRecord | null;
+  candidates: RuntimeCredentialRecord[];
+  rejected: RuntimeCredentialSelectionResult["rejected"];
+  managedPoolConfigured: boolean;
+}
+
+/**
+ * Read-only twin of {@link resolveRuntimeCredentialAttemptBinding}: the same
+ * normalized request, the same pool filter and the same per-candidate secret
+ * checks, without refreshing the pool, reserving an attempt or recording a
+ * shape failure. When the preview selects a credential, a start resolves it;
+ * when it does not, `rejected` says why for each one.
+ */
+export function previewRuntimeCredentialResolution(
   options: RuntimeCredentialResolveOptions,
+): RuntimeCredentialResolutionPreview {
+  const env = options.env ?? process.env;
+  const request = normalizeRuntimeCredentialSelectionRequest(options, env);
+  const selection = selectRuntimeCredential(request);
+  const rejected = [...selection.rejected];
+  const managedPoolConfigured = selection.candidates.length > 0 || selection.rejected.length > 0;
+  for (const candidate of selection.candidates) {
+    const evaluation = evaluateRuntimeCredentialBinding(candidate, env);
+    if (evaluation.ok) {
+      return { request, selected: candidate, candidates: selection.candidates, rejected, managedPoolConfigured };
+    }
+    rejected.push(rejectionFromEvaluation(candidate, evaluation));
+  }
+  return { request, selected: null, candidates: selection.candidates, rejected, managedPoolConfigured };
+}
+
+export async function resolveRuntimeCredentialAttemptBinding(
+  rawOptions: RuntimeCredentialResolveOptions,
 ): Promise<RuntimeCredentialResolutionResult> {
+  const options = normalizeRuntimeCredentialSelectionRequest(rawOptions, rawOptions.env ?? process.env);
   if (options.refreshPool !== false) {
     await refreshRuntimeCredentialPool({ ...options, reason: "preselect" });
   }
@@ -74,11 +126,7 @@ export async function resolveRuntimeCredentialAttemptBinding(
             managedPoolConfigured,
           };
         }
-        rejected.push({
-          credentialId: candidate.id,
-          label: candidate.label,
-          reason: attempt.reason,
-        });
+        rejected.push(rejectionFromEvaluation(candidate, attempt));
       }
 
       return {
@@ -244,15 +292,47 @@ export function serializeRuntimeCredentialAttemptBinding(binding: RuntimeCredent
   };
 }
 
+type RuntimeCredentialBindingEvaluation =
+  | { ok: true; binding: RuntimeCredentialAttemptBinding }
+  | { ok: false; reason: string; detail?: string; shapeMismatchMessage?: string };
+
+function rejectionFromEvaluation(
+  credential: RuntimeCredentialRecord,
+  evaluation: Extract<RuntimeCredentialBindingEvaluation, { ok: false }>,
+): RuntimeCredentialSelectionResult["rejected"][number] {
+  return {
+    credentialId: credential.id,
+    label: credential.label,
+    reason: evaluation.reason,
+    ...(evaluation.detail ? { detail: evaluation.detail } : {}),
+  };
+}
+
 function tryResolveAttemptBinding(
   db: ReturnType<typeof getDb>,
   credential: RuntimeCredentialRecord,
   env: Record<string, string | undefined>,
-): { ok: true; binding: RuntimeCredentialAttemptBinding } | { ok: false; reason: string } {
+): RuntimeCredentialBindingEvaluation {
+  const evaluation = evaluateRuntimeCredentialBinding(credential, env);
+  if (!evaluation.ok && evaluation.shapeMismatchMessage) {
+    applyRuntimeCredentialShapeInvalid(db, credential.id, evaluation.shapeMismatchMessage);
+  }
+  return evaluation;
+}
+
+/** Pure: resolves a candidate's secret bindings from `env` without writing anything. */
+function evaluateRuntimeCredentialBinding(
+  credential: RuntimeCredentialRecord,
+  env: Record<string, string | undefined>,
+): RuntimeCredentialBindingEvaluation {
   const resolvedEnv: Record<string, string> = {};
 
   if (credential.authMethod === "model-broker") {
-    return { ok: false, reason: "model_broker_requires_route_lease" };
+    return {
+      ok: false,
+      reason: "model_broker_requires_route_lease",
+      detail: "credential is served by a model broker and needs a route lease, which only a real turn takes",
+    };
   }
 
   for (const binding of credential.bindings) {
@@ -270,8 +350,12 @@ function tryResolveAttemptBinding(
       value,
     });
     if (!mismatch) continue;
-    applyRuntimeCredentialShapeInvalid(db, credential.id, mismatch.message);
-    return { ok: false, reason: mismatch.reason };
+    return {
+      ok: false,
+      reason: mismatch.reason,
+      detail: `secret bound to ${maskEnvNameForText(targetName)} does not have the shape ${credential.authMethod ?? "this credential"} expects`,
+      shapeMismatchMessage: mismatch.message,
+    };
   }
 
   return {
@@ -296,11 +380,12 @@ function tryResolveAttemptBinding(
 function resolveSecretBinding(
   binding: RuntimeCredentialSecretBinding,
   env: Record<string, string | undefined>,
-): { ok: true; value: string } | { ok: false; reason: string } {
+): { ok: true; value: string } | { ok: false; reason: string; detail: string } {
   if (binding.sourceKind !== "env" || !binding.secretRef.startsWith("env:")) {
     return {
       ok: false,
       reason: `unsupported_secret_source:${binding.sourceKind}:${binding.targetKind}`,
+      detail: `secret source ${binding.sourceKind} cannot be resolved for a ${binding.targetKind} binding`,
     };
   }
 
@@ -310,6 +395,7 @@ function resolveSecretBinding(
     return {
       ok: false,
       reason: `missing_secret:${redactSecretRef(binding.secretRef)}`,
+      detail: `environment variable ${maskEnvNameForText(envName)} is not set in the process that resolves the credential (the daemon reads it from its .env file)`,
     };
   }
   return { ok: true, value };
@@ -320,6 +406,12 @@ function redactSecretRef(secretRef: string): string {
   if (secretRef.startsWith("file:")) return `file:${redactPath(secretRef.slice(5))}`;
   const [kind] = secretRef.split(":", 1);
   return kind ? `${kind}:[redacted]` : "[redacted]";
+}
+
+/** Env var name for human text: the first two segments and an asterisk, no brackets the diagnostic redactor would swallow. */
+function maskEnvNameForText(value: string): string {
+  const parts = value.split("_");
+  return parts.length <= 2 ? value : `${parts[0]}_${parts[1]}_*`;
 }
 
 function redactEnvName(value: string): string {

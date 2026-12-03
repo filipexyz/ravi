@@ -19,7 +19,7 @@ const REQUIRED_COMPANIONS = ["WHY.md", "RUNBOOK.md", "CHECKS.md"] as const;
  * Each prefix maps to a list of known test file glob patterns.
  */
 export const RUNTIME_PATH_MAP: Record<string, string[]> = {
-  "src/channels/health.ts": ["src/channels/health.test.ts"],
+  "src/channels/health.ts": ["src/channels/health.test.ts", "src/cli/commands/channels.test.ts"],
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   // The full loop of a native WhatsApp line (real components, fake WhatsApp server): its harness changes with it.
@@ -182,6 +182,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/cli/commands/whatsapp-pair.test.ts",
     // Subscription x route's forced session, decided once for the Slack service and the Omni consumer.
     "src/channels/subscription-precedence.test.ts",
+    // What a line holds (answered retry, not accepted since): the durable registry and the WhatsApp adapter (WA-6).
+    "src/channels/held-messages.test.ts",
+    "src/channels/whatsapp/held-recorder.test.ts",
   ],
   "src/omni/": [
     // Every id the daemon sends through Omni goes to Ravi's send record.
@@ -314,9 +317,14 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Skill-grant store (dbUpsert/List/DeleteSkillGrant*) is exercised here.
     "src/cli/commands/skills.test.ts",
     "src/runtime/allowed-skills.test.ts",
+    // The held-message table of a channel line (WA-6).
+    "src/router/router-db.held-messages.test.ts",
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    // What a failed turn says: the person's sentence and reason, the operator's note, the provider vs internal split.
+    "src/runtime/public-failure.test.ts",
+    "src/runtime/person-failure-sentence.test.ts",
     "src/runtime/delivery-queue-pending-approval.test.ts",
     "src/runtime/agent-instructions.test.ts",
     "src/runtime/delivery-queue.test.ts",
@@ -329,6 +337,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/recoverable-interrupt-slot-release.test.ts",
     // Agent runtime env: the provider spawn carries no daemon secret (allowlist, per-provider login).
     "src/runtime/agent-env-policy.test.ts",
+    // Credential pool: the liveness probe, the select preview and a real turn ask the same question (derived upstream, secret checks).
+    "src/runtime/credential-probe-parity.test.ts",
     // Codex stored-session control spawns through the same env filter.
     "src/runtime/codex-control-env.test.ts",
     // Shutdown failure propagation and scoped drain evidence.
@@ -533,6 +543,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/approval/": [
     // Grant requests: the channel-free core that the approval and channel code feed.
     "src/permissions/grant-requests/service.test.ts",
+    // App install and trust approved by the owner in the channel, never a terminal.
+    "src/permissions/grant-requests/app-requests.test.ts",
+    // Operator commands (bridge, index signing) approved by the owner in the channel.
+    "src/permissions/grant-requests/owner-command-requests.test.ts",
     "src/approval/service.test.ts",
     "src/approval/grantor.test.ts",
     "src/approval/decision.test.ts",
@@ -544,6 +558,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/apps/": [
     "src/apps/permissions.test.ts",
     "src/apps/restricted-turn.test.ts",
+    "src/permissions/grant-requests/app-requests.test.ts",
+    "src/cli/commands/apps-owner-request.test.ts",
+    "src/permissions/grant-requests/owner-command-requests.test.ts",
+    "src/cli/commands/owner-command-cli.test.ts",
     "src/apps/router.test.ts",
     "src/apps/youtube/client.test.ts",
     "src/apps/youtube/credential-authority.test.ts",

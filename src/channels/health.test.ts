@@ -1,6 +1,7 @@
 import { describe, expect, it, mock } from "bun:test";
 import { JSONCodec } from "nats";
 import {
+  DEFAULT_CHANNEL_RUNNER_HEALTH_ATTEMPT_TIMEOUTS_MS,
   CHANNEL_RUNNER_HEALTH_SCHEMA_VERSION,
   channelRunnerHealthSubject,
   createChannelRunnerHealthSnapshot,
@@ -230,10 +231,10 @@ describe("channel runner health probe", () => {
 
     await expect(
       probeChannelRunnerHealth({ pid: 4242, connect: async () => failingConnection(timeoutError) }),
-    ).resolves.toEqual({ reachable: false, reason: "timeout" });
+    ).resolves.toMatchObject({ reachable: false, reason: "timeout", attempts: 2 });
     await expect(
       probeChannelRunnerHealth({ pid: 4242, connect: async () => failingConnection(noRespondersError) }),
-    ).resolves.toEqual({ reachable: false, reason: "no_responders" });
+    ).resolves.toMatchObject({ reachable: false, reason: "no_responders", attempts: 1 });
     await expect(
       probeChannelRunnerHealth({
         pid: 4242,
@@ -242,5 +243,71 @@ describe("channel runner health probe", () => {
         },
       }),
     ).resolves.toEqual({ reachable: false, reason: "nats_unavailable" });
+  });
+
+  /**
+   * WA-8 (audit of 02/12): a busy runner answered after 2.2 s to 3.6 s in 4 of 30 live reads while the probe waited
+   * 750 ms once, so `channels status` said `unreachable` and `channels start` bounced a live runner.
+   */
+  describe("a busy runner is not unreachable, a gone one still is", () => {
+    const timeoutError = () => Object.assign(new Error("request timeout"), { code: "TIMEOUT" });
+    /** A runner that answers `delayMs` after the request: a request whose wait is shorter times out. */
+    function busyRunner(delayMs: number, clock: { now: number }) {
+      const timeouts: number[] = [];
+      const snapshot = createChannelRunnerHealthSnapshot(runtimeStatus(), 1_721_563_203_000);
+      return {
+        timeouts,
+        connection: {
+          request: async (_subject: string, _data: Uint8Array, options: { timeout: number }) => {
+            timeouts.push(options.timeout);
+            if (options.timeout < delayMs) {
+              clock.now += options.timeout;
+              throw timeoutError();
+            }
+            clock.now += delayMs;
+            return { data: codec.encode(snapshot) };
+          },
+        } satisfies ChannelRunnerHealthRequestConnection,
+      };
+    }
+
+    it("a runner that answers in 2.4 s is reachable: the second, longer attempt gets the answer", async () => {
+      const clock = { now: 0 };
+      const runner = busyRunner(2_400, clock);
+      const result = await probeChannelRunnerHealth({
+        pid: 4242,
+        connect: async () => runner.connection,
+        now: () => clock.now,
+      });
+      expect(result.reachable).toBe(true);
+      expect(runner.timeouts).toEqual([...DEFAULT_CHANNEL_RUNNER_HEALTH_ATTEMPT_TIMEOUTS_MS]);
+    });
+
+    it("a runner that never answers is unreachable, with the whole wait and the attempts", async () => {
+      const clock = { now: 0 };
+      const runner = busyRunner(Number.POSITIVE_INFINITY, clock);
+      const result = await probeChannelRunnerHealth({
+        pid: 4242,
+        connect: async () => runner.connection,
+        now: () => clock.now,
+      });
+      expect(result).toEqual({ reachable: false, reason: "timeout", waitedMs: 6_500, attempts: 2 });
+    });
+
+    it("nobody listening (a runner that is gone) fails at once, without a second attempt", async () => {
+      const calls: number[] = [];
+      const result = await probeChannelRunnerHealth({
+        pid: 4242,
+        connect: async () => ({
+          request: async (_subject: string, _data: Uint8Array, options: { timeout: number }) => {
+            calls.push(options.timeout);
+            throw Object.assign(new Error("503"), { code: "503" });
+          },
+        }),
+        now: () => 0,
+      });
+      expect(result).toEqual({ reachable: false, reason: "no_responders", waitedMs: 0, attempts: 1 });
+      expect(calls).toHaveLength(1);
+    });
   });
 });

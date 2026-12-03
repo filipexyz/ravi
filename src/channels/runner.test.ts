@@ -1,4 +1,5 @@
 import * as closeAllDbs from "../db/close-all.js";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "../runtime/person-failure-sentence.js";
 import * as natsConnection from "../nats.js";
 import { describe, expect, it, mock, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -457,7 +458,7 @@ describe("channel runner native delivery registry", () => {
           }),
           content: {
             type: "text",
-            text: "The agent could not complete this request because of an internal error.",
+            text: `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.internalFinal}`,
             format: "markdown",
           },
         }),

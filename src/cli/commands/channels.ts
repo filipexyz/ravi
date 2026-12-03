@@ -65,7 +65,7 @@ import {
 } from "../../router/router-db.js";
 import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { logger } from "../../utils/logger.js";
-import { Arg, CliOnly, Command, CommandAccess, Group, Option, Returns, Scope } from "../decorators.js";
+import { Arg, CliOnly, Command, CommandAccess, Entrypoint, Group, Option, Returns, Scope } from "../decorators.js";
 import { fail } from "../context.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import { jsonObjectSchema, strictCliOffsetPaginationSchema } from "../return-schemas.js";
@@ -97,6 +97,15 @@ const channelAdapterHealthReturnSchema = z
     connectedAt: z.number().optional(),
     lastPongAt: z.number().optional(),
     reconnectCount: z.number().int().nonnegative().optional(),
+    held: z
+      .object({
+        count: z.number().int().nonnegative(),
+        oldestHeldAt: z.number().optional(),
+        lastHeldAt: z.number().optional(),
+        reasons: z.array(z.object({ reason: z.string(), count: z.number().int().nonnegative() }).strict()),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -151,6 +160,12 @@ const channelsHealthReturnSchema = z
     reachable: z.boolean(),
     checkedAt: z.number(),
     reason: z.string().optional(),
+    /** Unreachable only: how long the CLI waited for the runner's answer, across attempts. */
+    waitedMs: z.number().int().nonnegative().optional(),
+    /** Unreachable only: how many health requests were sent. */
+    attempts: z.number().int().nonnegative().optional(),
+    /** Unreachable only: what the reason means, in words (no answer in N ms from a live process, or nobody listening). */
+    detail: z.string().optional(),
   })
   .strict();
 
@@ -569,7 +584,15 @@ export async function buildChannelsLiveStatusJson(
     }
     return {
       ...payload,
-      health: { status: "unreachable", reachable: false, checkedAt, reason: result.reason },
+      health: {
+        status: "unreachable",
+        reachable: false,
+        checkedAt,
+        reason: result.reason,
+        ...(result.waitedMs !== undefined ? { waitedMs: result.waitedMs } : {}),
+        ...(result.attempts !== undefined ? { attempts: result.attempts } : {}),
+        detail: unreachableRunnerDetail(result, channels.pid),
+      },
       runner: null,
     };
   }
@@ -590,6 +613,41 @@ export async function buildChannelsLiveStatusJson(
     },
     runner: result.snapshot,
   };
+}
+
+/** `3 held (native_media_unsupported 2, ingress_failed 1)`: the count and the stable reasons, never message data. */
+export function formatHeldMessages(held: {
+  count: number;
+  reasons: ReadonlyArray<{ reason: string; count: number }>;
+}): string {
+  const reasons = held.reasons.map((entry) => `${entry.reason} ${entry.count}`).join(", ");
+  return `${held.count} held${reasons ? ` (${reasons})` : ""}`;
+}
+
+/**
+ * What an unreachable runner means, in words. A `timeout` comes from a process PM2 still shows online that did not
+ * answer in time (alive and busy, or stuck); `no_responders` means nothing listens on that process's health subject
+ * (it is gone or has not subscribed yet). Neither carries anything but the PID and the wait.
+ */
+export function unreachableRunnerDetail(
+  result: { reason: string; waitedMs?: number; attempts?: number },
+  pid: number,
+): string {
+  switch (result.reason) {
+    case "timeout": {
+      const waited = result.waitedMs !== undefined ? `${result.waitedMs} ms` : "the wait";
+      const tries = result.attempts !== undefined && result.attempts > 1 ? ` (${result.attempts} attempts)` : "";
+      return `no answer in ${waited}${tries} from PID ${pid}, which PM2 shows online: the runner is alive but busy or stuck`;
+    }
+    case "no_responders":
+      return `nothing listens on the health subject of PID ${pid}: the runner is gone or has not subscribed yet`;
+    case "nats_unavailable":
+      return "NATS is unavailable from this process: the runner's health could not be asked";
+    case "pid_mismatch":
+      return `the answer came from another runner than PID ${pid}`;
+    default:
+      return "the runner's answer could not be read";
+  }
 }
 
 function requirePm2(): void {
@@ -1134,10 +1192,12 @@ export class ChannelsCommands {
     for (const warning of payload.warnings as string[]) console.warn(warning);
     const health = payload.health as Record<string, unknown>;
     console.log(`  health: ${String(health.status)}${health.reason ? ` (${String(health.reason)})` : ""}`);
+    if (typeof health.detail === "string") console.log(`    ${health.detail}`);
     const runner = payload.runner as ChannelRunnerHealthSnapshot | null;
     for (const adapter of runner?.adapters ?? []) {
       const why = [adapter.reason, adapter.detail].filter(Boolean).join(": ");
-      console.log(`  ${adapter.id}: ${adapter.status}${why ? ` (${why})` : ""}`);
+      const held = adapter.held && adapter.held.count > 0 ? ` · ${formatHeldMessages(adapter.held)}` : "";
+      console.log(`  ${adapter.id}: ${adapter.status}${why ? ` (${why})` : ""}${held}`);
     }
     return payload;
   }
@@ -1153,7 +1213,7 @@ export class ChannelsCommands {
   @Command({ name: "run", description: "Run channel runner in foreground (used by PM2)" })
   @CommandAccess({ kind: "mutate", resource: "channels", action: "run", risk: "high" })
   @Scope("open")
-  @CliOnly()
+  @Entrypoint({ control: "ravi channels status, ravi channels restart" })
   async run() {
     await runChannelRunnerFromEnv();
   }

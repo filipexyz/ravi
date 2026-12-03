@@ -1,4 +1,5 @@
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { getRecentHistory } from "../db.js";
@@ -1377,7 +1378,7 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
       {
         topic: "ravi.session.recovery-loop.response",
         data: expect.objectContaining({
-          response: "Error: The agent could not respond right now. Send another message to try again.",
+          response: `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`,
           target: expect.objectContaining({ channel: "slack", chatId: "C123" }),
         }),
       },
@@ -5953,6 +5954,8 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       const heartbeat = dispatcher.handlePromptImmediate("knowledge-heartbeat", {
         prompt: "check HEARTBEAT.md",
         _heartbeat: true,
+        // A producer cannot claim the operator reads alone: the dispatcher decides.
+        _operatorPrivateReader: true,
       });
       await new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -5972,6 +5975,9 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       expect(heartbeatPrompt._runtimePrompt).toContain(`${KNOWLEDGE_AUDIENCE_LINES.none}\ncheck HEARTBEAT.md`);
       expect(heartbeatPrompt._runtimePrompt).not.toContain("audience=operator");
       expect(heartbeatPrompt._runtimePrompt?.split("[knowledge]")).toHaveLength(2);
+      // Who reads a failed turn's cause is decided by the dispatcher, never by the producer.
+      expect(cliPrompt._operatorPrivateReader).toBe(true);
+      expect(heartbeatPrompt._operatorPrivateReader).toBeUndefined();
 
       dispatcher.shutdownAll();
       await Promise.all([cli, heartbeat]);
@@ -6846,5 +6852,96 @@ describe("stateless observer deliveries (memory none)", () => {
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
+  });
+});
+
+describe("RuntimeSessionDispatcher reads an owner claim before any agent", () => {
+  const SESSION = "agent:main:main";
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-owner-claim-dispatch-");
+    configStore.refresh();
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function intake() {
+    const emitted: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    const admitted: RuntimeLaunchPrompt[] = [];
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (topic, data) => {
+        emitted.push({ topic, data: data as Record<string, unknown> });
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "test-model",
+      crashRecovery: crashRecoveryStub,
+    });
+    (
+      dispatcher as unknown as { handlePromptImmediate: typeof dispatcher.handlePromptImmediate }
+    ).handlePromptImmediate = mock(async (_sessionName: string, prompt: RuntimeLaunchPrompt) => {
+      admitted.push(prompt);
+    });
+    return { dispatcher, admitted, emitted };
+  }
+
+  const direct = (text: string, phone: string, extra: Partial<RuntimeLaunchPrompt> = {}): RuntimeLaunchPrompt =>
+    ({
+      prompt: text,
+      _agentId: "main",
+      source: { channel: "whatsapp", accountId: "acct", chatId: `${phone}@s.whatsapp.net` },
+      context: {
+        channelId: "whatsapp",
+        channelName: "WhatsApp",
+        accountId: "acct",
+        chatId: `${phone}@s.whatsapp.net`,
+        messageId: "m1",
+        senderId: phone,
+        isGroup: false,
+        timestamp: Date.now(),
+      },
+      ...extra,
+    }) as RuntimeLaunchPrompt;
+
+  it("takes the code from a direct message, answers in the chat and never admits it to the agent", async () => {
+    const { seedApprovalContact, APPROVAL_TEST_STRANGER_PHONE } = await import("../approval/test-support.js");
+    const { issueOwnerClaimCode, currentOwnerContactIds } = await import("../permissions/owner-claim/service.js");
+    const contact = seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Future owner", tags: [] });
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" });
+    const { dispatcher, admitted, emitted } = intake();
+
+    await dispatcher.handlePrompt(SESSION, direct(issued.code, APPROVAL_TEST_STRANGER_PHONE));
+
+    expect(admitted).toEqual([]);
+    expect(currentOwnerContactIds()).toEqual([contact.id]);
+    const replies = emitted.filter((event) => event.topic === `ravi.session.${SESSION}.response`);
+    expect(replies).toHaveLength(1);
+    expect(String(replies[0]?.data.response)).not.toContain(issued.code);
+    expect((replies[0]?.data.target as { chatId: string } | undefined)?.chatId).toBe(
+      `${APPROVAL_TEST_STRANGER_PHONE}@s.whatsapp.net`,
+    );
+  });
+
+  it("lets a relay carrying the code, and any message while no code is live, through to the agent untouched", async () => {
+    const { seedApprovalContact, APPROVAL_TEST_STRANGER_PHONE } = await import("../approval/test-support.js");
+    const { issueOwnerClaimCode, currentOwnerContactIds } = await import("../permissions/owner-claim/service.js");
+    seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Future owner", tags: [] });
+    const { dispatcher, admitted } = intake();
+
+    await dispatcher.handlePrompt(SESSION, direct("ABCD-EFGH-JKMN", APPROVAL_TEST_STRANGER_PHONE));
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" });
+    await dispatcher.handlePrompt(
+      SESSION,
+      direct(issued.code, APPROVAL_TEST_STRANGER_PHONE, { _turnOrigin: buildSessionRelayTurnOrigin("ask") }),
+    );
+
+    expect(admitted).toHaveLength(2);
+    expect(currentOwnerContactIds()).toEqual([]);
   });
 });

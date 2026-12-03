@@ -1397,6 +1397,26 @@ class AgentsUpdateReturn {
 
 AgentsUpdateReturn agentsUpdateReturnFromJson(Object? json) => AgentsUpdateReturn.fromJsonValue(json);
 
+class AppsAllowOptions {
+  const AppsAllowOptions({this.agent, this.execute});
+
+  final String? agent;
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef AppsAllowReturn = RaviJson;
+
+AppsAllowReturn appsAllowReturnFromJson(Object? json) => RaviJson.from(json);
+
 class AppsCheckReturn {
   const AppsCheckReturn({required this.checked, required this.ok, required this.results});
 
@@ -1591,6 +1611,62 @@ class AppsImportCliReturn {
 
 AppsImportCliReturn appsImportCliReturnFromJson(Object? json) => AppsImportCliReturn.fromJsonValue(json);
 
+class AppsIndexSignOptions {
+  const AppsIndexSignOptions({this.execute, this.key});
+
+  final bool? execute;
+  final String? key;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (key != null) {
+      into["key"] = RaviJson.from(key);
+    }
+  }
+}
+
+typedef AppsIndexSignReturn = RaviJson;
+
+AppsIndexSignReturn appsIndexSignReturnFromJson(Object? json) => RaviJson.from(json);
+
+class AppsInstallOptions {
+  const AppsInstallOptions({this.allow, this.allowCode, this.execute, this.from, this.trust, this.version});
+
+  final String? allow;
+  final bool? allowCode;
+  final bool? execute;
+  final String? from;
+  final bool? trust;
+  final String? version;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (allow != null) {
+      into["allow"] = RaviJson.from(allow);
+    }
+    if (allowCode != null) {
+      into["allowCode"] = RaviJson.from(allowCode);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (from != null) {
+      into["from"] = RaviJson.from(from);
+    }
+    if (trust != null) {
+      into["trust"] = RaviJson.from(trust);
+    }
+    if (version != null) {
+      into["version"] = RaviJson.from(version);
+    }
+  }
+}
+
+typedef AppsInstallReturn = RaviJson;
+
+AppsInstallReturn appsInstallReturnFromJson(Object? json) => RaviJson.from(json);
+
 class AppsListOptions {
   const AppsListOptions({this.limit, this.offset, this.source});
 
@@ -1694,6 +1770,58 @@ class AppsRefreshReturn {
 }
 
 AppsRefreshReturn appsRefreshReturnFromJson(Object? json) => AppsRefreshReturn.fromJsonValue(json);
+
+class AppsRevokeOptions {
+  const AppsRevokeOptions({this.agent});
+
+  final String? agent;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+  }
+}
+
+class AppsRevokeReturn {
+  const AppsRevokeReturn({required this.agent, required this.changed, this.exposedTo, required this.id});
+
+  final String agent;
+  final bool changed;
+  final List<String>? exposedTo;
+  final String id;
+
+  factory AppsRevokeReturn.fromJson(Map<String, Object?> json) {
+    return AppsRevokeReturn(
+      agent: raviJsonAsString(json["agent"]),
+      changed: raviJsonAsBool(json["changed"]),
+      exposedTo: json["exposedTo"] == null ? null : raviJsonAsList(json["exposedTo"], raviJsonAsString),
+      id: raviJsonAsString(json["id"]),
+    );
+  }
+
+  static AppsRevokeReturn fromJsonValue(Object? json) {
+    return AppsRevokeReturn.fromJson(raviJsonObject(json, "AppsRevokeReturn"));
+  }
+}
+
+AppsRevokeReturn appsRevokeReturnFromJson(Object? json) => AppsRevokeReturn.fromJsonValue(json);
+
+class AppsRollbackOptions {
+  const AppsRollbackOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef AppsRollbackReturn = RaviJson;
+
+AppsRollbackReturn appsRollbackReturnFromJson(Object? json) => RaviJson.from(json);
 
 class AppsRunOptions {
   const AppsRunOptions({this.execute});
@@ -1906,6 +2034,92 @@ class AppsShowReturn {
 }
 
 AppsShowReturn appsShowReturnFromJson(Object? json) => AppsShowReturn.fromJsonValue(json);
+
+class AppsTrustOptions {
+  const AppsTrustOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef AppsTrustReturn = RaviJson;
+
+AppsTrustReturn appsTrustReturnFromJson(Object? json) => RaviJson.from(json);
+
+class AppsUninstallReturn {
+  const AppsUninstallReturn({required this.id, required this.trash, required this.uninstalled, required this.version});
+
+  final String id;
+  final String trash;
+  final bool uninstalled;
+  final String version;
+
+  factory AppsUninstallReturn.fromJson(Map<String, Object?> json) {
+    return AppsUninstallReturn(
+      id: raviJsonAsString(json["id"]),
+      trash: raviJsonAsString(json["trash"]),
+      uninstalled: raviJsonAsBool(json["uninstalled"]),
+      version: raviJsonAsString(json["version"]),
+    );
+  }
+
+  static AppsUninstallReturn fromJsonValue(Object? json) {
+    return AppsUninstallReturn.fromJson(raviJsonObject(json, "AppsUninstallReturn"));
+  }
+}
+
+AppsUninstallReturn appsUninstallReturnFromJson(Object? json) => AppsUninstallReturn.fromJsonValue(json);
+
+class AppsUntrustReturn {
+  const AppsUntrustReturn({required this.changed, required this.id, required this.trusted});
+
+  final bool changed;
+  final String id;
+  final bool trusted;
+
+  factory AppsUntrustReturn.fromJson(Map<String, Object?> json) {
+    return AppsUntrustReturn(
+      changed: raviJsonAsBool(json["changed"]),
+      id: raviJsonAsString(json["id"]),
+      trusted: raviJsonAsBool(json["trusted"]),
+    );
+  }
+
+  static AppsUntrustReturn fromJsonValue(Object? json) {
+    return AppsUntrustReturn.fromJson(raviJsonObject(json, "AppsUntrustReturn"));
+  }
+}
+
+AppsUntrustReturn appsUntrustReturnFromJson(Object? json) => AppsUntrustReturn.fromJsonValue(json);
+
+class AppsUpdateOptions {
+  const AppsUpdateOptions({this.execute, this.now, this.version});
+
+  final bool? execute;
+  final bool? now;
+  final String? version;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (now != null) {
+      into["now"] = RaviJson.from(now);
+    }
+    if (version != null) {
+      into["version"] = RaviJson.from(version);
+    }
+  }
+}
+
+typedef AppsUpdateReturn = RaviJson;
+
+AppsUpdateReturn appsUpdateReturnFromJson(Object? json) => RaviJson.from(json);
 
 class AppsVerifyReturn {
   const AppsVerifyReturn({required this.apps, required this.ok});
@@ -5802,6 +6016,54 @@ class BasesViewsUpdateReturn {
 }
 
 BasesViewsUpdateReturn basesViewsUpdateReturnFromJson(Object? json) => BasesViewsUpdateReturn.fromJsonValue(json);
+
+class BridgeEnrollOptions {
+  const BridgeEnrollOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef BridgeEnrollReturn = RaviJson;
+
+BridgeEnrollReturn bridgeEnrollReturnFromJson(Object? json) => RaviJson.from(json);
+
+class BridgeInitOptions {
+  const BridgeInitOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef BridgeInitReturn = RaviJson;
+
+BridgeInitReturn bridgeInitReturnFromJson(Object? json) => RaviJson.from(json);
+
+class BridgeRevokeOptions {
+  const BridgeRevokeOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef BridgeRevokeReturn = RaviJson;
+
+BridgeRevokeReturn bridgeRevokeReturnFromJson(Object? json) => RaviJson.from(json);
 
 class BridgesCreateOptions {
   const BridgesCreateOptions({this.allow, this.console, this.description, this.name, this.project, this.session});
@@ -14159,6 +14421,34 @@ class DaemonUpdateReturn {
 
 DaemonUpdateReturn daemonUpdateReturnFromJson(Object? json) => DaemonUpdateReturn.fromJsonValue(json);
 
+class DbPruneOptions {
+  const DbPruneOptions({this.checkpoint, this.dryRun, this.execute, this.vacuum});
+
+  final bool? checkpoint;
+  final bool? dryRun;
+  final bool? execute;
+  final bool? vacuum;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (checkpoint != null) {
+      into["checkpoint"] = RaviJson.from(checkpoint);
+    }
+    if (dryRun != null) {
+      into["dryRun"] = RaviJson.from(dryRun);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (vacuum != null) {
+      into["vacuum"] = RaviJson.from(vacuum);
+    }
+  }
+}
+
+typedef DbPruneReturn = RaviJson;
+
+DbPruneReturn dbPruneReturnFromJson(Object? json) => RaviJson.from(json);
+
 class DecisionsAnswerOptions {
   const DecisionsAnswerOptions({this.by, this.execute, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
 
@@ -20509,6 +20799,48 @@ class ObserversShowReturn {
 
 ObserversShowReturn observersShowReturnFromJson(Object? json) => ObserversShowReturn.fromJsonValue(json);
 
+class OwnerClaimOptions {
+  const OwnerClaimOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+class OwnerClaimReturn {
+  const OwnerClaimReturn({required this.boundToContactId, required this.code, required this.codeId, required this.expiresAt, required this.hints, required this.issuedBy, required this.status});
+
+  final RaviJson boundToContactId;
+  final String code;
+  final String codeId;
+  final String expiresAt;
+  final List<String> hints;
+  final String issuedBy;
+  final String status;
+
+  factory OwnerClaimReturn.fromJson(Map<String, Object?> json) {
+    return OwnerClaimReturn(
+      boundToContactId: RaviJson.from(json["boundToContactId"]),
+      code: raviJsonAsString(json["code"]),
+      codeId: raviJsonAsString(json["codeId"]),
+      expiresAt: raviJsonAsString(json["expiresAt"]),
+      hints: raviJsonAsList(json["hints"], raviJsonAsString),
+      issuedBy: raviJsonAsString(json["issuedBy"]),
+      status: raviJsonAsString(json["status"]),
+    );
+  }
+
+  static OwnerClaimReturn fromJsonValue(Object? json) {
+    return OwnerClaimReturn.fromJson(raviJsonObject(json, "OwnerClaimReturn"));
+  }
+}
+
+OwnerClaimReturn ownerClaimReturnFromJson(Object? json) => OwnerClaimReturn.fromJsonValue(json);
+
 class PagesAccessOptions {
   const PagesAccessOptions({this.console});
 
@@ -22200,11 +22532,13 @@ class PermissionsRequestReturn {
 PermissionsRequestReturn permissionsRequestReturnFromJson(Object? json) => PermissionsRequestReturn.fromJsonValue(json);
 
 class PermissionsRequestStatusReturn {
-  const PermissionsRequestStatusReturn({required this.agent, required this.applied, this.chatId, this.contactId, required this.decidedByContactId, required this.decidedVia, required this.deliveries, required this.expiresAt, required this.profile, this.raiseExecutorCeiling, required this.requestId, required this.status});
+  const PermissionsRequestStatusReturn({required this.agent, this.app, required this.applied, this.chatId, this.command, this.contactId, required this.decidedByContactId, required this.decidedVia, required this.deliveries, required this.expiresAt, required this.profile, this.raiseExecutorCeiling, this.reason, required this.requestId, required this.status, this.target});
 
   final String agent;
+  final String? app;
   final bool applied;
   final String? chatId;
+  final String? command;
   final String? contactId;
   final RaviJson decidedByContactId;
   final RaviJson decidedVia;
@@ -22212,14 +22546,18 @@ class PermissionsRequestStatusReturn {
   final double expiresAt;
   final String profile;
   final bool? raiseExecutorCeiling;
+  final RaviJson? reason;
   final String requestId;
   final String status;
+  final String? target;
 
   factory PermissionsRequestStatusReturn.fromJson(Map<String, Object?> json) {
     return PermissionsRequestStatusReturn(
       agent: raviJsonAsString(json["agent"]),
+      app: json["app"] == null ? null : raviJsonAsString(json["app"]),
       applied: raviJsonAsBool(json["applied"]),
       chatId: json["chatId"] == null ? null : raviJsonAsString(json["chatId"]),
+      command: json["command"] == null ? null : raviJsonAsString(json["command"]),
       contactId: json["contactId"] == null ? null : raviJsonAsString(json["contactId"]),
       decidedByContactId: RaviJson.from(json["decidedByContactId"]),
       decidedVia: RaviJson.from(json["decidedVia"]),
@@ -22227,8 +22565,10 @@ class PermissionsRequestStatusReturn {
       expiresAt: raviJsonAsDouble(json["expiresAt"]),
       profile: raviJsonAsString(json["profile"]),
       raiseExecutorCeiling: json["raiseExecutorCeiling"] == null ? null : raviJsonAsBool(json["raiseExecutorCeiling"]),
+      reason: json["reason"] == null ? null : RaviJson.from(json["reason"]),
       requestId: raviJsonAsString(json["requestId"]),
       status: raviJsonAsString(json["status"]),
+      target: json["target"] == null ? null : raviJsonAsString(json["target"]),
     );
   }
 
@@ -30970,13 +31310,14 @@ class SlackTopologyOptions {
 }
 
 class SlackTopologyReturn {
-  const SlackTopologyReturn({required this.accountId, required this.capabilities, required this.channels, required this.connection, required this.ok, required this.provider, required this.source, required this.ungroupedChannelIds});
+  const SlackTopologyReturn({required this.accountId, required this.capabilities, required this.channels, required this.connection, required this.ok, required this.pagination, required this.provider, required this.source, required this.ungroupedChannelIds});
 
   final String accountId;
   final Map<String, RaviJson> capabilities;
   final List<RaviJson> channels;
   final String connection;
   final bool ok;
+  final RaviJson pagination;
   final String provider;
   final String source;
   final List<String> ungroupedChannelIds;
@@ -30988,6 +31329,7 @@ class SlackTopologyReturn {
       channels: raviJsonAsList(json["channels"], RaviJson.from),
       connection: raviJsonAsString(json["connection"]),
       ok: raviJsonAsBool(json["ok"]),
+      pagination: RaviJson.from(json["pagination"]),
       provider: raviJsonAsString(json["provider"]),
       source: raviJsonAsString(json["source"]),
       ungroupedChannelIds: raviJsonAsList(json["ungroupedChannelIds"], raviJsonAsString),

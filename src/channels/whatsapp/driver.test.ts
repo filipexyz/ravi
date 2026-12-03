@@ -1711,6 +1711,30 @@ describe("whatsappNativeRuntimeHealth", () => {
     expect(whatsappNativeRuntimeHealth({ ...base, connectedAt: 10 }).status).toBe("connected");
   });
 
+  it("a connected line with held messages stays connected and carries the count and the reasons (WA-6)", () => {
+    const held = {
+      count: 3,
+      oldestHeldAt: 5,
+      lastHeldAt: 30,
+      reasons: [
+        { reason: "native_media_unsupported", count: 2 },
+        { reason: "ingress_failed", count: 1 },
+      ],
+    };
+    const health = whatsappNativeRuntimeHealth({ ...base, connectedAt: 10 }, undefined, held);
+    expect(health).toMatchObject({ status: "connected", held });
+    expect(NativeChannelRuntimeHealthSchema.safeParse(health).success).toBe(true);
+    // Nothing held: no field at all.
+    expect(
+      whatsappNativeRuntimeHealth({ ...base, connectedAt: 10 }, undefined, { count: 0, reasons: [] }),
+    ).not.toHaveProperty("held");
+    // Held messages are reported in other states too.
+    expect(whatsappNativeRuntimeHealth({ ...base, connection: "reconnecting" }, undefined, held)).toMatchObject({
+      status: "reconnecting",
+      held: { count: 3 },
+    });
+  });
+
   it("carries the connection time and the last event time", () => {
     const health = whatsappNativeRuntimeHealth({ ...base, connectedAt: 10, lastEventAt: 20 });
 

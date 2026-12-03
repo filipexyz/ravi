@@ -5,6 +5,8 @@ import type { AuditContextProvenance } from "./audit-provenance.js";
 
 const MAX_REASON_LENGTH = 500;
 const MAX_COMMAND_LENGTH = 500;
+/** A block type is a code Ravi writes, never text from the call it refused. */
+const BLOCK_TYPE_PATTERN = /^[a-z][a-z0-9_]{0,79}$/;
 type PermissionAuditPublisher = (topic: string, data: Record<string, unknown>) => Promise<void> | void;
 
 let permissionAuditPublisher: PermissionAuditPublisher = publish;
@@ -22,6 +24,13 @@ export interface PermissionDenialInput {
   contextId?: string | null;
   reason?: string | null;
   command?: string | null;
+  /**
+   * Ravi's own category for the refusal, such as `bash_executable_missing_grant`. The
+   * free-text reason is redacted as content (it can carry paths and command text), so
+   * this is what a later reader has to tell why the call was refused. Stored as
+   * `detail.blockType`; only a lowercase snake_case code is kept.
+   */
+  blockType?: string | null;
   detail?: Record<string, unknown> | null;
 }
 
@@ -63,7 +72,8 @@ export interface PermissionDeniedAuditEvent {
 }
 
 export interface RecordAndEmitPermissionDenialInput extends PermissionDenialInput {
-  audit: PermissionDeniedAuditEvent;
+  /** A recorded refusal always names its category; the ledger keeps it as `detail.blockType`. */
+  audit: PermissionDeniedAuditEvent & { blockType: string };
 }
 
 interface PermissionDenialRow {
@@ -96,7 +106,9 @@ export function recordPermissionDenial(input: PermissionDenialInput): Permission
   const objectId = normalizeText(input.objectId);
   if (!relation || !objectType || !objectId) return null;
 
-  const detailJson = input.detail ? safeStringify(sanitizePublicValue(input.detail) as Record<string, unknown>) : null;
+  const blockType = normalizeBlockType(input.blockType);
+  const detail = blockType ? { ...(input.detail ?? {}), blockType } : input.detail;
+  const detailJson = detail ? safeStringify(sanitizePublicValue(detail) as Record<string, unknown>) : null;
   const now = Date.now();
   const result = getDb()
     .prepare(
@@ -131,7 +143,7 @@ export function recordPermissionDenial(input: PermissionDenialInput): Permission
 
 export function recordAndEmitPermissionDenial(input: RecordAndEmitPermissionDenialInput): PermissionDenial | null {
   const { audit, ...denialInput } = input;
-  const denial = recordPermissionDenial(denialInput);
+  const denial = recordPermissionDenial({ ...denialInput, blockType: denialInput.blockType ?? audit.blockType });
   emitPermissionDeniedAudit({
     ...audit,
     ...(denial?.id ? { denialId: denial.id } : {}),
@@ -141,8 +153,12 @@ export function recordAndEmitPermissionDenial(input: RecordAndEmitPermissionDeni
 
 export function emitPermissionDeniedAudit(event: PermissionDeniedAuditEvent): void {
   if (process.env.RAVI_SUPPRESS_AUDIT_EVENTS === "1") return;
+  const { blockType: rawBlockType, ...rest } = event;
+  // The event keeps a category only when it is a code, the same filter as the ledger.
+  const blockType = normalizeBlockType(rawBlockType);
   const enriched = sanitizePublicValue({
-    ...event,
+    ...rest,
+    ...(blockType ? { blockType } : {}),
     dedupeKey: event.dedupeKey ?? buildAuditDeniedDedupeKey(event),
   }) as PermissionDeniedAuditEvent;
 
@@ -337,6 +353,11 @@ function normalizeDedupePart(value: string | null | undefined): string {
 
 function normalizeNullableText(value: string | null | undefined): string | null {
   return normalizeText(value);
+}
+
+function normalizeBlockType(value: string | null | undefined): string | null {
+  const normalized = normalizeText(value);
+  return normalized && BLOCK_TYPE_PATTERN.test(normalized) ? normalized : null;
 }
 
 function sanitizeNullableText(value: string | null | undefined, key: string): string | null {

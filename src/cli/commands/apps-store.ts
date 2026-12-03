@@ -25,8 +25,28 @@ import {
 } from "../../apps/store/install.js";
 import { loadCachedSource, refreshSource } from "../../apps/store/source.js";
 import { OFFICIAL_APP_SOURCE } from "../../apps/store/trust.js";
-import { AppStoreError } from "../../apps/store/types.js";
-import { normalizeAppId } from "../../apps/service.js";
+import { APP_CLASSES, AppStoreError, appGrantsSchema, appReceiptSchema } from "../../apps/store/types.js";
+import { publish } from "../../nats.js";
+import {
+  AppRequestPlanError,
+  buildAppAllowPlan,
+  buildAppInstallPlan,
+  buildAppRollbackPlan,
+  buildOfficialAppPlan,
+} from "../../apps/owner-request.js";
+import { readReceipt } from "../../apps/store/receipts.js";
+import { trustApp } from "../../apps/trust.js";
+import type { AppInstallGrantPlan } from "../../permissions/grant-requests/types.js";
+import {
+  appsOwnerRequestReturnSchema,
+  failAppRequestPlan,
+  ownerCommandRequestReturnSchema,
+  sendAppOwnerRequest,
+  sendOwnerRequest,
+} from "../app-owner-request.js";
+import { buildAppsIndexSignPlan } from "../../apps/store/sign-owner-command.js";
+import { grantRequester } from "../grant-requester.js";
+import { getAppManifest, normalizeAppId } from "../../apps/service.js";
 import {
   CONTRACT_EXIT_POLICY,
   CONTRACT_EXIT_USAGE,
@@ -58,6 +78,80 @@ function failStore(op: string, error: unknown, asJson?: boolean): never {
  * A process launched by an agent turn or the gateway is refused, even when
  * its grants would cover the command (spec apps/store, "Who installs").
  */
+const exposureReturnSchema = z.object({
+  id: z.string(),
+  agent: z.string(),
+  changed: z.boolean(),
+  /** The operator's terminal only: a turn is not told which agents see the app. */
+  exposedTo: z.array(z.string()).optional(),
+});
+
+/** The store plan and receipt as the operator's terminal returns them. */
+const storeChangeListSchema = z.object({ added: z.array(z.string()), removed: z.array(z.string()) });
+const storePlanReturnSchema = z.object({
+  action: z.enum(["install", "update", "rollback"]),
+  id: z.string(),
+  source: z.enum(["official", "local"]),
+  version: z.string(),
+  class: z.enum(APP_CLASSES),
+  treeHash: z.string(),
+  grants: appGrantsSchema,
+  from: z.object({ version: z.string(), treeHash: z.string() }).nullable(),
+  grantsDiff: z
+    .object({
+      contextAllow: storeChangeListSchema,
+      operations: storeChangeListSchema.extend({ changed: z.array(z.string()) }),
+    })
+    .nullable(),
+  exposedTo: z.array(z.string()),
+  notes: z.array(z.string()),
+});
+const storeReceiptReturnSchema = appReceiptSchema;
+
+/** Build the official install or update plan a turn sends to the owner; plan errors carry their next step. */
+async function officialPlanForTurn(
+  op: string,
+  input: {
+    id: string;
+    version?: string;
+    skipCooldown?: boolean;
+    allowAgents: readonly string[];
+    trust: boolean;
+    dryRun: boolean;
+    asJson?: boolean;
+  },
+): Promise<AppInstallGrantPlan | { upToDate: true; id: string; version: string }> {
+  try {
+    return await buildOfficialAppPlan({ ...input, askedBy: grantRequester() });
+  } catch (error) {
+    if (error instanceof AppRequestPlanError) failAppRequestPlan(op, error, input.asJson);
+    failStore(op, error, input.asJson);
+  }
+}
+
+/**
+ * Best effort: an audit event with who removed the app. It stays in the audit
+ * stream; nothing notifies the owner today. Never blocks the uninstall.
+ */
+function auditTurnUninstall(id: string, version: string): void {
+  const ctx = getContext();
+  void Promise.resolve()
+    .then(() =>
+      publish("ravi.audit.app_uninstall", {
+        appId: id,
+        version,
+        agentId: ctx?.agentId ?? null,
+        sessionName: ctx?.sessionName ?? null,
+        timestamp: new Date().toISOString(),
+      }),
+    )
+    .catch((error: unknown) => {
+      console.error(
+        `[audit] app uninstall event could not be emitted: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+}
+
 function requireOperatorTerminal(op: string, asJson?: boolean): void {
   if (!hasRuntimeInvocationContext()) return;
   const message = `${op} runs only in the operator's own terminal, not from an agent turn or the gateway.`;
@@ -240,28 +334,95 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "install", description: "Install an app from the official index, or from a folder with --from" })
+  @Command({
+    name: "install",
+    description:
+      "Install an app from the official index, or from a folder with --from. From a turn, a folder install asks the installation owner, who approves in their channel",
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "install", risk: "high", requiresConfirmation: true })
-  @CliOnly()
+  @Returns(
+    z.union([
+      z.object({
+        installed: z.literal(true),
+        id: z.string(),
+        version: z.string(),
+        treeHash: z.string(),
+        exposedTo: z.array(z.string()),
+        trusted: z.boolean(),
+      }),
+      appsOwnerRequestReturnSchema,
+    ]),
+  )
   async install(
     @Arg("id", { required: false, description: "App id in the index (omit with --from)" }) id?: string,
     @Option({ flags: "--version <version>", description: "Exact version (default: newest installable)" })
     version?: string,
-    @Option({ flags: "--from <dir>", description: "Install a local app folder instead of the index" }) from?: string,
+    @Option({
+      flags: "--from <dir>",
+      description: "Install a local app folder instead of the index (absolute path when called from a turn)",
+    })
+    from?: string,
     @Option({ flags: "--allow-code", description: "With --from: accept an app that runs commands other than ravi" })
     allowCode?: boolean,
+    @Option({ flags: "--allow <agents>", description: "Comma-separated agents that see and run the app after install" })
+    allow?: string,
+    @Option({ flags: "--trust", description: "Also trust the installed manifest for restricted turns" })
+    trust?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
-    @Option({ flags: "--execute", description: "Install; default is a dry-run that shows the plan (exit 3)" })
+    @Option({
+      flags: "--execute",
+      description:
+        "Install (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+    })
     execute?: boolean,
   ) {
     const op = "apps install";
-    requireOperatorTerminal(op, asJson);
     if (!id && !from) {
       contractFail(op, "USAGE_ERROR", "Give an app id, or --from <dir>.", {
         asJson,
         exitCode: CONTRACT_EXIT_USAGE,
         diagnostic: errorDiagnostic("Give an app id, or --from <dir>.", { operation: op }),
       });
+    }
+    const allowAgents = (allow ?? "").split(",");
+    if (hasRuntimeInvocationContext()) {
+      if (!from) {
+        // The index version is downloaded and verified now; the owner's approval applies exactly those files.
+        const official = await officialPlanForTurn(op, {
+          id: appId(op, id!, asJson),
+          version,
+          allowAgents,
+          trust: trust === true,
+          dryRun: execute !== true,
+          asJson,
+        });
+        if ("upToDate" in official) {
+          const message = `${official.id}@${official.version} is already installed; use ravi apps update.`;
+          contractFail(op, "APP_ALREADY_INSTALLED", message, {
+            asJson,
+            exitCode: CONTRACT_EXIT_USAGE,
+            diagnostic: errorDiagnostic(message, { operation: op }),
+          });
+        }
+        return sendAppOwnerRequest(op, official, { asJson, execute: execute === true });
+      }
+      // A turn never installs itself and is never sent to a terminal: the owner approves the exact plan.
+      let plan: AppInstallGrantPlan;
+      try {
+        plan = buildAppInstallPlan({
+          sourceDir: from.trim(),
+          allowCode: allowCode === true,
+          trust: trust === true,
+          allowAgents,
+        });
+        if (id && plan.appId !== appId(op, id, asJson)) {
+          throw new AppStoreError("APP_PACKAGE_INVALID", `The folder holds app ${plan.appId}, not ${id}.`, 2);
+        }
+      } catch (error) {
+        if (error instanceof AppRequestPlanError) failAppRequestPlan(op, error, asJson);
+        failStore(op, error, asJson);
+      }
+      return sendAppOwnerRequest(op, plan, { asJson, execute: execute === true });
     }
     try {
       const prepared = from
@@ -272,14 +433,40 @@ export class AppsStoreCommands {
       }
       if (!execute) {
         if (!asJson) printPlan(prepared.plan);
-        contractDryRun(op, { ...prepared.plan }, { asJson });
+        contractDryRun(op, { ...prepared.plan, allow: allowAgents.filter(Boolean), trust: trust === true }, { asJson });
       }
       const receipt = commitChange(prepared);
-      const payload = { installed: true, plan: prepared.plan, receipt };
+      let exposedTo = receipt.exposedTo;
+      for (const agent of [...new Set(allowAgents.map((entry) => entry.trim()).filter(Boolean))]) {
+        exposedTo = setExposure(receipt.id, agent, true).receipt.exposedTo;
+      }
+      let trusted = false;
+      if (trust === true) {
+        const record = getAppManifest(receipt.id);
+        if (!record.valid || record.manifest?.sandbox?.callableFromRestrictedTurns !== true) {
+          throw new AppStoreError(
+            "APP_TRUST_NOT_REQUESTED",
+            `${receipt.id} was installed, but its manifest does not request sandbox.callableFromRestrictedTurns: it was not trusted.`,
+            3,
+          );
+        }
+        trustApp(record);
+        trusted = true;
+      }
+      const payload = {
+        installed: true as const,
+        id: receipt.id,
+        version: receipt.version,
+        treeHash: receipt.treeHash,
+        exposedTo,
+        trusted,
+      };
       if (asJson) printJson(payload);
       else {
-        console.log(`Installed ${receipt.id}@${receipt.version}. No agent sees it yet.`);
-        console.log(`Next: ravi apps allow ${receipt.id} --agent <agent> --execute`);
+        console.log(`Installed ${receipt.id}@${receipt.version}.${trusted ? " Trusted for restricted turns." : ""}`);
+        if (exposedTo.length === 0)
+          console.log(`No agent sees it yet. Next: ravi apps allow ${receipt.id} --agent <agent> --execute`);
+        else console.log(`Visible to ${exposedTo.join(", ")}.`);
       }
       return payload;
     } catch (error) {
@@ -287,28 +474,70 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "update", description: "Update an installed official app to the newest version" })
+  @Command({
+    name: "update",
+    description:
+      "Update an installed official app to the newest version. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "update", risk: "high", requiresConfirmation: true })
-  @CliOnly()
+  @Returns(
+    z.union([
+      z.object({ updated: z.literal(false), id: z.string(), version: z.string() }),
+      z.object({ updated: z.literal(true), plan: storePlanReturnSchema, receipt: storeReceiptReturnSchema }),
+      appsOwnerRequestReturnSchema,
+    ]),
+  )
   async update(
     @Arg("id", { description: "Installed app id" }) id: string,
     @Option({ flags: "--version <version>", description: "Exact version (default: newest installable)" })
     version?: string,
     @Option({ flags: "--now", description: "Skip the 24-hour wait after a version is published" }) now?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
-    @Option({ flags: "--execute", description: "Update; default is a dry-run that shows the plan (exit 3)" })
+    @Option({
+      flags: "--execute",
+      description:
+        "Update (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+    })
     execute?: boolean,
   ) {
     const op = "apps update";
-    requireOperatorTerminal(op, asJson);
+    const normalized = appId(op, id, asJson);
+    if (hasRuntimeInvocationContext()) {
+      if (!readReceipt(normalized)) {
+        failStore(
+          op,
+          new AppStoreError("APP_NOT_INSTALLED", `${normalized} is not installed from the store.`, 1, {
+            id: normalized,
+          }),
+          asJson,
+        );
+      }
+      // The new version is downloaded and verified now; the owner's approval applies exactly those files.
+      const official = await officialPlanForTurn(op, {
+        id: normalized,
+        version,
+        skipCooldown: now === true,
+        allowAgents: [],
+        trust: false,
+        dryRun: execute !== true,
+        asJson,
+      });
+      if ("upToDate" in official) {
+        const payload = { updated: false as const, id: official.id, version: official.version };
+        if (asJson) printJson(payload);
+        else console.log(`${official.id}@${official.version} is up to date.`);
+        return payload;
+      }
+      return sendAppOwnerRequest(op, official, { asJson, execute: execute === true });
+    }
     try {
-      const prepared = await prepareOfficialUpdate(appId(op, id, asJson), {
+      const prepared = await prepareOfficialUpdate(normalized, {
         version,
         skipCooldown: now,
         persist: execute === true,
       });
       if ("upToDate" in prepared) {
-        const payload = { updated: false, id: prepared.id, version: prepared.version };
+        const payload = { updated: false as const, id: prepared.id, version: prepared.version };
         if (asJson) printJson(payload);
         else console.log(`${prepared.id}@${prepared.version} is up to date.`);
         return payload;
@@ -318,7 +547,7 @@ export class AppsStoreCommands {
         contractDryRun(op, { ...prepared.plan }, { asJson });
       }
       const receipt = commitChange(prepared);
-      const payload = { updated: true, plan: prepared.plan, receipt };
+      const payload = { updated: true as const, plan: prepared.plan, receipt };
       if (asJson) printJson(payload);
       else console.log(`Updated ${receipt.id} to ${receipt.version}.`);
       return payload;
@@ -327,25 +556,52 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "rollback", description: "Go back to the previous installed version of a store app" })
+  @Command({
+    name: "rollback",
+    description:
+      "Go back to the previous installed version of a store app. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "rollback", risk: "medium", requiresConfirmation: true })
-  @CliOnly()
+  @Returns(
+    z.union([
+      z.object({
+        rolledBack: z.literal(true),
+        plan: storePlanReturnSchema.extend({ packagePath: z.string() }),
+        receipt: storeReceiptReturnSchema,
+      }),
+      appsOwnerRequestReturnSchema,
+    ]),
+  )
   async rollback(
     @Arg("id", { description: "Installed app id" }) id: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
-    @Option({ flags: "--execute", description: "Roll back; default is a dry-run that shows the plan (exit 3)" })
+    @Option({
+      flags: "--execute",
+      description:
+        "Roll back (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+    })
     execute?: boolean,
   ) {
     const op = "apps rollback";
-    requireOperatorTerminal(op, asJson);
+    const normalized = appId(op, id, asJson);
+    if (hasRuntimeInvocationContext()) {
+      // The earlier version can carry other grants: the owner approves the exact version the store kept.
+      let plan: AppInstallGrantPlan;
+      try {
+        plan = buildAppRollbackPlan(normalized);
+      } catch (error) {
+        failStore(op, error, asJson);
+      }
+      return sendAppOwnerRequest(op, plan, { asJson, execute: execute === true });
+    }
     try {
-      const plan = planRollback(appId(op, id, asJson));
+      const plan = planRollback(normalized);
       if (!execute) {
         if (!asJson) printPlan(plan);
         contractDryRun(op, { ...plan }, { asJson });
       }
       const receipt = commitRollback(plan);
-      const payload = { rolledBack: true, plan, receipt };
+      const payload = { rolledBack: true as const, plan, receipt };
       if (asJson) printJson(payload);
       else console.log(`${receipt.id} is back on ${receipt.version}.`);
       return payload;
@@ -354,18 +610,23 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "uninstall", description: "Remove a store app (kept in the store's trash)" })
+  @Command({
+    name: "uninstall",
+    description:
+      "Remove a store app for every agent (kept in the store's trash; only the operator restores it). It only takes power away, so a turn may run it too; a turn's uninstall publishes an audit event (ravi.audit.app_uninstall), and nobody is notified",
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "uninstall", risk: "medium" })
-  @CliOnly()
+  @Returns(z.object({ uninstalled: z.literal(true), id: z.string(), version: z.string(), trash: z.string() }))
   async uninstall(
     @Arg("id", { description: "Installed app id" }) id: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     const op = "apps uninstall";
-    requireOperatorTerminal(op, asJson);
     try {
       const result = uninstallApp(appId(op, id, asJson));
       const payload = { uninstalled: true, ...result };
+      // The removal reaches every agent: from a turn it leaves an audit event with who did it.
+      if (hasRuntimeInvocationContext()) auditTurnUninstall(result.id, result.version);
       if (asJson) printJson(payload);
       else console.log(`Uninstalled ${result.id}@${result.version}; its files are in ${result.trash}.`);
       return payload;
@@ -374,9 +635,14 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "allow", description: "Let one agent see and run a store app" })
+  @Command({
+    name: "allow",
+    description:
+      "Let one agent see and run a store app. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+    requiredAnyOfOptions: ["agent"],
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "allow", risk: "high", requiresConfirmation: true })
-  @CliOnly()
+  @Returns(z.union([exposureReturnSchema, appsOwnerRequestReturnSchema]))
   async allow(
     @Arg("id", { description: "Installed app id" }) id: string,
     @Option({ flags: "--agent <agent>", description: "Agent id" }) agent?: string,
@@ -385,7 +651,6 @@ export class AppsStoreCommands {
     execute?: boolean,
   ) {
     const op = "apps allow";
-    requireOperatorTerminal(op, asJson);
     if (!agent) {
       contractFail(op, "USAGE_ERROR", "--agent is required.", {
         asJson,
@@ -393,8 +658,20 @@ export class AppsStoreCommands {
         diagnostic: errorDiagnostic("--agent is required.", { operation: op }),
       });
     }
+    const normalized = appId(op, id, asJson);
+    if (hasRuntimeInvocationContext()) {
+      // A turn never widens which agents see an app by itself, and is never sent to a terminal:
+      // the owner approves this exact version for this one agent.
+      let plan: ReturnType<typeof buildAppAllowPlan>;
+      try {
+        plan = buildAppAllowPlan(normalized, agent);
+      } catch (error) {
+        if (error instanceof AppRequestPlanError) failAppRequestPlan(op, error, asJson);
+        failStore(op, error, asJson);
+      }
+      return sendAppOwnerRequest(op, plan, { asJson, execute: execute === true });
+    }
     try {
-      const normalized = appId(op, id, asJson);
       if (!execute) {
         contractDryRun(
           op,
@@ -416,16 +693,19 @@ export class AppsStoreCommands {
     }
   }
 
-  @Command({ name: "revoke", description: "Hide a store app from one agent" })
+  @Command({
+    name: "revoke",
+    description: "Hide a store app from one agent. It only takes power away, so a turn may run it too",
+    requiredAnyOfOptions: ["agent"],
+  })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "revoke", risk: "low" })
-  @CliOnly()
+  @Returns(exposureReturnSchema)
   async revoke(
     @Arg("id", { description: "Installed app id" }) id: string,
     @Option({ flags: "--agent <agent>", description: "Agent id" }) agent?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     const op = "apps revoke";
-    requireOperatorTerminal(op, asJson);
     if (!agent) {
       contractFail(op, "USAGE_ERROR", "--agent is required.", {
         asJson,
@@ -435,9 +715,14 @@ export class AppsStoreCommands {
     }
     try {
       const { receipt, changed } = setExposure(appId(op, id, asJson), agent, false);
-      const payload = { id: receipt.id, agent, changed, exposedTo: receipt.exposedTo };
+      // Which agents see the app is the operator's view: a turn learns only what it changed.
+      const payload = hasRuntimeInvocationContext()
+        ? { id: receipt.id, agent, changed }
+        : { id: receipt.id, agent, changed, exposedTo: receipt.exposedTo };
       if (asJson) printJson(payload);
-      else console.log(`${receipt.id} is visible to ${receipt.exposedTo.join(", ") || "no agent"}.`);
+      else if ("exposedTo" in payload)
+        console.log(`${receipt.id} is visible to ${receipt.exposedTo.join(", ") || "no agent"}.`);
+      else console.log(`${receipt.id} is hidden from ${agent}.`);
       return payload;
     } catch (error) {
       failStore(op, error, asJson);
@@ -507,16 +792,44 @@ export class AppsIndexCommands {
     }
   }
 
-  @Command({ name: "sign", description: "Sign keys.json, index.json or blocklist.json with an Ed25519 key file" })
-  @CommandAccess({ kind: "mutate", resource: "apps.index", action: "sign", risk: "medium" })
-  @CliOnly()
+  @Command({
+    name: "sign",
+    description:
+      "Sign keys.json, index.json or blocklist.json with an Ed25519 key file. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+  })
+  @CommandAccess({ kind: "mutate", resource: "apps.index", action: "sign", risk: "medium", requiresConfirmation: true })
+  @Returns(
+    z.union([
+      z.object({ file: z.string(), signature: z.string(), publicKey: z.string() }),
+      ownerCommandRequestReturnSchema,
+    ]),
+  )
   async sign(
-    @Arg("file", { description: "File to sign; writes <file>.sig" }) file: string,
-    @Option({ flags: "--key <path>", description: "Ed25519 private key (PKCS#8 PEM)" }) key?: string,
+    @Arg("file", { description: "File to sign; writes <file>.sig (absolute from a turn)" }) file: string,
+    @Option({ flags: "--key <path>", description: "Ed25519 private key (PKCS#8 PEM; absolute from a turn)" })
+    key?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({ flags: "--execute", description: "From a turn: send the request to the owner (default shows the plan)" })
+    execute?: boolean,
   ) {
     const op = "apps index sign";
-    requireOperatorTerminal(op, asJson);
+    if (hasRuntimeInvocationContext()) {
+      // A turn never signs with the host's key by itself: the owner approves this file and this key.
+      if (!key) {
+        contractFail(op, "USAGE_ERROR", "--key <path> is required.", {
+          asJson,
+          exitCode: CONTRACT_EXIT_USAGE,
+          diagnostic: errorDiagnostic("--key <path> is required.", { operation: op }),
+        });
+      }
+      let plan: ReturnType<typeof buildAppsIndexSignPlan>;
+      try {
+        plan = buildAppsIndexSignPlan(file, key);
+      } catch (error) {
+        failStore(op, error, asJson);
+      }
+      return sendOwnerRequest(op, plan, { asJson, execute: execute === true });
+    }
     try {
       const result = signFile(resolve(file), readKey(op, key, asJson));
       const payload = { file: resolve(file), signature: `${resolve(file)}.sig`, publicKey: result.publicKey };

@@ -30,6 +30,10 @@ import type {
 } from "./types.js";
 import { DEFAULT_CONSOLE_URL } from "./types.js";
 import { completeVerificationUri } from "./verification-uri.js";
+import { readCloudLastIdentity } from "./last-identity.js";
+import { recordCloudLoginLost } from "./login-lost.js";
+import { withCloudRefreshLock } from "./refresh-lock.js";
+import { readCloudCredentials } from "./storage.js";
 import type { TurnLinkFlow } from "../identity-link/turn-link-copy.js";
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -576,34 +580,154 @@ export function consoleInstallationId(value: unknown): string | null {
   );
 }
 
-export async function refreshCredentialsForStore(input: {
+/** Codes that mean the stored login is gone for good: only a new `ravi login` brings it back. */
+const LOGIN_LOST_CODES: ReadonlySet<CloudAuthErrorCode> = new Set([
+  "AUTH_REQUIRED",
+  "AUTH_EXPIRED",
+  "INSTALLATION_REVOKED",
+  "CREDENTIALS_INVALID",
+]);
+
+/** A stored access token this close to expiry is refreshed instead of reused. */
+const ACCESS_TOKEN_REUSE_SKEW_MS = 60_000;
+
+export interface RefreshCredentialsForStoreInput {
   client: ConsoleApiClient;
   credentials: CloudCredentials;
   write: (credentials: CloudCredentials) => void;
   delete: () => void;
-}): Promise<CloudCredentials> {
-  try {
-    const refreshed = await input.client.refresh(
-      {
-        refreshToken: input.credentials.refreshToken,
-        installationId: input.credentials.installationId,
-      },
-      input.credentials,
-    );
-    input.write(refreshed);
-    return refreshed;
-  } catch (error) {
-    const cloudError = mapRefreshFailure(error);
-    if (
-      cloudError.code === "AUTH_REQUIRED" ||
-      cloudError.code === "AUTH_EXPIRED" ||
-      cloudError.code === "INSTALLATION_REVOKED" ||
-      cloudError.code === "CREDENTIALS_INVALID"
-    ) {
-      input.delete();
+  /**
+   * Reads the login as stored right now. Default: the active login of this
+   * machine. Under the refresh lock it decides whether another process already
+   * rotated the token, in which case that newer login is used as it is.
+   */
+  read?: () => CloudCredentials | null;
+  /** Runs the refresh under the machine-wide lock. Default: `withCloudRefreshLock`. */
+  lock?: <T>(fn: () => Promise<T>) => Promise<T>;
+  /** Records that the login was lost, for the owner notice. Default: `recordCloudLoginLost`. */
+  onLoginLost?: (error: CloudAuthError, credentials: CloudCredentials) => void;
+  now?: () => number;
+}
+
+/**
+ * Refresh the Console login once for the whole machine.
+ *
+ * The Console rotates the refresh token on every use and revokes the login
+ * when an already used one comes back more than two minutes later. Several
+ * local processes (daemon, channel runner, apps, one-off commands) hold the
+ * same login, often in memory for a long time, so each one refreshing on its
+ * own lost the login on 02/12. Here every refresh takes one file lock and
+ * reads the stored login again first: if another process already rotated it,
+ * that login is returned without calling the Console. A refusal only removes
+ * the stored login when the store still holds the token that was refused, so
+ * a failed refresh never deletes a newer, working login.
+ */
+export async function refreshCredentialsForStore(input: RefreshCredentialsForStoreInput): Promise<CloudCredentials> {
+  const read = input.read ?? readStoredCredentialsSafely;
+  const lock = input.lock ?? (<T>(fn: () => Promise<T>) => withCloudRefreshLock(fn));
+  const now = input.now ?? Date.now;
+  return lock(async () => {
+    const stored = read();
+    let base = input.credentials;
+    if (stored && sameCloudLogin(stored, input.credentials) && stored.refreshToken !== input.credentials.refreshToken) {
+      // Another process (or a new `ravi login`) already replaced the token this caller holds.
+      if (!accessTokenExpiring(stored, now())) return stored;
+      base = stored;
     }
-    throw cloudError;
+    try {
+      const refreshed = await input.client.refresh(
+        {
+          refreshToken: base.refreshToken,
+          installationId: base.installationId,
+        },
+        base,
+      );
+      input.write(refreshed);
+      return refreshed;
+    } catch (error) {
+      const cloudError = mapRefreshFailure(error);
+      const latest = read();
+      if (latest && sameCloudLogin(latest, base) && latest.refreshToken !== base.refreshToken) {
+        // A process outside this lock (an older Ravi) rotated it meanwhile: its login is the good one.
+        return latest;
+      }
+      if (cloudError.code === "AUTH_PENDING") {
+        throw new CloudAuthError(
+          "AUTH_PENDING",
+          "Another local process refreshed the Console login at the same moment. Retry: the newest stored login is used.",
+          { status: cloudError.status, cause: cloudError, retryable: true, requestId: cloudError.requestId },
+        );
+      }
+      if (!LOGIN_LOST_CODES.has(cloudError.code)) throw cloudError;
+      if (!latest || latest.refreshToken === base.refreshToken) {
+        input.delete();
+      }
+      const lost = loginLostError(cloudError);
+      try {
+        (input.onLoginLost ?? recordLoginLostDefault)(lost, base);
+      } catch {
+        // no-cause: the notice record is best effort; the refusal below still reaches the caller with its cause.
+      }
+      throw lost;
+    }
+  });
+}
+
+function readStoredCredentialsSafely(): CloudCredentials | null {
+  try {
+    return readCloudCredentials();
+  } catch {
+    // no-cause: an unreadable store is treated as empty here; the refresh then uses the caller's login.
+    return null;
   }
+}
+
+function sameCloudLogin(a: CloudCredentials, b: CloudCredentials): boolean {
+  if (a.installationId !== b.installationId) return false;
+  const userA = a.user?.id?.trim() || null;
+  const userB = b.user?.id?.trim() || null;
+  return !userA || !userB || userA === userB;
+}
+
+function accessTokenExpiring(credentials: CloudCredentials, nowMs: number): boolean {
+  if (!credentials.accessTokenExpiresAt) return false;
+  const expiresAt = Date.parse(credentials.accessTokenExpiresAt);
+  if (!Number.isFinite(expiresAt)) return false;
+  return expiresAt - nowMs <= ACCESS_TOKEN_REUSE_SKEW_MS;
+}
+
+/** The refusal with its cause and the one step that fixes it. */
+function loginLostError(error: CloudAuthError): CloudAuthError {
+  const why =
+    error.code === "INSTALLATION_REVOKED"
+      ? "the Console revoked this machine's installation"
+      : error.code === "CREDENTIALS_INVALID"
+        ? "the Console no longer accepts the stored login"
+        : "the Console ended this machine's login session (expired, revoked, or its refresh token was used twice)";
+  return new CloudAuthError(
+    error.code,
+    `The Console login of this machine was lost: ${why}. Every Console command fails until the owner approves a new login; the daemon sends the owner an approval link in their own chat, and agents cannot approve it for them. Cause: ${error.message}`,
+    {
+      status: error.status,
+      cause: error,
+      retryable: false,
+      ...(error.requestId ? { requestId: error.requestId } : {}),
+    },
+  );
+}
+
+function recordLoginLostDefault(error: CloudAuthError, credentials: CloudCredentials): void {
+  // A login stored before its identity was read names no account; the last known one of this Console does.
+  const known = credentials.user?.id || credentials.user?.email ? null : readCloudLastIdentity();
+  const last = known && known.consoleUrl === credentials.consoleUrl ? known : null;
+  recordCloudLoginLost({
+    code: error.code,
+    reason: error.message,
+    consoleUrl: credentials.consoleUrl ?? null,
+    userId: credentials.user?.id ?? last?.userId ?? null,
+    userEmail: credentials.user?.email ?? last?.userEmail ?? null,
+    organizationName: credentials.organization?.name ?? last?.organizationName ?? null,
+  });
 }
 
 export async function getMeWithAutoRefresh(input: {

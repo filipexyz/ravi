@@ -20,7 +20,8 @@
 - `turn.complete` persists provider state, tokens, trace terminal state, and assistant message.
 - `turn.interrupted` clears response text and keeps pending prompt queue.
 - `turn.failed` emits user-facing error unless suppressed by internal interrupt recovery.
-- Internal `turn.failed` diagnostics retain the raw error while channel responses, live-state summaries, waited CLI errors, and observation prompts omit local paths, runtime exception details, and credential-shaped values.
+- Internal `turn.failed` diagnostics retain the raw error while channel responses omit local paths, runtime exception details, and credential-shaped values (`src/runtime/session-trace.test.ts`, `src/runtime/public-failure.test.ts`).
+- Live-state summaries, waited `sessions send` errors and the observer digest carry the failure's cause, with credential-shaped values redacted and never the chat sentence (`src/runtime/session-trace.test.ts`, `src/runtime/credential-wait-dispatcher.test.ts`, `src/cli/commands/sessions.test.ts`, `src/runtime/public-failure.test.ts`).
 - Provider inactivity requests interruption before the runtime transport closes.
 - After a tool, compaction may exceed the post-tool inactivity window without aborting the turn. This applies both to in-process tool completions and callbacks delivered during compaction. A provider that goes silent after leaving compaction still times out after a fresh full window.
 - A provider with `turnLiveness` is timed out at its first-output window when it shows no model output; a thinking delta counts as output, `agent_start` status does not (`src/runtime/turn-liveness.test.ts`, `src/runtime/pi-provider.test.ts`).

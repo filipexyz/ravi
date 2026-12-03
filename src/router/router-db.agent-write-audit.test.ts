@@ -65,9 +65,11 @@ describe("agent write audit", () => {
     expect(actor).not.toContain("user=");
   });
 
-  it("refuses contactSandbox agent written by the sink from an agent turn, and writes nothing", () => {
+  it("refuses lifting contactSandbox restricted by the sink from an agent turn, and writes nothing", () => {
     dbCreateAgent({ id: "sink-cs", cwd: "/tmp/sink-cs" });
-    dbUpdateAgent("sink-cs", { defaults: { runtimePermissions: { profile: "full-access" } } });
+    dbUpdateAgent("sink-cs", {
+      defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "restricted" } },
+    });
     let refusal: unknown;
     try {
       runWithContext({ contextId: "ctx_test_cs", agentId: "sink-cs", sessionName: "sink-cs" }, () =>
@@ -79,10 +81,26 @@ describe("agent write audit", () => {
       refusal = error;
     }
     expect(refusal).toMatchObject({ code: "FULL_ACCESS_APPROVAL_REQUIRED" });
-    expect(JSON.stringify(dbGetAgent("sink-cs")?.defaults ?? {})).not.toContain("contactSandbox");
+    expect(JSON.stringify(dbGetAgent("sink-cs")?.defaults ?? {})).toContain('"contactSandbox":"restricted"');
     // The operator terminal (no context) writes it.
     dbUpdateAgent("sink-cs", { defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } } });
-    expect(JSON.stringify(dbGetAgent("sink-cs")?.defaults ?? {})).toContain("contactSandbox");
+    expect(JSON.stringify(dbGetAgent("sink-cs")?.defaults ?? {})).toContain('"contactSandbox":"agent"');
+  });
+
+  it("reads an unknown stored contactSandbox like the runtime (restricted): the sink refuses dropping it from an agent turn", () => {
+    dbCreateAgent({ id: "sink-unknown", cwd: "/tmp/sink-unknown" });
+    // A non-string value used to be dropped before the guard looked at it.
+    dbUpdateAgent("sink-unknown", { defaults: { runtimePermissions: { profile: "full-access", contactSandbox: 1 } } });
+    let refusal: unknown;
+    try {
+      runWithContext({ contextId: "ctx_test_unknown", agentId: "sink-unknown", sessionName: "sink-unknown" }, () =>
+        dbUpdateAgent("sink-unknown", { defaults: { runtimePermissions: { profile: "full-access" } } }),
+      );
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toMatchObject({ code: "FULL_ACCESS_APPROVAL_REQUIRED" });
+    expect(JSON.stringify(dbGetAgent("sink-unknown")?.defaults ?? {})).toContain('"contactSandbox":1');
   });
 
   it("names the Console subject as the actor for a Console invocation", () => {

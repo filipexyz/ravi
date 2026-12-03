@@ -26,7 +26,8 @@ import type {
   GrantRequestRecord,
   ReachableContact,
 } from "../../permissions/grant-requests/types.js";
-import { isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
+import { describeOwnerPlan, ownerOutcomeText } from "../../permissions/grant-requests/describe-app.js";
+import { isContactChatGrantPlan, isOwnerDescribedPlan } from "../../permissions/grant-requests/types.js";
 import { dbListInstances, getDb } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
 import { requestReply as runtimeRequestReply } from "../../utils/request-reply.js";
@@ -113,6 +114,16 @@ function buildRequestText(request: GrantRequestRecord): string {
   const minutes = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
   const asker = request.requester.agentId ? `O agente ${request.requester.agentId}` : "Um agente";
   const plan = request.plan;
+  if (isOwnerDescribedPlan(plan)) {
+    const described = describeOwnerPlan(plan, request.requester, "pt");
+    return [
+      `*${described.title}*`,
+      ...described.lines,
+      "",
+      "Responda a *esta mensagem* com *aprovo* ou *nego*. Nada muda até alguém aprovar.",
+      `O pedido expira em ${minutes} min.`,
+    ].join("\n");
+  }
   const body = isContactChatGrantPlan(plan)
     ? [
         `${asker} pede acesso total para *${plan.contactLabel}* (contact:${plan.contactId}) no chat *${plan.chatLabel}* (chat:${plan.chatId}), só nesse chat.`,
@@ -248,11 +259,13 @@ export async function handleWhatsAppGrantRequestReply(
   await say(
     request.outcome === "failed"
       ? "Aprovado, mas o acesso não pôde ser aplicado. Nada foi concedido."
-      : isContactChatGrantPlan(request.plan)
-        ? `Aprovado. ${request.plan.contactLabel} agora tem acesso total em ${request.plan.chatLabel}.`
-        : request.plan.profile === "agent-contact-sandbox"
-          ? `Aprovado. As pessoas que falam com o agente ${request.plan.agentLabel} agora rodam na sandbox dele.`
-          : `Aprovado. O agente ${request.plan.agentLabel} agora é full-access.`,
+      : isOwnerDescribedPlan(request.plan)
+        ? `Aprovado. ${ownerOutcomeText(describeOwnerPlan(request.plan, request.requester, "pt"), request.outcome)}`
+        : isContactChatGrantPlan(request.plan)
+          ? `Aprovado. ${request.plan.contactLabel} agora tem acesso total em ${request.plan.chatLabel}.`
+          : request.plan.profile === "agent-contact-sandbox"
+            ? `Aprovado. As pessoas que falam com o agente ${request.plan.agentLabel} agora rodam na sandbox dele.`
+            : `Aprovado. O agente ${request.plan.agentLabel} agora é full-access.`,
   );
   return { handled: true, result: "approved" };
 }

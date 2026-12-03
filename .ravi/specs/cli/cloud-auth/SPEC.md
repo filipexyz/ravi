@@ -206,6 +206,71 @@ the server returns an auth-expired response.
 If refresh fails with revoked, reused, or invalid credentials, the CLI MUST
 delete local credentials and require `ravi login`.
 
+### One Refresh Per Machine
+
+The Console rotates the refresh token on every use and revokes the whole CLI
+session when an already used token comes back after its two-minute race grace.
+Every local process (daemon, channel runner, apps, one-off commands) holds the
+same login, often in memory for hours, so a refresh MUST be single-flight per
+machine (`refreshCredentialsForStore`, `src/cloud-auth/client.ts`):
+
+- every refresh MUST run under the file lock `<state>/cloud-auth/refresh.lock`
+  (`withCloudRefreshLock`, `src/cloud-auth/refresh-lock.ts`), shared by all
+  local processes; the holder touches the lock file while it refreshes, so a
+  live holder is never judged stale by age; a lock whose holder is gone or that
+  stopped being touched past the stale limit is broken without ever taking a
+  live lock away;
+- under the lock the refresh MUST read the stored login again; when it is the
+  same login (installation and user) with a different refresh token, another
+  process already rotated it, and that login MUST be used as it is (or refreshed
+  from its newer token when its access token is about to expire). A process
+  MUST NOT send a refresh token the store has already replaced;
+- a refusal MUST delete the stored login only when the store still holds the
+  refused token; when the store holds a newer login, that login is returned and
+  nothing is deleted;
+- the Console's race answer (409 `AUTH_PENDING`) MUST reach the caller as
+  retryable, saying the newest stored login is used on retry;
+- a refusal that loses the login (`AUTH_EXPIRED`, `AUTH_REQUIRED`,
+  `INSTALLATION_REVOKED`, `CREDENTIALS_INVALID`) MUST say it is not retryable,
+  why the login was lost and the cause, and point to the owner's approval of a
+  new login, never to a terminal.
+
+### Lost Login Notice
+
+When a refusal loses the login, the CLI MUST record it in
+`<state>/cloud-auth/login-lost.json` (code, time, user id, user email,
+organization; no token). The first refusal records the loss; later refusals
+(other processes that still held the login) MUST keep that record, so one loss
+is one notice. Any successful write of credentials (a new login, a refresh)
+MUST remove the record.
+
+The daemon sweep (`runCloudLoginOwnerAlert`,
+`src/signals/watch/cloud-login-owner-alert.ts`) MUST tell the owner in their own
+direct chat once per recorded loss, whether signals are on or off, trying the
+owner's chats in order; an unconfirmed delivery is not marked, so the next
+sweep tries again. The owner MUST NOT need a terminal: the notice says what
+stopped and that the Ravi resumes on its own, and carries a device-login
+approval link (`startChatRelogin`, `src/cloud-auth/chat-relogin.ts`, on top of
+`startCloudLogin`). The approved login is stored only when the approving
+Console account is the one that was lost; another account stores nothing, and
+a loss record that names no account (no user id, no email) gets no link at all
+(fail closed). So that case does not happen in practice, every stored login
+that names an account is remembered in `<state>/cloud-auth/last-identity.json`
+(no token), and a loss of a login stored without identity is recorded with that
+last known account of the same Console. The approval a daemon waits on is kept
+in `<state>/cloud-auth/relogin-pending.json` (user-only; it holds the device
+code, never sent to chat or logs) until the link expires, so a daemon that
+restarts keeps waiting on the link the owner already has and an approval after
+the restart still restores the login, with no second link. "Another account" is reported only when that account check
+refused the login; any other refusal reaches the owner with its real cause.
+The owner hears how it ended (restored, wrong account, expired, failed); a link
+that did not restore the login is followed by a new one an hour later. When a
+link is sent, the next one is held only for the link's validity plus five
+minutes, written at send time, so a daemon restart that drops the pending
+approval does not hold the next link for hours. Only when no link can be made does the notice name
+`ravi login` on the machine, with the reason. The core picks the owner's
+targets; channel adapters only deliver.
+
 ## Person Of The Turn
 
 Authenticated Console calls (`ConsoleApiClient.requestJson` with an access

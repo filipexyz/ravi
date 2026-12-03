@@ -330,6 +330,8 @@ export interface SignalTickDependencies {
   /** What uses the disk, for the owner notice. Default: measures the state dir and the caches with `du`. */
   measureDiskUsage?: () => Promise<MeasuredStorageArea[]>;
   probe?: typeof import("./probes.js").probeSignal;
+  /** Reads the record of a lost Console login (owner notice). Tests inject it. */
+  readCloudLoginLost?: () => import("../cloud-auth/login-lost.js").CloudLoginLost | null;
 }
 
 export interface SignalBudget {

@@ -1,0 +1,318 @@
+import { spawn } from "bun";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ConsoleApiClient, refreshCredentialsForStore } from "./client.js";
+import { CloudAuthError } from "./errors.js";
+import { readCloudLastIdentity, rememberCloudIdentity } from "./last-identity.js";
+import { cloudLoginLostPath, readCloudLoginLost, recordCloudLoginLost } from "./login-lost.js";
+import { cloudRefreshLockPath } from "./refresh-lock.js";
+import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "./storage.js";
+import { type RotatingConsole, startRotatingConsole } from "./test-fixtures/rotating-console.js";
+import type { CloudCredentials } from "./types.js";
+
+const CHILD = join(import.meta.dir, "test-fixtures", "refresh-child.ts");
+const INSTALLATION = "inst-race";
+
+let stateDir: string;
+let previousStateDir: string | undefined;
+let previousBackend: string | undefined;
+let consoleServer: RotatingConsole | null = null;
+
+function login(consoleUrl: string, refreshToken: string, accessToken = "access-0"): CloudCredentials {
+  const at = new Date().toISOString();
+  return {
+    version: 1,
+    consoleUrl,
+    installationId: INSTALLATION,
+    accessToken,
+    refreshToken,
+    // Expired: every holder has a reason to refresh.
+    accessTokenExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+    refreshTokenExpiresAt: null,
+    scopes: [],
+    user: { id: "user-1", email: "owner@example.test" },
+    organization: { id: "org-1", name: "Org" },
+    createdAt: at,
+    updatedAt: at,
+  };
+}
+
+function client(url: string): ConsoleApiClient {
+  return new ConsoleApiClient({ consoleUrl: url, actorContact: () => null });
+}
+
+beforeEach(() => {
+  previousStateDir = process.env.RAVI_STATE_DIR;
+  previousBackend = process.env.RAVI_CLOUD_AUTH_BACKEND;
+  stateDir = mkdtempSync(join(tmpdir(), "ravi-cloud-refresh-race-"));
+  process.env.RAVI_STATE_DIR = stateDir;
+  process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+});
+
+afterEach(() => {
+  consoleServer?.stop();
+  consoleServer = null;
+  if (previousStateDir === undefined) delete process.env.RAVI_STATE_DIR;
+  else process.env.RAVI_STATE_DIR = previousStateDir;
+  if (previousBackend === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+  else process.env.RAVI_CLOUD_AUTH_BACKEND = previousBackend;
+  rmSync(stateDir, { recursive: true, force: true });
+});
+
+describe("one Console login refresh per machine", () => {
+  test("six processes holding the same login refresh it once and the login survives", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION, delayMs: 150 });
+    const held = login(consoleServer.url, "refresh-0");
+    writeCloudCredentials(held);
+    const startAt = Date.now() + 1_500;
+    const children = Array.from({ length: 6 }, () =>
+      spawn(["bun", CHILD], {
+        env: {
+          ...process.env,
+          RAVI_STATE_DIR: stateDir,
+          RAVI_CLOUD_AUTH_BACKEND: "file",
+          RAVI_TEST_HELD_CREDENTIALS: JSON.stringify(held),
+          RAVI_TEST_START_AT: String(startAt),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }),
+    );
+    const outcomes = await Promise.all(
+      children.map(async (child) => {
+        const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+        await child.exited;
+        const line = out.trim().split("\n").pop() ?? "";
+        if (!line.startsWith("{")) throw new Error(`child printed no result: ${out} ${err}`);
+        return JSON.parse(line) as { ok: boolean; refreshToken?: string; code?: string };
+      }),
+    );
+
+    expect(outcomes.map((o) => o.ok)).toEqual([true, true, true, true, true, true]);
+    expect(new Set(outcomes.map((o) => o.refreshToken))).toEqual(new Set(["refresh-1"]));
+    expect(consoleServer.refreshCalls()).toBe(1);
+    expect(consoleServer.revoked()).toBe(false);
+    expect(readCloudCredentials()?.refreshToken).toBe("refresh-1");
+    expect(readCloudLoginLost()).toBeNull();
+    expect(existsSync(cloudRefreshLockPath())).toBe(false);
+  }, 60_000);
+
+  test("a holder with an old token adopts the newer stored login instead of revoking it", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION });
+    const old = login(consoleServer.url, "refresh-0");
+    writeCloudCredentials(old);
+    // Another process refreshed long ago: the old token is now outside the race grace.
+    const first = await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: old,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+    });
+    consoleServer.expireRaceGrace();
+
+    const adopted = await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: old,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+    });
+
+    expect(adopted.refreshToken).toBe(first.refreshToken);
+    expect(consoleServer.refreshCalls()).toBe(1);
+    expect(consoleServer.revoked()).toBe(false);
+    expect(readCloudCredentials()?.refreshToken).toBe("refresh-1");
+  });
+
+  test("a refusal never deletes a newer login another process stored meanwhile", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION });
+    const old = login(consoleServer.url, "refresh-0");
+    const newer = { ...login(consoleServer.url, "refresh-9", "access-9"), accessTokenExpiresAt: null };
+    let reads = 0;
+    let deleted = 0;
+    const result = await refreshCredentialsForStore({
+      client: {
+        refresh: async () => {
+          throw new CloudAuthError("AUTH_EXPIRED", "session revoked", { status: 401 });
+        },
+      } as unknown as ConsoleApiClient,
+      credentials: old,
+      // Before the refresh the store still has the old login; an older Ravi outside the lock writes the newer one during it.
+      read: () => (reads++ === 0 ? old : newer),
+      write: () => {},
+      delete: () => {
+        deleted += 1;
+      },
+      lock: (fn) => fn(),
+      onLoginLost: () => {
+        throw new Error("must not record a loss");
+      },
+    });
+    expect(result.refreshToken).toBe("refresh-9");
+    expect(deleted).toBe(0);
+  });
+
+  test("a refusal never deletes another login the operator stored meanwhile", async () => {
+    const old = login("http://127.0.0.1:9", "refresh-0");
+    // A new `ravi login` (another installation) landed while the old token was being refused.
+    const other = { ...login("http://127.0.0.1:9", "refresh-other"), installationId: "inst-other" };
+    let reads = 0;
+    let deleted = 0;
+    const error = await refreshCredentialsForStore({
+      client: {
+        refresh: async () => {
+          throw new CloudAuthError("AUTH_EXPIRED", "session revoked", { status: 401 });
+        },
+      } as unknown as ConsoleApiClient,
+      credentials: old,
+      read: () => (reads++ === 0 ? old : other),
+      write: () => {},
+      delete: () => {
+        deleted += 1;
+      },
+      lock: (fn) => fn(),
+      onLoginLost: () => {},
+    }).then(
+      () => null,
+      (caught: unknown) => caught as CloudAuthError,
+    );
+    expect(error?.code).toBe("AUTH_EXPIRED");
+    expect(deleted).toBe(0);
+  });
+
+  test("a lost login is deleted, recorded for the owner, and says how to fix it", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION });
+    const old = login(consoleServer.url, "refresh-0");
+    writeCloudCredentials(old);
+    // The Console already rotated past this token and the grace is over: it revokes.
+    await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: old,
+      write: () => {},
+      delete: deleteCloudCredentials,
+    });
+    consoleServer.expireRaceGrace();
+
+    const error = await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: old,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+    }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(CloudAuthError);
+    const cloudError = error as CloudAuthError;
+    expect(cloudError.code).toBe("AUTH_EXPIRED");
+    expect(cloudError.retryable).toBe(false);
+    expect(cloudError.message).toContain("approves a new login");
+    expect(cloudError.message).not.toContain("terminal");
+    expect(cloudError.message).toContain("Cause:");
+    expect(readCloudCredentials()).toBeNull();
+    const lost = readCloudLoginLost();
+    expect(lost?.code).toBe("AUTH_EXPIRED");
+    expect(lost?.userEmail).toBe("owner@example.test");
+    expect(JSON.stringify(lost)).not.toContain("refresh-0");
+  });
+
+  test("several holders refused in turn are one loss, so the owner is told once", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION });
+    const old = login(consoleServer.url, "refresh-0");
+    writeCloudCredentials(old);
+    await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: old,
+      write: () => {},
+      delete: deleteCloudCredentials,
+    });
+    consoleServer.expireRaceGrace();
+    const refuse = () =>
+      refreshCredentialsForStore({
+        client: client(consoleServer!.url),
+        credentials: old,
+        write: writeCloudCredentials,
+        delete: deleteCloudCredentials,
+      }).catch(() => null);
+    await refuse();
+    const first = readCloudLoginLost();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // A second process that still held the login in memory is refused later.
+    await refuse();
+    const second = readCloudLoginLost();
+    expect(first).not.toBeNull();
+    expect(second?.id).toBe(first?.id);
+    expect(second?.userId).toBe("user-1");
+  });
+
+  test("a lost login stored without its identity names the last known account", async () => {
+    consoleServer = startRotatingConsole({ refreshToken: "refresh-0", installationId: INSTALLATION });
+    // An earlier login of this machine named the account (any stored login with identity is remembered).
+    rememberCloudIdentity(login(consoleServer.url, "refresh-old"));
+    const anonymous = { ...login(consoleServer.url, "refresh-0"), user: null, organization: null };
+    await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: anonymous,
+      write: () => {},
+      delete: deleteCloudCredentials,
+    });
+    consoleServer.expireRaceGrace();
+    await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: anonymous,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+    }).catch(() => null);
+    const lost = readCloudLoginLost();
+    expect(lost?.userId).toBe("user-1");
+    expect(lost?.userEmail).toBe("owner@example.test");
+  });
+
+  test("a stored login remembers its account; one without identity keeps the last one", () => {
+    writeCloudCredentials(login("http://127.0.0.1:9", "refresh-a"));
+    expect(readCloudLastIdentity()?.userId).toBe("user-1");
+    writeCloudCredentials({ ...login("http://127.0.0.1:9", "refresh-b"), user: null });
+    expect(readCloudLastIdentity()?.userEmail).toBe("owner@example.test");
+  });
+
+  test("a new login removes the loss record", () => {
+    writeCloudCredentials(login("http://127.0.0.1:9", "refresh-0"));
+    deleteCloudCredentials();
+    recordCloudLoginLost({
+      code: "AUTH_EXPIRED",
+      reason: "test",
+      consoleUrl: null,
+      userEmail: null,
+      organizationName: null,
+    });
+    expect(existsSync(cloudLoginLostPath())).toBe(true);
+    writeCloudCredentials(login("http://127.0.0.1:9", "refresh-new"));
+    expect(existsSync(cloudLoginLostPath())).toBe(false);
+  });
+
+  test("the race answer of the Console is retryable and points at the stored login", async () => {
+    const old = login("http://127.0.0.1:9", "refresh-0");
+    const error = await refreshCredentialsForStore({
+      client: {
+        refresh: async () => {
+          throw new CloudAuthError("AUTH_PENDING", "already refreshed", { status: 409 });
+        },
+      } as unknown as ConsoleApiClient,
+      credentials: old,
+      read: () => old,
+      write: () => {},
+      delete: () => {
+        throw new Error("must not delete on a race");
+      },
+      lock: (fn) => fn(),
+    }).then(
+      () => null,
+      (caught: unknown) => caught as CloudAuthError,
+    );
+    expect(error?.code).toBe("AUTH_PENDING");
+    expect(error?.retryable).toBe(true);
+    expect(error?.message).toContain("newest stored login");
+  });
+});

@@ -16,6 +16,7 @@ import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
 import { CredentialBrokerError } from "../../credentials/errors.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => {
   mock.restore();
@@ -66,6 +67,7 @@ function callsTo(method: string): Array<{ method: string; args: unknown }> {
 // ---------------------------------------------------------------------------
 
 mock.module("../decorators.js", () => ({
+  ...noopDecorators,
   Group: () => () => {},
   Command: () => () => {},
   CommandAccess: (options: { redactions?: string[] }) => (_target: object, propertyKey: string) => {
@@ -73,6 +75,7 @@ mock.module("../decorators.js", () => ({
   },
   Scope: () => () => {},
   CliOnly: () => () => {},
+  Entrypoint: () => () => {},
   Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
   Arg: () => () => {},
   Option: () => () => {},
@@ -403,6 +406,7 @@ mock.module("../../artifacts/store.js", () => ({
 const slackModule = await import("./slack.js");
 const {
   SlackCommands,
+  slackTopologyReturnSchema,
   buildSlackCanvasArtifactPublishMetadata,
   buildSlackCanvasShowcaseMarkdown,
   buildSlackCanvasEditChange,
@@ -931,6 +935,18 @@ describe("slack agent-first contract", () => {
       expect(Object.values(auditInput)).toEqual(Object.keys(input).map(() => "[REDACTED]"));
       expect(JSON.stringify(auditInput)).not.toContain(sentinel);
     }
+  });
+
+  // The gateway checks the result against the registered schema: `pagination` was not declared, so a
+  // valid topology read failed with RETURN_SHAPE_ERROR (error inventory E3, 02/12/2026). It proves the schema
+  // against what the command builds from a mocked conversations.list, not a field a real Slack response adds.
+  it("topology returns a result its registered return schema accepts", async () => {
+    conversationsListResult = { ok: true, channels: [], response_metadata: { next_cursor: "next-page" } };
+    const payload = await silenced(() =>
+      new SlackCommands().topology("ravi-slack", undefined, "50", undefined, undefined, true),
+    );
+    expect(payload.pagination).toMatchObject({ limit: 50, nextCursor: "next-page" });
+    expect(slackTopologyReturnSchema.safeParse(payload).error?.issues ?? []).toEqual([]);
   });
 
   it("messages-send without --execute summarizes content without exposing request text", async () => {

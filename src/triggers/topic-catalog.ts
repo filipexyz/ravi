@@ -415,7 +415,13 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
         { path: "type", type: "string", required: true, description: "Audit event type." },
         { path: "agentId", type: "string", required: true, description: "Agent denied by policy." },
         { path: "denied", type: "string", required: true, description: "Denied capability or resource facts." },
-        { path: "reason", type: "string", required: true, description: "Policy denial reason." },
+        {
+          path: "reason",
+          type: "string",
+          required: true,
+          description:
+            "Policy denial reason, published and stored redacted as content ([REDACTED:content length=N]) because it can carry paths and command text. blockType says why.",
+        },
         {
           path: "dedupeKey",
           type: "string",
@@ -432,7 +438,8 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
         {
           path: "blockType",
           type: "string",
-          description: "Optional normalized denial category, e.g. agent_identity_effective_capabilities_empty.",
+          description:
+            "Denial category Ravi writes, a snake_case code and never text from the refused call, e.g. bash_executable_missing_grant. Always present on a denial recorded in the ledger (denialId), which keeps it as detail.blockType.",
         },
         {
           path: "missingPrincipals",

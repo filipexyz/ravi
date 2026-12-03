@@ -8,6 +8,7 @@
  * throw ContractError instead of exiting the process.
  */
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 const { CliExpectedError } = await import("../expected-error.js");
 
@@ -58,16 +59,7 @@ function buildWatch(overrides: Partial<MockWatch> = {}): MockWatch {
 // Module mocks (must be installed before importing the modules under test)
 // ---------------------------------------------------------------------------
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 let mockToolContext: unknown;
 mock.module("../context.js", () => ({

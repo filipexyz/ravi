@@ -4281,24 +4281,38 @@ describe("Codex thread security (Knowledge parity)", () => {
     });
   });
 
-  it("keeps a contact turn in the contact sandbox unless the agent opts into contactSandbox agent", () => {
+  it("runs a contact turn in the agent's own sandbox unless the agent sets contactSandbox restricted", () => {
     const held = { RAVI_TURN_HELD_BELOW_AGENT: "1" };
-    const optedIn = () => ({ defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } } });
+    const legacyAgent = () => ({
+      defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } },
+    });
     const plain = () => ({ defaults: { runtimePermissions: { profile: "full-access" } } });
+    const noDefaults = () => ({ defaults: null });
+    const restricted = () => ({
+      defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "restricted" } },
+    });
     // Not a contact turn: never the contact sandbox.
-    expect(resolveCodexHeldBelowAgent({}, "cassia", optedIn)).toBe(false);
-    expect(resolveCodexHeldBelowAgent(undefined, "cassia", plain)).toBe(false);
-    // A contact turn of an agent that did not opt in (or with no agent row) stays held.
-    expect(resolveCodexHeldBelowAgent(held, "dev", plain)).toBe(true);
-    expect(resolveCodexHeldBelowAgent(held, "missing", () => null)).toBe(true);
-    expect(resolveCodexHeldBelowAgent(held, undefined, optedIn)).toBe(true);
+    expect(resolveCodexHeldBelowAgent({}, "cassia", restricted)).toBe(false);
+    expect(resolveCodexHeldBelowAgent(undefined, "cassia", restricted)).toBe(false);
+    // Default: a contact turn (a chat grant included) runs in the agent's own sandbox. Nothing stored
+    // or the legacy "agent" value never turns the contact sandbox on.
+    expect(resolveCodexHeldBelowAgent(held, "dev", plain)).toBe(false);
+    expect(resolveCodexHeldBelowAgent(held, "dev", noDefaults)).toBe(false);
+    expect(resolveCodexHeldBelowAgent(held, "cassia", legacyAgent)).toBe(false);
+    // A stored value nobody understands fails closed: the only key that turns a protection on keeps it.
     expect(
       resolveCodexHeldBelowAgent(held, "x", () => ({ defaults: { runtimePermissions: { contactSandbox: "yes" } } })),
     ).toBe(true);
-    // The opted-in agent runs its contact turn in its own sandbox.
-    expect(resolveCodexHeldBelowAgent(held, "cassia", optedIn)).toBe(false);
-    expect(resolveCodexTurnSandbox(resolveCodexThreadSecurity("cassia", optedIn), false)).toBe("danger-full-access");
-    // A read that keeps failing keeps the contact sandbox.
+    expect(
+      resolveCodexHeldBelowAgent(held, "x", () => ({ defaults: { runtimePermissions: { contactSandbox: "" } } })),
+    ).toBe(false);
+    expect(resolveCodexTurnSandbox(resolveCodexThreadSecurity("dev", plain), false)).toBe("danger-full-access");
+    // Only an explicit "restricted" keeps the contact turn in the read-only contact sandbox.
+    expect(resolveCodexHeldBelowAgent(held, "nba", restricted)).toBe(true);
+    expect(resolveCodexTurnSandbox(resolveCodexThreadSecurity("nba", restricted), true)).toBe("read-only");
+    // Fail closed: no agent id, no agent row, or a read that keeps failing keeps the contact sandbox.
+    expect(resolveCodexHeldBelowAgent(held, undefined, plain)).toBe(true);
+    expect(resolveCodexHeldBelowAgent(held, "missing", () => null)).toBe(true);
     expect(
       resolveCodexHeldBelowAgent(held, "cassia", () => {
         throw new Error("db locked");

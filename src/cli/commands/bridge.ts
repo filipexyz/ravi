@@ -1,110 +1,161 @@
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
-import { mkdirSync, readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
-import { Arg, CliOnly, Command, CommandAccess, Group, Option } from "../decorators.js";
-import { contractDryRun, contractFail } from "../agent-contract.js";
-import { bridgeStateDir, getBridgeStore } from "../../bridge/store.js";
-import { enrollmentSchema, runtimeIdentity } from "../../bridge/auth.js";
+import { mkdirSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { z } from "zod";
+import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
+import { CONTRACT_EXIT_USAGE, contractDryRun, contractFail } from "../agent-contract.js";
+import { hasRuntimeInvocationContext } from "../context.js";
+import { ownerCommandRequestReturnSchema, sendOwnerRequest } from "../app-owner-request.js";
+import { bridgeStateDir } from "../../bridge/store.js";
+import { runtimeIdentity } from "../../bridge/auth.js";
+import {
+  BridgeEnrollError,
+  checkEnrollment,
+  readEnrollmentFile,
+  revokeEnrollment,
+  writeEnrollment,
+} from "../../bridge/enroll.js";
+import {
+  bridgeIdentityExists,
+  buildBridgeEnrollPlan,
+  buildBridgeInitPlan,
+  buildBridgeRevokePlan,
+} from "../../bridge/owner-commands.js";
+import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/types.js";
+
+function failEnroll(op: string, error: unknown): never {
+  if (error instanceof BridgeEnrollError) {
+    contractFail(op, error.code, error.message, { diagnostic: errorDiagnostic(error, { operation: op }) });
+  }
+  throw error;
+}
 
 @Group({ name: "bridge", description: "Enroll the private Console human bridge", scope: "superadmin" })
 export class BridgeCommands {
   @Command({
     name: "init",
-    description: "Create a local bridge identity and print only its public enrollment material",
+    description:
+      "Create a local bridge identity and print only its public enrollment material. From a turn, creating it asks the installation owner; an existing identity is only read, never replaced",
   })
-  @CommandAccess({ kind: "mutate", resource: "bridge", action: "init", risk: "medium" })
-  @CliOnly()
-  init(@Option({ flags: "--json", description: "Machine output" }) _json?: boolean) {
+  @CommandAccess({ kind: "mutate", resource: "bridge", action: "init", risk: "medium", requiresConfirmation: true })
+  @Returns(
+    z.union([
+      z.object({ success: z.literal(true), runtimeId: z.string(), publicKey: z.string() }),
+      ownerCommandRequestReturnSchema,
+    ]),
+  )
+  async init(
+    @Option({ flags: "--json", description: "Machine output" }) _json?: boolean,
+    @Option({ flags: "--execute", description: "From a turn: send the request to the owner (default shows the plan)" })
+    execute?: boolean,
+  ) {
+    if (hasRuntimeInvocationContext() && !bridgeIdentityExists()) {
+      // Creating the machine's bridge key pair is the owner's call; reading the existing one is not.
+      return sendOwnerRequest("bridge init", buildBridgeInitPlan(), { asJson: true, execute: execute === true });
+    }
     mkdirSync(bridgeStateDir(), { recursive: true, mode: 0o700 });
     const { runtimeId, publicKey } = runtimeIdentity(bridgeStateDir());
-    console.log(JSON.stringify({ success: true, runtimeId, publicKey }));
+    const payload = { success: true as const, runtimeId, publicKey };
+    console.log(JSON.stringify(payload));
+    return payload;
   }
+
   @Command({
     name: "enroll",
-    description: "Pin the Console authority for a managed installation from a JSON file",
+    description:
+      "Pin the Console authority for a managed installation from a JSON file. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
   })
   @CommandAccess({ kind: "mutate", resource: "bridge", action: "enroll", risk: "high", requiresConfirmation: true })
-  @CliOnly()
-  enroll(
-    @Arg("file", { description: "Enrollment JSON path", required: true }) file: string,
+  @Returns(
+    z.union([
+      z.object({ success: z.literal(true), enrollmentId: z.string(), epoch: z.number(), active: z.boolean() }),
+      ownerCommandRequestReturnSchema,
+    ]),
+  )
+  async enroll(
+    @Arg("file", { description: "Enrollment JSON path (absolute from a turn)", required: true }) file: string,
     @Option({ flags: "--json", description: "Machine output" }) _json?: boolean,
-    @Option({ flags: "--execute", description: "Apply the reviewed local enrollment" }) execute?: boolean,
+    @Option({
+      flags: "--execute",
+      description: "Apply the reviewed local enrollment (terminal), or send the request to the owner (turn)",
+    })
+    execute?: boolean,
   ) {
-    const parsed = enrollmentSchema.safeParse(JSON.parse(readFileSync(file, "utf8")));
-    if (!parsed.success)
-      contractFail("bridge enroll", "INVALID_ENROLLMENT", "Enrollment document is invalid", {
-        ...{},
-        diagnostic: errorDiagnostic("Enrollment document is invalid", { operation: "bridge enroll" }),
-      });
-    if (!existsSync(join(bridgeStateDir(), "identity.json")))
-      contractFail("bridge enroll", "IDENTITY_REQUIRED", "Run bridge init first", {
-        ...{},
-        diagnostic: errorDiagnostic("Run bridge init first", { operation: "bridge enroll" }),
-      });
-    const identity = runtimeIdentity(bridgeStateDir()),
-      enrollment = parsed.data;
-    if (enrollment.runtimeId !== identity.runtimeId)
-      contractFail("bridge enroll", "RUNTIME_MISMATCH", "Enrollment targets another runtime", {
-        ...{},
-        diagnostic: errorDiagnostic("Enrollment targets another runtime", { operation: "bridge enroll" }),
-      });
-    if (!execute)
-      contractDryRun("bridge enroll", {
-        enrollmentId: enrollment.id,
-        authority: enrollment.issuer,
-        epoch: enrollment.epoch,
-      });
-    const store = getBridgeStore(),
-      previous = store.enrollment(enrollment.id);
-    if (previous && enrollment.epoch <= previous.epoch)
-      contractFail("bridge enroll", "EPOCH_REQUIRED", "Replacement enrollment must increase its epoch", {
-        ...{},
-        diagnostic: errorDiagnostic("Replacement enrollment must increase its epoch", { operation: "bridge enroll" }),
-      });
-    const active = store.db
-      .query<{ document: string }, []>("SELECT document FROM enrollments")
-      .all()
-      .map((row) =>
-        enrollmentSchema.pick({ id: true, orgId: true, active: true }).strip().parse(JSON.parse(row.document)),
-      );
-    if (enrollment.active && active.some((item) => item.active && item.orgId !== enrollment.orgId))
-      contractFail(
-        "bridge enroll",
-        "ORGANIZATION_MISMATCH",
-        "Revoke the previous organization before enrolling another",
-        {
-          ...{},
-          diagnostic: errorDiagnostic("Revoke the previous organization before enrolling another", {
-            operation: "bridge enroll",
-          }),
-        },
-      );
-    store.putEnrollment(enrollment);
-    console.log(
-      JSON.stringify({
-        success: true,
-        enrollmentId: enrollment.id,
-        epoch: enrollment.epoch,
-        active: enrollment.active,
-      }),
-    );
+    const op = "bridge enroll";
+    if (hasRuntimeInvocationContext()) {
+      // A turn never pins an authority by itself: the owner approves this exact document.
+      if (!isAbsolute(file)) {
+        contractFail(op, "ENROLLMENT_PATH_NOT_ABSOLUTE", "From a turn, the enrollment file must be an absolute path.", {
+          exitCode: CONTRACT_EXIT_USAGE,
+          diagnostic: errorDiagnostic("relative enrollment path from a turn", { operation: op }),
+        });
+      }
+      let plan: OwnerCommandGrantPlan;
+      try {
+        plan = buildBridgeEnrollPlan(file);
+      } catch (error) {
+        failEnroll(op, error);
+      }
+      return sendOwnerRequest(op, plan, { asJson: true, execute: execute === true });
+    }
+    let enrollment: ReturnType<typeof readEnrollmentFile>["enrollment"];
+    try {
+      enrollment = readEnrollmentFile(file).enrollment;
+      checkEnrollment(enrollment);
+    } catch (error) {
+      failEnroll(op, error);
+    }
+    if (!execute) {
+      contractDryRun(op, { enrollmentId: enrollment.id, authority: enrollment.issuer, epoch: enrollment.epoch });
+    }
+    writeEnrollment(enrollment);
+    const payload = {
+      success: true as const,
+      enrollmentId: enrollment.id,
+      epoch: enrollment.epoch,
+      active: enrollment.active,
+    };
+    console.log(JSON.stringify(payload));
+    return payload;
   }
-  @Command({ name: "revoke", description: "Disable an enrollment and expire its active human contexts" })
-  @CommandAccess({ kind: "mutate", resource: "bridge", action: "revoke", risk: "medium" })
-  @CliOnly()
-  revoke(
+
+  @Command({
+    name: "revoke",
+    description:
+      "Disable an enrollment and expire its active human contexts. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+  })
+  @CommandAccess({ kind: "mutate", resource: "bridge", action: "revoke", risk: "medium", requiresConfirmation: true })
+  @Returns(
+    z.union([
+      z.object({ success: z.literal(true), enrollmentId: z.string(), active: z.literal(false) }),
+      ownerCommandRequestReturnSchema,
+    ]),
+  )
+  async revoke(
     @Arg("id", { description: "Enrollment UUID", required: true }) id: string,
     @Option({ flags: "--json", description: "Machine output" }) _json?: boolean,
+    @Option({ flags: "--execute", description: "From a turn: send the request to the owner (default shows the plan)" })
+    execute?: boolean,
   ) {
-    const store = getBridgeStore(),
-      value = store.enrollment(id);
-    if (!value)
-      contractFail("bridge revoke", "NOT_FOUND", "Enrollment not found", {
-        ...{},
-        diagnostic: errorDiagnostic("Enrollment not found", { operation: "bridge revoke" }),
-      });
-    store.putEnrollment({ ...value, active: false, epoch: value.epoch + 1 });
-    console.log(JSON.stringify({ success: true, enrollmentId: id, active: false }));
+    const op = "bridge revoke";
+    if (hasRuntimeInvocationContext()) {
+      // Cutting the Console's human bridge stops the owner's own channel: the owner decides.
+      let plan: OwnerCommandGrantPlan;
+      try {
+        plan = buildBridgeRevokePlan(id);
+      } catch (error) {
+        failEnroll(op, error);
+      }
+      return sendOwnerRequest(op, plan, { asJson: true, execute: execute === true });
+    }
+    try {
+      revokeEnrollment(id);
+    } catch (error) {
+      failEnroll(op, error);
+    }
+    const payload = { success: true as const, enrollmentId: id, active: false as const };
+    console.log(JSON.stringify(payload));
+    return payload;
   }
 }

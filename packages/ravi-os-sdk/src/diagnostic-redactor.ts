@@ -1,5 +1,5 @@
 /** Single versioned redactor used by diagnostic egress, including the standalone TS SDK. */
-export const DIAGNOSTIC_REDACTOR_VERSION = 2;
+export const DIAGNOSTIC_REDACTOR_VERSION = 3;
 export interface DiagnosticRedactionOptions {
   secrets?: readonly string[];
 }
@@ -9,6 +9,14 @@ const TRUNCATION_MARKER = " [truncated]";
 const MAX_SEGMENT = 2048;
 const IDENTIFIER = /^[A-Za-z0-9_][A-Za-z0-9_.:/ -]{0,159}$/;
 const MARKER = /^\[redacted(?::[a-z0-9_.-]+)?\]$/i;
+// Pool refusal reasons are a closed vocabulary (credential-pool.ts and
+// credential-resolver.ts). Entry ids are pool labels, never secret values.
+const CREDENTIAL_REFUSAL_REASON =
+  "(?:disabled|cooldown|upstream_mismatch|model_not_allowed|model_denied|agent_not_allowed|task_profile_not_allowed|model_broker_requires_route_lease|status:(?:cooldown|exhausted|invalid|needs_reauth|disabled|unknown)|unsupported_secret_source:[a-z_-]{1,32}:[a-z_-]{1,32}|missing_secret:env:[A-Z0-9]{1,32}(?:_[A-Z0-9]{1,32})?(?:_\\[redacted\\])?)";
+const CREDENTIAL_REFUSAL_ENTRY = `(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}|\\[redacted:[a-z0-9_.-]+\\])\\s*:\\s*${CREDENTIAL_REFUSAL_REASON}`;
+const CREDENTIAL_REFUSAL_LIST = new RegExp(
+  `^${CREDENTIAL_REFUSAL_ENTRY}(?:\\s*[;,]\\s*${CREDENTIAL_REFUSAL_ENTRY})*\\s*\\.?\\s*$`,
+);
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -129,6 +137,12 @@ function normalizeAssignments(text: string): string {
         const valueStart = match.index! + match[0].length;
         const tail = line.slice(valueStart);
         if (MARKER.test(tail.trim())) continue;
+        // "Rejected credentials: tf-1: status:exhausted; b: cooldown" names
+        // pool entries and why each was refused: no secret value, and the only
+        // explanation the operator gets. Keep it when the whole tail is that
+        // list; any other value under a credential label stays one opaque
+        // segment. Later passes still redact token signatures inside it.
+        if (/^credentials?$/.test(compact) && CREDENTIAL_REFUSAL_LIST.test(tail)) return line;
         const marker = compact.endsWith("cookie") ? "cookie" : lower;
         // An unquoted credential/header is one opaque segment. '#' and ';' may
         // be part of its value, so a token-only regex would leak its tail.
@@ -163,6 +177,30 @@ function entropy(value: string): number {
     result -= p * Math.log2(p);
   }
   return result;
+}
+
+/**
+ * Correlation ids Ravi itself builds, which the encoded-token rule below would take for a credential (48+ characters of
+ * high entropy) and hide from the operator who needs to match two lines of the same request. Each entry is a fixed
+ * prefix and a hex digest of exactly that many characters, nothing else: a longer or shorter hex, another prefix, or the
+ * same hex without the prefix is still redacted. Add an entry only for an id that a log line carries, with its builder.
+ *
+ * - `whatsapp_request_`: `requestId` of a native WhatsApp ingress request (`buildNativeIngressRequest`).
+ */
+const CORRELATION_ID_FORMS: readonly { readonly prefix: string; readonly hexChars: number }[] = [
+  { prefix: "whatsapp_request_", hexChars: 32 },
+];
+const CORRELATION_IDS = new RegExp(
+  `^(?:[A-Za-z][A-Za-z0-9_.-]{0,31}=)?(?:${CORRELATION_ID_FORMS.map((form) => `${form.prefix}[0-9a-f]{${form.hexChars}}`).join("|")})$`,
+);
+
+/**
+ * A token that is exactly a known correlation id, alone or as the value of a short `label=` (the matcher below takes
+ * `requestId=whatsapp_request_…` as one token). The label is at most 32 characters, so it cannot carry a credential
+ * of the length this rule exists to catch: the whole token is 48+ characters only because of the id.
+ */
+function isCorrelationId(candidate: string): boolean {
+  return CORRELATION_IDS.test(candidate);
 }
 
 function normalizeText(value: string, options: DiagnosticRedactionOptions, depth = 0): string {
@@ -213,7 +251,10 @@ function normalizeText(value: string, options: DiagnosticRedactionOptions, depth
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[redacted:credential]")
     .replace(/\b[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[redacted:email]");
   const encoded = (candidate: string) =>
-    /[a-z]/.test(candidate) && /[A-Z0-9+_=-]/.test(candidate) && entropy(candidate) >= 4
+    !isCorrelationId(candidate) &&
+    /[a-z]/.test(candidate) &&
+    /[A-Z0-9+_=-]/.test(candidate) &&
+    entropy(candidate) >= 4
       ? "[redacted:encoded-credential]"
       : candidate;
   // Inspect path segments separately: a filesystem path is not one base64 token.

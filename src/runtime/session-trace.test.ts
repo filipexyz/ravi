@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRecentHistory, saveMessage, getChatDbPath } from "../db.js";
@@ -2552,15 +2553,13 @@ describe("runtime session trace instrumentation", () => {
     expect(isRuntimeCredentialUnavailableError(error)).toBe(true);
     if (!isRuntimeCredentialUnavailableError(error)) return;
     // Operator text keeps the label and the reason.
-    expect(error.message).toContain("trace-secret-label: status:exhausted");
+    expect(error.message).toContain("trace-secret-label refused (status exhausted)");
     expect(error.selection).toMatchObject({ runtimeProvider: PROVIDER, model: MODEL, agentId: "main" });
     expect(error.outage.kind).toBe("usage_limit");
     expect(error.outage.since).toBe(failedAt);
     expect(error.outage.nextRecheckAt).toBe(resetAt);
-    // Chat text: kind and durations, never the label.
-    expect(error.publicMessage).toContain("reached its usage limit");
-    expect(error.publicMessage).toContain("for 20 min");
-    expect(error.publicMessage).toMatch(/frees up in (2 d 23 h|3 d)/);
+    // Chat text: Portuguese, the reason and when it comes back, never the label.
+    expect(error.publicMessage).toBe("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias.");
     expect(error.publicMessage).not.toContain("trace-secret-label");
   });
 
@@ -6359,9 +6358,7 @@ describe("runtime session trace instrumentation", () => {
     );
     expect(starts).toBe(2);
     expect(responses).toHaveLength(1);
-    expect(responses[0]?.data.response).toBe(
-      "Error: The agent could not respond right now. Send another message to try again.",
-    );
+    expect(responses[0]?.data.response).toBe(`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`);
     expect(dispatcher.stashedMessages.has(SESSION_KEY)).toBe(true);
     expect(alerts).toHaveLength(1);
     expect(runtimeEvents).toHaveLength(1);
@@ -6660,7 +6657,7 @@ describe("runtime session trace instrumentation", () => {
     expect(getSessionTurn("turn-failed")?.status).toBe("failed");
   });
 
-  it("keeps raw failure diagnostics internal while sanitizing the external response and live state", async () => {
+  it("keeps the chat response sanitized while the live state and observers get the cause", async () => {
     const attachedSource = attachSpeakingOutputChat();
     const rawError =
       "ENOENT: no such file or directory, scandir '/Users/luis/.cache/ravi/plugins/ravi-system/skills/slack'";
@@ -6675,6 +6672,22 @@ describe("runtime session trace instrumentation", () => {
         traceTurnIds.push((data as { traceTurnId?: unknown }).traceTurnId);
       }
     });
+    const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+    setObservationPromptPublisherForTests(async (sessionName, payload) => {
+      published.push({ sessionName, payload });
+    });
+    dbCreateAgent({ id: "trace-failure-observer", cwd: stateDir ?? "/tmp" });
+    dbUpsertObserverRule({
+      id: "trace-failures",
+      scope: "session",
+      sourceSession: SESSION_NAME,
+      observerAgentId: "trace-failure-observer",
+      observerRole: "trace-failures",
+      observerProfileId: "compact",
+      deliveryPolicy: "end_of_turn",
+      metadata: { when: ["turn.failed"] },
+    });
+    ensureObserverBindingsForSession({ sessionName: SESSION_NAME, session: makeSession() });
 
     try {
       await runTraceLoop(
@@ -6687,17 +6700,22 @@ describe("runtime session trace instrumentation", () => {
           },
         ]),
       );
+      await new Promise((resolve) => setTimeout(resolve, 50));
     } finally {
       emitSpy.mockRestore();
+      setObservationPromptPublisherForTests();
     }
 
-    expect(responses).toEqual([
-      "Error: The agent could not complete this request because of an internal runtime error. Please try again.",
-    ]);
+    // The person in the chat gets the sentence; the path never reaches the chat.
+    expect(responses).toEqual([`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.internal}`]);
     expect(responses.join("\n")).not.toContain("/Users/luis");
-    expect(getRuntimeLiveStateForSession(makeSession())?.summary).toBe(
-      "The agent could not complete this request because of an internal runtime error. Please try again.",
-    );
+    // Agents and the operator read the live state and the observer digest: they get the cause
+    // (02/12/2026 error inventory, E4).
+    expect(getRuntimeLiveStateForSession(makeSession())?.summary).toBe(rawError);
+    expect(published).toHaveLength(1);
+    const prompt = String(published[0]?.payload.prompt);
+    expect(prompt).toContain("end: failed: ENOENT: no such file or directory, scandir");
+    expect(prompt).not.toContain("internal runtime error");
 
     const terminal = listSessionEventsForTest(SESSION_KEY).find((event) => event.eventType === "turn.failed");
     expect(terminal?.error).toBe(rawError);
@@ -6705,6 +6723,37 @@ describe("runtime session trace instrumentation", () => {
     expect(getSessionTurn("turn-internal-failure")?.status).toBe("failed");
     expect(streaming.currentTraceTurnId).toBeUndefined();
     expect(traceTurnIds).toEqual(["turn-internal-failure"]);
+  });
+
+  // The operator reading alone (their own direct chat) gets the cause and the turn under the
+  // sentence; anyone else gets the sentence only (spec quality/error-contract).
+  it.each([
+    { operator: true, name: "the operator's own direct chat" },
+    { operator: false, name: "anyone else's chat" },
+  ])("adds the cause to a failed turn's notice only in $name", async ({ operator }) => {
+    const attachedSource = attachSpeakingOutputChat();
+    const rawError = "Claude provider error (overloaded): API Error: 529 Overloaded";
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentSource: attachedSource,
+      ...(operator ? { currentTurnAuthority: { _operatorPrivateReader: true } } : {}),
+    });
+    seedAdapterTrace(streaming, "turn-operator-failure");
+    const responses: string[] = [];
+    const emitSpy = spyOn(nats, "emit").mockImplementation(async (topic: string, data: unknown) => {
+      if (topic === `ravi.session.${SESSION_NAME}.response` && data && typeof data === "object") {
+        const response = (data as { response?: unknown }).response;
+        if (typeof response === "string") responses.push(response);
+      }
+    });
+    try {
+      await runTraceLoop(streaming, makeRuntimeSession([{ type: "turn.failed", error: rawError, recoverable: false }]));
+    } finally {
+      emitSpy.mockRestore();
+    }
+
+    const sentence = `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.providerUnavailable}`;
+    expect(responses).toEqual([operator ? `${sentence}\nCausa: ${rawError}\nTurno: turn-operator-failure` : sentence]);
   });
 
   it("deduplicates user-facing provider session limit failures within the same reset window", () => {
@@ -7243,6 +7292,40 @@ describe("runtime session trace instrumentation", () => {
       abortReason: "provider_capacity_exhausted",
       providerSessionIdAfter: "capacity-thread",
     });
+  });
+
+  it("gives agents and the operator the provider's own cause when capacity retries run out", async () => {
+    const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+    setObservationPromptPublisherForTests(async (sessionName, payload) => {
+      published.push({ sessionName, payload });
+    });
+    dbCreateAgent({ id: "capacity-observer", cwd: stateDir ?? "/tmp" });
+    dbUpsertObserverRule({
+      id: "capacity-failures",
+      scope: "session",
+      sourceSession: SESSION_NAME,
+      observerAgentId: "capacity-observer",
+      observerRole: "capacity-failures",
+      observerProfileId: "compact",
+      deliveryPolicy: "end_of_turn",
+      metadata: { when: ["turn.failed"] },
+    });
+    ensureObserverBindingsForSession({ sessionName: SESSION_NAME, session: makeSession() });
+    try {
+      const result = await runCapacityScenario({ failures: 20 });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      // The chat keeps the capacity sentence.
+      const failures = result.emitted.filter((entry) => entry.data.type === "turn.failed");
+      expect(failures[0]?.data.error).toBe(PROVIDER_CAPACITY_EXHAUSTED_MESSAGE);
+      // Agents and the operator read the retry outcome and the provider's own text.
+      const cause = "provider_capacity_exhausted: Selected model is at capacity. Please try a different model.";
+      expect(getRuntimeLiveStateForSession(makeSession())?.summary).toBe(cause);
+      expect(published).toHaveLength(1);
+      expect(String(published[0]?.payload.prompt)).toContain(`end: failed: ${cause}`);
+    } finally {
+      setObservationPromptPublisherForTests();
+    }
   });
 
   it.each([
