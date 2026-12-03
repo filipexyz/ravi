@@ -4,6 +4,10 @@ import {
   listRuntimeBootEpochs,
   listRuntimeTurnAttempts,
 } from "../../runtime/crash-recovery-store.js";
+import {
+  classifyAbortRecovery,
+  RUNTIME_STOPPED_ON_PURPOSE_ABORT_REASONS,
+} from "../../runtime/recovery-classification.js";
 import { getRuntimeLiveState, type RuntimeLiveState } from "../../runtime/live-state.js";
 import { resolveToolInactivityTimeoutMs } from "../../runtime/tool-liveness.js";
 import { getRuntimeTurnProgress, RUNTIME_TURN_PROGRESS_INTERVAL_MS } from "../../runtime/turn-progress.js";
@@ -13,20 +17,20 @@ import type { ThreadTurnHealth, ThreadTurnReason, ThreadTurnState } from "./thre
 
 export const THREAD_NO_SIGNAL_MS = 15 * 60_000;
 /**
- * Abort reasons that mean a person, the parent or the host stopped the turn on purpose (stop, reset, shutdown, provider switch). Every other abort is the provider's, and
- * the runtime's own recovery decides whether it is over: it restarts a provider that closes the stream and
- * gives up after a fixed number of restarts, recording `dispatch.restart_suppressed`. A turn that ends that
- * way without one assistant message is a failure the parent must hear about (03/12: a codex thread aborted
- * 6 times with `runtime_event_loop_closed` and the parent learned only when asked). Before the runtime gives
- * up it is still retrying, and a notice then would say a recovery had stopped when it had not.
+ * The abort reasons a person, the parent or the host stopped on purpose now live with the runtime's recovery
+ * rules (`classifyAbortRecovery`), the one source the dispatcher also reads. A turn the runtime restarts is quiet
+ * until it gives up (`dispatch.restart_suppressed`, 03/12: a codex thread aborted 6 times with
+ * `runtime_event_loop_closed`); a turn that ended for a reason the runtime does NOT restart has nothing recovering
+ * it, so it is a failure once no newer turn took its place.
  */
-export const THREAD_STOPPED_ABORT_REASONS: ReadonlySet<string> = new Set([
-  "user_interrupt",
-  "runtime_aborted",
-  "explicit_abort",
-  "shutdown_all",
-  "provider_change",
-]);
+export const THREAD_STOPPED_ABORT_REASONS = RUNTIME_STOPPED_ON_PURPOSE_ABORT_REASONS;
+
+/**
+ * How long an unrecovered abort waits for the runtime to start a newer turn before the parent is told. A restart
+ * or a stashed prompt makes a newer turn within seconds; the judged turn is always the latest one, so a newer
+ * turn supersedes this verdict.
+ */
+export const THREAD_UNRECOVERED_ABORT_GRACE_MS = 90_000;
 
 /** What the runtime recorded when it stopped restarting a session: the cause and how many restarts it tried. */
 export type ThreadRecoveryExhausted = { reason: string; restartAttempts: number | null };
@@ -115,12 +119,17 @@ export function observeThreadTurn(
   // A partial or even final-looking message cannot substitute for a terminal record.
   if (turn.completedAt !== null) {
     if (turn.status === "interrupted" || turn.status === "aborted") {
-      const stoppedByPerson = turn.abortReason !== null && THREAD_STOPPED_ABORT_REASONS.has(turn.abortReason);
-      if (stoppedByPerson || evidence.assistant_output) return result("interrupted");
-      // Quiet until the runtime has given up: it still restarts the provider after the first closes.
-      return getThreadRecoveryExhausted(turn.sessionKey, turn.startedAt)
-        ? result("attention", "failed")
-        : result("interrupted");
+      const kind = classifyAbortRecovery(turn.abortReason);
+      if (kind === "stopped" || evidence.assistant_output) return result("interrupted");
+      // The runtime gave up restarting this session: always a failure.
+      if (getThreadRecoveryExhausted(turn.sessionKey, turn.startedAt)) return result("attention", "failed");
+      // A reason the runtime restarts stays quiet until it gives up. A reason it does NOT restart has nothing
+      // recovering it: once no newer turn replaced this one, the parent must hear about it (the latest turn is
+      // the one judged, so any restart or stashed prompt supersedes this verdict).
+      if (kind === "unrecovered" && now - turn.completedAt >= THREAD_UNRECOVERED_ABORT_GRACE_MS) {
+        return result("attention", "failed");
+      }
+      return result("interrupted");
     }
     if (turn.status === "failed" || turn.status === "timeout") return result("attention", "failed");
     if (turn.status === "complete") {

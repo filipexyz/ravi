@@ -110,7 +110,11 @@ import { planRuntimeModelBrokerRoute, type RuntimeModelBrokerPlan } from "./mode
 import type { RuntimeProviderId } from "./types.js";
 import type { RuntimeSafeEmit } from "./host-event-loop.js";
 import { markRuntimeLiveIdle, updateRuntimeLiveState } from "./live-state.js";
-import { FATAL_TOOL_FAILURE_REASON } from "./fatal-tool-failure.js";
+import {
+  PROVIDER_TRANSPORT_FAILURE_REASON,
+  RUNTIME_RECOVERY_RESTART_LIMITS,
+  STUCK_SESSION_RECLAIM_REASON,
+} from "./recovery-classification.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
 import { PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
@@ -147,13 +151,6 @@ import {
 } from "./session-pool.js";
 
 const log = logger.child("runtime:session-dispatcher");
-const RUNTIME_EVENT_LOOP_CLOSED_REASON = "runtime_event_loop_closed";
-const PROVIDER_TURN_INACTIVE_REASON = "provider_turn_inactive";
-const PROVIDER_TRANSPORT_FAILURE_REASON = "provider_transport_failure";
-const MAX_RUNTIME_EVENT_LOOP_RESTARTS = 2;
-const MAX_PROVIDER_TURN_INACTIVE_RESTARTS = 1;
-const MAX_PROVIDER_TRANSPORT_FAILURE_RESTARTS = 2;
-const MAX_FATAL_TOOL_FAILURE_RESTARTS = 1;
 // Transport restarts escalate instead of hammering a provider that just dropped
 // the connection. The budget stays at two restarts; the schedule only spaces
 // them out (attempt 1 → 1s, attempt 2 → 5s, attempt 3 → 15s if the budget ever
@@ -161,15 +158,6 @@ const MAX_FATAL_TOOL_FAILURE_RESTARTS = 1;
 const TRANSPORT_RESTART_BACKOFF_MS: readonly number[] = [1_000, 5_000, 15_000];
 // A stuck reclaim restarts once to deliver the prompts queued behind the stuck
 // turn. A provider that hangs again is not hammered: the second reclaim stops.
-const STUCK_SESSION_RECLAIM_REASON = "stuck_session_reclaim";
-const MAX_STUCK_SESSION_RECLAIM_RESTARTS = 1;
-const RUNTIME_RECOVERY_RESTART_LIMITS: Readonly<Partial<Record<string, number>>> = {
-  [STUCK_SESSION_RECLAIM_REASON]: MAX_STUCK_SESSION_RECLAIM_RESTARTS,
-  [RUNTIME_EVENT_LOOP_CLOSED_REASON]: MAX_RUNTIME_EVENT_LOOP_RESTARTS,
-  [PROVIDER_TURN_INACTIVE_REASON]: MAX_PROVIDER_TURN_INACTIVE_RESTARTS,
-  [PROVIDER_TRANSPORT_FAILURE_REASON]: MAX_PROVIDER_TRANSPORT_FAILURE_RESTARTS,
-  [FATAL_TOOL_FAILURE_REASON]: MAX_FATAL_TOOL_FAILURE_RESTARTS,
-};
 const RUNTIME_RECOVERY_EXHAUSTED_USER_MESSAGE: string = PERSON_FAILURE_SENTENCES.recoveryExhausted;
 const RUNTIME_RESTART_EXHAUSTED_ERROR =
   "Runtime provider stream closed repeatedly. Automatic recovery was stopped; send a new message to retry.";

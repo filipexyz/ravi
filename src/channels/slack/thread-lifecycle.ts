@@ -78,6 +78,7 @@ import {
 } from "./thread-lifecycle-store.js";
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
 import { getLatestSessionTurn, getSessionTurn } from "../../session-trace/session-trace-db.js";
+import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
 import { listHandoffs } from "../../handoffs/store.js";
@@ -608,7 +609,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
       const messageId = `slack-thread-attention:${requestId}:${health.turnId}`;
       const failed =
         health.reason === "failed"
-          ? describeFailedTurn(health.turnId, record.childSessionKey, record.childSessionName)
+          ? describeFailedTurn(requestId, health.turnId, record.childSessionKey, record.childSessionName)
           : null;
       // One notice per thread and cause: a provider that keeps failing makes a new turn each time, and the parent
       // already knows. The turn is still marked noticed so it is not retried.
@@ -674,6 +675,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
  * recorded event, never from message text. `cause` is null for any other failure.
  */
 function describeFailedTurn(
+  requestId: string,
   turnId: string,
   childSessionKey: string,
   childSessionName: string | null | undefined,
@@ -690,11 +692,34 @@ function describeFailedTurn(
       cause: exhausted.reason,
       text:
         `O turno foi interrompido pelo provider sem produzir nenhuma resposta (causa registrada: ${exhausted.reason}` +
-        `${turn.abortReason ? `; aborto: ${turn.abortReason}` : ""}). ${tried}; mande uma nova mensagem para tentar de novo. ` +
-        `Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`,
+        `${turn.abortReason ? `; aborto: ${turn.abortReason}` : ""}). ${tried}; mande uma nova mensagem para tentar de novo (retryable: sim). ` +
+        `${turnStartedTools(turnId) ? "O turno chegou a iniciar ferramentas (mayHaveRun: sim). " : "Nenhuma ferramenta foi iniciada (mayHaveRun: não). "}` +
+        `requestId: ${requestId}. Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`,
     };
   }
+  // The runtime never restarts this reason, so no `dispatch.restart_suppressed` will ever exist: say what it recorded.
+  if (turn && turn.sessionKey === childSessionKey && (turn.status === "interrupted" || turn.status === "aborted")) {
+    if (turn.abortReason && classifyAbortRecovery(turn.abortReason) === "unrecovered") {
+      const mayHaveRun = turnStartedTools(turnId);
+      return {
+        cause: turn.abortReason,
+        text:
+          `O turno terminou sem nenhuma resposta e o runtime não tenta reiniciar este motivo (aborto: ${turn.abortReason}). ` +
+          `Pode repetir mandando uma nova mensagem (retryable: sim). ` +
+          `${mayHaveRun ? "O turno chegou a iniciar ferramentas, então parte do trabalho pode ter rodado (mayHaveRun: sim); confira o estado antes de repetir. " : "Nenhuma ferramenta foi iniciada (mayHaveRun: não). "}` +
+          `requestId: ${requestId}. Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`,
+      };
+    }
+  }
   return { text: "O turno registrou falha ou timeout.", cause: null };
+}
+
+/** Whether the turn recorded any tool start: with no reply and a started tool, part of the work may have run. */
+function turnStartedTools(turnId: string): boolean {
+  const row = getDb()
+    .prepare("SELECT 1 AS found FROM session_events WHERE turn_id = ? AND event_type = 'tool.start' LIMIT 1")
+    .get(turnId) as { found: number } | null;
+  return row !== null && row !== undefined;
 }
 
 /**

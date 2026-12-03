@@ -28,6 +28,7 @@ import { getThreadTurnHealth } from "./thread-turn-health-store.js";
 import {
   THREAD_NO_SIGNAL_MS,
   THREAD_NOTICE_CAUSE_DEDUPE_MS,
+  THREAD_UNRECOVERED_ABORT_GRACE_MS,
   THREAD_OWNER_LOST_GRACE_MS,
 } from "./thread-turn-health.js";
 import { admitThreadAttention } from "./thread-attention-admission.js";
@@ -368,6 +369,120 @@ describe("thread turn health reconciliation", () => {
         });
       }
     }
+
+    // The runtime does not restart these reasons, so no `dispatch.restart_suppressed` will ever be recorded.
+    describe("an abort the runtime does not restart", () => {
+      function endsWithoutRestart(
+        reason: string,
+        completedAgoMs: number,
+        status: "interrupted" | "aborted" = "interrupted",
+      ) {
+        recordTerminalTurnTrace({
+          sessionKey: childKey,
+          sessionName: childName,
+          turnId,
+          status,
+          eventType: "turn.interrupted",
+          completedAt: now - completedAgoMs,
+          abortReason: reason,
+        });
+      }
+
+      it("tells the parent once no newer turn replaced it, with cause, retryable, mayHaveRun and requestId", async () => {
+        endsWithoutRestart("provider_interrupted", THREAD_UNRECOVERED_ABORT_GRACE_MS + 1_000);
+        expect(await tick()).toMatchObject({ state: "attention", reason: "failed", turnId });
+        const prompt = publishPrompt.mock.calls[0]?.[1] as RuntimeLaunchPrompt;
+        const text = String(prompt.prompt);
+        expect(text).toContain("provider_interrupted");
+        expect(text).toContain("não tenta reiniciar");
+        expect(text).toContain("retryable: sim");
+        expect(text).toContain("mayHaveRun: não");
+        expect(text).toContain(`requestId: ${requestId}`);
+        expect(text).toContain(`ravi sessions trace ${childName} --explain`);
+        expect(prompt).toMatchObject({ _slackThreadLifecycle: { cause: "provider_interrupted", turnId } });
+      });
+
+      it("says the work may have run when the turn had started a tool", async () => {
+        event("tool.start", startedAt + 500, { toolName: "Bash", toolId: "t1", input: "{}" });
+        endsWithoutRestart("provider_interrupted", THREAD_UNRECOVERED_ABORT_GRACE_MS + 1_000, "aborted");
+        expect(await tick()).toMatchObject({ state: "attention", reason: "failed" });
+        const prompt = publishPrompt.mock.calls[0]?.[1] as RuntimeLaunchPrompt;
+        expect(String(prompt.prompt)).toContain("mayHaveRun: sim");
+      });
+
+      it("waits for a newer turn before telling the parent", async () => {
+        endsWithoutRestart("provider_interrupted", THREAD_UNRECOVERED_ABORT_GRACE_MS - 30_000);
+        expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+        expect(publishPrompt).not.toHaveBeenCalled();
+      });
+
+      it("says it once per thread and cause", async () => {
+        endsWithoutRestart("provider_interrupted", THREAD_UNRECOVERED_ABORT_GRACE_MS + 1_000);
+        expect(await tick()).toMatchObject({ state: "attention", reason: "failed" });
+        expect(publishPrompt).toHaveBeenCalledTimes(1);
+        now += 120_000;
+        const second = `${turnId}-again`;
+        upsertSessionTurn({
+          turnId: second,
+          sessionKey: childKey,
+          sessionName: childName,
+          runId: "health-run-again",
+          status: "running",
+          startedAt: now - 200_000,
+          updatedAt: now - 200_000,
+        });
+        recordTerminalTurnTrace({
+          sessionKey: childKey,
+          sessionName: childName,
+          turnId: second,
+          status: "interrupted",
+          eventType: "turn.interrupted",
+          completedAt: now - THREAD_UNRECOVERED_ABORT_GRACE_MS - 1_000,
+          abortReason: "provider_interrupted",
+        });
+        expect(await tick()).toMatchObject({ state: "attention", reason: "failed", turnId: second });
+        expect(publishPrompt).toHaveBeenCalledTimes(1);
+      });
+
+      // The #1264 guard: a reason the runtime restarts stays quiet, however long ago the stream closed.
+      for (const reason of [
+        "runtime_event_loop_closed",
+        "provider_transport_failure",
+        "provider_turn_inactive",
+        "stuck_session_reclaim",
+        "fatal_tool_failure",
+      ]) {
+        it(`stays quiet for ${reason}, which the runtime restarts, until it gives up`, async () => {
+          endsWithoutRestart(reason, 10 * THREAD_UNRECOVERED_ABORT_GRACE_MS);
+          expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+          expect(publishPrompt).not.toHaveBeenCalled();
+        });
+      }
+
+      for (const reason of [
+        "nats_abort_request",
+        "task_terminal_release",
+        "task_blocked_release",
+        "goal_activation_reload",
+        "model_change_restart",
+        "crash_recovery_ownership_lost",
+        "deferred_abort",
+        "explicit_abort_by_parent",
+      ]) {
+        it(`stays quiet when the host stopped it on purpose (${reason}), however long ago`, async () => {
+          endsWithoutRestart(reason, 10 * THREAD_UNRECOVERED_ABORT_GRACE_MS);
+          expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+          expect(publishPrompt).not.toHaveBeenCalled();
+        });
+      }
+
+      it("stays quiet when the thread already said something before the abort", async () => {
+        event("assistant.message", now - 400_000, { chars: 80 });
+        endsWithoutRestart("provider_interrupted", 10 * THREAD_UNRECOVERED_ABORT_GRACE_MS);
+        expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+        expect(publishPrompt).not.toHaveBeenCalled();
+      });
+    });
 
     it("ignores a give-up record from before the turn started", async () => {
       runtimeGivesUp("runtime_event_loop_closed", startedAt - 60_000);
