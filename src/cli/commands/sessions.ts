@@ -301,14 +301,18 @@ import {
   replayedReviewDecision,
   isFullSha,
   parsePullRequestRef,
+  pickLensReviewerRuntime,
   pickReviewerRuntime,
   pullRequestFollowedHere,
   readPullClosure,
   readReviewEvidence,
+  readReviewRisk,
+  REVIEW_LENSES,
   reviewAutoDispatchEnabled,
   reviewGateCheckName,
   reviewGithubRead,
   reviewThreadKey,
+  type ReviewLens,
   type ReviewTarget,
 } from "../../handoffs/review-dispatch.js";
 import { describeHandoff } from "../../handoffs/reconcile.js";
@@ -780,6 +784,23 @@ const slackThreadReportReturnSchema = z
             gate: z
               .object({ name: z.string(), checkRunId: z.number().nullable(), completedAt: z.string().nullable() })
               .strict(),
+            // A high-risk PR is reviewed through two lenses at once, one reviewer each, on the same SHA.
+            lenses: z
+              .array(
+                z
+                  .object({
+                    lens: z.enum(["security", "correctness"]),
+                    requestId: z.string(),
+                    replayed: z.boolean(),
+                    provider: z.string(),
+                    model: z.string(),
+                    publishPending: z.boolean(),
+                  })
+                  .strict(),
+              )
+              .optional(),
+            // Why the PR is high risk: the paths or removed checks that made two lenses open (at most 8).
+            riskReasons: z.array(z.string()).optional(),
           })
           .strict(),
         z.object({ status: z.literal("skipped"), reason: z.string() }).strict(),
@@ -8914,6 +8935,12 @@ export class SessionCommands {
       // A repeat report on the same head: the review exists already and no gate was read now, so the
       // parent is told it is the same review, not shown a second dispatch with a gate it never had.
       reportText = `${reportText}\nRevisão deste head já tinha sido aberta pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}); nada novo despachado.`;
+    } else if (reviewDispatch?.status === "dispatched" && reviewDispatch.lenses) {
+      const parts = reviewDispatch.lenses.map(
+        (entry) =>
+          `${entry.lens === "security" ? "segurança" : "correção e spec"}: ${entry.requestId} (${entry.provider}/${entry.model})`,
+      );
+      reportText = `${reportText}\nRisco ALTO (${(reviewDispatch.riskReasons ?? []).slice(0, 3).join("; ")}): duas revisões despachadas pelo runtime no mesmo SHA, ${parts.join(" e ")}, ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
     } else if (reviewDispatch?.status === "dispatched") {
       reportText = `${reportText}\nRevisão despachada pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}), ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
     } else if (reviewDispatch) {
@@ -9011,6 +9038,15 @@ export class SessionCommands {
         model: string;
         publishPending: boolean;
         gate: { name: string; checkRunId: number | null; completedAt: string | null };
+        lenses?: Array<{
+          lens: ReviewLens;
+          requestId: string;
+          replayed: boolean;
+          provider: string;
+          model: string;
+          publishPending: boolean;
+        }>;
+        riskReasons?: string[];
       }
     | { status: "skipped"; reason: string }
   > {
@@ -9055,6 +9091,37 @@ export class SessionCommands {
           gate: { name: reviewGateCheckName(), checkRunId: null, completedAt: null },
         };
       }
+      // A high-risk PR has one review per lens. When both already exist for this head (the same report sent again),
+      // it is the same review: nothing is read and nothing is opened.
+      const parentKey = slackThreadParentSessionKey(session.sessionKey);
+      const lensRows = REVIEW_LENSES.map((lens) => ({
+        lens,
+        row: getSlackThreadLifecycle(slackThreadRequestIdForKey(parentKey, reviewThreadKey(target, lens))),
+      }));
+      if (lensRows.every((entry) => entry.row)) {
+        for (const entry of lensRows) {
+          const replay = replayedReviewDecision(entry.row!.status);
+          if (!replay.usable) return { status: "skipped", reason: replay.reason };
+        }
+        const first = lensRows[0]!.row!;
+        return {
+          status: "dispatched",
+          requestId: first.requestId,
+          replayed: true,
+          provider: first.providerOverride ?? "claude",
+          model: first.modelOverride ?? "unknown",
+          publishPending: false,
+          gate: { name: reviewGateCheckName(), checkRunId: null, completedAt: null },
+          lenses: lensRows.map((entry) => ({
+            lens: entry.lens,
+            requestId: entry.row!.requestId,
+            replayed: true,
+            provider: entry.row!.providerOverride ?? "claude",
+            model: entry.row!.modelOverride ?? "unknown",
+            publishPending: false,
+          })),
+        };
+      }
       const evidence = await readReviewEvidence(target, reviewGithubRead());
       const decision = decideReviewDispatch(target, evidence);
       if (!decision.dispatch) return { status: "skipped", reason: decision.reason };
@@ -9062,6 +9129,82 @@ export class SessionCommands {
       const author = resolveSessionRuntimeOptions(session);
       // A runtime default is not the author's model: nothing says which model actually wrote the change.
       const authorModel = author.model.source === "runtime_default" ? null : author.model.value;
+      // A PR that touches permissions, credentials, approvals, context, hooks, the network edge or signing, or that
+      // removes a check, is read through two lenses by two reviewers on the same SHA. A file list that cannot be
+      // read counts as high: the cost is one more review, the alternative is to review the riskiest change once.
+      const risk = await readReviewRisk(target, reviewGithubRead()).catch((error) => ({
+        level: "high" as const,
+        reasons: [`file list not read (${error instanceof Error ? error.message : String(error)}); both lenses open`],
+      }));
+      if (risk.level === "high") {
+        if (!authorModel)
+          return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
+        const lenses: Array<{
+          lens: ReviewLens;
+          requestId: string;
+          replayed: boolean;
+          provider: string;
+          model: string;
+          publishPending: boolean;
+        }> = [];
+        for (const entry of lensRows) {
+          if (entry.row) {
+            const replay = replayedReviewDecision(entry.row.status);
+            if (!replay.usable) return { status: "skipped", reason: replay.reason };
+            lenses.push({
+              lens: entry.lens,
+              requestId: entry.row.requestId,
+              replayed: true,
+              provider: entry.row.providerOverride ?? "claude",
+              model: entry.row.modelOverride ?? "unknown",
+              publishPending: false,
+            });
+            continue;
+          }
+          const lensReviewer = pickLensReviewerRuntime(
+            { provider: author.provider.value, model: authorModel },
+            entry.lens,
+          );
+          if (!lensReviewer)
+            return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
+          const queuedLens = await this.queueThread({
+            message: buildReviewerBrief({
+              target,
+              gate,
+              authorSessionName: sessionDisplayName(session.sessionKey),
+              authorModel,
+              note: decodeLiteralLineBreaks(note).split("\n")[0]?.trim() || null,
+              lens: entry.lens,
+            }),
+            model: lensReviewer.model,
+            provider: lensReviewer.provider,
+            effort: lensReviewer.effort,
+            sessionOverride: session.sessionKey,
+            idempotencyKey: reviewThreadKey(target, entry.lens),
+          });
+          if (!queuedLens) return { status: "skipped", reason: "the review thread could not be queued" };
+          lenses.push({
+            lens: entry.lens,
+            requestId: queuedLens.payload.requestId,
+            replayed: queuedLens.payload.replayed,
+            provider: lensReviewer.provider,
+            model: lensReviewer.model,
+            publishPending: queuedLens.payload.publishPending,
+          });
+        }
+        const first = lenses[0]!;
+        return {
+          status: "dispatched",
+          requestId: first.requestId,
+          replayed: lenses.every((entry) => entry.replayed),
+          provider: first.provider,
+          model: first.model,
+          publishPending: lenses.some((entry) => entry.publishPending),
+          gate: { name: gate.name, checkRunId: gate.checkRunId, completedAt: gate.completedAt },
+          lenses,
+          riskReasons: risk.reasons,
+        };
+      }
       const reviewer = pickReviewerRuntime({ provider: author.provider.value, model: authorModel });
       if (!reviewer)
         return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };

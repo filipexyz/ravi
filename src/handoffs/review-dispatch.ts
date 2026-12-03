@@ -239,9 +239,101 @@ export function pickReviewerRuntime(author: { provider?: string | null; model?: 
   return { provider: "claude", model: authorIsOpus ? "sonnet" : "opus", effort: "high" };
 }
 
-/** Idempotency key for the reviewer's thread: one review per PR head. */
-export function reviewThreadKey(target: ReviewTarget): string {
-  return `review:${target.repo}#${target.pr}@${target.sha}`;
+/** The two lenses a high-risk PR is reviewed through, each by its own reviewer, on the same SHA. */
+export type ReviewLens = "security" | "correctness";
+export const REVIEW_LENSES: readonly ReviewLens[] = ["security", "correctness"];
+
+/**
+ * Idempotency key for the reviewer's thread: one review per PR head. A high-risk PR has one per lens
+ * (`...@<sha>:security`, `...@<sha>:correctness`); the lensless key stays the one a normal PR and an older
+ * review of the same head use, so a review already opened for the head counts as the review.
+ */
+export function reviewThreadKey(target: ReviewTarget, lens?: ReviewLens): string {
+  const base = `review:${target.repo}#${target.pr}@${target.sha}`;
+  return lens ? `${base}:${lens}` : base;
+}
+
+/**
+ * The paths whose change grants, checks or hands out power. One list, so what counts as "high risk" is read and tested
+ * in one place: permission and break-glass code, credentials and login, approvals and grant requests, runtime and
+ * context keys, hooks, the gateway and its network edge, sandboxes, the vault, signing, and the bridge.
+ */
+export const HIGH_RISK_PATH_PATTERNS: readonly RegExp[] = [
+  /(^|\/)permissions?(\/|\.|-)/i,
+  /break-glass/i,
+  /credential/i,
+  /(^|\/)cloud-auth(\/|\.|-)/i,
+  /(^|\/)grant[-_]?requests?(\/|\.|-)/i,
+  /(^|\/)approv(al|als|e)[-_./]/i,
+  /(^|\/)owner[-_./]/i,
+  /context[-_]?keys?/i,
+  /runtime[-_]?context/i,
+  /(^|\/)hooks?(\/|\.|-)/i,
+  /(^|\/)gateway(\/|\.|-)/i,
+  /(^|\/)sandbox/i,
+  /(^|\/)vault/i,
+  /(^|\/)bridge(\/|\.|-)/i,
+  /(^|\/)sign(ing|-)/i,
+  /(^|\/)apps\/(store|trust|exposure)/i,
+];
+
+/** A removed line that looks like a check: the PR may be taking a validation away. */
+const REMOVED_VALIDATION =
+  /^-\s*[^-].*\b(throw\s+new|reject|refus|forbid|deny|denied|assert|validate|guard|must not|only if)\b/i;
+const NOT_PRODUCTION_CODE = /(\.test\.|\.spec\.|\/__tests__\/|\.md$|^docs\/|^\.ravi\/specs\/)/i;
+
+export interface ReviewedFile {
+  filename: string;
+  status?: string;
+  patch?: string | null;
+}
+
+export type ReviewRisk = { level: "high" | "normal"; reasons: string[] };
+
+/**
+ * Pure: classifies a PR from the files it changes. High when a file sits on a high-risk path, when a production file
+ * drops a line that looks like a validation, or when the file list is too long to read (GitHub lists 100 at most,
+ * so a longer PR cannot be shown to be safe).
+ */
+export function classifyReviewRisk(files: readonly ReviewedFile[], opts: { truncated?: boolean } = {}): ReviewRisk {
+  const reasons: string[] = [];
+  for (const file of files) {
+    const name = file.filename;
+    if (NOT_PRODUCTION_CODE.test(name)) continue;
+    if (HIGH_RISK_PATH_PATTERNS.some((pattern) => pattern.test(name))) {
+      reasons.push(`path: ${name}`);
+      continue;
+    }
+    const removed = (file.patch ?? "").split("\n").some((line) => REMOVED_VALIDATION.test(line));
+    if (removed) reasons.push(`validation removed: ${name}`);
+  }
+  if (opts.truncated) reasons.push("more files than the list shows");
+  return { level: reasons.length > 0 ? "high" : "normal", reasons: reasons.slice(0, 8) };
+}
+
+const pullFilesSchema = z.array(
+  z.object({ filename: z.string(), status: z.string().optional(), patch: z.string().nullable().optional() }),
+);
+
+/** Reads the changed files of the PR (first 100) and classifies it. A failed read is the caller's to decide. */
+export async function readReviewRisk(target: ReviewTarget, read: GithubRead): Promise<ReviewRisk> {
+  const files = pullFilesSchema.parse(await read(`repos/${target.repo}/pulls/${target.pr}/files?per_page=100`));
+  return classifyReviewRisk(files, { truncated: files.length >= 100 });
+}
+
+/**
+ * The runtime of one lens reviewer. The security lens always runs on Opus; the correctness and spec lens on
+ * Sonnet, or on Opus when the author is Sonnet. Without the author's model the rule "reviewer is another
+ * session of a model that did not write it" cannot be kept.
+ */
+export function pickLensReviewerRuntime(
+  author: { provider?: string | null; model?: string | null },
+  lens: ReviewLens,
+): { provider: "claude"; model: "opus" | "sonnet"; effort: "high" } | null {
+  if (!author.model?.trim()) return null;
+  const authorIsSonnet = (author.model ?? "").toLowerCase().includes("sonnet");
+  const model = lens === "security" ? "opus" : authorIsSonnet ? "opus" : "sonnet";
+  return { provider: "claude", model, effort: "high" };
 }
 
 /**
@@ -252,12 +344,28 @@ export function reviewThreadKey(target: ReviewTarget): string {
 export const REVIEWER_ROLE_ANCHOR =
   "VOCÊ É A REVISORA desta PR: faça a revisão você mesma, neste turno. Não delegue, não abra thread e não trate esta mensagem como aviso sobre a revisão de outra sessão. A orquestradora é a sessão-pai que abriu esta thread; ela espera o seu veredito.";
 
+/** The lenses every reviewer applies (method of Trail of Bits' differential review and Sentry's security review). */
+const COMMON_LENSES = [
+  "Lentes (aplique todas; o que não for aplicável a esta PR, diga em uma linha):",
+  "L1. TRIAGEM no topo do arquivo de achados: classifique cada arquivo mudado como ALTO (permissão, credencial, aprovação, contexto, hook, rede, remoção de validação), MÉDIO (estado, API nova) ou BAIXO (texto, teste, log). Para cada ALTO: `git log -L` ou `git blame` no trecho removido (ele desfaz um conserto antigo?) e o número de chamadores da função mudada (`grep -rn`).",
+  'L3. PORTÃO DE CONFIANÇA: só é B o que tem entrada controlada por quem não deveria e caminho até o código provado; config do operador ou constante não é achado. Confiança média vira "precisa verificar", com o que falta para confirmar.',
+  "L5. DEIXEI DE JULGAR: antes do veredito, liste em uma linha cada o que você considerou e deixou de fora, com o motivo.",
+];
+const SECURITY_LENS = [
+  "L2. ADVERSARIAL (você é a revisão de SEGURANÇA desta PR; a de correção e spec é outra): para cada arquivo ALTO, escreva um modelo de atacante (quem, com que acesso, por qual interface: turno de contato, agente, app, CLI) e tente o exploit em passos concretos. Achado de segurança sem passo a passo é N, não B. Em PR de gancho de app ou de prompt, trate o texto do app como não confiável para o modelo (injeção de prompt).",
+];
+const CORRECTNESS_LENS = [
+  "L4. DOIS EIXOS (você é a revisão de CORREÇÃO E SPEC desta PR; a de segurança é outra): no veredito, dois blocos separados. SPEC: o que o brief ou a issue pediu e falta; o que entrou sem ser pedido; o que parece feito e está errado. PADRÕES E RISCO: o resto (regressões dos consertos, testes que não provam, contrato do core, regra de canal dentro do core).",
+];
+
 export function buildReviewerBrief(input: {
   target: ReviewTarget;
   gate: GateReading;
   authorSessionName: string;
   authorModel: string | null;
   note: string | null;
+  /** Set on a high-risk PR, where two reviewers read the same SHA through one lens each. */
+  lens?: ReviewLens;
 }): string {
   const { target, gate } = input;
   const sha7 = target.sha.slice(0, 7);
@@ -278,11 +386,20 @@ export function buildReviewerBrief(input: {
       : []),
     "",
     "Despachada pelo runtime porque a thread do autor declarou que espera revisão neste SHA, com o gate verde.",
+    ...(input.lens
+      ? [
+          `Risco ALTO: esta PR tem DUAS revisões independentes no mesmo SHA, uma por lente. Esta é a lente de ${input.lens === "security" ? "SEGURANÇA" : "CORREÇÃO E SPEC"}.`,
+        ]
+      : []),
+    "",
+    ...COMMON_LENSES,
+    ...(input.lens === "security" ? SECURITY_LENS : []),
+    ...(input.lens === "correctness" ? CORRECTNESS_LENS : []),
     "",
     "Como revisar:",
     "1. Confira que o head da PR ainda é este SHA; se mudou, diga e pare.",
     "2. Leia o diff contra a base e os comentários dos bots neste SHA (Devin, CodeRabbit) e as respostas do autor. Foque autoridade, desenho e regressões; não repita o que os bots já cobriram.",
-    "3. Não edite a PR nem comente nela. Não rode a suíte inteira nesta máquina; só testes focados, se precisar.",
+    "3. Não edite a PR nem comente nela. Não rode a suíte inteira nesta máquina; só testes focados, se precisar. Não mexa no checkout do autor: para ler outro SHA use `git worktree add /tmp/review-<sha> <sha>` e apague depois.",
     `4. Escreva os achados num arquivo (IDs estáveis: B1… bloqueante, N1… não bloqueante; arquivo:linha, prova, correção pedida) e dê o veredito por SHA: MERGEÁVEL ou NÃO MERGEÁVEL em ${sha7}.`,
     `5. Entregue com \`ravi sessions report\`: o veredito numa linha e o caminho do arquivo. Se for MERGEÁVEL, termine o report com \`--awaiting merge --ref ${target.sha} --pr ${target.repo}#${target.pr}\` (a espera fecha sozinha quando a PR for mergeada ou fechada); se não for, com \`--awaiting instruction --ref ${target.sha}\`.`,
   ].join("\n");

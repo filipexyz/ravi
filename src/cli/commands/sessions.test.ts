@@ -3648,22 +3648,28 @@ describe("SessionCommands attach hints", () => {
     let followId: string | null = null;
     let gate: { status: string; conclusion: string | null } = { status: "in_progress", conclusion: null };
     let pull: Record<string, unknown> = { state: "open", head: { sha } };
-    setReviewGithubReadForTest(async (endpoint) =>
-      endpoint.endsWith("/pulls/938")
-        ? pull
-        : {
-            check_runs: [
-              {
-                id: 7,
-                name: "Quality Gate",
-                head_sha: sha,
-                status: gate.status,
-                conclusion: gate.conclusion,
-                completed_at: gate.conclusion ? "2026-11-23T23:33:30Z" : null,
-              },
-            ],
+    // The head the check-runs belong to follows the PR, and the changed files decide how many reviewers open.
+    let headSha = sha;
+    let changedFiles: unknown = [{ filename: "src/handoffs/service.ts", status: "modified", patch: "@@\n+x" }];
+    setReviewGithubReadForTest(async (endpoint) => {
+      if (endpoint.endsWith("/pulls/938")) return pull;
+      if (endpoint.includes("/pulls/938/files")) {
+        if (changedFiles instanceof Error) throw changedFiles;
+        return changedFiles;
+      }
+      return {
+        check_runs: [
+          {
+            id: 7,
+            name: "Quality Gate",
+            head_sha: headSha,
+            status: gate.status,
+            conclusion: gate.conclusion,
+            completed_at: gate.conclusion ? "2026-11-23T23:33:30Z" : null,
           },
-    );
+        ],
+      };
+    });
     try {
       // Only a PR this thread follows (the follow `pr publish` arms) can be reviewed by the runtime.
       const stranger = (await new SessionCommands().report(
@@ -3806,6 +3812,8 @@ describe("SessionCommands attach hints", () => {
       // Nothing is left for the parent to dispatch: the wait closes, with the reviewer's request as the reason.
       expect(green.handoff).toMatchObject({ kind: "review", status: "acknowledged" });
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBefore + 1);
+      // Read before toMatchObject: its asymmetric matcher replaces the field it matches on the stored object.
+      const normalBrief = String(createdSlackThreadLifecycles.at(-1)?.initialPrompt);
       expect(createdSlackThreadLifecycles.at(-1)).toMatchObject({
         parentSessionKey: parentKey,
         initialPrompt: expect.stringContaining(`SHA a revisar: ${sha}`),
@@ -3831,6 +3839,84 @@ describe("SessionCommands attach hints", () => {
       // The repeat says it is the same review: no gate was read now, so none is printed (30/11: "null success").
       expect(reportedSlackThreads.at(-1)?.message).toContain("Revisão deste head já tinha sido aberta pelo runtime:");
       expect(reportedSlackThreads.at(-1)?.message).not.toContain("null");
+
+      // A normal PR opens one reviewer: the brief carries the common lenses and no lens of its own.
+      expect(normalBrief).toContain("L1. TRIAGEM");
+      expect(normalBrief).not.toContain("Risco ALTO");
+
+      // A high-risk PR (it touches the permission code) opens TWO reviewers on the same SHA, one per lens,
+      // with the runtime each lens asks for: security on Opus, correctness and spec on Sonnet (the author is Opus).
+      const highSha = "c".repeat(40);
+      headSha = highSha;
+      pull = { state: "open", head: { sha: highSha } };
+      changedFiles = [{ filename: "src/permissions/break-glass.ts", status: "modified", patch: "@@\n+x" }];
+      const lifecyclesBeforeHigh = createdSlackThreadLifecycles.length;
+      const high = (await new SessionCommands().report(
+        "PR de permissão pronta",
+        undefined,
+        true,
+        "review",
+        highSha,
+        "filipexyz/ravi#938",
+      )) as Record<string, any>;
+      expectReturnShape(sessionReportReturnSchema, high);
+      expect(high.reviewDispatch).toMatchObject({
+        status: "dispatched",
+        replayed: false,
+        riskReasons: [expect.stringContaining("src/permissions/break-glass.ts")],
+      });
+      expect(high.reviewDispatch.lenses.map((entry: any) => [entry.lens, entry.model])).toEqual([
+        ["security", "opus"],
+        ["correctness", "sonnet"],
+      ]);
+      expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeHigh + 2);
+      const [securityOpen, correctnessOpen] = createdSlackThreadLifecycles.slice(-2);
+      const securityPrompt = String(securityOpen?.initialPrompt);
+      const correctnessPrompt = String(correctnessOpen?.initialPrompt);
+      expect(securityOpen).toMatchObject({ modelOverride: "opus", effortOverride: "high" });
+      expect(correctnessOpen).toMatchObject({ modelOverride: "sonnet", effortOverride: "high" });
+      expect(securityPrompt).toContain("L2. ADVERSARIAL");
+      expect(securityPrompt).not.toContain("L4. DOIS EIXOS");
+      expect(correctnessPrompt).toContain("L4. DOIS EIXOS");
+      expect(correctnessPrompt).not.toContain("L2. ADVERSARIAL");
+      expect(reportedSlackThreads.at(-1)?.message).toContain("Risco ALTO");
+      expect(reportedSlackThreads.at(-1)?.message).toContain("duas revisões despachadas pelo runtime no mesmo SHA");
+
+      // The same report again opens nothing: both reviews of the head exist already.
+      const highAgain = (await new SessionCommands().report(
+        "PR de permissão pronta (de novo)",
+        undefined,
+        true,
+        "review",
+        highSha,
+        "filipexyz/ravi#938",
+      )) as Record<string, any>;
+      expect(highAgain.reviewDispatch).toMatchObject({ status: "dispatched", replayed: true });
+      expect(highAgain.reviewDispatch.lenses.every((entry: any) => entry.replayed)).toBe(true);
+      expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeHigh + 2);
+
+      // A file list that cannot be read counts as high risk (one more review beats the riskiest change reviewed once).
+      const blindSha = "d".repeat(40);
+      headSha = blindSha;
+      pull = { state: "open", head: { sha: blindSha } };
+      changedFiles = new Error("gh api: 502");
+      const lifecyclesBeforeBlind = createdSlackThreadLifecycles.length;
+      const blind = (await new SessionCommands().report(
+        "PR pronta",
+        undefined,
+        true,
+        "review",
+        blindSha,
+        "filipexyz/ravi#938",
+      )) as Record<string, any>;
+      expect(blind.reviewDispatch.lenses).toHaveLength(2);
+      expect(blind.reviewDispatch.riskReasons[0]).toContain("file list not read");
+      expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeBlind + 2);
+
+      // The first PR head keeps its single review: one is opened for a normal PR, never two.
+      headSha = sha;
+      pull = { state: "open", head: { sha } };
+      changedFiles = [{ filename: "src/handoffs/service.ts", status: "modified", patch: "@@\n+x" }];
 
       // A review whose thread closed is not "dispatched" any more: the wait goes back to the parent.
       storedSlackThreadRequests.get(green.reviewDispatch.requestId)!.status = "closed";
