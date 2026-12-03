@@ -102,6 +102,9 @@ describe("the parity replay", () => {
       decide() {
         throw new PermissionSourceError("AUTHORITY_UNAVAILABLE", "database is locked");
       },
+      ownerPresence() {
+        throw new PermissionSourceError("AUTHORITY_UNAVAILABLE", "database is locked");
+      },
       status: () => ({ kind: "local", reads: 0, failures: 1, lastReadAt: null, lastFailure: null }),
     };
     const report = replayPermissionDecisions({ source: failing, days: 30, now: NOW + 1 });

@@ -2254,6 +2254,7 @@ describe("doctor: installation owner presence", () => {
     graceEndsAt: SINCE + 14 * 86_400_000,
     graceExpired,
     daysLeft: graceExpired ? 0 : 9,
+    blockedOwnerCount: 0,
   });
 
   it("is ok when a contact holds the owner tag", () => {
@@ -2271,9 +2272,10 @@ describe("doctor: installation owner presence", () => {
     expect(check.data).toMatchObject({ graceExpired: false, daysLeft: 9 });
   });
 
-  it("is an error once the grace period is over", () => {
+  it("stays a warning once the grace period is over: nothing closes the DM yet, so the doctor must not exit 1", () => {
     const check = buildOwnerPresenceCheck(() => noOwner(true));
-    expect(check.severity).toBe("error");
+    expect(check.status).toBe("warn");
+    expect(check.severity).toBe("warn");
     expect(check.summary).toContain("grace period ended");
   });
 
