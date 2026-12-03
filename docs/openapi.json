@@ -11319,6 +11319,29 @@
                               }
                             ]
                           },
+                          "toolBeforeOperation": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "toolBeforeTools": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "valid": {
                             "type": "boolean"
                           }
@@ -11327,6 +11350,8 @@
                           "app",
                           "hooks",
                           "promptOperation",
+                          "toolBeforeOperation",
+                          "toolBeforeTools",
                           "toolAfterOperation",
                           "valid"
                         ],
@@ -11447,42 +11472,111 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "agent": {
-                      "anyOf": [
-                        {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "agent": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "app": {
                           "type": "string"
                         },
-                        {
-                          "type": "null"
+                        "hook": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "removed": {
+                          "type": "number"
                         }
-                      ]
+                      },
+                      "required": [
+                        "app",
+                        "agent",
+                        "hook",
+                        "removed"
+                      ],
+                      "type": "object"
                     },
-                    "app": {
-                      "type": "string"
-                    },
-                    "hook": {
-                      "anyOf": [
-                        {
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
                           "type": "string"
                         },
-                        {
-                          "type": "null"
+                        "deliveries": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "channel": {
+                                "type": "string"
+                              },
+                              "contactId": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "channel"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "expiresAt": {
+                          "type": "number"
+                        },
+                        "hints": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "profile": {
+                          "const": "owner-command",
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "reused": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "const": "pending",
+                          "type": "string"
+                        },
+                        "target": {
+                          "type": "string"
                         }
-                      ]
-                    },
-                    "removed": {
-                      "type": "number"
+                      },
+                      "required": [
+                        "status",
+                        "requestId",
+                        "reused",
+                        "expiresAt",
+                        "profile",
+                        "command",
+                        "target",
+                        "deliveries",
+                        "hints"
+                      ],
+                      "type": "object"
                     }
-                  },
-                  "required": [
-                    "app",
-                    "agent",
-                    "hook",
-                    "removed"
-                  ],
-                  "type": "object"
+                  ]
                 }
               }
             },
@@ -11496,7 +11590,7 @@
           }
         },
         "security": [],
-        "summary": "Switch an app's hooks off (one agent or all). It only takes power away, so it applies at once from anywhere",
+        "summary": "Switch an app's hooks off (one agent or all). A prompt hook only takes power away and goes off at once from anywhere; a tool-before hook may be blocking calls, so from a turn it asks the installation owner",
         "tags": [
           "apps"
         ]
@@ -11524,7 +11618,7 @@
                     "type": "boolean"
                   },
                   "hook": {
-                    "description": "Hook to switch on: prompt (default) or tool-after",
+                    "description": "Hook to switch on: prompt (default), tool-before or tool-after",
                     "type": "string"
                   }
                 },
@@ -11646,7 +11740,7 @@
           }
         },
         "security": [],
-        "summary": "Switch an app's prompt or tool-after hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel",
+        "summary": "Switch an app's prompt, tool-before or tool-after hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel",
         "tags": [
           "apps"
         ]

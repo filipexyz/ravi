@@ -1791,26 +1791,7 @@ public struct AppsHooksOffOptions: Codable, Sendable {
   }
 }
 
-public struct AppsHooksOffReturn: Codable, Sendable {
-  public var agent: RaviJSON
-  public var app: String
-  public var hook: RaviJSON
-  public var removed: Double
-
-  public init(agent: RaviJSON, app: String, hook: RaviJSON, removed: Double) {
-    self.agent = agent
-    self.app = app
-    self.hook = hook
-    self.removed = removed
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case agent = "agent"
-    case app = "app"
-    case hook = "hook"
-    case removed = "removed"
-  }
-}
+public typealias AppsHooksOffReturn = RaviJSON
 
 public struct AppsHooksOnOptions: Codable, Sendable {
   public var agent: String?

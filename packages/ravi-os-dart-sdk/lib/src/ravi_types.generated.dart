@@ -1567,29 +1567,9 @@ class AppsHooksOffOptions {
   }
 }
 
-class AppsHooksOffReturn {
-  const AppsHooksOffReturn({required this.agent, required this.app, required this.hook, required this.removed});
+typedef AppsHooksOffReturn = RaviJson;
 
-  final RaviJson agent;
-  final String app;
-  final RaviJson hook;
-  final double removed;
-
-  factory AppsHooksOffReturn.fromJson(Map<String, Object?> json) {
-    return AppsHooksOffReturn(
-      agent: RaviJson.from(json["agent"]),
-      app: raviJsonAsString(json["app"]),
-      hook: RaviJson.from(json["hook"]),
-      removed: raviJsonAsDouble(json["removed"]),
-    );
-  }
-
-  static AppsHooksOffReturn fromJsonValue(Object? json) {
-    return AppsHooksOffReturn.fromJson(raviJsonObject(json, "AppsHooksOffReturn"));
-  }
-}
-
-AppsHooksOffReturn appsHooksOffReturnFromJson(Object? json) => AppsHooksOffReturn.fromJsonValue(json);
+AppsHooksOffReturn appsHooksOffReturnFromJson(Object? json) => RaviJson.from(json);
 
 class AppsHooksOnOptions {
   const AppsHooksOnOptions({this.agent, this.execute, this.hook});

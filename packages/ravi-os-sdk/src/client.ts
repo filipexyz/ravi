@@ -1456,7 +1456,7 @@ export class RaviClient {
           body: { ...(options ?? {}) },
         });
       },
-      /** Switch an app's hooks off (one agent or all). It only takes power away, so it applies at once from anywhere */
+      /** Switch an app's hooks off (one agent or all). A prompt hook only takes power away and goes off at once from anywhere; a tool-before hook may be blocking calls, so from a turn it asks the installation owner */
       off: async (app: string, options?: {
         agent?: string;
         hook?: string;
@@ -1467,7 +1467,7 @@ export class RaviClient {
           body: { app, ...(options ?? {}) },
         });
       },
-      /** Switch an app's prompt or tool-after hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel */
+      /** Switch an app's prompt, tool-before or tool-after hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel */
       on: async (app: string, options?: {
         agent?: string;
         execute?: boolean;
