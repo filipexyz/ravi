@@ -338,9 +338,14 @@ Além do prompt, o app pode ver cada chamada de ferramenta do agente.
   (sem `--hook` liga o de prompt). Mesma regra: do terminal aplica; de um turno
   vira pedido ao dono, que aprova no canal. O cartão mostra comando, `match`
   (por nome canônico da ferramenta) e `order`.
-- Desligar de dentro de um turno: o gancho `toolBefore` pede o **cartão do dono**
-  (ele pode ser uma guarda de bloqueio); sem `--hook`, o comando recusa com
-  `APP_HOOK_OFF_NEEDS_OWNER`. O de `toolAfter` e o de prompt desligam na hora.
+- Desligar de dentro de um turno: o gancho `toolBefore` pode ser uma guarda de
+  bloqueio, então desligá-lo pede o **cartão do dono**:
+  `ravi apps hooks off <app> --agent <id> --hook tool-before` (sem `--execute`: de um turno o pedido sai direto ao dono, e nada muda até ele aprovar). Se o
+  `toolBefore` daquele app estiver ligado e você rodar `off` **sem** `--hook`, o
+  comando recusa com `APP_HOOK_OFF_NEEDS_OWNER`; sem `toolBefore` ligado, `off`
+  sem `--hook` desliga na hora. O de `toolAfter` e o de prompt desligam na hora.
+  (O texto de ajuda da flag `--hook` do `off` ainda lista só `prompt` e `tool-after`:
+  está desatualizado, o `tool-before` é aceito.)
 - Cada gancho fica preso ao sha256 do manifesto e ao comando aprovados:
   manifesto ou comando alterado, o gancho para até ligar de novo.
 - Falha, timeout ou resposta inválida **nunca derruba o turno**: segue sem
