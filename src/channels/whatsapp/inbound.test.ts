@@ -480,6 +480,36 @@ describe("whatsapp inbound: the private guards", () => {
     });
   });
 
+  // The route, the DM policy and the "no route" discard run in the dispatcher: one cell per outcome it would give the
+  // message. The claim is read before the dispatcher in every one, so a DM it would hold or drop still reaches the code.
+  for (const cell of [
+    { name: "dmPolicy open", outcome: () => acceptEvent() },
+    { name: "dmPolicy closed", outcome: () => rejectEventByPolicy("dm_closed") },
+    { name: "dmPolicy pairing", outcome: () => rejectEventByPolicy("dm_pairing_pending") },
+    { name: "no route", outcome: () => rejectEventByPolicy("no_route") },
+  ]) {
+    it(`reads the owner claim before the dispatcher in the cell "${cell.name}"`, async () => {
+      const h = await harness({
+        contact: true,
+        dispatch: async () => cell.outcome(),
+        effects: {
+          consumeOwnerClaim: () => ({
+            handled: true,
+            reply: "Pronto.",
+            result: { kind: "claimed", contactId: "contact_1", codeId: "occ_1" },
+          }),
+          answerLinkingDm: async () => false,
+          interceptCloudChat: async () => false,
+        },
+      });
+      expect(await h.fake.emit("message", message({ body: { type: "text", text: "7KQ2-9XHM-4RTV" } }))).toEqual({
+        status: "accepted",
+      });
+      expect(h.dispatched).toHaveLength(0);
+      expect(h.replies).toHaveLength(1);
+    });
+  }
+
   it("never offers an echo of this account's own send, or a media message, as a verified human sender", async () => {
     const seen: Array<Record<string, unknown>> = [];
     const h = await harness({
