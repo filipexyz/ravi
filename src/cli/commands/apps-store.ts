@@ -55,6 +55,7 @@ import {
   contractFail,
   errorDiagnostic,
 } from "../agent-contract.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { getContext, hasRuntimeInvocationContext } from "../context.js";
 import { Arg, CliOnly, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 
@@ -431,7 +432,7 @@ export class AppsStoreCommands {
     }
     try {
       const prepared = from
-        ? prepareLocalInstall(resolve(from), { allowCode })
+        ? prepareLocalInstall(resolveCallerPath(from, "read"), { allowCode })
         : await prepareOfficialInstall(appId(op, id!, asJson), { version, persist: execute === true });
       if (from && id && prepared.plan.id !== appId(op, id, asJson)) {
         throw new AppStoreError("APP_PACKAGE_INVALID", `The folder holds app ${prepared.plan.id}, not ${id}.`, 2);
@@ -754,7 +755,8 @@ function readKey(op: string, path: string | undefined, asJson?: boolean): string
       diagnostic: errorDiagnostic("--key <path> is required.", { operation: op }),
     });
   }
-  return readFileSync(resolve(path.replace(/^~(?=\/|$)/, process.env.HOME ?? "~")), "utf8");
+  // The private key is read with this process's authority: the caller must be able to read it.
+  return readFileSync(resolveCallerPath(path, "read"), "utf8");
 }
 
 function list(value: string | undefined): string[] {

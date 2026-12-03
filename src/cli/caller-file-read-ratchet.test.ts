@@ -15,9 +15,6 @@ const COMMANDS_DIR = join(import.meta.dir, "commands");
 
 /** Files allowed to read a path argument without the caller check, and why no turn reaches the read. */
 const NO_CALLER_CHECK_ALLOWED: Record<string, string> = {
-  "agenda.ts": "`--file` is refused when the transport is the gateway, the only way a turn reaches the daemon.",
-  "apps-store.ts":
-    "index build/verify/keys run only in the operator terminal (requireOperatorTerminal); from a turn, index sign only builds an owner-approved plan and the key is read after approval.",
   "permissions.ts":
     "`inventory --code --root` is operator-only (callerIsAgentOrRemote refuses a turn or a remote caller).",
 };
