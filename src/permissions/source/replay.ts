@@ -157,7 +157,32 @@ export function listReplayRows(
       recordedAt: event.timestamp,
     });
   }
-  return { rows: [...latest.values()], unusable, truncated };
+  // A decision whose payload is not JSON cannot say its origin, so it cannot be filtered above. It is listed on its own,
+  // whatever the request says: a turn whose request is outside the window or was never written is still reported.
+  const broken = getDb()
+    .prepare(
+      `SELECT agent_id, contact_id, canonical_chat_id, turn_id, timestamp
+       FROM session_events INDEXED BY idx_session_events_permission_replay
+       WHERE event_type = 'permissions.decision' AND timestamp >= ?
+         AND NOT COALESCE(json_valid(payload_json), 0)
+       ORDER BY timestamp DESC
+       LIMIT ?`,
+    )
+    .all(sinceMs, maxEvents + 1) as Pick<
+    EventRow,
+    "agent_id" | "contact_id" | "canonical_chat_id" | "turn_id" | "timestamp"
+  >[];
+  for (const event of broken.slice(0, maxEvents)) {
+    unusable.push({
+      agentId: event.agent_id ?? "?",
+      contactId: event.contact_id ?? "?",
+      chatId: event.canonical_chat_id ?? "?",
+      turnId: event.turn_id ?? "?",
+      startedAt: event.timestamp,
+      reason: "decision_unreadable",
+    });
+  }
+  return { rows: [...latest.values()], unusable, truncated: truncated || broken.length > maxEvents };
 }
 
 interface MissingRow {
@@ -223,6 +248,18 @@ export function listMissingDecisions(
   return { missing, recordingStartedAt, truncated };
 }
 
+/** A turn can be both: no readable decision (found through its request) and a broken decision of its own. One line, the specific reason. */
+function mergeMissing(fromRequests: readonly ReplayMissing[], unusable: readonly ReplayMissing[]): ReplayMissing[] {
+  const byTurn = new Map<string, ReplayMissing>();
+  for (const row of fromRequests) byTurn.set(row.turnId, row);
+  const out: ReplayMissing[] = [];
+  for (const row of unusable) {
+    byTurn.delete(row.turnId);
+    out.push(row);
+  }
+  return [...out, ...byTurn.values()];
+}
+
 export function replayPermissionDecisions(input: {
   source: PermissionSource;
   days: number;
@@ -266,7 +303,7 @@ export function replayPermissionDecisions(input: {
     same,
     different,
     unavailable,
-    missingDecision: [...absent.missing, ...decisions.unusable],
+    missingDecision: mergeMissing(absent.missing, decisions.unusable),
     recordingStartedAt: absent.recordingStartedAt,
     coveredDays: Math.round(Math.min(coveredMs, input.days * DAY_MS) / (DAY_MS / 10)) / 10,
     windowCovered:
