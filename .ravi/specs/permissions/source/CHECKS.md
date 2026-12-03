@@ -15,4 +15,5 @@
 - A new file that matches a permission family outside `src/permissions/source/`, or more matching lines in a baselined file, MUST fail `architecture.test.ts` naming the file; lower counts MUST NOT fail (`architecture.test.ts`).
 - The baseline MUST equal the current count: `architecture.test.ts` MUST fail when it has slack (a baseline above the code).
 - `src/permissions/source/code-baseline.json` MUST be written by `scripts/permission-code-baseline.ts` and MUST carry the scanner's `method`; `--update` MUST refuse to raise a count without `--allow-raise`.
+- A turn MUST write exactly one `permissions.decision` event tied to its turn id, whose `hash` equals the hash of the capabilities of the context that turn ran with, and whose payload MUST NOT carry the capability list (`runtime/session-trace.test.ts`, `turn-decision-trace.test.ts`).
 - `bun test src/permissions/source` MUST pass.

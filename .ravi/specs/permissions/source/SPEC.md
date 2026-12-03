@@ -100,7 +100,20 @@ It counts lines that match an identifier, so it is a net for the mistake, not a 
 the permission source itself is ignored, so it could re-export a symbol and another file import the new name; and only
 production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`, `workers/`, `scripts/`).
 
+## The decision in the trace
+
+- Every turn writes one `permissions.decision` event (group `runtime`) tied to its `turnId` and `runId`, from the
+  context the turn was issued: the hash of the canonical capability set, the number of grants and of `deny_*` entries,
+  the sources, whether break-glass is held, withheld or absent, the authority mode and the actor resolution.
+- The event keeps the hash and the sources, never the capability list (rebuild it with `ravi permissions show`). The
+  parity replay and the shadow compare by this hash.
+- The event carries the person and the canonical chat of the turn (the trace columns) and the turn origin
+  (`turnOrigin`: `human` for a direct person turn), which is what the parity replay groups and filters by.
+- Writing it MUST NOT stop a turn: a failure to summarize is logged and the turn goes on; the trace write is
+  fail-safe like every other runtime trace.
+
+
 ## Not in this version
 
-The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, the per-turn decision hash in the trace, the
+The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, the
 parity replay, and moving any caller. Each is a later PR of the same design, behind the flag of its area.

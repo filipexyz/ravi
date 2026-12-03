@@ -1,7 +1,16 @@
 import { breakGlassCapabilities } from "../break-glass.js";
+import type { ContextCapability } from "../../router/router-db.js";
 import type { AccessDecision } from "./types.js";
 
 export type BreakGlassState = "held" | "withheld" | "none";
+
+/** Held when a granted capability is break-glass, withheld when only `deny_*` entries stand in its way, else none. */
+export function breakGlassStateOf(capabilities: readonly ContextCapability[]): BreakGlassState {
+  const denied = capabilities.some((cap) => cap.permission.startsWith("deny_"));
+  const granted = capabilities.filter((cap) => !cap.permission.startsWith("deny_"));
+  if (breakGlassCapabilities(granted).length > 0) return "held";
+  return denied ? "withheld" : "none";
+}
 
 export interface PermissionShowResult {
   readonly source: "local";
@@ -40,8 +49,7 @@ export function describePermissionDecision(input: {
     .map((cap) => `${cap.permission}:${cap.objectType}:${cap.objectId}`)
     .sort();
   const granted = decision.capabilities.filter((cap) => !cap.permission.startsWith("deny_"));
-  const breakGlassHeld = breakGlassCapabilities(granted).length > 0;
-  const breakGlass: BreakGlassState = breakGlassHeld ? "held" : denied.length > 0 ? "withheld" : "none";
+  const breakGlass = breakGlassStateOf(decision.capabilities);
   const who = input.contactName?.trim() || input.contactId;
   const from = decision.sources.length > 0 ? decision.sources.join(", ") : "no source";
   const bgText =

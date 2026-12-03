@@ -1,3 +1,8 @@
+import {
+  recordTurnPermissionDecisionTrace,
+  summarizeTurnPermissionDecision,
+  type TurnPermissionDecisionSummary,
+} from "../permissions/source/turn-decision-trace.js";
 import { getRecentHistory } from "../db.js";
 import { captureRestartTurnAuthority, RESTART_TURN_AUTHORITY_METADATA_KEY } from "./daemon-restart-resume.js";
 import { RESTART_RESUME_ATTEMPT_METADATA_KEY } from "./restart-turn-recovery.js";
@@ -895,6 +900,8 @@ async function buildRuntimeStartRequestInternal(
   });
   // The turn the runtime is running, for the trace of what it reported loading.
   let currentTraceTurnId: string | null = null;
+  // The permission this turn runs with, summarized when its context is refreshed and traced once the turn has an id.
+  let turnPermissionDecision: TurnPermissionDecisionSummary | null = null;
   const { mcpServers, gatewayMcpServers, hooks, remoteSpawn } = buildRuntimeHostAttachments({
     runtimeCapabilities,
     agent,
@@ -1125,6 +1132,19 @@ async function buildRuntimeStartRequestInternal(
     const gatewayMcpServerDetail = gatewayMcpServers?.prepareTurn() ?? [];
     const turnMcpServers = [...hostMcpServerDetail, ...gatewayMcpServerDetail];
     currentTraceTurnId = turnId;
+    if (turnPermissionDecision) {
+      recordTurnPermissionDecisionTrace({
+        sessionKey: dbSessionKey,
+        sessionName,
+        agentId: agent.id,
+        runId,
+        turnId,
+        provider: runtimeProviderId,
+        model: currentModel,
+        source: streamingSession.currentSource ?? null,
+        summary: turnPermissionDecision,
+      });
+    }
     const traceTurn = recordAdapterRequestTrace({
       sessionKey: dbSessionKey,
       sessionName,
@@ -1419,6 +1439,17 @@ async function buildRuntimeStartRequestInternal(
           origin: streamingSession.currentTurnProvenance?.origin,
           reason: streamingSession.currentTurnProvenance?.reason,
           channel: turnSource?.channel,
+        });
+      }
+      try {
+        turnPermissionDecision = summarizeTurnPermissionDecision(turnContext, {
+          origin: streamingSession.currentTurnProvenance?.origin,
+        });
+      } catch (error) {
+        turnPermissionDecision = null;
+        runtimeRequestLog.warn("Could not summarize the permission of this turn for the trace", {
+          sessionName,
+          error: String(error),
         });
       }
       turnRuntimeContextActivated = true;
