@@ -201,6 +201,13 @@ describe("review by lenses", () => {
       "src/webhooks/http-server.ts",
       "package.json",
       "bun.lock",
+      "src/runtime/context-registry.ts",
+      "src/runtime/context-revocation.ts",
+      "src/security/redact.ts",
+      "src/policy/engine.ts",
+      "src/nats-auth.ts",
+      "src/handoffs/review-dispatch.ts",
+      "src/handoffs/review-liveness.ts",
     ])
       expect(high(name).level, name).toBe("high");
     // Text, tests, specs and docs are not high risk even on a high-risk path.
@@ -222,6 +229,15 @@ describe("review by lenses", () => {
       "high",
     );
     expect(drops("src/handoffs/service.ts", "@@\n-  validate(input);\n+  const x = 1;").level).toBe("high");
+    for (const removed of [
+      "-  validateInput(input);",
+      "-  assertOwner(actor);",
+      "-  denyUnlessAdmin(ctx);",
+      "-  requireOperatorActor(ctx);",
+      "-  throw cliError('no');",
+      "-  ensureScope(ctx);",
+    ])
+      expect(drops("src/handoffs/service.ts", `@@\n${removed}\n+  return;`).level, removed).toBe("high");
     expect(drops("src/handoffs/service.test.ts", "@@\n-  throw new Error('no');").level).toBe("normal");
     expect(drops("src/handoffs/service.ts", "@@\n+  throw new Error('new check');").level).toBe("normal");
     expect(drops("src/handoffs/service.ts", "@@\n-  const total = 1;\n+  const total = 2;").level).toBe("normal");

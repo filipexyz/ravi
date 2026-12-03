@@ -279,12 +279,18 @@ export const HIGH_RISK_PATH_PATTERNS: readonly RegExp[] = [
   /^\.github\//,
   /^\.githooks\//,
   /(^|\/)webhooks\/http-server/i,
+  // Who a context is, how it is revoked, and the policy, security and NATS auth code that decides it.
+  /context[-_]?(registry|revocation)/i,
+  /(^|\/)src\/(security|policy)\//i,
+  /nats[-_]?auth/i,
+  // The review flow itself: the dispatch, the lenses, the record line, the liveness and the runtime choice.
+  /(^|\/)review-[a-z-]+\.ts$/i,
   /^(package\.json|bun\.lockb?)$/,
 ];
 
 /** A removed line that looks like a check: the PR may be taking a validation away. */
 const REMOVED_VALIDATION =
-  /^-\s*[^-].*\b(throw\s+new|reject|refus|forbid|deny|denied|assert|validate|guard|must not|only if)\b/i;
+  /^-\s*[^-].*(\b(throw\s+new|throw\s+cliError|reject|refus|forbid|deny|denied|assert|validate|guard|must not|only if)\b|\b(validate|assert|deny|require|check|ensure)[A-Z]\w*\(|\brequireOperatorActor\b|\bcliError\()/i;
 const NOT_PRODUCTION_CODE = /(\.test\.|\.spec\.|\/__tests__\/|\.md$|^docs\/|^\.ravi\/specs\/)/i;
 
 export interface ReviewedFile {
