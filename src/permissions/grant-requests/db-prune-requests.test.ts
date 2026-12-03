@@ -8,6 +8,8 @@ import {
   GRANT_REQUEST_TTL_MS,
   decideGrantRequest,
   getGrantRequestStatus,
+  processIsAlive,
+  thisProcessStartedAt,
   requestGrant,
   type GrantRequestServiceDependencies,
 } from "./service.js";
@@ -91,7 +93,7 @@ describe("db prune asked from a turn is approved by the owner and runs in the ba
   });
 
   it("asks only the owner with the dry-run counts; the approval starts the prune and records applied when it ends", async () => {
-    const calls: { vacuum: boolean; walCheckpoint: boolean; dryRun: boolean }[] = [];
+    const calls: { vacuum: boolean; walCheckpoint: boolean; dryRun: boolean; maxRows?: number }[] = [];
     let finish: (value: DbPruneResult) => void = () => {};
     setDbPruneRunnerForTest((options) => {
       calls.push(options);
@@ -121,7 +123,7 @@ describe("db prune asked from a turn is approved by the owner and runs in the ba
     }
     expect(calls.slice(-2)).toEqual([
       { vacuum: false, walCheckpoint: false, dryRun: true },
-      { vacuum: true, walCheckpoint: false, dryRun: false },
+      { vacuum: true, walCheckpoint: false, dryRun: false, maxRows: 1028 },
     ]);
 
     finish(counts(3));
@@ -212,7 +214,7 @@ describe("db prune asked from a turn is approved by the owner and runs in the ba
     // The same request as if a process that has exited (a restart) had been running it.
     const gone = spawn(["true"]);
     await gone.exited;
-    markGrantRequestRunning(request.id, gone.pid, nowMs);
+    markGrantRequestRunning(request.id, gone.pid, nowMs, Date.now());
     const status = getGrantRequestStatus(request.id)?.request;
     expect(status?.status).toBe("failed");
     expect(status?.outcome).toBe("failed");
@@ -224,12 +226,63 @@ describe("db prune asked from a turn is approved by the owner and runs in the ba
     expect(getGrantRequest(request.id)?.outcome).toBe("failed");
   });
 
+  it("review N2 of #1254: the deletes stop at the approved ceiling and the outcome says how many rows remain", async () => {
+    const real: (number | undefined)[] = [];
+    let dryRuns = 0;
+    setDbPruneRunnerForTest((options) => {
+      if (options.dryRun) {
+        dryRuns += 1;
+        // Asked: 10. At approval: 1000 (within the ceiling of 1020). After the capped run: 15 left.
+        return Promise.resolve(counts(dryRuns === 1 ? 5 : dryRuns === 2 ? 500 : 15 / 2));
+      }
+      real.push(options.maxRows);
+      return Promise.resolve({ ...counts(510), limitReached: true });
+    });
+    const { request } = await requestGrant(
+      { plan: await buildDbPrunePlan({ vacuum: false, checkpoint: false }), requester },
+      deps(),
+    );
+    approve(request.id);
+    const done = await settled(request.id);
+    expect(real).toEqual([1020]);
+    expect(done.outcome).toBe("applied");
+    expect(done.reason).toContain("Deleted 1020 rows, the ceiling this approval covers; 15 rows past retention remain");
+  });
+
+  it("review N1 of #1254: a live pid that started at another time (reused) counts as interrupted", async () => {
+    // The real run stays busy briefly, long enough for the checks below, then ends by itself.
+    setDbPruneRunnerForTest((options) =>
+      options.dryRun ? Promise.resolve(counts(1)) : new Promise((resolve) => setTimeout(() => resolve(counts(1)), 30)),
+    );
+    const { request } = await requestGrant(
+      { plan: await buildDbPrunePlan({ vacuum: false, checkpoint: false }), requester },
+      deps(),
+    );
+    approve(request.id);
+    try {
+      // This process, with its real start time: still running.
+      expect(getGrantRequest(request.id)?.reason).toContain(`running in process ${process.pid} (started `);
+      expect(processIsAlive(process.pid, thisProcessStartedAt())).toBe(true);
+      expect(getGrantRequestStatus(request.id)?.request.status).toBe("approved");
+      // Same pid, but recorded as started long ago: another process reused it.
+      markGrantRequestRunning(request.id, process.pid, nowMs, Date.parse("2020-01-01T00:00:00Z"));
+      const status = getGrantRequestStatus(request.id)?.request;
+      expect(status?.status).toBe("failed");
+      expect(status?.reason).toContain("Interrupted");
+    } finally {
+      // Let the prune finish, so the next test does not meet it still running.
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+  });
+
   it("the real prune runs against the isolated state database", async () => {
     const { request } = await requestGrant(
       { plan: await buildDbPrunePlan({ vacuum: false, checkpoint: false }), requester },
       deps(),
     );
     approve(request.id);
-    expect((await settled(request.id)).outcome).toBe("applied");
+    const done = await settled(request.id);
+    expect(done.reason ?? "").toBe("");
+    expect(done.outcome).toBe("applied");
   });
 });

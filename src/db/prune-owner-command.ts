@@ -22,7 +22,12 @@ const COUNTED = [
   ["expiredSessions", "ephemeral_sessions"],
 ] as const;
 
-type PruneRunner = (options: { vacuum: boolean; walCheckpoint: boolean; dryRun: boolean }) => Promise<DbPruneResult>;
+type PruneRunner = (options: {
+  vacuum: boolean;
+  walCheckpoint: boolean;
+  dryRun: boolean;
+  maxRows?: number;
+}) => Promise<DbPruneResult>;
 
 /** Tests pass their own runner; production deletes through `dbPruneStaleRows`. */
 let runPrune: PruneRunner = (options) => dbPruneStaleRows(options);
@@ -125,12 +130,22 @@ registerOwnerCommand({
           `The database changed after the request: ${due} rows are past retention now, more than the ${ceiling} this approval covers. Nothing was pruned; ask again.`,
         );
       }
+      // The ceiling also bounds the deletes themselves: rows that expire while this runs wait for the next prune.
       const result = await runPrune({
         vacuum: plan.pins.vacuum === true,
         walCheckpoint: plan.pins.checkpoint === true,
         dryRun: false,
+        maxRows: ceiling,
       });
-      return { changed: COUNTED.some(([key]) => result[key] > 0) || result.vacuumed || result.walCheckpointed };
+      const deleted = COUNTED.reduce((sum, [key]) => sum + result[key], 0);
+      const changed = deleted > 0 || result.vacuumed || result.walCheckpointed;
+      if (!result.limitReached) return { changed };
+      const left = await runPrune({ vacuum: false, walCheckpoint: false, dryRun: true });
+      const remaining = COUNTED.reduce((sum, [key]) => sum + left[key], 0);
+      return {
+        changed,
+        note: `Deleted ${deleted} rows, the ceiling this approval covers; ${remaining} rows past retention remain. Ask again to prune them.`,
+      };
     } finally {
       pruneRunning = false;
     }
