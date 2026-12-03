@@ -1,0 +1,170 @@
+{
+  "version": 1,
+  "method": "AST scan of src/cli/commands/*.ts: per read, not per file; covered when an enclosing function calls resolveCallerPath or assertCallerFileAccess",
+  "reads": {
+    "agents.ts::debug": {
+      "count": 1,
+      "reason": "the provider transcript path from the session store; not a caller path argument"
+    },
+    "channels.ts::normalizeComparablePath": {
+      "count": 1,
+      "reason": "compares the daemon bundle paths of the service summary; not a caller path argument"
+    },
+    "context.ts::parseCodexHookPayload": {
+      "count": 1,
+      "reason": "reads the hook payload from stdin (fd 0), not a file named by the caller"
+    },
+    "credential-destinations.ts::checkLocalPath": {
+      "count": 1,
+      "reason": "helper under `--config`: every caller passes the path through resolveCallerPath first (the callers are covered)"
+    },
+    "credential-destinations.ts::readDestinationSshConfig": {
+      "count": 1,
+      "reason": "helper under `--config`: every caller passes the path through resolveCallerPath first (the callers are covered)"
+    },
+    "daemon.ts::cleanupLegacyServices": {
+      "count": 2,
+      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
+    },
+    "daemon.ts::dev": {
+      "count": 1,
+      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
+    },
+    "daemon.ts::env": {
+      "count": 2,
+      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
+    },
+    "daemon.ts::isRaviProjectRoot": {
+      "count": 2,
+      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
+    },
+    "daemon.ts::normalizeRootSearchStart": {
+      "count": 2,
+      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
+    },
+    "daemon.ts::readRestartReason": {
+      "count": 2,
+      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
+    },
+    "daemon.ts::resolveExistingFile": {
+      "count": 2,
+      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
+    },
+    "daemon.ts::spawnDetachedRestart": {
+      "count": 1,
+      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
+    },
+    "db.ts::fileSize": {
+      "count": 2,
+      "reason": "sizes and locks of the state databases under the state dir; no path argument"
+    },
+    "db.ts::locks": {
+      "count": 1,
+      "reason": "sizes and locks of the state databases under the state dir; no path argument"
+    },
+    "doctor.ts::defaultStatDisk": {
+      "count": 1,
+      "reason": "diagnostics read the install and state tree; no path argument names a file to read"
+    },
+    "doctor.ts::listFilesUnder": {
+      "count": 1,
+      "reason": "diagnostics read the install and state tree; no path argument names a file to read"
+    },
+    "doctor.ts::readDir": {
+      "count": 1,
+      "reason": "diagnostics read the install and state tree; no path argument names a file to read"
+    },
+    "doctor.ts::readFile": {
+      "count": 1,
+      "reason": "diagnostics read the install and state tree; no path argument names a file to read"
+    },
+    "doctor.ts::readPackageVersion": {
+      "count": 1,
+      "reason": "diagnostics read the install and state tree; no path argument names a file to read"
+    },
+    "doctor.ts::visit": {
+      "count": 1,
+      "reason": "diagnostics read the install and state tree; no path argument names a file to read"
+    },
+    "heartbeat.ts::serializeHeartbeatAgent": {
+      "count": 1,
+      "reason": "the agent HEARTBEAT.md under the agent cwd from the registry; no path argument"
+    },
+    "heartbeat.ts::trigger": {
+      "count": 2,
+      "reason": "the agent HEARTBEAT.md under the agent cwd from the registry; no path argument"
+    },
+    "meetings.ts::isExecutable": {
+      "count": 1,
+      "reason": "looks up a vendor binary on PATH; no path argument"
+    },
+    "permissions.ts::buildPermissionInventory": {
+      "count": 1,
+      "reason": "`inventory --code --root` is operator-only (callerIsAgentOrRemote refuses a turn or a remote caller)"
+    },
+    "permissions.ts::findSourceTreeRoot": {
+      "count": 1,
+      "reason": "`inventory --code --root` is operator-only (callerIsAgentOrRemote refuses a turn or a remote caller)"
+    },
+    "security.ts::lstat": {
+      "count": 1,
+      "reason": "the audit reads the install tree through injected deps; no path argument names a file to read"
+    },
+    "security.ts::readDir": {
+      "count": 1,
+      "reason": "the audit reads the install tree through injected deps; no path argument names a file to read"
+    },
+    "security.ts::readFile": {
+      "count": 1,
+      "reason": "the audit reads the install tree through injected deps; no path argument names a file to read"
+    },
+    "setup.ts::parseEnvFile": {
+      "count": 2,
+      "reason": "the setup wizard reads the env and omni config under the state dir; no path argument"
+    },
+    "setup.ts::stepEnvironment": {
+      "count": 1,
+      "reason": "the setup wizard reads the env and omni config under the state dir; no path argument"
+    },
+    "setup.ts::stepOmni": {
+      "count": 1,
+      "reason": "the setup wizard reads the env and omni config under the state dir; no path argument"
+    },
+    "slack.ts::hashFileContent": {
+      "count": 1,
+      "reason": "the path comes from the artifact ledger (blob or file path stored by Ravi), not from the caller; the caller-named paths are covered above"
+    },
+    "slack.ts::readMarkdownFromArtifact": {
+      "count": 1,
+      "reason": "the path comes from the artifact ledger (blob or file path stored by Ravi), not from the caller; the caller-named paths are covered above"
+    },
+    "stickers.ts::send": {
+      "count": 1,
+      "reason": "the sticker library file stored at `stickers add` (checked there); no path argument at send"
+    },
+    "update.ts::closeRunThatNeverStarted": {
+      "count": 1,
+      "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
+    },
+    "update.ts::readUpdateConfig": {
+      "count": 1,
+      "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
+    },
+    "update.ts::refineGlobalInstall": {
+      "count": 1,
+      "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
+    },
+    "update.ts::resolveSourceRoot": {
+      "count": 1,
+      "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
+    },
+    "update.ts::safeRealpath": {
+      "count": 1,
+      "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
+    },
+    "update.ts::sourceRootFromPackageRoot": {
+      "count": 1,
+      "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
+    }
+  }
+}
