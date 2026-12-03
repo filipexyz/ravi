@@ -3793,6 +3793,8 @@ describe("SessionCommands attach hints", () => {
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesAtGuards);
 
       const lifecyclesBefore = createdSlackThreadLifecycles.length;
+      // The reviewer agent exists: the reviewer's thread runs in its minimal workspace.
+      routerConfig.agents.reviewer = { id: "reviewer", cwd: "/tmp/reviewer" } as never;
       const green = (await new SessionCommands().report(
         "PR 2 pronta",
         undefined,
@@ -3820,7 +3822,10 @@ describe("SessionCommands attach hints", () => {
         initialPrompt: expect.stringContaining(`SHA a revisar: ${sha}`),
         providerOverride: "claude",
         effortOverride: "high",
+        // The reviewer runs in the reviewer agent's workspace, not the parent's orchestration one.
+        workspaceAgentId: "reviewer",
       });
+      expect(createdSlackThreadLifecycles.at(-1)?.workspaceInstructions).toBeUndefined();
       expect(reportedSlackThreads.at(-1)?.message).toContain("Revisão despachada pelo runtime:");
       expect(listOpenHandoffs(parentKey)).toHaveLength(0);
 
@@ -3874,8 +3879,17 @@ describe("SessionCommands attach hints", () => {
       const [securityOpen, correctnessOpen] = createdSlackThreadLifecycles.slice(-2);
       const securityPrompt = String(securityOpen?.initialPrompt);
       const correctnessPrompt = String(correctnessOpen?.initialPrompt);
-      expect(securityOpen).toMatchObject({ modelOverride: "opus", effortOverride: "high" });
-      expect(correctnessOpen).toMatchObject({ modelOverride: "sonnet", effortOverride: "high" });
+      // Both lenses start in the reviewer workspace, never in the orchestrator's.
+      expect(securityOpen).toMatchObject({
+        modelOverride: "opus",
+        effortOverride: "high",
+        workspaceAgentId: "reviewer",
+      });
+      expect(correctnessOpen).toMatchObject({
+        modelOverride: "sonnet",
+        effortOverride: "high",
+        workspaceAgentId: "reviewer",
+      });
       expect(securityPrompt).toContain("L2. ADVERSARIAL");
       expect(securityPrompt).not.toContain("L4. DOIS EIXOS");
       expect(correctnessPrompt).toContain("L4. DOIS EIXOS");

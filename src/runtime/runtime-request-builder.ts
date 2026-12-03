@@ -93,6 +93,7 @@ import { resolvePersistedUserText } from "./session-surface-hint.js";
 import { validateRuntimeSessionState } from "./session-state.js";
 import type { RuntimeResumeDecision } from "./session-resolver.js";
 import { buildRuntimeSystemPrompt } from "./runtime-system-prompt.js";
+import { providerWorkspaceInstructions, resolveSessionWorkspaceInstructions } from "./workspace-instructions-mode.js";
 import { DECISIONS_SECTION_ID, refreshDecisionsForTurn } from "../decisions/prompt.js";
 import { closedHandoffsBlock } from "../handoffs/freshness.js";
 import {
@@ -930,6 +931,12 @@ async function buildRuntimeStartRequestInternal(
         names,
       ),
   });
+  // A thread asked for with `--clean-context` runs without the workspace's instruction files:
+  // left out of the prompt here, and kept from the provider's own discovery below.
+  // The session's working directory never changes here: it is also the file boundary of a limited person.
+  const workspaceSource = resolveSessionWorkspaceInstructions(dbSessionKey);
+  const workspaceInstructions = providerWorkspaceInstructions(workspaceSource);
+  const settingSources = agent.settingSources ?? ["project"];
   const { text: systemPromptAppend, sections: systemPromptSections } = await buildRuntimeSystemPrompt({
     agent,
     ctx: prompt.context,
@@ -938,6 +945,7 @@ async function buildRuntimeStartRequestInternal(
     sessionRuntimeParams: session.runtimeSessionParams,
     runtimeContext,
     allowedSkills,
+    workspaceSource,
   });
   const systemPromptSectionMetadata = buildRuntimeTracePromptSectionMetadata(systemPromptSections);
   // What this runtime last carried of the decisions in force; live turns refresh it when it changes.
@@ -1146,7 +1154,12 @@ async function buildRuntimeStartRequestInternal(
       deliveryBarrier: firstMessage?.deliveryBarrier ?? null,
       deliveryBarrierSource: firstMessage?.deliveryBarrierSource ?? null,
       taskBarrierTaskId: firstMessage?.taskBarrierTaskId ?? null,
-      settingSources: agent.settingSources ?? ["project"],
+      settingSources,
+      workspaceInstructions: workspaceSource.mode,
+      ...(workspaceSource.mode === "agent" ? { workspaceAgentId: workspaceSource.agentId } : {}),
+      ...(workspaceSource.mode === "skip" && workspaceSource.reason
+        ? { workspaceInstructionsReason: workspaceSource.reason }
+        : {}),
       hasHooks: Boolean(hooks && Object.keys(hooks).length > 0),
       pluginNames,
       mcpServerNames: turnMcpServers.map((server) => server.name),
@@ -1557,7 +1570,8 @@ async function buildRuntimeStartRequestInternal(
       ...(mcpServers ? { mcpServers } : {}),
       ...(gatewayMcpServers ? { gatewayMcpServers } : {}),
       systemPromptAppend,
-      settingSources: agent.settingSources ?? ["project"],
+      settingSources,
+      ...(workspaceInstructions === "skip" ? { workspaceInstructions } : {}),
       ...(hooks ? { hooks } : {}),
       ...(runtimePlugins.length > 0 ? { plugins: runtimePlugins } : {}),
       agentId: agent.id,

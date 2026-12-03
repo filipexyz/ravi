@@ -95,6 +95,25 @@ export function reviewAutoDispatchEnabled(read: (key: string) => string | null =
   return !(value === "off" || value === "false" || value === "0");
 }
 
+export const REVIEW_WORKSPACE_AGENT_SETTING = "handoffs.review.workspaceAgent";
+/** The agent whose minimal workspace (AGENTS.md: "you are an independent reviewer") reviewers run in. */
+export const DEFAULT_REVIEW_WORKSPACE_AGENT = "reviewer";
+
+/**
+ * The workspace the reviewer's thread runs in. `workspaceAgentId` when the configured reviewer agent
+ * exists and the caller can see it (`create-thread --workspace-from`); otherwise a clean context, so a
+ * reviewer never starts with the parent's orchestration instructions. `off`/`none` forces the clean context.
+ */
+export function pickReviewerWorkspace(
+  canUse: (agentId: string) => boolean,
+  read: (key: string) => string | null = dbGetSetting,
+): { workspaceAgentId: string } | { cleanContext: true } {
+  const configured = read(REVIEW_WORKSPACE_AGENT_SETTING)?.trim();
+  if (configured && ["off", "none", "false", "0"].includes(configured.toLowerCase())) return { cleanContext: true };
+  const agentId = configured || DEFAULT_REVIEW_WORKSPACE_AGENT;
+  return canUse(agentId) ? { workspaceAgentId: agentId } : { cleanContext: true };
+}
+
 export function reviewGateCheckName(read: (key: string) => string | null = dbGetSetting): string {
   return read(REVIEW_GATE_CHECK_SETTING)?.trim() || DEFAULT_REVIEW_GATE_CHECK;
 }
@@ -374,9 +393,10 @@ export function pickLensReviewerRuntime(
 }
 
 /**
- * The second line of every reviewer brief, right after its title. The reviewer runs in a thread of the parent's agent and inherits
- * its workspace instructions, which may tell a session to orchestrate (open threads, not do the work).
- * This line pins the role: this session reviews, now, and the orchestrator is the parent.
+ * The second line of every reviewer brief, right after its title. The reviewer's thread starts with a clean context
+ * (`create-thread --clean-context`), so it no longer inherits the parent agent's workspace instructions, which may tell
+ * a session to orchestrate. This line still pins the role for a runtime that loads them anyway: this session reviews,
+ * now, and the orchestrator is the parent.
  */
 export const REVIEWER_ROLE_ANCHOR =
   "VOCÊ É A REVISORA desta PR: faça a revisão você mesma, neste turno. Não delegue, não abra thread e não trate esta mensagem como aviso sobre a revisão de outra sessão. A orquestradora é a sessão-pai que abriu esta thread; ela espera o seu veredito.";

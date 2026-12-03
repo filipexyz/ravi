@@ -18,6 +18,7 @@ import {
   isFullSha,
   parsePullRequestRef,
   pickReviewerRuntime,
+  pickReviewerWorkspace,
   pullRequestFollowedHere,
   readPullClosure,
   readReviewEvidence,
@@ -179,6 +180,38 @@ describe("review dispatch", () => {
     expect(brief).toContain(`--awaiting merge --ref ${SHA}`);
     expect(brief).toContain("Não edite a PR nem comente nela");
     expect(reviewThreadKey(TARGET)).toBe(`review:filipexyz/ravi#938@${SHA}`);
+  });
+});
+
+describe("pickReviewerWorkspace", () => {
+  it("runs the reviewer in the configured agent's workspace when it can be used", () => {
+    expect(
+      pickReviewerWorkspace(
+        () => true,
+        () => null,
+      ),
+    ).toEqual({ workspaceAgentId: "reviewer" });
+    expect(
+      pickReviewerWorkspace(
+        (id) => id === "rev2",
+        () => "rev2",
+      ),
+    ).toEqual({ workspaceAgentId: "rev2" });
+  });
+
+  it("falls back to a clean context when the agent is missing, not visible, or the setting is off", () => {
+    expect(
+      pickReviewerWorkspace(
+        () => false,
+        () => null,
+      ),
+    ).toEqual({ cleanContext: true });
+    expect(
+      pickReviewerWorkspace(
+        () => true,
+        () => "off",
+      ),
+    ).toEqual({ cleanContext: true });
   });
 });
 
