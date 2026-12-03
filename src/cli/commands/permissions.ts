@@ -14,7 +14,9 @@ import { buildPermissionDataInventory } from "../../permissions/source/inventory
 import { scanPermissionCode } from "../../permissions/source/inventory-code.js";
 import { getLocalPermissionSource } from "../../permissions/source/local-default.js";
 import { PermissionSourceError } from "../../permissions/source/types.js";
-import { describePermissionDecision } from "../../permissions/source/show.js";
+import { describePermissionDecision, type PermissionShowResult } from "../../permissions/source/show.js";
+import type { PermissionDataInventory } from "../../permissions/source/inventory-data.js";
+import type { PermissionCodeInventory } from "../../permissions/source/inventory-code.js";
 import {
   dbDeleteContactChatGrant,
   dbGetContactChatGrant,
@@ -3137,12 +3139,14 @@ function requiredOption(value: string | undefined, name: string): string {
   return normalized;
 }
 
+type PermissionInventoryResult = { data: PermissionDataInventory; code: PermissionCodeInventory | null };
+
 function buildPermissionShow(input: {
   contactRef: string;
   chat?: string;
   agent?: string;
   asJson?: boolean;
-}): z.infer<typeof permissionsShowReturnSchema> {
+}): PermissionShowResult {
   const op = "permissions show";
   const chatRef = cleanString(input.chat);
   if (!chatRef) {
@@ -3180,18 +3184,27 @@ function buildPermissionShow(input: {
     });
   }
   const scope = resolveChatScope(op, chatRef, { requireKnownChat: true, asJson: input.asJson });
-  const chatLabel = scope.type === "chat" && scope.title ? `${scope.title} (${scope.chatId})` : scope.chatId;
+  if (scope.type !== "chat") {
+    contractFail(op, "USAGE_ERROR", "--chat must name one chat.", {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "Pass --chat <chat-id>." },
+      diagnostic: errorDiagnostic("--chat must name one chat.", { operation: op }),
+    });
+  }
+  const chatId = scope.chatId;
+  const chatLabel = scope.title ? `${scope.title} (${chatId})` : chatId;
   try {
     const decision = getLocalPermissionSource().decide({
       kind: "person-turn",
       agentId: agentId!,
       contactId: details!.contact.id,
-      chatId: scope.chatId,
+      chatId,
     });
     return describePermissionDecision({
       contactId: details!.contact.id,
       contactName: details!.contact.displayName ?? null,
-      chatId: scope.chatId,
+      chatId,
       chatLabel,
       agentId: agentId!,
       decision,
@@ -3222,7 +3235,7 @@ function buildPermissionInventory(input: {
   code: boolean;
   root?: string;
   asJson?: boolean;
-}): z.infer<typeof permissionsInventoryReturnSchema> {
+}): PermissionInventoryResult {
   const op = "permissions inventory";
   let root: string | null = null;
   if (input.code) {
@@ -3242,7 +3255,7 @@ function buildPermissionInventory(input: {
   };
 }
 
-function printPermissionInventory(payload: z.infer<typeof permissionsInventoryReturnSchema>): void {
+function printPermissionInventory(payload: PermissionInventoryResult): void {
   const { data } = payload;
   console.log("[owners]");
   console.log(`  contacts with permission-owner: ${data.owners.withOwnerTag} (0 = a shared DM is open to everyone)`);
