@@ -132,7 +132,13 @@ describe("the documentation fast path and isDocsOnlyDiff", () => {
       expect(isDocsOnlyDiff([file]), file).toBe(true);
     }
     // The coverage gate is broader on purpose (it only decides whether coverage applies); the fast path skips tests.
-    for (const file of ["docs/openapi.json", "src/omni/README.md", ".ravi/other.json"]) {
+    for (const file of [
+      "docs/openapi.json",
+      "src/omni/README.md",
+      ".ravi/other.json",
+      "scripts/README.md",
+      "src/ci/NOTES.md",
+    ]) {
       expect(isDocsOnlyDiff([file]), file).toBe(true);
       expect(isDocsFastPathDiff([file]), file).toBe(false);
     }

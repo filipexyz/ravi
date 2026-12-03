@@ -68,10 +68,16 @@ jobs:
           # Documentation only: EVERY changed file is a markdown file in one of these places, and nothing else. A single
           # file outside the list (code, JSON, a workflow, the lockfile, a script, a fixture) runs every job as before.
           # Skills and specs are here because they are read by tests: those run in `docs-tests`.
-          # The list lives in `.github/docs-only-paths.regex`, the one definition: `src/ci/docs-fast-path.ts` and the
-          # tests read the same file. A pull request that edits the file is not documentation only (it is under `.github/`).
-          docs=$(cat .github/docs-only-paths.regex 2>/dev/null) || docs=''
-          if [ -z "$docs" ] || echo "$files" | grep -Evq "$docs"; then docs_only=false; else docs_only=true; fi
+          # The list lives in `.github/docs-only-paths.regex`, the one definition: line 1 is the allowed paths, line 2 the
+          # paths that are NEVER documentation (CI itself, the lockfile and scripts). `src/ci/docs-fast-path.ts` and the
+          # tests read the same file. It is read from the BASE commit (`HEAD^1`), not from the pull request: a pull request
+          # cannot widen its own rule, and a base without the file (before this rule exists) means no fast path.
+          rules=$(git show HEAD^1:.github/docs-only-paths.regex 2>/dev/null) || rules=''
+          docs=$(echo "$rules" | sed -n 1p)
+          never=$(echo "$rules" | sed -n 2p)
+          # A symlink (mode 120000, before or after) is never documentation: a `*.md` link can point at code.
+          if git diff --raw --no-renames HEAD^1 HEAD 2>/dev/null | awk '{print $1, $2}' | grep -Eq '(^|[: ])120000( |$)'; then symlink=true; else symlink=false; fi
+          if [ -z "$docs" ] || [ -z "$never" ] || [ "$symlink" = true ] || echo "$files" | grep -Eq "$never" || echo "$files" | grep -Evq "$docs"; then docs_only=false; else docs_only=true; fi
           {
             echo "sdk-node18=$(match '^packages/ravi-os-sdk/')"
             echo "launcher=$(match "$launcher")"

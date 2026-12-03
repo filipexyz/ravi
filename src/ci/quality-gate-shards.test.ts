@@ -9,6 +9,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -238,7 +239,7 @@ it("`changes` calls a pull request documentation only just for markdown docs, sp
 
 // The real `changes` script, run on a throwaway repository whose HEAD is a merge commit like the one a pull request
 // run checks out (first parent = the base). A rename of code into `docs/` is the case a plain `--name-only` hides.
-const runChanges = (script: string, edit: (repo: string) => void) => {
+const runChanges = (script: string, edit: (repo: string) => void, baseRegex?: string | null) => {
   const repo = mkdtempSync(resolve(tmpdir(), "ravi-changes-"));
   try {
     const git = (...args: string[]) => {
@@ -252,7 +253,11 @@ const runChanges = (script: string, edit: (repo: string) => void) => {
     mkdirSync(resolve(repo, "src"), { recursive: true });
     mkdirSync(resolve(repo, "docs"), { recursive: true });
     mkdirSync(resolve(repo, ".github"), { recursive: true });
-    copyFileSync(resolve(root, ".github/docs-only-paths.regex"), resolve(repo, ".github/docs-only-paths.regex"));
+    // The base of the pull request carries the rule (null: a base from before the rule existed).
+    if (baseRegex === null) rmSync(resolve(repo, ".github"), { recursive: true, force: true });
+    else if (baseRegex === undefined)
+      copyFileSync(resolve(root, ".github/docs-only-paths.regex"), resolve(repo, ".github/docs-only-paths.regex"));
+    else writeFileSync(resolve(repo, ".github/docs-only-paths.regex"), baseRegex);
     writeFileSync(
       resolve(repo, "src/feature.test.ts"),
       "export const feature = 'a long enough body to be a rename'\n".repeat(20),
@@ -296,6 +301,39 @@ it("`changes` run for real: a rename of code into docs/ is not documentation onl
   const mutant = script.replace("--no-renames ", "");
   expect(mutant).not.toBe(script);
   expect(runChanges(mutant, renameCode)["docs-only"]).toBe("true");
+});
+
+it("`changes` reads the rule from the BASE: a pull request cannot widen its own, nor edit CI and be documentation only", () => {
+  const script = (workflow.jobs.changes!.steps!.find((step) => step.id === "paths") as { run: string }).run;
+  // The pull request rewrites the rule to allow everything and changes code: the base's rule still applies.
+  const widenRule = (repo: string) => {
+    writeFileSync(resolve(repo, ".github/docs-only-paths.regex"), ".*\n^$\n");
+    writeFileSync(resolve(repo, "src/x.ts"), "export const x = 1;\n");
+  };
+  expect(runChanges(script, widenRule)["docs-only"]).toBe("false");
+  // The same with the rule read from the pull request's own tree (the mutant): the widened rule passes.
+  const fromThePullRequest = script.replace(
+    "git show HEAD^1:.github/docs-only-paths.regex",
+    "cat .github/docs-only-paths.regex",
+  );
+  expect(fromThePullRequest).not.toBe(script);
+  expect(runChanges(fromThePullRequest, widenRule)["docs-only"]).toBe("true");
+  // A base from before the rule existed has no fast path.
+  const editMarkdown = (repo: string) => writeFileSync(resolve(repo, "README.md"), "# readme\n\nmore\n");
+  expect(runChanges(script, editMarkdown, null)["docs-only"]).toBe("false");
+  // CI, the lockfile, scripts and `src/ci/` are never documentation, whatever the first line allows.
+  const allowEverything = ".*\n^(\\.github/|package\\.json$|bun\\.lock|scripts/|src/ci/)\n";
+  const editWorkflow = (repo: string) => {
+    mkdirSync(resolve(repo, ".github/workflows"), { recursive: true });
+    writeFileSync(resolve(repo, ".github/workflows/ci.yml"), "name: CI\n");
+  };
+  expect(runChanges(script, editWorkflow, allowEverything)["docs-only"]).toBe("false");
+  // A markdown file that is a symlink (to code, or out of the repository) is never documentation.
+  const addSymlink = (repo: string) => symlinkSync("../src/feature.test.ts", resolve(repo, "docs/link.md"));
+  expect(runChanges(script, addSymlink)["docs-only"]).toBe("false");
+  const noSymlinkCheck = script.replace(/if git diff --raw[^\n]*\n/, "symlink=false\n");
+  expect(noSymlinkCheck).not.toBe(script);
+  expect(runChanges(noSymlinkCheck, addSymlink)["docs-only"]).toBe("true");
 });
 
 it("a pull request that changes the workflow itself, or has no diff, is never documentation only", () => {
