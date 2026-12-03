@@ -51,6 +51,7 @@ import {
   type RuntimeSessionRecoveryFailure,
 } from "./context-window-recovery.js";
 import { compactionAnnouncementForTurn } from "./compaction-announcement.js";
+import { countCompactionEntry } from "./compaction-epoch.js";
 import {
   buildInactivityRecoveryCheckpoint,
   inactivityRecoveryCompletionHasProgress,
@@ -3544,6 +3545,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       // watch cannot expire while handling the compaction-start event itself.
       const wasCompacting = streaming.compacting;
       if (event.type === "status") streaming.compacting = event.status === "compacting";
+      countCompactionEntry(streaming, event, wasCompacting);
 
       // Any event from the provider counts as activity — reset the inactivity watchdog.
       // The watchdog is armed after tool.result_delivered (Codex) or after
