@@ -23,7 +23,11 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   // The full loop of a native WhatsApp line (real components, fake WhatsApp server): its harness changes with it.
-  "src/whatsapp-native-loop/": ["src/whatsapp-native-loop/full-loop.test.ts"],
+  "src/whatsapp-native-loop/": [
+    "src/whatsapp-native-loop/full-loop.test.ts",
+    // An app is told about a finished tool call through the real host loop (tool-after hook).
+    "src/whatsapp-native-loop/app-tool-after.test.ts",
+  ],
   "src/channels/": [
     // The full loop of a native WhatsApp line, end to end with the real components and a fake WhatsApp server.
     "src/whatsapp-native-loop/full-loop.test.ts",
@@ -326,6 +330,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    // The host loop fires the tool-after app hook after tool.end, never awaited (real loop, deterministic agent).
+    "src/whatsapp-native-loop/app-tool-after.test.ts",
     // A live runtime counts its compactions so an app's prompt-hook block goes whole again after one.
     "src/runtime/compaction-epoch.test.ts",
     // What a failed turn says: the person's sentence and reason, the operator's note, the provider vs internal split.
@@ -562,6 +568,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/delivery-queue-pending-approval.test.ts",
   ],
   "src/apps/": [
+    // App hooks: the manifest, the runner and the tool-after request/trace contract.
+    "src/apps/hooks/tool-after.test.ts",
+    "src/apps/hooks/tool-after-owner-command.test.ts",
     // Prompt hooks of apps: the cache, the one-line form of an unchanged block and the response parser.
     "src/apps/hooks/hook-cache.test.ts",
     "src/apps/hooks/prompt-preamble.test.ts",

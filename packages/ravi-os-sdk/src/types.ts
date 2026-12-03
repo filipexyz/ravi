@@ -1809,6 +1809,7 @@ export type AppsHooksListReturn = {
     app: string;
     hooks: string[];
     promptOperation: string | null;
+    toolAfterOperation: string | null;
     valid: boolean;
   }>;
   pagination: {
