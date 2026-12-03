@@ -324,7 +324,7 @@ Resultado: todo DM novo cria contato canônico e ganha a tag `new-contact`. Cont
 Tags slugificam automaticamente, mas definir traz label e descrição auditável:
 
 ```bash
-ravi tags define new-contact --label "New Contact" --description "Contato recém-capturado pelo intake"
+ravi tags create new-contact --label "New Contact" --description "Contato recém-capturado pelo intake"
 ```
 
 ### 3. Criar observer rule por tag de contato
@@ -355,15 +355,15 @@ Outro observer rule pode estar bound a `--tag lead-qualified --tag-target contac
 ### 5. Auditoria e debugging
 
 ```bash
-ravi observers rules explain --session <session>
-ravi contacts events <phone>
-ravi observers list --source-session <session>
+ravi observers rules explain <session>
+ravi contacts timeline <phone>
+ravi observers list --session <session>
 ```
 
 `explain` mostra `source.contactIds` e quais tags de contato estão sendo coletadas no descriptor.
 
 ### Limitações conhecidas
 
-- Bindings antigos não são removidos automaticamente quando a tag muda. O observer antigo continua bound até intervenção manual (`ravi observers unbind` ou expiração natural).
+- Bindings antigos não são removidos automaticamente quando a tag muda. O observer antigo continua bound até intervenção manual (`ravi observers refresh <session> --reconcile full-reconcile`, ou expiração natural; o modo padrão `attach-missing` só anexa o que falta e NÃO remove o binding antigo).
 - Para sessões DM-per-peer (1 contato por sessão), o fluxo é determinístico. Em sessões `main` ou de grupo, vários contatos podem coexistir e cada um carrega suas tags.
 - `defaultContactTags` aplica só na criação. Se você precisa retaguear contatos existentes para inseri-los no fluxo, faça via `ravi contacts tag <id> <tag>` em lote.
