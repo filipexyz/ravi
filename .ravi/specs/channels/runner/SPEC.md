@@ -27,6 +27,8 @@ User-visible native channel delivery MUST cross `CHANNEL_OUTBOUND` before adapte
 
 The stream MUST be durable enough to survive a temporary `ravi channels` restart.
 
+A process-level cache that says a bus resource (stream, consumer) exists MUST be invalidated by the first "not found" the bus answers (`404`, `10059`, `10014`, `no responders`, `stream not found`, `consumer not found`), then the resource MUST be recreated. A cache with no invalidation hides a stream deleted while the process lives (restored or swapped NATS, wiped JetStream): the consume loop retries `stream not found` for ever and no reply leaves, with the process still `online`. Recovery MUST be bounded (a pause between attempts, a clear log once it keeps failing) and MUST name its next step.
+
 ## Lifecycle
 
 The runner MUST expose:
