@@ -20,7 +20,7 @@ import { runWithContext } from "../context.js";
 afterAll(() => mock.restore());
 mock.module("../decorators.js", () => noopDecorators);
 
-const { PermissionsCommands } = await import("./permissions.js");
+const { PermissionsCommands, printPermissionDiff } = await import("./permissions.js");
 
 function contractError(fn: () => unknown): ContractError {
   try {
@@ -148,6 +148,8 @@ describe("ravi permissions show and inventory", () => {
       same: 0,
       truncated: false,
       recordingStartedAt: null,
+      coveredDays: 0,
+      windowCovered: false,
       missingDecision: [],
     });
 
@@ -177,6 +179,41 @@ describe("ravi permissions show and inventory", () => {
     const changed = commands.diff(true, undefined, true);
     expect(changed.different).toHaveLength(1);
     expect(changed.different[0]).toMatchObject({ contactId: ana.id, chatId: finance.id, currentHash: hash });
+  });
+
+  it('diff --replay prints "zero difference" only when the recording covers the window and nothing was cut', () => {
+    const base = {
+      days: 30,
+      sinceMs: 0,
+      compared: 3,
+      same: 3,
+      different: [],
+      unavailable: [],
+      missingDecision: [],
+      recordingStartedAt: 1,
+      coveredDays: 30,
+      windowCovered: true,
+      truncated: false,
+    };
+    const printed = (report: typeof base) => {
+      const lines: string[] = [];
+      const spy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+        lines.push(args.join(" "));
+      });
+      try {
+        printPermissionDiff(report as never);
+      } finally {
+        spy.mockRestore();
+      }
+      return lines.join("\n");
+    };
+    expect(printed(base)).toContain("zero difference");
+    const short = printed({ ...base, coveredDays: 2, windowCovered: false });
+    expect(short).toContain("too short");
+    expect(short).not.toContain("zero difference");
+    const cut = printed({ ...base, truncated: true });
+    expect(cut).toContain("truncated");
+    expect(cut).not.toContain("zero difference");
   });
 
   it("diff refuses a call without --replay and a window outside 1 to 90 days, with a code and a next step", () => {

@@ -56,8 +56,22 @@ export interface PermissionSourceStatus {
   readonly lastFailure: PermissionSourceFailure | null;
 }
 
+/**
+ * Whether the installation has an owner: a contact that holds the owner tag and is not blocked, in whatever status it
+ * came in (`pending` counts, so an owner who was not approved yet is never read as "no owner"). `blockedOwnerCount`
+ * says how many contacts hold the tag but are blocked, so a notice can tell "no owner" from "the only owner is blocked".
+ */
+export type OwnerPresence =
+  | { readonly kind: "owner"; readonly ownerContactIds: readonly string[]; readonly blockedOwnerCount: number }
+  | { readonly kind: "no_owner"; readonly blockedOwnerCount: number };
+
 export interface PermissionSource {
   readonly kind: PermissionSourceKind;
+  /**
+   * Whether the installation has an owner. Like `decide`, a failed read throws `AUTHORITY_UNAVAILABLE`: it is neither
+   * "has an owner" nor "has none" (invariant I6).
+   */
+  ownerPresence(): OwnerPresence;
   /**
    * The only door for callers. It never returns an empty or partial answer when the read failed: it throws
    * `PermissionSourceError` (`AUTHORITY_UNAVAILABLE`), because a failed lookup is not "no permission" and not
