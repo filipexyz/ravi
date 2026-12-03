@@ -60,10 +60,12 @@ mock.module("../../router/router-db.js", () => ({
 }));
 
 let scopeEnforced = false;
+// The agent id of the scope: an admin agent by default; null is the operator's own terminal (no turn, no agent).
+let scopeAgentId: string | null = "some-admin-agent";
 const actualScopeModule = await import("../../permissions/scope.js");
 mock.module("../../permissions/scope.js", () => ({
   ...actualScopeModule,
-  getScopeContext: () => ({ agentId: "some-admin-agent" }),
+  getScopeContext: () => (scopeAgentId ? { agentId: scopeAgentId } : {}),
   isScopeEnforced: () => scopeEnforced,
 }));
 
@@ -92,6 +94,7 @@ describe("SettingsCommands", () => {
   beforeEach(() => {
     settingsStore = {};
     scopeEnforced = false;
+    scopeAgentId = "some-admin-agent";
     emitMock.mockClear();
   });
 
@@ -121,6 +124,24 @@ describe("SettingsCommands", () => {
       expect(() => commands.delete(key, false, true)).toThrow(/superadmin/);
       expect(settingsStore[key]).toBeUndefined();
     }
+  });
+
+  it("keeps the no-owner grace period for the installation owner: an admin agent can neither stretch it nor reset its clock", () => {
+    const commands = new SettingsCommands();
+    settingsStore = { "permissions.no_owner.since": "1764000000000" };
+
+    // An agent that holds admin (the scope is not enforced) is still not the owner.
+    for (const key of ["permissions.no_owner.grace_days", "permissions.no_owner.since"]) {
+      expect(() => commands.set(key, "365")).toThrow(/only the installation owner/);
+      expect(() => commands.delete(key, false, true)).toThrow(/only the installation owner/);
+    }
+    expect(settingsStore["permissions.no_owner.since"]).toBe("1764000000000");
+    expect(settingsStore["permissions.no_owner.grace_days"]).toBeUndefined();
+
+    // The operator at the host terminal (no turn, no agent) may.
+    scopeAgentId = null;
+    captureLogs(() => commands.set("permissions.no_owner.grace_days", "30"));
+    expect(settingsStore["permissions.no_owner.grace_days"]).toBe("30");
   });
 
   it("rejects unknown permission provider ids", () => {

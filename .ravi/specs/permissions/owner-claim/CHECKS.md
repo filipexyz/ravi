@@ -17,3 +17,8 @@
   over 365); a clock in the future is restarted; a failed write never throws.
 - `src/cli/commands/doctor.test.ts` ("installation owner presence"): ok with an owner; `warn` with the way to claim
   during the grace period; `error` after it; unknown is a warning that says why.
+- `src/cli/commands/settings.test.ts` ("keeps the no-owner grace period for the installation owner"): an admin agent
+  (scope not enforced) cannot set or delete `permissions.no_owner.*`, the operator terminal can.
+- `src/permissions/source/no-owner.test.ts` ("the owner question goes through the permission source"): a source with
+  no owner contacts wired is unknown; only-blocked owners give the "no usable owner" notice; a pending owner next to
+  blocked ones is an owner.
