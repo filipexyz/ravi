@@ -19514,9 +19514,12 @@ export type PermissionsDiffInput = {
 /** Return shape for `permissions.diff`. */
 export type PermissionsDiffReturn = {
   compared: number;
+  coveredDays: number;
   days: number;
   different: Array<{
+    accountId: string | null;
     agentId: string;
+    channel: string | null;
     chatId: string;
     contactId: string;
     currentHash: string;
@@ -19536,7 +19539,9 @@ export type PermissionsDiffReturn = {
   sinceMs: number;
   truncated: boolean;
   unavailable: Array<{
+    accountId: string | null;
     agentId: string;
+    channel: string | null;
     chatId: string;
     code: string;
     contactId: string;
@@ -19545,6 +19550,7 @@ export type PermissionsDiffReturn = {
     recordedHash: string;
     turnId: string | null;
   }>;
+  windowCovered: boolean;
 };
 
 /** Input shape for `permissions.inventory`. */

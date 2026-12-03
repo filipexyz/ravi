@@ -22,6 +22,8 @@ function record(input: {
   at?: number;
   turnId?: string;
   noHash?: boolean;
+  channel?: string;
+  accountId?: string;
 }): void {
   recordSessionEvent({
     sessionKey: `agent:${input.agentId}:chat:${input.chatId}`,
@@ -33,6 +35,8 @@ function record(input: {
     status: "ok",
     contactId: input.contactId,
     canonicalChatId: input.chatId,
+    ...(input.channel ? { sourceChannel: input.channel } : {}),
+    ...(input.accountId ? { sourceAccountId: input.accountId } : {}),
     payloadJson: {
       ...(input.noHash ? {} : { hash: input.hash }),
       capabilityCount: 1,
@@ -189,6 +193,115 @@ describe("the parity replay", () => {
     expect(missing).toEqual([]);
     const report = replayPermissionDecisions({ source: sourceWithHash(), days: 30, now: NOW });
     expect(report).toMatchObject({ compared: 0, recordingStartedAt: null, missingDecision: [] });
+  });
+
+  it("hands the turn's channel and account to the source, so a chat that only resolves with them is not a false difference", () => {
+    const asked: unknown[] = [];
+    const spy: PermissionSource = {
+      kind: "local",
+      decide: ((query: unknown) => {
+        asked.push(query);
+        return { hash: "9".repeat(64) };
+      }) as never,
+      status: () => ({ kind: "local", reads: 0, failures: 0, lastReadAt: null, lastFailure: null }),
+    };
+    record({
+      agentId: "a",
+      contactId: "c1",
+      chatId: "chat_1",
+      hash: "9".repeat(64),
+      channel: "whatsapp",
+      accountId: "main",
+    });
+    record({ agentId: "a", contactId: "c2", chatId: "chat_1", hash: "9".repeat(64) });
+    const report = replayPermissionDecisions({ source: spy, days: 30, now: NOW + 1 });
+    expect(report.same).toBe(2);
+    expect(asked).toContainEqual({
+      kind: "person-turn",
+      agentId: "a",
+      contactId: "c1",
+      chatId: "chat_1",
+      channel: "whatsapp",
+      accountId: "main",
+    });
+    expect(asked).toContainEqual({ kind: "person-turn", agentId: "a", contactId: "c2", chatId: "chat_1" });
+  });
+
+  it("the scan limit counts only the turns the replay compares: newer events of other origins do not push them out", () => {
+    const source = sourceWithHash();
+    const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+    record({ agentId: "a", contactId: "human1", chatId: "chat_1", hash, at: NOW - 5000 });
+    for (let i = 0; i < 6; i++) {
+      record({
+        agentId: "a",
+        contactId: `cron${i}`,
+        chatId: "chat_1",
+        hash: "1".repeat(64),
+        origin: "cron",
+        at: NOW - i,
+      });
+    }
+    const { rows, truncated } = listReplayRows(NOW - DAY, 3);
+    expect(rows.map((row) => row.contactId)).toEqual(["human1"]);
+    expect(truncated).toBe(false);
+    // And a window with more person turns than the scan reads says so.
+    for (let i = 0; i < 4; i++) record({ agentId: "a", contactId: `h${i}`, chatId: "chat_1", hash, at: NOW - 100 - i });
+    expect(listReplayRows(NOW - DAY, 3).truncated).toBe(true);
+  });
+
+  it("the missing list is filtered by origin before its limit, and says when it was cut", () => {
+    record({
+      agentId: "a",
+      contactId: "c0",
+      chatId: "chat_1",
+      hash: "1".repeat(64),
+      at: NOW - 10_000,
+      turnId: "first",
+    });
+    for (let i = 0; i < 6; i++) adapterRequest({ turnId: `bot${i}`, contactId: "c9", at: NOW - i, origin: "cron" });
+    adapterRequest({ turnId: "mine", contactId: "c1", at: NOW - 5000 });
+    const found = listMissingDecisions(NOW - DAY, 3);
+    expect(found.missing.map((row) => row.turnId)).toEqual(["mine"]);
+    expect(found.truncated).toBe(false);
+    for (let i = 0; i < 4; i++) adapterRequest({ turnId: `lost${i}`, contactId: "c2", at: NOW - 100 - i });
+    expect(listMissingDecisions(NOW - DAY, 3).truncated).toBe(true);
+    expect(replayPermissionDecisions({ source: sourceWithHash(), days: 30, now: NOW, maxEvents: 3 }).truncated).toBe(
+      true,
+    );
+  });
+
+  it("a human turn whose decision event does not say human is missing: neither compared nor silently dropped", () => {
+    adapterRequest({ turnId: "odd", contactId: "c1", at: NOW - 1000 });
+    record({
+      agentId: "a",
+      contactId: "c1",
+      chatId: "chat_1",
+      hash: "1".repeat(64),
+      at: NOW - 1000,
+      turnId: "odd",
+      origin: null,
+    });
+    record({ agentId: "a", contactId: "c0", chatId: "chat_1", hash: "2".repeat(64), at: NOW - 3000, turnId: "anchor" });
+    const report = replayPermissionDecisions({ source: sourceWithHash(), days: 30, now: NOW });
+    expect(report.compared).toBe(1);
+    expect(report.missingDecision.map((row) => row.turnId)).toEqual(["odd"]);
+  });
+
+  it("says how much of the window the recording covers, and only a full cover proves the window", () => {
+    const source = sourceWithHash();
+    const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+    record({ agentId: "a", contactId: "c1", chatId: "chat_1", hash, at: NOW - 2 * DAY });
+    const short = replayPermissionDecisions({ source, days: 30, now: NOW });
+    expect(short.coveredDays).toBe(2);
+    expect(short.windowCovered).toBe(false);
+
+    record({ agentId: "a", contactId: "c2", chatId: "chat_1", hash, at: NOW - 29.5 * DAY });
+    const full = replayPermissionDecisions({ source, days: 30, now: NOW });
+    expect(full.windowCovered).toBe(true);
+    expect(full.coveredDays).toBeGreaterThanOrEqual(29.5);
+
+    const none = replayPermissionDecisions({ source, days: 30, now: NOW - 60 * DAY });
+    expect(none).toMatchObject({ coveredDays: 0, windowCovered: false });
   });
 
   it("with the real local source and a real person, the hash the source decides now is what a replay compares to", () => {

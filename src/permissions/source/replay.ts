@@ -15,6 +15,9 @@ export interface ReplayRow {
   readonly agentId: string;
   readonly contactId: string;
   readonly chatId: string;
+  /** The channel and account of the turn's source, handed to the source so it resolves the chat as the turn did. */
+  readonly channel: string | null;
+  readonly accountId: string | null;
   readonly turnId: string | null;
   readonly recordedHash: string;
   readonly recordedAt: number;
@@ -29,7 +32,7 @@ export interface ReplayUnavailable extends ReplayRow {
   readonly message: string;
 }
 
-/** A direct person turn that has no `permissions.decision` event: unknown, never counted as the same. */
+/** A direct person turn with no usable `permissions.decision` event: unknown, never counted as the same. */
 export interface ReplayMissing {
   readonly agentId: string;
   readonly contactId: string;
@@ -47,13 +50,18 @@ export interface ReplayReport {
   readonly different: readonly ReplayDifference[];
   readonly unavailable: readonly ReplayUnavailable[];
   /**
-   * Direct person turns after the first recorded decision that have no decision event (the write failed, or the summary
-   * did): their permission is unknown, so they are listed apart and never count as parity.
+   * Direct person turns after the first recorded decision that have no usable decision event: the write failed, the
+   * summary did, or the event does not say `human` while the turn does. Their permission is unknown, so they are listed
+   * apart and never count as parity.
    */
   readonly missingDecision: readonly ReplayMissing[];
   /** When the first decision event in the window was written: turns before it were never recorded and are not counted. */
   readonly recordingStartedAt: number | null;
-  /** True when the window held more events than the scan reads: say so, never pretend it was all. */
+  /** How many days of the window the recording really covers (0 when nothing was recorded). */
+  readonly coveredDays: number;
+  /** Whether the recording covers the whole window (a day of slack): a short recording proves nothing about 30 days. */
+  readonly windowCovered: boolean;
+  /** True when either list was cut by the scan limit: say so, never pretend it was all. */
   readonly truncated: boolean;
 }
 
@@ -64,49 +72,66 @@ interface EventRow {
   agent_id: string | null;
   contact_id: string | null;
   canonical_chat_id: string | null;
+  source_channel: string | null;
+  source_account_id: string | null;
   turn_id: string | null;
-  created_at: number;
+  timestamp: number;
   payload_json: string | null;
 }
 
-/** The most recent `permissions.decision` of each (agent, person, chat) among direct person turns in the window. */
+/**
+ * The most recent `permissions.decision` of each (agent, person, chat) among direct person turns in the window.
+ *
+ * The origin filter is in the query, before the limit, so the limit counts only the turns the replay compares: a window
+ * with more of them than the scan reads says `truncated` instead of silently hiding some. The window is read through the
+ * `timestamp` index.
+ */
 export function listReplayRows(
   sinceMs: number,
   maxEvents = REPLAY_MAX_EVENTS,
 ): { rows: ReplayRow[]; truncated: boolean } {
-  const events = getDb()
-    .prepare(
-      `SELECT agent_id, contact_id, canonical_chat_id, turn_id, created_at, payload_json
-       FROM session_events
-       WHERE event_type = ? AND created_at >= ? AND contact_id IS NOT NULL AND canonical_chat_id IS NOT NULL
-         AND agent_id IS NOT NULL
-       ORDER BY created_at DESC
-       LIMIT ?`,
-    )
-    .all(TURN_PERMISSION_DECISION_EVENT, sinceMs, maxEvents + 1) as EventRow[];
+  let events: EventRow[];
+  try {
+    events = getDb()
+      .prepare(
+        `SELECT agent_id, contact_id, canonical_chat_id, source_channel, source_account_id, turn_id, timestamp, payload_json
+         FROM session_events
+         WHERE event_type = ? AND timestamp >= ?
+           AND contact_id IS NOT NULL AND canonical_chat_id IS NOT NULL AND agent_id IS NOT NULL
+           AND json_extract(payload_json, '$.turnOrigin') = 'human'
+         ORDER BY timestamp DESC
+         LIMIT ?`,
+      )
+      .all(TURN_PERMISSION_DECISION_EVENT, sinceMs, maxEvents + 1) as EventRow[];
+  } catch (error) {
+    // SQLite refuses json_extract on a malformed payload: the replay must stop, never skip what it cannot read.
+    throw new Error("A permissions.decision payload could not be read (the event store refused it).", {
+      cause: error,
+    });
+  }
   const truncated = events.length > maxEvents;
   const latest = new Map<string, ReplayRow>();
   for (const event of events.slice(0, maxEvents)) {
-    let payload: { hash?: unknown; turnOrigin?: unknown } | null = null;
+    let payload: { hash?: unknown } | null = null;
     try {
-      payload = event.payload_json
-        ? (JSON.parse(event.payload_json) as { hash?: unknown; turnOrigin?: unknown })
-        : null;
+      payload = event.payload_json ? (JSON.parse(event.payload_json) as { hash?: unknown }) : null;
     } catch (error) {
       throw new Error(`A permissions.decision payload could not be read (turn ${event.turn_id ?? "?"}).`, {
         cause: error,
       });
     }
-    if (payload?.turnOrigin !== "human" || typeof payload.hash !== "string") continue;
+    if (typeof payload?.hash !== "string") continue;
     const key = `${event.agent_id}\u0000${event.contact_id}\u0000${event.canonical_chat_id}`;
     if (latest.has(key)) continue;
     latest.set(key, {
       agentId: event.agent_id!,
       contactId: event.contact_id!,
       chatId: event.canonical_chat_id!,
+      channel: event.source_channel,
+      accountId: event.source_account_id,
       turnId: event.turn_id,
       recordedHash: payload.hash,
-      recordedAt: event.created_at,
+      recordedAt: event.timestamp,
     });
   }
   return { rows: [...latest.values()], truncated };
@@ -114,61 +139,54 @@ export function listReplayRows(
 
 interface MissingRow {
   turn_id: string;
-  agent_id: string | null;
-  contact_id: string | null;
-  canonical_chat_id: string | null;
-  created_at: number;
-  payload_json: string | null;
+  agent_id: string;
+  contact_id: string;
+  canonical_chat_id: string;
+  timestamp: number;
 }
 
 /**
  * Direct person turns (an `adapter.request` with a person and a chat whose origin is `human`) that started at or after
- * the first decision event of the window and have none of their own. Before that first event nothing was recording.
+ * the first decision event of the window and have no usable decision of their own: none at all, or one whose origin is
+ * not `human` while the turn's is. Before that first event nothing was recording.
+ *
+ * The origin is filtered in the query, before the limit, and a cut is reported (`truncated`).
  */
 export function listMissingDecisions(
   sinceMs: number,
   maxEvents = REPLAY_MAX_EVENTS,
-): { missing: ReplayMissing[]; recordingStartedAt: number | null } {
+): { missing: ReplayMissing[]; recordingStartedAt: number | null; truncated: boolean } {
   const db = getDb();
   const first = db
-    .prepare("SELECT MIN(created_at) AS at FROM session_events WHERE event_type = ? AND created_at >= ?")
+    .prepare("SELECT MIN(timestamp) AS at FROM session_events WHERE event_type = ? AND timestamp >= ?")
     .get(TURN_PERMISSION_DECISION_EVENT, sinceMs) as { at: number | null } | undefined;
   const recordingStartedAt = first?.at ?? null;
-  if (recordingStartedAt === null) return { missing: [], recordingStartedAt };
+  if (recordingStartedAt === null) return { missing: [], recordingStartedAt, truncated: false };
   const rows = db
     .prepare(
-      `SELECT a.turn_id, a.agent_id, a.contact_id, a.canonical_chat_id, a.created_at, a.payload_json
+      `SELECT a.turn_id, a.agent_id, a.contact_id, a.canonical_chat_id, a.timestamp
        FROM session_events a
-       WHERE a.event_type = 'adapter.request' AND a.created_at >= ? AND a.turn_id IS NOT NULL
+       WHERE a.event_type = 'adapter.request' AND a.timestamp >= ? AND a.turn_id IS NOT NULL
          AND a.contact_id IS NOT NULL AND a.canonical_chat_id IS NOT NULL AND a.agent_id IS NOT NULL
+         AND json_extract(a.payload_json, '$.turn_provenance.origin') = 'human'
          AND NOT EXISTS (
-           SELECT 1 FROM session_events d WHERE d.turn_id = a.turn_id AND d.event_type = ?
+           SELECT 1 FROM session_events d
+           WHERE d.turn_id = a.turn_id AND d.event_type = ?
+             AND json_extract(d.payload_json, '$.turnOrigin') = 'human'
          )
-       ORDER BY a.created_at DESC
+       ORDER BY a.timestamp DESC
        LIMIT ?`,
     )
-    .all(recordingStartedAt, TURN_PERMISSION_DECISION_EVENT, maxEvents) as MissingRow[];
-  const missing: ReplayMissing[] = [];
-  for (const row of rows) {
-    let origin: unknown;
-    try {
-      const payload = row.payload_json
-        ? (JSON.parse(row.payload_json) as { turn_provenance?: { origin?: unknown } })
-        : null;
-      origin = payload?.turn_provenance?.origin;
-    } catch (error) {
-      throw new Error(`An adapter.request payload could not be read (turn ${row.turn_id}).`, { cause: error });
-    }
-    if (origin !== "human") continue;
-    missing.push({
-      agentId: row.agent_id!,
-      contactId: row.contact_id!,
-      chatId: row.canonical_chat_id!,
-      turnId: row.turn_id,
-      startedAt: row.created_at,
-    });
-  }
-  return { missing, recordingStartedAt };
+    .all(recordingStartedAt, TURN_PERMISSION_DECISION_EVENT, maxEvents + 1) as MissingRow[];
+  const truncated = rows.length > maxEvents;
+  const missing = rows.slice(0, maxEvents).map((row) => ({
+    agentId: row.agent_id,
+    contactId: row.contact_id,
+    chatId: row.canonical_chat_id,
+    turnId: row.turn_id,
+    startedAt: row.timestamp,
+  }));
+  return { missing, recordingStartedAt, truncated };
 }
 
 export function replayPermissionDecisions(input: {
@@ -179,18 +197,20 @@ export function replayPermissionDecisions(input: {
 }): ReplayReport {
   const now = input.now ?? Date.now();
   const sinceMs = now - input.days * DAY_MS;
-  const { rows, truncated } = listReplayRows(sinceMs, input.maxEvents);
-  const { missing, recordingStartedAt } = listMissingDecisions(sinceMs, input.maxEvents);
+  const decisions = listReplayRows(sinceMs, input.maxEvents);
+  const absent = listMissingDecisions(sinceMs, input.maxEvents);
   const different: ReplayDifference[] = [];
   const unavailable: ReplayUnavailable[] = [];
   let same = 0;
-  for (const row of rows) {
+  for (const row of decisions.rows) {
     try {
       const decision = input.source.decide({
         kind: "person-turn",
         agentId: row.agentId,
         contactId: row.contactId,
         chatId: row.chatId,
+        ...(row.channel ? { channel: row.channel } : {}),
+        ...(row.accountId ? { accountId: row.accountId } : {}),
       });
       if (decision.hash === row.recordedHash) same += 1;
       else different.push({ ...row, currentHash: decision.hash });
@@ -204,15 +224,18 @@ export function replayPermissionDecisions(input: {
       });
     }
   }
+  const coveredMs = absent.recordingStartedAt === null ? 0 : Math.max(0, now - absent.recordingStartedAt);
   return {
     sinceMs,
     days: input.days,
-    compared: rows.length,
+    compared: decisions.rows.length,
     same,
     different,
     unavailable,
-    missingDecision: missing,
-    recordingStartedAt,
-    truncated,
+    missingDecision: absent.missing,
+    recordingStartedAt: absent.recordingStartedAt,
+    coveredDays: Math.round(Math.min(coveredMs, input.days * DAY_MS) / (DAY_MS / 10)) / 10,
+    windowCovered: absent.recordingStartedAt !== null && absent.recordingStartedAt <= sinceMs + DAY_MS,
+    truncated: decisions.truncated || absent.truncated,
   };
 }

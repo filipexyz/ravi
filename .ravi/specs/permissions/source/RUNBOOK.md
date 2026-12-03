@@ -58,6 +58,8 @@ the capabilities behind a hash, ask `ravi permissions show <contact> --chat <cha
 ravi permissions diff --replay --days 30
 ```
 
-The area may move behind the source only with zero `different`, zero `unavailable` and zero `missingDecision` in the window (`NO DECISION RECORDED` lines are turns whose decision was never written: look at the daemon log for the cause). A `different` line
+The area may move behind the source only with zero `different`, zero `unavailable` and zero `missingDecision` in the window, `windowCovered` true (the report says "the recording covers X of Y days" when it is not: wait, do not move) and `truncated` false (raise `--days` down or run on a quieter window) (`NO DECISION RECORDED` lines are turns whose decision was never written: look at the daemon log for the cause). A `different` line
 names the agent, person and chat and the two hashes: `ravi permissions show <person> --chat <chat> --agent <agent>`
 tells what the source decides now, and `ravi sessions trace <session> --only permissions.decision` what the turn ran with.
+
+Limits to remember: only the LAST decision of each (agent, person, chat) is compared, and its hash is the one computed when that turn started. The scan reads at most 20 000 events and costs one indexed pass over the window (`timestamp`).

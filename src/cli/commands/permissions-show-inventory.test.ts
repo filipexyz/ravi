@@ -148,6 +148,8 @@ describe("ravi permissions show and inventory", () => {
       same: 0,
       truncated: false,
       recordingStartedAt: null,
+      coveredDays: 0,
+      windowCovered: false,
       missingDecision: [],
     });
 

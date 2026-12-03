@@ -22472,9 +22472,10 @@ class PermissionsDiffOptions {
 }
 
 class PermissionsDiffReturn {
-  const PermissionsDiffReturn({required this.compared, required this.days, required this.different, required this.missingDecision, required this.recordingStartedAt, required this.same, required this.sinceMs, required this.truncated, required this.unavailable});
+  const PermissionsDiffReturn({required this.compared, required this.coveredDays, required this.days, required this.different, required this.missingDecision, required this.recordingStartedAt, required this.same, required this.sinceMs, required this.truncated, required this.unavailable, required this.windowCovered});
 
   final double compared;
+  final double coveredDays;
   final double days;
   final List<RaviJson> different;
   final List<RaviJson> missingDecision;
@@ -22483,10 +22484,12 @@ class PermissionsDiffReturn {
   final double sinceMs;
   final bool truncated;
   final List<RaviJson> unavailable;
+  final bool windowCovered;
 
   factory PermissionsDiffReturn.fromJson(Map<String, Object?> json) {
     return PermissionsDiffReturn(
       compared: raviJsonAsDouble(json["compared"]),
+      coveredDays: raviJsonAsDouble(json["coveredDays"]),
       days: raviJsonAsDouble(json["days"]),
       different: raviJsonAsList(json["different"], RaviJson.from),
       missingDecision: raviJsonAsList(json["missingDecision"], RaviJson.from),
@@ -22495,6 +22498,7 @@ class PermissionsDiffReturn {
       sinceMs: raviJsonAsDouble(json["sinceMs"]),
       truncated: raviJsonAsBool(json["truncated"]),
       unavailable: raviJsonAsList(json["unavailable"], RaviJson.from),
+      windowCovered: raviJsonAsBool(json["windowCovered"]),
     );
   }
 
