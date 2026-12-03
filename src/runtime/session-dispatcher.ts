@@ -52,6 +52,7 @@ import {
   dbHasServingTaskForSession,
 } from "../tasks/task-db.js";
 import { logger } from "../utils/logger.js";
+import { appHookContinuityOf } from "./compaction-epoch.js";
 import { resolveRuntimeContext, revokeAgentRuntimeContextsForSession } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { selectRuntimeCredential } from "./credential-pool.js";
@@ -1313,7 +1314,13 @@ export class RuntimeSessionDispatcher {
     // changed while the apps answered. A restart replay does not run the apps again: its restored texts were fenced
     // in prepareDaemonRestartResumePrompt.
     if (!prompt._daemonRestartResume && appPromptHooksOn(agent.id)) {
-      prompt = await withAppPromptHooks(prompt, { agentId: agent.id, sessionName });
+      prompt = await withAppPromptHooks(prompt, {
+        agentId: agent.id,
+        sessionName,
+        // Only a live runtime has read the earlier blocks; a start or a cold resume sends them whole. Read after the
+        // apps answered, so a runtime replaced while they ran is the one that counts.
+        continuity: () => appHookContinuityOf(this.streamingSessions.get(sessionName)),
+      });
       existing = this.streamingSessions.get(sessionName);
     }
     const sessionRuntimeProviderOverride =

@@ -99,8 +99,27 @@ export interface AppPromptHookBlock {
   readonly text: string;
 }
 
+/** `turn` is the default and means no cache; the other scopes say who may reuse a cached answer. */
+export const APP_PROMPT_HOOK_CACHE_SCOPES = ["turn", "session", "chat", "actor", "agent"] as const;
+export type AppPromptHookCacheScope = (typeof APP_PROMPT_HOOK_CACHE_SCOPES)[number];
+export const APP_PROMPT_HOOK_MAX_CACHE_TTL_SEC = 3_600;
+
+/** What the app asked for in `cache` of its answer (spec apps/hooks, "Cache e custo de token"). */
+export interface AppPromptHookCache {
+  readonly ttlSec: number;
+  readonly scope: AppPromptHookCacheScope;
+}
+
 export type AppPromptHookOutcome =
-  | { readonly ok: true; readonly blocks: readonly AppPromptHookBlock[]; readonly ms: number }
+  | {
+      readonly ok: true;
+      readonly blocks: readonly AppPromptHookBlock[];
+      readonly ms: number;
+      /** The cache the app asked for; absent when it asked for none. */
+      readonly cache?: AppPromptHookCache;
+      /** `hit` when the blocks came from the core's cache and the app was not called. */
+      readonly cacheState?: "hit" | "miss";
+    }
   | {
       readonly ok: false;
       readonly code: AppHookFailureCode;
