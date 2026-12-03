@@ -76,6 +76,7 @@ import {
 } from "./thread-lifecycle-store.js";
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
 import { getLatestSessionTurn } from "../../session-trace/session-trace-db.js";
+import { THREAD_PROVIDER_ABORT_REASONS } from "./thread-turn-health.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
 import {
   claimThreadReturnNudge,
@@ -447,7 +448,7 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         no_signal: "Sem sinal do turno há pelo menos 15 minutos. Isso não comprova morte do provider.",
         no_reply: "O turno terminou sem resposta final nem silêncio intencional.",
         owner_lost: "O turno ficou sem dono válido: lease da tentativa ou do runtime expirado/encerrado.",
-        failed: "O turno registrou falha ou timeout.",
+        failed: describeFailedTurn(record.childSessionKey, record.childSessionName),
       }[health.reason!];
       await publishChannelSessionPrompt(
         {
@@ -487,6 +488,23 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
     }
   }
   return failures;
+}
+
+/**
+ * A failed turn. When the provider ended it without one assistant message (health reads that as a failure,
+ * see THREAD_PROVIDER_ABORT_REASONS), say what the trace records so the parent can choose between retrying and
+ * looking at the provider. The cause is the abort reason, never message text.
+ */
+function describeFailedTurn(childSessionKey: string, childSessionName: string | null | undefined): string {
+  const turn = getLatestSessionTurn(childSessionKey);
+  if (turn?.abortReason && THREAD_PROVIDER_ABORT_REASONS.has(turn.abortReason)) {
+    return (
+      `O turno foi interrompido pelo provider sem produzir nenhuma resposta (causa registrada: ${turn.abortReason}). ` +
+      `A recuperação automática parou; mande uma nova mensagem para tentar de novo. ` +
+      `Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`
+    );
+  }
+  return "O turno registrou falha ou timeout.";
 }
 
 /**

@@ -12,6 +12,14 @@ import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
 import type { ThreadTurnHealth, ThreadTurnReason, ThreadTurnState } from "./thread-turn-health-store.js";
 
 export const THREAD_NO_SIGNAL_MS = 15 * 60_000;
+/**
+ * Abort reasons that mean the provider (not a person or the parent) ended the turn. A turn that ends this
+ * way without one assistant message is a failure the parent must hear about: the thread never answers and
+ * nothing else wakes anyone (03/12: a codex thread aborted 6 times with `runtime_event_loop_closed` and the
+ * parent learned only when asked). A stop by the user or the parent (`user_interrupt`, `runtime_aborted`)
+ * stays a quiet `interrupted`.
+ */
+export const THREAD_PROVIDER_ABORT_REASONS: ReadonlySet<string> = new Set(["runtime_event_loop_closed"]);
 export const THREAD_REPLY_GRACE_MS = 60_000;
 /**
  * How long a turn may sit without a live owner before it is reported as lost.
@@ -51,9 +59,10 @@ export function observeThreadTurn(
           OR COALESCE(json_extract(payload_json, '$.mediaCount'), 0) > 0)
         AND COALESCE(json_extract(payload_json, '$.hasError'), 0) = 0
         AND json_extract(payload_json, '$.responsePhase') = 'final_answer' THEN 1 ELSE 0 END) AS final_reply
+    , MAX(CASE WHEN event_type = 'assistant.message' THEN 1 ELSE 0 END) AS assistant_output
     FROM session_events WHERE turn_id = ?
   `)
-    .get(turn.turnId) as { last_signal: number | null; final_reply: number };
+    .get(turn.turnId) as { last_signal: number | null; final_reply: number; assistant_output: number | null };
   const attempt = listRuntimeTurnAttempts({ turnId: turn.turnId, sessionKey: turn.sessionKey, limit: 1 })[0];
   // An owned attempt has the same evidence on every reconciler. A process-local
   // signal is useful only for turns without a durable owner, never as a bypass
@@ -69,7 +78,10 @@ export function observeThreadTurn(
 
   // A partial or even final-looking message cannot substitute for a terminal record.
   if (turn.completedAt !== null) {
-    if (turn.status === "interrupted" || turn.status === "aborted") return result("interrupted");
+    if (turn.status === "interrupted" || turn.status === "aborted") {
+      const providerEnded = turn.abortReason !== null && THREAD_PROVIDER_ABORT_REASONS.has(turn.abortReason);
+      return providerEnded && !evidence.assistant_output ? result("attention", "failed") : result("interrupted");
+    }
     if (turn.status === "failed" || turn.status === "timeout") return result("attention", "failed");
     if (turn.status === "complete") {
       if (turn.outputState === "silent" || turn.outputState === "final" || evidence.final_reply) return result("idle");

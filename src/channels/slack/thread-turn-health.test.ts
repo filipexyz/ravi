@@ -98,7 +98,11 @@ function event(eventType: string, timestamp: number, payloadJson: Record<string,
     payloadJson,
   });
 }
-function terminal(status: "complete" | "interrupted" | "failed", outputState?: "final" | "incomplete" | "silent") {
+function terminal(
+  status: "complete" | "interrupted" | "failed",
+  outputState?: "final" | "incomplete" | "silent",
+  abortReason?: string,
+) {
   recordTerminalTurnTrace({
     sessionKey: childKey,
     sessionName: childName,
@@ -107,7 +111,7 @@ function terminal(status: "complete" | "interrupted" | "failed", outputState?: "
     eventType: status === "complete" ? "turn.complete" : status === "failed" ? "turn.failed" : "turn.interrupted",
     outputState,
     completedAt: now - 61_000,
-    abortReason: status === "interrupted" ? "user_interrupt" : null,
+    abortReason: status === "interrupted" ? (abortReason ?? "user_interrupt") : null,
   });
 }
 async function tick() {
@@ -216,6 +220,42 @@ describe("thread turn health reconciliation", () => {
       expect(publishPrompt).not.toHaveBeenCalled();
     });
   }
+
+  describe("a turn the provider ended without one assistant message", () => {
+    it("tells the parent once, with the recorded cause, and never repeats it across ticks", async () => {
+      terminal("interrupted", undefined, "runtime_event_loop_closed");
+      expect(await tick()).toMatchObject({ state: "attention", reason: "failed", turnId });
+      const prompt = publishPrompt.mock.calls[0]?.[1] as RuntimeLaunchPrompt;
+      const handle = mock(async () => {});
+      await admitThreadAttention(parentKey, prompt, handle);
+      now += 30_000;
+      expect(await tick()).toMatchObject({ state: "attention", reason: "failed" });
+      expect(publishPrompt).toHaveBeenCalledTimes(1);
+      await admitThreadAttention(parentKey, prompt, handle);
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(prompt).toMatchObject({
+        _slackThreadLifecycle: { eventType: "thread.attention", turnId, reason: "failed" },
+      });
+      expect(String(prompt.prompt)).toContain("runtime_event_loop_closed");
+      expect(String(prompt.prompt)).toContain("sem produzir nenhuma resposta");
+      expect(String(prompt.prompt)).toContain(`ravi sessions trace ${childName} --explain`);
+    });
+
+    it("stays quiet when a person or the parent stopped the turn", async () => {
+      terminal("interrupted", undefined, "user_interrupt");
+      expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+      terminal("interrupted", undefined, "runtime_aborted");
+      expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+      expect(publishPrompt).not.toHaveBeenCalled();
+    });
+
+    it("stays quiet when the thread already said something before the stream closed", async () => {
+      event("assistant.message", now - 90_000, { chars: 80 });
+      terminal("interrupted", undefined, "runtime_event_loop_closed");
+      expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+      expect(publishPrompt).not.toHaveBeenCalled();
+    });
+  });
 
   it("makes an unterminated turn visible and admits one notice across ticks and database reopen", async () => {
     expect(await tick()).toMatchObject({ state: "attention", reason: "no_signal", turnId });
