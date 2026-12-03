@@ -1,0 +1,97 @@
+/**
+ * App hooks on the turn (spec apps/hooks): an app declares in its manifest an operation the runtime calls on every
+ * turn of an agent it is switched on for. PR 1 ships the prompt hook only: the app returns named blocks the runtime
+ * puts in the turn's preamble. The app is trusted (decision of the operator, 02/12): the core neither reads nor
+ * filters what it returns; the limits below exist only so a hook never takes the turn down.
+ */
+
+export const APP_HOOK_PROMPT_REQUEST_SCHEMA = "ravi.app.hook.prompt.request/v1";
+export const APP_HOOK_PROMPT_RESPONSE_SCHEMA = "ravi.app.hook.prompt.response/v1";
+
+/** The hooks a manifest may declare. Only `prompt` runs in this version; the others are refused by `apps check`. */
+export const APP_HOOK_NAMES = ["prompt"] as const;
+export type AppHookName = (typeof APP_HOOK_NAMES)[number];
+
+export const APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS = 1_500;
+export const APP_PROMPT_HOOK_MAX_TIMEOUT_MS = 5_000;
+export const APP_PROMPT_HOOK_DEFAULT_ORDER = 100;
+/** One block's text. */
+export const APP_PROMPT_HOOK_MAX_BLOCK_BYTES = 16 * 1024;
+/** Everything one app returns on stdout (the whole JSON). */
+export const APP_PROMPT_HOOK_MAX_APP_BYTES = 64 * 1024;
+/** All the apps' blocks in one turn; above it the app with the highest `order` is dropped first. */
+export const APP_PROMPT_HOOK_MAX_TURN_BYTES = 96 * 1024;
+export const APP_PROMPT_HOOK_MAX_BLOCKS = 16;
+export const APP_PROMPT_HOOK_BLOCK_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/** How much of a failing hook's stderr the trace keeps. */
+export const APP_HOOK_STDERR_TAIL_BYTES = 2 * 1024;
+
+export interface AppPromptHookDeclaration {
+  /** An operation of the same manifest, `interface: "cli"`. Reserved: it never runs as `ravi <app> <op>`. */
+  readonly operation: string;
+  readonly timeoutMs: number;
+  readonly order: number;
+}
+
+export type AppHookFailureCode =
+  | "APP_HOOK_TIMEOUT"
+  | "APP_HOOK_FAILED"
+  | "APP_HOOK_OUTPUT_INVALID"
+  | "APP_HOOK_OUTPUT_TOO_LARGE"
+  | "APP_HOOK_SPAWN_FAILED";
+
+export interface AppPromptHookBlock {
+  readonly name: string;
+  readonly text: string;
+}
+
+export type AppPromptHookOutcome =
+  | { readonly ok: true; readonly blocks: readonly AppPromptHookBlock[]; readonly ms: number }
+  | {
+      readonly ok: false;
+      readonly code: AppHookFailureCode;
+      /** The cause, said so the agent and the operator can act on it (spec quality/error-contract). */
+      readonly cause: string;
+      /** The short reason the model reads in the unavailable line. */
+      readonly reason: string;
+      readonly ms: number;
+      readonly exitCode?: number | null;
+      readonly stderrTail?: string;
+    };
+
+/** The turn the hook is told about (stdin), see the spec for every field. */
+export interface AppPromptHookRequest {
+  readonly schema: typeof APP_HOOK_PROMPT_REQUEST_SCHEMA;
+  readonly requestId: string;
+  readonly app: { readonly id: string; readonly version: string | null };
+  readonly turn: { readonly kind: AppHookTurnKind; readonly text: string; readonly at: string };
+  readonly agent: { readonly id: string };
+  readonly session: { readonly name: string; readonly key: string | null };
+  readonly chat: {
+    readonly id: string | null;
+    readonly canonicalId: string | null;
+    readonly kind: "dm" | "group" | null;
+    /** Opaque: repeated as the channel reported it; the core decides nothing by it. */
+    readonly channel: string | null;
+    readonly threadId: string | null;
+  } | null;
+  readonly actor: {
+    readonly type: "contact" | "agent" | "automation" | "system" | "unknown";
+    readonly contactId: string | null;
+    readonly agentId: string | null;
+    readonly displayName: string | null;
+    readonly operator: boolean;
+  };
+}
+
+export type AppHookTurnKind =
+  | "chat"
+  | "relay"
+  | "cron"
+  | "trigger"
+  | "task"
+  | "observer"
+  | "followup"
+  | "heartbeat"
+  | "cli"
+  | "decision";

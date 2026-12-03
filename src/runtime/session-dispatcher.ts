@@ -30,6 +30,7 @@ import { nats } from "../nats.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
 import { withOperatorPrivateReader } from "../knowledge/turn/audience.js";
 import { withKnowledgePreamble } from "../knowledge/turn/preamble.js";
+import { appPromptHooksOn, withAppPromptHooks } from "../apps/hooks/prompt-preamble.js";
 import {
   dbGetDaemonRestartPendingMessages,
   dbGetSetting,
@@ -1302,6 +1303,13 @@ export class RuntimeSessionDispatcher {
     // Who reads the answer is decided here, never by a producer: the operator alone, in their own
     // direct chat or the terminal, sees a failed turn's cause (spec quality/error-contract).
     prompt = withOperatorPrivateReader(prompt, { agentId: agent.id, sessionName });
+    // The apps whose prompt hook is on for this agent put their blocks under the Knowledge line (spec apps/hooks).
+    // It never throws. Only a turn with a hook on yields here, and then the live runtime is read again: it may have
+    // changed while the apps answered. A restart replay keeps the preamble it already carries.
+    if (!prompt._daemonRestartResume && appPromptHooksOn(agent.id)) {
+      prompt = await withAppPromptHooks(prompt, { agentId: agent.id, sessionName });
+      existing = this.streamingSessions.get(sessionName);
+    }
     const sessionRuntimeProviderOverride =
       prompt._observation && prompt._runtimeProviderId ? undefined : sessionEntry?.runtimeProviderOverride;
     let modelBrokerPlan: RuntimeModelBrokerPlan | undefined;

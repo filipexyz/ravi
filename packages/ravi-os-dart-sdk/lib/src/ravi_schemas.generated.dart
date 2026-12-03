@@ -10031,6 +10031,289 @@ class RaviSchemas {
 }
 ''';
 
+  static const appsHooksListInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Only this agent",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const appsHooksListReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "bindings": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "app": {
+            "type": "string"
+          },
+          "enabledAt": {
+            "type": "number"
+          },
+          "enabledBy": {
+            "type": "string"
+          },
+          "hook": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "agent",
+          "hook",
+          "enabledAt",
+          "enabledBy"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "declared": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "hooks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "promptOperation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "app",
+          "hooks",
+          "promptOperation",
+          "valid"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "bindings",
+    "declared"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsHooksOffInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Only this agent (default: every agent)",
+      "type": "string"
+    },
+    "app": {
+      "description": "App id",
+      "type": "string"
+    },
+    "hook": {
+      "description": "Only this hook (default: every hook)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsHooksOffReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "app": {
+      "type": "string"
+    },
+    "hook": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "removed": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "app",
+    "agent",
+    "hook",
+    "removed"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsHooksOnInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "The agent whose turns run the hook (required)",
+      "type": "string"
+    },
+    "app": {
+      "description": "App id",
+      "type": "string"
+    },
+    "execute": {
+      "description": "Switch it on (terminal), or send the request to the owner (turn). Without it, prints the plan and exits 3",
+      "type": "boolean"
+    },
+    "hook": {
+      "description": "Hook to switch on (only prompt in this version)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsHooksOnReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "hook": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "agent",
+        "hook",
+        "changed"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "const": "owner-command",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "command",
+        "target",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+}
+''';
+
   static const appsImportCliInputSchema = r'''
 {
   "additionalProperties": false,

@@ -1,0 +1,330 @@
+/**
+ * Runs one app's prompt hook: the operation's command, without a shell, with the request on stdin and the answer on
+ * stdout. The child gets no context key and no secret-looking variable (spec apps/hooks); it is killed, with its
+ * process group, when the time runs out or when it writes past the size limit. Every failure comes back as a code and
+ * a cause, never as a throw: a hook never takes the turn down.
+ */
+import { spawn } from "node:child_process";
+import { dirname } from "node:path";
+import { resolveRaviAppCommand } from "../command.js";
+import type { RaviAppManifestRecord } from "../types.js";
+import {
+  APP_HOOK_PROMPT_RESPONSE_SCHEMA,
+  APP_HOOK_STDERR_TAIL_BYTES,
+  APP_PROMPT_HOOK_BLOCK_NAME_PATTERN,
+  APP_PROMPT_HOOK_MAX_APP_BYTES,
+  APP_PROMPT_HOOK_MAX_BLOCK_BYTES,
+  APP_PROMPT_HOOK_MAX_BLOCKS,
+  type AppPromptHookBlock,
+  type AppPromptHookDeclaration,
+  type AppPromptHookOutcome,
+  type AppPromptHookRequest,
+} from "./types.js";
+
+/** Variables a hook child never inherits: who the turn is, and the key that would let it act as the turn. */
+const RAVI_TURN_ENV_KEYS = new Set([
+  "RAVI_CONTEXT_KEY",
+  "RAVI_SESSION_KEY",
+  "RAVI_SESSION_NAME",
+  "RAVI_AGENT_ID",
+  "RAVI_CHANNEL",
+  "RAVI_ACCOUNT_ID",
+  "RAVI_CHAT_ID",
+  "RAVI_SOURCE_CHAT_ID",
+]);
+
+function isSensitiveKey(key: string): boolean {
+  return /(^|_|\b)(token|secret|password|credential|credentials|context[_-]?key|api[_-]?key|auth|bearer|cookie)(_|$|\b)/i.test(
+    key,
+  );
+}
+
+/** The child's environment: the daemon's, minus the turn's identity and anything that looks like a secret. */
+export function buildAppHookEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (RAVI_TURN_ENV_KEYS.has(key) || isSensitiveKey(key)) continue;
+    env[key] = value;
+  }
+  return env;
+}
+
+interface RawRun {
+  readonly exitCode: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly timedOut: boolean;
+  readonly tooLarge: boolean;
+  readonly spawnError: string | null;
+}
+
+function killGroup(pid: number | undefined): void {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // no-cause: the group is already gone (it exited on its own); nothing is left to kill.
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // no-cause: the process is already gone; there is nothing left to kill.
+    }
+  }
+}
+
+function spawnHook(
+  executable: string,
+  argv: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; stdin: string; timeoutMs: number; maxStdoutBytes: number },
+): Promise<RawRun> {
+  return new Promise((resolveRun) => {
+    let stdoutBytes = 0;
+    const stdout: Buffer[] = [];
+    let stderr = "";
+    let timedOut = false;
+    let tooLarge = false;
+    let spawnError: string | null = null;
+    let settled = false;
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(executable, argv, {
+        cwd: options.cwd,
+        env: options.env,
+        shell: false,
+        // Its own process group, so the timeout also kills what the command started (a wrapper script's child).
+        detached: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      resolveRun({
+        exitCode: null,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        tooLarge: false,
+        spawnError: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    const finish = (exitCode: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveRun({
+        exitCode,
+        signal,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr,
+        timedOut,
+        tooLarge,
+        spawnError,
+      });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup(child.pid);
+    }, options.timeoutMs);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (tooLarge) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > options.maxStdoutBytes) {
+        tooLarge = true;
+        killGroup(child.pid);
+        return;
+      }
+      stdout.push(chunk);
+    });
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-APP_HOOK_STDERR_TAIL_BYTES * 2);
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(options.stdin);
+    child.on("error", (error) => {
+      spawnError = error.message;
+      finish(null, null);
+    });
+    child.on("close", (exitCode, signal) => finish(exitCode, signal));
+  });
+}
+
+function tail(text: string): string {
+  const buffer = Buffer.from(text.trim(), "utf8");
+  if (buffer.length <= APP_HOOK_STDERR_TAIL_BYTES) return buffer.toString("utf8");
+  return buffer.subarray(buffer.length - APP_HOOK_STDERR_TAIL_BYTES).toString("utf8");
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/** The blocks of a response, or the reason the response is refused. Exported for the tests. */
+export function parsePromptHookResponse(
+  stdout: string,
+):
+  | { ok: true; blocks: AppPromptHookBlock[] }
+  | { ok: false; code: "APP_HOOK_OUTPUT_INVALID" | "APP_HOOK_OUTPUT_TOO_LARGE"; cause: string } {
+  const trimmed = stdout.trim();
+  if (!trimmed)
+    return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: "stdout was empty; expected one JSON object." };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (error) {
+    return {
+      ok: false,
+      code: "APP_HOOK_OUTPUT_INVALID",
+      cause: `stdout is not JSON (${error instanceof Error ? error.message : String(error)}).`,
+    };
+  }
+  if (!isObject(parsed)) return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: "stdout is not a JSON object." };
+  if (parsed.schema !== APP_HOOK_PROMPT_RESPONSE_SCHEMA) {
+    return {
+      ok: false,
+      code: "APP_HOOK_OUTPUT_INVALID",
+      cause: `schema must be "${APP_HOOK_PROMPT_RESPONSE_SCHEMA}".`,
+    };
+  }
+  if (!Array.isArray(parsed.blocks)) {
+    return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: "blocks must be an array ([] for nothing this turn)." };
+  }
+  if (parsed.blocks.length > APP_PROMPT_HOOK_MAX_BLOCKS) {
+    return {
+      ok: false,
+      code: "APP_HOOK_OUTPUT_TOO_LARGE",
+      cause: `${parsed.blocks.length} blocks; at most ${APP_PROMPT_HOOK_MAX_BLOCKS}.`,
+    };
+  }
+  const blocks: AppPromptHookBlock[] = [];
+  const names = new Set<string>();
+  for (const [index, block] of parsed.blocks.entries()) {
+    if (!isObject(block)) {
+      return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: `blocks[${index}] is not an object.` };
+    }
+    if (typeof block.name !== "string" || !APP_PROMPT_HOOK_BLOCK_NAME_PATTERN.test(block.name)) {
+      return {
+        ok: false,
+        code: "APP_HOOK_OUTPUT_INVALID",
+        cause: `blocks[${index}].name must match ${APP_PROMPT_HOOK_BLOCK_NAME_PATTERN.source}.`,
+      };
+    }
+    if (names.has(block.name)) {
+      return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: `blocks[${index}].name "${block.name}" repeats.` };
+    }
+    if (typeof block.text !== "string") {
+      return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: `blocks[${index}].text must be a string.` };
+    }
+    const bytes = Buffer.byteLength(block.text, "utf8");
+    if (bytes > APP_PROMPT_HOOK_MAX_BLOCK_BYTES) {
+      return {
+        ok: false,
+        code: "APP_HOOK_OUTPUT_TOO_LARGE",
+        cause: `block "${block.name}" has ${bytes} bytes; at most ${APP_PROMPT_HOOK_MAX_BLOCK_BYTES}.`,
+      };
+    }
+    names.add(block.name);
+    blocks.push({ name: block.name, text: block.text });
+  }
+  return { ok: true, blocks };
+}
+
+/** Runs the prompt hook of `app` for one turn. Never throws. */
+export async function runAppPromptHook(
+  app: RaviAppManifestRecord,
+  hook: AppPromptHookDeclaration,
+  request: AppPromptHookRequest,
+  options: { env?: NodeJS.ProcessEnv; now?: () => number } = {},
+): Promise<AppPromptHookOutcome> {
+  const now = options.now ?? Date.now;
+  const startedAt = now();
+  const elapsed = () => Math.max(0, now() - startedAt);
+  const operations = app.manifest?.operations;
+  const operation =
+    operations && typeof operations === "object" && !Array.isArray(operations)
+      ? (operations as Record<string, unknown>)[hook.operation]
+      : undefined;
+  const command = isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
+  if (!command) {
+    return {
+      ok: false,
+      code: "APP_HOOK_SPAWN_FAILED",
+      cause: `operation ${hook.operation} declares no command.`,
+      reason: "o gancho não declara comando",
+      ms: elapsed(),
+    };
+  }
+  let invocation: ReturnType<typeof resolveRaviAppCommand>;
+  try {
+    invocation = resolveRaviAppCommand(command);
+  } catch (error) {
+    return {
+      ok: false,
+      code: "APP_HOOK_SPAWN_FAILED",
+      cause: `cannot resolve the command of ${hook.operation}: ${error instanceof Error ? error.message : String(error)}`,
+      reason: "o comando do gancho não pôde ser resolvido",
+      ms: elapsed(),
+    };
+  }
+  const run = await spawnHook(invocation.executable, invocation.argv, {
+    cwd: dirname(app.path),
+    env: buildAppHookEnv(options.env ?? process.env),
+    stdin: `${JSON.stringify(request)}\n`,
+    timeoutMs: hook.timeoutMs,
+    maxStdoutBytes: APP_PROMPT_HOOK_MAX_APP_BYTES,
+  });
+  const ms = elapsed();
+  if (run.spawnError !== null && !run.timedOut) {
+    return {
+      ok: false,
+      code: "APP_HOOK_SPAWN_FAILED",
+      cause: `could not start ${invocation.displayCommand}: ${run.spawnError}`,
+      reason: "o gancho não pôde ser iniciado",
+      ms,
+    };
+  }
+  if (run.timedOut) {
+    return {
+      ok: false,
+      code: "APP_HOOK_TIMEOUT",
+      cause: `no answer within ${hook.timeoutMs} ms; the process was killed.`,
+      reason: `tempo esgotado em ${hook.timeoutMs} ms`,
+      ms,
+    };
+  }
+  if (run.tooLarge) {
+    return {
+      ok: false,
+      code: "APP_HOOK_OUTPUT_TOO_LARGE",
+      cause: `stdout passed ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes; the whole answer was dropped.`,
+      reason: `resposta acima de ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes`,
+      ms,
+    };
+  }
+  if (run.exitCode !== 0) {
+    const how = run.exitCode === null ? `signal ${run.signal ?? "unknown"}` : `exit ${run.exitCode}`;
+    const stderrTail = tail(run.stderr);
+    return {
+      ok: false,
+      code: "APP_HOOK_FAILED",
+      cause: `the hook ended with ${how}${stderrTail ? `: ${stderrTail}` : " and wrote nothing to stderr"}.`,
+      reason: `o gancho falhou (${how})`,
+      ms,
+      exitCode: run.exitCode,
+      stderrTail,
+    };
+  }
+  const parsed = parsePromptHookResponse(run.stdout);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      code: parsed.code,
+      cause: parsed.cause,
+      reason: parsed.code === "APP_HOOK_OUTPUT_TOO_LARGE" ? "resposta grande demais" : "resposta inválida",
+      ms,
+    };
+  }
+  return { ok: true, blocks: parsed.blocks, ms };
+}

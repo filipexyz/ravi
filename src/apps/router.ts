@@ -61,6 +61,7 @@ import { AppStoreError } from "./store/types.js";
 import { AppScriptError, runAppScript } from "./script-sandbox.js";
 import { checkThenArgs, collectScriptInput, readScriptSource, stageScriptOutput } from "./script-operation.js";
 import { rmSync } from "node:fs";
+import { isAppHookOperation } from "./hooks/manifest.js";
 
 interface ResolvedOperation {
   id: string;
@@ -409,6 +410,12 @@ async function dispatchResolvedOperation(
     throw new RaviAppRefusalError(
       "APP_OPERATION_RESERVED",
       `Operation ${resolved.id} is reserved for app permission provider decisions and cannot be run directly.`,
+    );
+  }
+  if (isAppHookOperation(app, resolved.id)) {
+    throw new RaviAppRefusalError(
+      "APP_OPERATION_RESERVED",
+      `Operation ${resolved.id} is reserved for the app's turn hook and cannot be run directly; the runtime calls it on each turn of an agent the hook is on for (ravi apps hooks list).`,
     );
   }
   if (mutating && !hasDeclaredOperationPermission(operation)) {
@@ -904,7 +911,7 @@ function manifestOperations(app: RaviAppManifestRecord): Record<string, unknown>
 
 function visibleOperationIdsForHelp(app: RaviAppManifestRecord): string[] {
   return Object.keys(manifestOperations(app))
-    .filter((id) => !isPermissionProviderOperation(app, id))
+    .filter((id) => !isPermissionProviderOperation(app, id) && !isAppHookOperation(app, id))
     .sort();
 }
 

@@ -568,6 +568,8 @@ class AppsNamespace {
 
   final RaviTransport _transport;
 
+  AppsHooksNamespace get hooks => AppsHooksNamespace(_transport);
+
   AppsIndexNamespace get index => AppsIndexNamespace(_transport);
 
   Future<AppsAllowReturn> allow(String id, AppsAllowOptions options) async {
@@ -815,6 +817,47 @@ class AppsNamespace {
       command: "verify",
       body: requestBody,
       decode: appsVerifyReturnFromJson,
+    );
+  }
+}
+
+class AppsHooksNamespace {
+  const AppsHooksNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<AppsHooksListReturn> list([AppsHooksListOptions options = const AppsHooksListOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps", "hooks"],
+      command: "list",
+      body: requestBody,
+      decode: appsHooksListReturnFromJson,
+    );
+  }
+
+  Future<AppsHooksOffReturn> off(String app, [AppsHooksOffOptions options = const AppsHooksOffOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["app"] = RaviJson.from(app);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps", "hooks"],
+      command: "off",
+      body: requestBody,
+      decode: appsHooksOffReturnFromJson,
+    );
+  }
+
+  Future<AppsHooksOnReturn> on(String app, [AppsHooksOnOptions options = const AppsHooksOnOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["app"] = RaviJson.from(app);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps", "hooks"],
+      command: "on",
+      body: requestBody,
+      decode: appsHooksOnReturnFromJson,
     );
   }
 }

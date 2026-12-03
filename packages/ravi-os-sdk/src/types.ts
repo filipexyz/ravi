@@ -1789,6 +1789,72 @@ export type AppsGuideReturn = {
   };
 };
 
+/** Input shape for `apps.hooks.list`. */
+export type AppsHooksListInput = {
+  agent?: string;
+};
+
+/** Return shape for `apps.hooks.list`. */
+export type AppsHooksListReturn = {
+  bindings: Array<{
+    agent: string;
+    app: string;
+    enabledAt: number;
+    enabledBy: string;
+    hook: string;
+  }>;
+  declared: Array<{
+    app: string;
+    hooks: string[];
+    promptOperation: string | null;
+    valid: boolean;
+  }>;
+};
+
+/** Input shape for `apps.hooks.off`. */
+export type AppsHooksOffInput = {
+  agent?: string;
+  app: string;
+  hook?: string;
+};
+
+/** Return shape for `apps.hooks.off`. */
+export type AppsHooksOffReturn = {
+  agent: string | null;
+  app: string;
+  hook: string | null;
+  removed: number;
+};
+
+/** Input shape for `apps.hooks.on`. */
+export type AppsHooksOnInput = {
+  agent?: string;
+  app: string;
+  execute?: boolean;
+  hook?: string;
+};
+
+/** Return shape for `apps.hooks.on`. */
+export type AppsHooksOnReturn = ({
+  agent: string;
+  app: string;
+  changed: boolean;
+  hook: string;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
 /** Input shape for `apps.import-cli`. */
 export type AppsImportCliInput = {
   command: string;

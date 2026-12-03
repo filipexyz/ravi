@@ -1716,6 +1716,116 @@ public struct AppsGuideReturn: Codable, Sendable {
   }
 }
 
+public struct AppsHooksListOptions: Codable, Sendable {
+  public var agent: String?
+
+  public init(agent: String? = nil) {
+    self.agent = agent
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AppsHooksListReturn: Codable, Sendable {
+  public var bindings: [RaviJSON]
+  public var declared: [RaviJSON]
+
+  public init(bindings: [RaviJSON], declared: [RaviJSON]) {
+    self.bindings = bindings
+    self.declared = declared
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case bindings = "bindings"
+    case declared = "declared"
+  }
+}
+
+public struct AppsHooksOffOptions: Codable, Sendable {
+  public var agent: String?
+  public var hook: String?
+
+  public init(agent: String? = nil, hook: String? = nil) {
+    self.agent = agent
+    self.hook = hook
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case hook = "hook"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.hook {
+      body["hook"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AppsHooksOffReturn: Codable, Sendable {
+  public var agent: RaviJSON
+  public var app: String
+  public var hook: RaviJSON
+  public var removed: Double
+
+  public init(agent: RaviJSON, app: String, hook: RaviJSON, removed: Double) {
+    self.agent = agent
+    self.app = app
+    self.hook = hook
+    self.removed = removed
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case app = "app"
+    case hook = "hook"
+    case removed = "removed"
+  }
+}
+
+public struct AppsHooksOnOptions: Codable, Sendable {
+  public var agent: String?
+  public var execute: Bool?
+  public var hook: String?
+
+  public init(agent: String? = nil, execute: Bool? = nil, hook: String? = nil) {
+    self.agent = agent
+    self.execute = execute
+    self.hook = hook
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case execute = "execute"
+    case hook = "hook"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.hook {
+      body["hook"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsHooksOnReturn = RaviJSON
+
 public struct AppsImportCliOptions: Codable, Sendable {
   public var description: String?
   public var dryRun: Bool?

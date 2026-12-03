@@ -1,0 +1,30 @@
+# App Hooks on the Turn / CHECKS
+
+## Spec Checks
+
+```bash
+ravi specs get apps/hooks --mode rules --json
+ravi specs get apps/manifest --mode rules --json
+ravi specs get apps/permission-providers --mode rules --json
+```
+
+## Tests
+
+```bash
+bun test src/apps/hooks/
+bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a real turn, its timeout and `hooks off`
+```
+
+- `runner.test.ts`: request on stdin, timeout kills the hook (mutant without the timer fails), exit ≠ 0 with the stderr
+  tail, stdout that is not the response, stdout over 64 KiB, no `RAVI_CONTEXT_KEY` / turn identity / secret-looking
+  variable in the child, a command that cannot start.
+- `prompt-preamble.test.ts`: position after the surface and Knowledge lines with the nonce, order, the unavailable line,
+  an untouched turn with no hook on, no second run, the 96 KiB per-turn limit (mutant without it fails), a missing app.
+- `bindings.test.ts`: on per agent, off at once (mutant without the agent filter fails), manifest validation.
+- `app-prompt-hook.test.ts`: real dispatcher, real CLI child, deterministic provider: the block in the agent's prompt
+  and `apps.prompt_hook` in the trace; `APP_HOOK_TIMEOUT` and the unavailable line; no call after `hooks off`.
+
+## After release
+
+- Switch a test app's hook on for a test agent from the terminal (`ravi apps hooks on <app> --agent <id> --execute`),
+  send one real message and read `ravi sessions trace <session> --only apps`: the block and its text are there.

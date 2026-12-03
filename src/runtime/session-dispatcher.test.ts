@@ -27,6 +27,8 @@ import {
 import { createRuntimeContext } from "./context-registry.js";
 import { runWithContext } from "../cli/context.js";
 import { KNOWLEDGE_AUDIENCE_LINES } from "../knowledge/turn/preamble.js";
+import { enableAppHook } from "../apps/hooks/bindings.js";
+import { mkdirSync as mkdirAppSync, writeFileSync as writeAppFileSync } from "node:fs";
 import { RuntimeHostSubscriptions } from "./host-subscriptions.js";
 import { stashPendingRuntimeMessages, type RuntimeUserMessage } from "./host-session.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
@@ -5981,6 +5983,68 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
 
       dispatcher.shutdownAll();
       await Promise.all([cli, heartbeat]);
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
+  });
+
+  it("puts the blocks of an app's prompt hook under the Knowledge line, only for the agent it is on for", async () => {
+    const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-app-hook-");
+    try {
+      dbCreateAgent({ id: "dev", cwd: stateDir });
+      dbCreateAgent({ id: "other", cwd: stateDir });
+      configStore.refresh();
+      const appDir = join(stateDir, "apps", "hookdemo");
+      mkdirAppSync(appDir, { recursive: true });
+      writeAppFileSync(
+        join(appDir, "hook.ts"),
+        'const input = JSON.parse(await Bun.stdin.text()); process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.prompt.response/v1", blocks: [{ name: "regras", text: "BLOCO " + input.agent.id }] }));',
+      );
+      writeAppFileSync(
+        join(appDir, "ravi.app.json"),
+        JSON.stringify({
+          schema: "ravi.app/v1",
+          id: "hookdemo",
+          name: "Hook demo",
+          version: "1.0.0",
+          description: "test",
+          interfaces: { cli: { command: `${process.execPath} ./hook.ts` } },
+          context: { allow: [] },
+          permissions: { required: [], optional: [], mutating: [] },
+          operations: { "hookdemo.hooks.prompt": { interface: "cli", command: `${process.execPath} ./hook.ts` } },
+          hooks: { prompt: { operation: "hookdemo.hooks.prompt", timeoutMs: 3000 } },
+          health: {},
+        }),
+      );
+      enableAppHook({ appId: "hookdemo", agentId: "dev", hook: "prompt", enabledBy: "operator" });
+      getOrCreateSession("hook-cli", "dev", stateDir, { name: "hook-cli" });
+      getOrCreateSession("hook-other", "other", stateDir, { name: "hook-other" });
+      const dispatcher = createDispatcher(2);
+      const launches: Array<{ sessionName: string; prompt: RuntimeLaunchPrompt }> = [];
+      spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name, prompt) => {
+        launches.push({ sessionName: name, prompt });
+      });
+      await dispatcher.handlePromptImmediate("hook-cli", { prompt: "oi", _agentId: "dev", _cliDestination: true });
+      await dispatcher.handlePromptImmediate("hook-other", { prompt: "oi", _agentId: "other", _cliDestination: true });
+
+      const byName = new Map(launches.map((start) => [start.sessionName, start.prompt]));
+      const withHook = byName.get("hook-cli")!;
+      expect(withHook.prompt).toBe("oi");
+      expect(withHook._appHookPreamble).toBe(true);
+      const lines = withHook._runtimePrompt?.split("\n") ?? [];
+      expect(lines[1]).toStartWith("[knowledge]");
+      expect(lines[2]).toMatch(/^\[apps [0-9a-f]{6}\] blocos de apps instalados neste agente/);
+      expect(lines[3]).toMatch(/^\[app hookdemo\/regras [0-9a-f]{6}\]$/);
+      expect(lines[4]).toBe("BLOCO dev");
+      expect(lines.at(-1)).toBe("oi");
+
+      const withoutHook = byName.get("hook-other")!;
+      expect(withoutHook._appHookPreamble).toBeUndefined();
+      expect(withoutHook._runtimePrompt).not.toContain("[app");
+
+      const trace = querySessionTrace({ sessionName: "hook-cli", only: "apps", includeTurns: false });
+      expect(trace.events.map((event) => event.eventType)).toEqual(["apps.prompt_hook"]);
+      dispatcher.shutdownAll();
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }

@@ -14,6 +14,7 @@ export const SESSION_TRACE_EVENT_GROUPS = [
   "response",
   "delivery",
   "session",
+  "apps",
 ] as const;
 
 export type KnownSessionTraceEventGroup = (typeof SESSION_TRACE_EVENT_GROUPS)[number];
