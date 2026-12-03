@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "a3c24660e22d1f85"
+    "version": "27c55146e2ced604"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -129684,6 +129684,10 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "cleanContext": {
+                    "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) or the agent's own instructions: only the first message and the runtime's minimal contract. For reviewers and executors that must not inherit the parent's role",
+                    "type": "boolean"
+                  },
                   "effort": {
                     "description": "Reasoning effort for the child session: none|minimal|low|medium|high|xhigh|max|ultra",
                     "type": "string"
@@ -129715,6 +129719,10 @@
                   "thinking": {
                     "description": "Thinking level for the child session: off|normal|verbose (claude and pi runtimes)",
                     "type": "string"
+                  },
+                  "workspaceFrom": {
+                    "description": "Run the child in this agent's workspace: its working directory, AGENTS.md, CLAUDE.md and .ravi/rules load instead of the parent's. The child stays the parent's agent, with the parent's permissions; you must be able to see the agent",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -129740,6 +129748,9 @@
                     "child": {
                       "additionalProperties": false,
                       "properties": {
+                        "cleanContext": {
+                          "type": "boolean"
+                        },
                         "effortOverride": {
                           "anyOf": [
                             {
@@ -129783,6 +129794,16 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "workspaceAgentId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -129790,7 +129811,9 @@
                         "modelOverride",
                         "providerOverride",
                         "effortOverride",
-                        "thinkingLevel"
+                        "thinkingLevel",
+                        "cleanContext",
+                        "workspaceAgentId"
                       ],
                       "type": "object"
                     },

@@ -114928,6 +114928,10 @@ public enum RaviSchemas {
   {
     "additionalProperties": false,
     "properties": {
+      "cleanContext": {
+        "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) or the agent's own instructions: only the first message and the runtime's minimal contract. For reviewers and executors that must not inherit the parent's role",
+        "type": "boolean"
+      },
       "effort": {
         "description": "Reasoning effort for the child session: none|minimal|low|medium|high|xhigh|max|ultra",
         "type": "string"
@@ -114959,6 +114963,10 @@ public enum RaviSchemas {
       "thinking": {
         "description": "Thinking level for the child session: off|normal|verbose (claude and pi runtimes)",
         "type": "string"
+      },
+      "workspaceFrom": {
+        "description": "Run the child in this agent's workspace: its working directory, AGENTS.md, CLAUDE.md and .ravi/rules load instead of the parent's. The child stays the parent's agent, with the parent's permissions; you must be able to see the agent",
+        "type": "string"
       }
     },
     "required": [
@@ -114979,6 +114987,9 @@ public enum RaviSchemas {
       "child": {
         "additionalProperties": false,
         "properties": {
+          "cleanContext": {
+            "type": "boolean"
+          },
           "effortOverride": {
             "anyOf": [
               {
@@ -115022,6 +115033,16 @@ public enum RaviSchemas {
                 "type": "null"
               }
             ]
+          },
+          "workspaceAgentId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -115029,7 +115050,9 @@ public enum RaviSchemas {
           "modelOverride",
           "providerOverride",
           "effortOverride",
-          "thinkingLevel"
+          "thinkingLevel",
+          "cleanContext",
+          "workspaceAgentId"
         ],
         "type": "object"
       },

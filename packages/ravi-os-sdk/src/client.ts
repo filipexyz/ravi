@@ -8208,6 +8208,7 @@ export class RaviClient {
     },
     /** Create a native Slack thread and start a child session in it */
     createThread: async (message: string, options?: {
+      cleanContext?: boolean;
       effort?: string;
       from?: string;
       idempotencyKey?: string;
@@ -8215,6 +8216,7 @@ export class RaviClient {
       provider?: string;
       session?: string;
       thinking?: string;
+      workspaceFrom?: string;
     }): Promise<SessionsCreateThreadReturn> => {
       return this.transport.call({
         groupSegments: ["sessions"],

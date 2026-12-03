@@ -42,6 +42,17 @@ export interface SlackThreadLifecycleRecord {
   providerOverride?: string;
   effortOverride?: string;
   thinkingLevel?: string;
+  /**
+   * `skip` when the thread was asked for with `--clean-context`: the child runs without the
+   * workspace's instruction files. Absent means the normal behavior.
+   */
+  workspaceInstructions?: "skip";
+  /**
+   * Agent whose workspace the child runs in (`--workspace-from`): the child session's working
+   * directory is that agent's, so its AGENTS.md / CLAUDE.md load instead of the parent's. The
+   * child stays the parent's agent, with the parent's permissions.
+   */
+  workspaceAgentId?: string;
   creationClaimId?: string;
   creationClaimExpiresAt?: number;
   promptPublishedAt?: number;
@@ -84,6 +95,8 @@ interface SlackThreadLifecycleRow {
   provider_override: string | null;
   effort_override: string | null;
   thinking_level: string | null;
+  workspace_instructions?: string | null;
+  workspace_agent_id?: string | null;
   creation_claim_id: string | null;
   creation_claim_expires_at: number | null;
   prompt_published_at: number | null;
@@ -133,6 +146,8 @@ export interface CreateSlackThreadLifecycleInput {
   providerOverride?: string;
   effortOverride?: string;
   thinkingLevel?: string;
+  workspaceInstructions?: "skip";
+  workspaceAgentId?: string;
   createdAt?: number;
 }
 
@@ -173,9 +188,9 @@ export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInpu
             initiator_session_key, initiator_session_name, account_id, instance_id,
             platform_chat_id, root_canonical_chat_id, initial_prompt, requested_by, model_override,
             provider_override, effort_override, thinking_level, initiator_context_id, origin_json,
-            created_at, updated_at
+            workspace_instructions, workspace_agent_id, created_at, updated_at
           )
-          VALUES (?, 'action', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, 'action', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(request_id) DO NOTHING
         `,
         requestId,
@@ -195,6 +210,8 @@ export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInpu
         cleanOptional(input.thinkingLevel),
         cleanOptional(input.initiatorContextId),
         serializeSlackThreadOrigin(input.origin),
+        input.workspaceInstructions === "skip" ? "skip" : null,
+        cleanOptional(input.workspaceAgentId),
         now,
         now,
       );
@@ -235,6 +252,8 @@ export function findRecentSlackThreadRequest(input: {
         AND provider_override IS ?
         AND effort_override IS ?
         AND thinking_level IS ?
+        AND workspace_instructions IS ?
+        AND workspace_agent_id IS ?
         AND created_at >= ?
         AND status IN ('queued', 'root_delivered', 'starting', 'open')
       ORDER BY created_at DESC
@@ -249,6 +268,8 @@ export function findRecentSlackThreadRequest(input: {
       cleanOptional(identity.providerOverride),
       cleanOptional(identity.effortOverride),
       cleanOptional(identity.thinkingLevel),
+      identity.workspaceInstructions === "skip" ? "skip" : null,
+      cleanOptional(identity.workspaceAgentId),
       input.since,
     ) as SlackThreadLifecycleRow | undefined;
   return row ? rowToSlackThreadLifecycle(row) : null;
@@ -1024,6 +1045,8 @@ function rowToSlackThreadLifecycle(row: SlackThreadLifecycleRow): SlackThreadLif
     ...(row.provider_override ? { providerOverride: row.provider_override } : {}),
     ...(row.effort_override ? { effortOverride: row.effort_override } : {}),
     ...(row.thinking_level ? { thinkingLevel: row.thinking_level } : {}),
+    ...(row.workspace_instructions === "skip" ? { workspaceInstructions: "skip" as const } : {}),
+    ...(row.workspace_agent_id ? { workspaceAgentId: row.workspace_agent_id } : {}),
     ...(row.creation_claim_id ? { creationClaimId: row.creation_claim_id } : {}),
     ...(row.creation_claim_expires_at !== null ? { creationClaimExpiresAt: row.creation_claim_expires_at } : {}),
     ...(row.prompt_published_at !== null ? { promptPublishedAt: row.prompt_published_at } : {}),

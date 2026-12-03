@@ -558,6 +558,13 @@ export interface RuntimeStartRequest {
   systemPromptAppend: string;
   env?: Record<string, string>;
   settingSources?: ("user" | "project")[];
+  /**
+   * `skip`: the session was opened with a clean context (`create-thread --clean-context`).
+   * The provider must not load the workspace's own instruction files (AGENTS.md,
+   * CLAUDE.md, project settings) natively; Ravi already left them out of
+   * `systemPromptAppend`. Absent means the normal behavior: load them.
+   */
+  workspaceInstructions?: "load" | "skip";
   permissionOptions?: Record<string, unknown>;
   canUseTool?: RuntimeToolPermissionHandler;
   approveRuntimeRequest?: RuntimeApprovalHandler;

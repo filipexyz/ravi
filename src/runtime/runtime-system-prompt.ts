@@ -8,6 +8,7 @@ import {
 import type { AgentConfig } from "../router/types.js";
 import type { ChannelContext } from "./message-types.js";
 import { loadAgentWorkspaceInstructions } from "./agent-instructions.js";
+import type { WorkspaceInstructionsSource } from "./workspace-instructions-mode.js";
 import { buildStickerPromptSection } from "../stickers/prompt.js";
 import { buildRaviRulesPromptSection } from "./ravi-rules.js";
 import { buildRuntimeOperationalContextContent } from "./runtime-operational-context.js";
@@ -44,6 +45,12 @@ export interface RuntimeSystemPromptInput {
   >;
   /** Skills the runtime exposes to the agent; undefined means unfiltered (every skill visible). */
   allowedSkills?: readonly string[];
+  /**
+   * Where the workspace instructions (AGENTS.md / CLAUDE.md and `.ravi/rules`) come from: the session's
+   * own directory (default), none (`--clean-context`), or another agent's workspace (`--workspace-from`),
+   * read for instructions only. The runtime's sections and the agent's own instructions always stay.
+   */
+  workspaceSource?: WorkspaceInstructionsSource;
 }
 
 export interface RuntimeSystemPrompt {
@@ -64,8 +71,7 @@ export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput):
     ...buildSessionGoalPromptSections(input),
     ...buildDecisionsPromptSections(input),
     ...buildStickerPromptSectionsForRuntime(input.agent, input.ctx, input.sessionRuntimeParams),
-    ...(await buildWorkspacePromptSections(input.cwd)),
-    ...(await buildRaviRulesPromptSections(input.cwd)),
+    ...(await buildWorkspaceSourceSections(input)),
     ...buildAgentPromptSections(input.agent),
     ...buildExtraPromptSections(input.extraSections),
   ];
@@ -210,6 +216,36 @@ async function buildWorkspacePromptSections(cwd: string): Promise<PromptContextS
       ].join("\n"),
     },
   ];
+}
+
+async function buildWorkspaceSourceSections(input: RuntimeSystemPromptInput): Promise<PromptContextSection[]> {
+  const source = input.workspaceSource ?? { mode: "load" };
+  if (source.mode === "skip") return [buildCleanContextSection()];
+  // `agent`: another agent's workspace, for instructions only; the session still works in its own directory.
+  const instructionsCwd = source.mode === "agent" ? source.cwd : input.cwd;
+  return [
+    ...(await buildWorkspacePromptSections(instructionsCwd)),
+    ...(await buildRaviRulesPromptSections(instructionsCwd)),
+  ];
+}
+
+export const CLEAN_CONTEXT_SECTION_ID = "workspace.clean_context";
+
+/**
+ * Stands in for the workspace instructions of a clean-context session, so the
+ * model knows why it has none and does not go looking for them.
+ */
+function buildCleanContextSection(): PromptContextSection {
+  return {
+    id: CLEAN_CONTEXT_SECTION_ID,
+    title: "Clean Context",
+    priority: 25,
+    source: "runtime",
+    content: [
+      "This session was opened with a clean context: the workspace's AGENTS.md, CLAUDE.md, MEMORY.md and `.ravi/rules` were not loaded, on purpose. The runtime's sections and the agent's own instructions still apply.",
+      "Your instructions are the first message of this session and the runtime sections above. Do not read the workspace instruction files to recover a role; you are the one who does the work the first message asks for.",
+    ].join("\n"),
+  };
 }
 
 async function buildRaviRulesPromptSections(cwd: string): Promise<PromptContextSection[]> {

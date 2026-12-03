@@ -160,6 +160,8 @@ interface CodexJsonRpcMessage extends Record<string, unknown> {
 
 interface CodexCliTurnRequest {
   cwd: string;
+  /** `skip` for a clean-context session: the app-server starts with Codex's AGENTS.md discovery off. */
+  workspaceInstructions?: "load" | "skip";
   /** Sandbox and native tool switches for this agent's thread (contract §13.10). */
   security?: CodexThreadSecurity;
   /** The turn's person is held below the agent: this turn runs in the read-only sandbox. */
@@ -867,6 +869,7 @@ async function* normalizeCodexEvents(
     input.cwd,
     input.systemPromptAppend,
     input.omitAdvertisedSkillCatalog ? [] : syncedSkillNames,
+    input.workspaceInstructions,
   );
   const effort = toCodexRuntimeEffort(input.effort);
 
@@ -898,6 +901,7 @@ async function* normalizeCodexEvents(
         resume: previousSessionId,
         forkFrom: forkFromSessionId,
         systemPromptAppend,
+        ...(input.workspaceInstructions ? { workspaceInstructions: input.workspaceInstructions } : {}),
         allowedSkills: input.allowedSkills,
         ...(input.hiddenSkills?.length ? { hiddenSkills: input.hiddenSkills } : {}),
         approveRuntimeRequest: input.approveRuntimeRequest,
@@ -1570,7 +1574,10 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     let channelReady = false;
     const newTransport = createCodexTransport(transportKind, {
       command,
-      baseArgs: buildCodexAppServerBaseArgs(input.env?.RAVI_BRIDGE_TURN === "1", mcpIsolation.args),
+      baseArgs: [
+        ...buildCodexAppServerBaseArgs(input.env?.RAVI_BRIDGE_TURN === "1", mcpIsolation.args),
+        ...buildCodexWorkspaceInstructionArgs(input.workspaceInstructions),
+      ],
       cwd: input.cwd,
       env: spawnEnv,
       onMessage: (line: string) => {
@@ -3006,6 +3013,15 @@ function buildCodexGateRefusalFailure(
   };
 }
 
+/**
+ * Codex reads AGENTS.md from the working directory on its own. A clean-context
+ * session turns that discovery off (`project_doc_max_bytes=0`), so the file the
+ * runtime prompt left out does not come back through Codex.
+ */
+export function buildCodexWorkspaceInstructionArgs(mode: "load" | "skip" | undefined): string[] {
+  return mode === "skip" ? ["-c", "project_doc_max_bytes=0"] : [];
+}
+
 function buildCodexAppServerBaseArgs(humanBridge = false, mcpIsolationArgs: readonly string[] = []): string[] {
   return [
     // Codex's own MCP servers and apps are off: registered servers reach Codex
@@ -3184,19 +3200,24 @@ function composePrompt(promptText: string, systemPromptAppend: string): string {
   ].join("\n");
 }
 
-async function buildCodexSystemPromptAppend(
+export async function buildCodexSystemPromptAppend(
   cwd: string,
   runtimeSystemPromptAppend: string,
   syncedSkillNames: string[],
+  workspaceInstructionsMode: "load" | "skip" = "load",
 ): Promise<string> {
   const sections = [buildCodexSkillCatalogInstruction(syncedSkillNames)];
   let runtimeInstructions = runtimeSystemPromptAppend.trim();
-  const workspaceInstructions = runtimePromptIncludesWorkspaceInstructions(runtimeInstructions)
-    ? null
-    : await loadWorkspaceInstructions(cwd);
-  const raviRulesSection = runtimePromptIncludesRaviRules(runtimeInstructions)
-    ? null
-    : await buildRaviRulesPromptSection(cwd);
+  // A clean-context session must not get back here what the runtime prompt left out on purpose.
+  const skipWorkspace = workspaceInstructionsMode === "skip";
+  const workspaceInstructions =
+    skipWorkspace || runtimePromptIncludesWorkspaceInstructions(runtimeInstructions)
+      ? null
+      : await loadWorkspaceInstructions(cwd);
+  const raviRulesSection =
+    skipWorkspace || runtimePromptIncludesRaviRules(runtimeInstructions)
+      ? null
+      : await buildRaviRulesPromptSection(cwd);
   if (workspaceInstructions) {
     sections.push(
       [
