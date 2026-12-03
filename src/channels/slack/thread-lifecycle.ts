@@ -692,7 +692,7 @@ function describeFailedTurn(
       cause: exhausted.reason,
       text:
         `O turno foi interrompido pelo provider sem produzir nenhuma resposta (causa registrada: ${exhausted.reason}` +
-        `${turn.abortReason ? `; aborto: ${turn.abortReason}` : ""}). ${tried}; mande uma nova mensagem para tentar de novo (retryable: sim). ` +
+        `${turn.abortReason ? `; aborto: ${safeAbortReasonForNotice(turn.abortReason)}` : ""}). ${tried}; mande uma nova mensagem para tentar de novo (retryable: sim). ` +
         `${turnStartedTools(turnId) ? "O turno chegou a iniciar ferramentas (mayHaveRun: sim). " : "Nenhuma ferramenta foi iniciada (mayHaveRun: não). "}` +
         `requestId: ${requestId}. Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`,
     };
@@ -701,10 +701,11 @@ function describeFailedTurn(
   if (turn && turn.sessionKey === childSessionKey && (turn.status === "interrupted" || turn.status === "aborted")) {
     if (turn.abortReason && classifyAbortRecovery(turn.abortReason) === "unrecovered") {
       const mayHaveRun = turnStartedTools(turnId);
+      const reason = safeAbortReasonForNotice(turn.abortReason);
       return {
-        cause: turn.abortReason,
+        cause: reason,
         text:
-          `O turno terminou sem nenhuma resposta e o runtime não tenta reiniciar este motivo (aborto: ${turn.abortReason}). ` +
+          `O turno terminou sem nenhuma resposta e o runtime não tenta reiniciar este motivo (aborto: ${reason}). ` +
           `Pode repetir mandando uma nova mensagem (retryable: sim). ` +
           `${mayHaveRun ? "O turno chegou a iniciar ferramentas, então parte do trabalho pode ter rodado (mayHaveRun: sim); confira o estado antes de repetir. " : "Nenhuma ferramenta foi iniciada (mayHaveRun: não). "}` +
           `requestId: ${requestId}. Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`,
@@ -714,7 +715,19 @@ function describeFailedTurn(
   return { text: "O turno registrou falha ou timeout.", cause: null };
 }
 
-/** Whether the turn recorded any tool start: with no reply and a started tool, part of the work may have run. */
+/**
+ * An abort reason travels into a notice a model reads, and the text of a runtime abort request can come from any
+ * internal publisher: only a short identifier is passed on, anything else becomes `unknown`.
+ */
+function safeAbortReasonForNotice(reason: string): string {
+  return /^[a-z][a-z0-9_.+:-]{0,63}$/.test(reason) ? reason : "unknown";
+}
+
+/**
+ * Whether the turn recorded any tool start: with no reply and a started tool, part of the work may have run. This is
+ * the one signal read: an effect that left no `tool.start` (a literal CLI call outside a tool) is not counted, so
+ * `mayHaveRun: não` means "no tool was started", not "nothing ran".
+ */
 function turnStartedTools(turnId: string): boolean {
   const row = getDb()
     .prepare("SELECT 1 AS found FROM session_events WHERE turn_id = ? AND event_type = 'tool.start' LIMIT 1")

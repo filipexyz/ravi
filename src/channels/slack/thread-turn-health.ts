@@ -123,9 +123,10 @@ export function observeThreadTurn(
       if (kind === "stopped" || evidence.assistant_output) return result("interrupted");
       // The runtime gave up restarting this session: always a failure.
       if (getThreadRecoveryExhausted(turn.sessionKey, turn.startedAt)) return result("attention", "failed");
-      // A reason the runtime restarts stays quiet until it gives up. A reason it does NOT restart has nothing
-      // recovering it: once no newer turn replaced this one, the parent must hear about it (the latest turn is
-      // the one judged, so any restart or stashed prompt supersedes this verdict).
+      // A reason the runtime restarts, and a reason this table does not know, stay quiet until the runtime gives
+      // up. Only a reason known to be the provider ending the turn with nothing to recover it is a failure: once
+      // no newer turn replaced this one, the parent must hear about it (the latest turn is the one judged, so any
+      // restart or stashed prompt supersedes this verdict).
       if (kind === "unrecovered" && now - turn.completedAt >= THREAD_UNRECOVERED_ABORT_GRACE_MS) {
         return result("attention", "failed");
       }

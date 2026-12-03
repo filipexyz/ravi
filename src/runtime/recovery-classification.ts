@@ -26,9 +26,10 @@ export const RUNTIME_RECOVERY_RESTART_LIMITS: Readonly<Partial<Record<string, nu
 };
 
 /**
- * Abort reasons that mean a person, the parent or the host stopped the turn on purpose (stop, reset, shutdown,
- * provider switch, a task released the session, a goal or model change reloaded it). Nobody needs a failure
- * notice for these.
+ * Abort reasons that mean a person, the parent or the host stopped the turn on purpose or because policy changed
+ * (stop, reset, delete, shutdown, provider switch, a task released the session, a goal or model change reloaded
+ * it, the actor lost authority). Nobody needs a failure notice for these, and repeating the work would not help.
+ * Every entry is a reason some producer in src/ really sets (the test proves it): a stale entry is a lie.
  */
 export const RUNTIME_STOPPED_ON_PURPOSE_ABORT_REASONS: ReadonlySet<string> = new Set([
   "user_interrupt",
@@ -39,23 +40,51 @@ export const RUNTIME_STOPPED_ON_PURPOSE_ABORT_REASONS: ReadonlySet<string> = new
   "nats_abort_request",
   "task_terminal_release",
   "task_blocked_release",
+  "task_terminal_no_serving_task",
   "goal_activation_reload",
   "model_change_restart",
   "crash_recovery_ownership_lost",
   "deferred_abort",
+  "channel_runtime_interrupt",
+  "cli_session_reset",
+  "cli_session_delete",
+  "cli_session_prune_inactive",
+  "cli_agent_session_reset",
+  "slash_reset",
+  "voice_cancel_turn",
+  "automation_child_run_closed",
+  "ephemeral_session_expired",
+  "turn_authority_reduced",
+  "turn_actor_no_longer_eligible",
 ]);
 
 /**
- * stopped: on purpose. restarts: the runtime restarts this reason and gives up after a fixed number of restarts,
- * recording `dispatch.restart_suppressed`; until then the turn is being recovered. unrecovered: the turn ended
- * for a reason the runtime does not restart, so nothing is recovering it. A missing reason is unknown and stays
- * with the safe reading (`restarts`).
+ * The reasons that mean the PROVIDER ended the turn and nothing recovers it: the runtime records
+ * `provider_interrupted` when the provider closed the stream and no abort of ours was in flight. This is an
+ * ALLOWLIST on purpose: an abort reason this table does not know stays quiet (a false failure notice to a parent
+ * is worse than a late one, and a new stop-on-purpose reason must never read as a failure).
  */
-export type AbortRecoveryKind = "stopped" | "restarts" | "unrecovered";
+export const RUNTIME_UNRECOVERED_ABORT_REASONS: ReadonlySet<string> = new Set(["provider_interrupted"]);
+
+/**
+ * stopped: on purpose or by policy. restarts: the runtime restarts this reason and gives up after a fixed number
+ * of restarts, recording `dispatch.restart_suppressed`; until then the turn is being recovered. unrecovered: the
+ * provider ended the turn and the runtime does not restart that. unknown: a reason this table does not know, or no
+ * reason at all; it is read as quiet, the same as `restarts`.
+ */
+export type AbortRecoveryKind = "stopped" | "restarts" | "unrecovered" | "unknown";
+
+/** A deferred abort records the base reason with this suffix (the abort waited for a tool result to be delivered). */
+const DEFERRED_SUFFIX = "_deferred";
 
 export function classifyAbortRecovery(reason: string | null | undefined): AbortRecoveryKind {
-  if (!reason) return "restarts";
-  if (RUNTIME_STOPPED_ON_PURPOSE_ABORT_REASONS.has(reason) || reason.startsWith("explicit_abort")) return "stopped";
-  if (Object.hasOwn(RUNTIME_RECOVERY_RESTART_LIMITS, reason)) return "restarts";
-  return "unrecovered";
+  if (!reason) return "unknown";
+  const base =
+    reason.endsWith(DEFERRED_SUFFIX) && reason.length > DEFERRED_SUFFIX.length
+      ? reason.slice(0, -DEFERRED_SUFFIX.length)
+      : reason;
+  if (RUNTIME_STOPPED_ON_PURPOSE_ABORT_REASONS.has(base) || base.startsWith("explicit_abort")) return "stopped";
+  if (Object.hasOwn(RUNTIME_RECOVERY_RESTART_LIMITS, base)) return "restarts";
+  if (RUNTIME_UNRECOVERED_ABORT_REASONS.has(base)) return "unrecovered";
+  return "unknown";
 }

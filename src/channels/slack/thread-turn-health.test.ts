@@ -460,6 +460,22 @@ describe("thread turn health reconciliation", () => {
       }
 
       for (const reason of [
+        // The stops a person or the host really issue (each is set by a producer in src/): never a failure notice.
+        "channel_runtime_interrupt",
+        "cli_session_reset",
+        "cli_session_delete",
+        "cli_session_prune_inactive",
+        "cli_agent_session_reset",
+        "slash_reset",
+        "voice_cancel_turn",
+        "automation_child_run_closed",
+        "ephemeral_session_expired",
+        "task_terminal_no_serving_task",
+        "turn_authority_reduced",
+        "turn_actor_no_longer_eligible",
+        "user_interrupt_deferred",
+        "shutdown_all_deferred",
+        "provider_change_deferred",
         "nats_abort_request",
         "task_terminal_release",
         "task_blocked_release",
@@ -475,6 +491,12 @@ describe("thread turn health reconciliation", () => {
           expect(publishPrompt).not.toHaveBeenCalled();
         });
       }
+
+      it("stays quiet for a reason the table does not know, however long ago, instead of guessing a failure", async () => {
+        endsWithoutRestart("some_new_reason_nobody_classified", 10 * THREAD_UNRECOVERED_ABORT_GRACE_MS);
+        expect(await tick()).toMatchObject({ state: "interrupted", reason: null });
+        expect(publishPrompt).not.toHaveBeenCalled();
+      });
 
       it("stays quiet when the thread already said something before the abort", async () => {
         event("assistant.message", now - 400_000, { chars: 80 });
