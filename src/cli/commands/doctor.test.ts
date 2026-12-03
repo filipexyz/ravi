@@ -180,7 +180,7 @@ function makeHealthyDeps() {
         ? [{ permission: "view", objectType: "agent", objectId: "*" }]
         : [],
     checkAppManifests: () => [] as any,
-    observeOwnerPresence: () => ({ kind: "owner", ownerContactIds: ["owner-1"] }),
+    observeOwnerPresence: () => ({ kind: "owner" as const, ownerContactIds: ["owner-1"] }),
     discoverAppManifests: () => [] as any,
     getRegistry: () => ({ commands: [] }) as any,
     currentWeakPublicReturnCommands: () => [],
@@ -660,7 +660,7 @@ describe("inspectDoctor", () => {
           sourceTree: false,
         }) as any,
       checkAppManifests: () => [] as any,
-      observeOwnerPresence: () => ({ kind: "owner", ownerContactIds: ["owner-1"] }),
+      observeOwnerPresence: () => ({ kind: "owner" as const, ownerContactIds: ["owner-1"] }),
       discoverAppManifests: () => [] as any,
       getRegistry: () => ({ commands: [] }) as any,
       currentWeakPublicReturnCommands: () => [],
