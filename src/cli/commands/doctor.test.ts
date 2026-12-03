@@ -18,6 +18,7 @@ import {
   probeDoctorRunnerAdapters,
   runDoctor,
   buildContactSandboxCheck,
+  buildOwnerPresenceCheck,
 } from "./doctor.js";
 
 const tempDirs: string[] = [];
@@ -179,6 +180,7 @@ function makeHealthyDeps() {
         ? [{ permission: "view", objectType: "agent", objectId: "*" }]
         : [],
     checkAppManifests: () => [] as any,
+    observeOwnerPresence: () => ({ kind: "owner" as const, ownerContactIds: ["owner-1"] }),
     discoverAppManifests: () => [] as any,
     getRegistry: () => ({ commands: [] }) as any,
     currentWeakPublicReturnCommands: () => [],
@@ -658,6 +660,7 @@ describe("inspectDoctor", () => {
           sourceTree: false,
         }) as any,
       checkAppManifests: () => [] as any,
+      observeOwnerPresence: () => ({ kind: "owner" as const, ownerContactIds: ["owner-1"] }),
       discoverAppManifests: () => [] as any,
       getRegistry: () => ({ commands: [] }) as any,
       currentWeakPublicReturnCommands: () => [],
@@ -2239,5 +2242,47 @@ describe("doctor: contact sandbox check, unknown values and unresolved providers
     );
     expect(check.data).toMatchObject({ codexAgents: 1, openAgents: ["broken"] });
     expect(check.details).toContain("provider unresolved, used stored value: broken: Error: model preset not found");
+  });
+});
+
+describe("doctor: installation owner presence", () => {
+  const SINCE = Date.UTC(2026, 11, 3, 12, 0, 0);
+  const noOwner = (graceExpired: boolean) => ({
+    kind: "no_owner" as const,
+    since: SINCE,
+    graceDays: 14,
+    graceEndsAt: SINCE + 14 * 86_400_000,
+    graceExpired,
+    daysLeft: graceExpired ? 0 : 9,
+    blockedOwnerCount: 0,
+  });
+
+  it("is ok when a contact holds the owner tag", () => {
+    const check = buildOwnerPresenceCheck(() => ({ kind: "owner", ownerContactIds: ["c1"] }));
+    expect(check.id).toBe("permissions.owner_presence");
+    expect(check.status).toBe("ok");
+  });
+
+  it("warns, with the way to claim ownership, while the grace period runs", () => {
+    const check = buildOwnerPresenceCheck(() => noOwner(false));
+    expect(check.status).toBe("warn");
+    expect(check.severity).toBe("warn");
+    expect(check.summary).toContain("ravi owner claim");
+    expect(check.fixHint).toContain("ravi owner claim");
+    expect(check.data).toMatchObject({ graceExpired: false, daysLeft: 9 });
+  });
+
+  it("stays a warning once the grace period is over: nothing closes the DM yet, so the doctor must not exit 1", () => {
+    const check = buildOwnerPresenceCheck(() => noOwner(true));
+    expect(check.status).toBe("warn");
+    expect(check.severity).toBe("warn");
+    expect(check.summary).toContain("grace period ended");
+  });
+
+  it("an unreadable owner set is a warning that says why, never 'ok' and never 'no owner'", () => {
+    const check = buildOwnerPresenceCheck(() => ({ kind: "unknown", cause: "db locked" }));
+    expect(check.status).toBe("warn");
+    expect(check.details).toEqual(["db locked"]);
+    expect(check.summary).toContain("unknown");
   });
 });

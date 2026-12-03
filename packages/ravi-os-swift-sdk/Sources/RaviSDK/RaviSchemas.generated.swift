@@ -104324,6 +104324,9 @@ public enum RaviSchemas {
       "compared": {
         "type": "number"
       },
+      "coveredDays": {
+        "type": "number"
+      },
       "days": {
         "type": "number"
       },
@@ -104331,8 +104334,28 @@ public enum RaviSchemas {
         "items": {
           "additionalProperties": false,
           "properties": {
+            "accountId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "agentId": {
               "type": "string"
+            },
+            "channel": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "chatId": {
               "type": "string"
@@ -104364,6 +104387,8 @@ public enum RaviSchemas {
             "agentId",
             "contactId",
             "chatId",
+            "channel",
+            "accountId",
             "turnId",
             "recordedHash",
             "recordedAt",
@@ -104427,8 +104452,28 @@ public enum RaviSchemas {
         "items": {
           "additionalProperties": false,
           "properties": {
+            "accountId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "agentId": {
               "type": "string"
+            },
+            "channel": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "chatId": {
               "type": "string"
@@ -104463,6 +104508,8 @@ public enum RaviSchemas {
             "agentId",
             "contactId",
             "chatId",
+            "channel",
+            "accountId",
             "turnId",
             "recordedHash",
             "recordedAt",
@@ -104472,6 +104519,9 @@ public enum RaviSchemas {
           "type": "object"
         },
         "type": "array"
+      },
+      "windowCovered": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -104483,6 +104533,8 @@ public enum RaviSchemas {
       "unavailable",
       "missingDecision",
       "recordingStartedAt",
+      "coveredDays",
+      "windowCovered",
       "truncated"
     ],
     "type": "object"

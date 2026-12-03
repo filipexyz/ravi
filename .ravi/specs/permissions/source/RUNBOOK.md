@@ -58,6 +58,8 @@ the capabilities behind a hash, ask `ravi permissions show <contact> --chat <cha
 ravi permissions diff --replay --days 30
 ```
 
-The area may move behind the source only with zero `different`, zero `unavailable` and zero `missingDecision` in the window (`NO DECISION RECORDED` lines are turns whose decision was never written: look at the daemon log for the cause). A `different` line
+The area may move behind the source only with zero `different`, zero `unavailable` and zero `missingDecision` in the window, `windowCovered` true (the report says "the recording covers X of Y days" when it is not: wait, do not move) and `truncated` false (raise `--days` down or run on a quieter window) (`NO DECISION RECORDED` lines are turns whose decision was never written: look at the daemon log for the cause). A `different` line
 names the agent, person and chat and the two hashes: `ravi permissions show <person> --chat <chat> --agent <agent>`
 tells what the source decides now, and `ravi sessions trace <session> --only permissions.decision` what the turn ran with.
+
+Limits to remember: only the LAST decision of each (agent, person, chat) is compared, and its hash is the one computed when that turn started. The 20 000 limit bounds the RESULTS the replay reads (past it the report says `truncated`), not the work: the list of turns without a decision can still examine every candidate request of the window when none is missing. The queries read through `idx_session_events_permission_replay` (`event_type`, `timestamp`; pinned with `INDEXED BY`): before it, listing the turns without a decision walked every row of 30 days (6.5 s on a 348k-row database) and blocked the daemon; no cost guarantee beyond that is made, so run it from the terminal, not in a loop.

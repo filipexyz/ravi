@@ -26448,6 +26448,7 @@ public struct PermissionsDiffOptions: Codable, Sendable {
 
 public struct PermissionsDiffReturn: Codable, Sendable {
   public var compared: Double
+  public var coveredDays: Double
   public var days: Double
   public var different: [RaviJSON]
   public var missingDecision: [RaviJSON]
@@ -26456,9 +26457,11 @@ public struct PermissionsDiffReturn: Codable, Sendable {
   public var sinceMs: Double
   public var truncated: Bool
   public var unavailable: [RaviJSON]
+  public var windowCovered: Bool
 
-  public init(compared: Double, days: Double, different: [RaviJSON], missingDecision: [RaviJSON], recordingStartedAt: RaviJSON, same: Double, sinceMs: Double, truncated: Bool, unavailable: [RaviJSON]) {
+  public init(compared: Double, coveredDays: Double, days: Double, different: [RaviJSON], missingDecision: [RaviJSON], recordingStartedAt: RaviJSON, same: Double, sinceMs: Double, truncated: Bool, unavailable: [RaviJSON], windowCovered: Bool) {
     self.compared = compared
+    self.coveredDays = coveredDays
     self.days = days
     self.different = different
     self.missingDecision = missingDecision
@@ -26467,10 +26470,12 @@ public struct PermissionsDiffReturn: Codable, Sendable {
     self.sinceMs = sinceMs
     self.truncated = truncated
     self.unavailable = unavailable
+    self.windowCovered = windowCovered
   }
 
   enum CodingKeys: String, CodingKey {
     case compared = "compared"
+    case coveredDays = "coveredDays"
     case days = "days"
     case different = "different"
     case missingDecision = "missingDecision"
@@ -26479,6 +26484,7 @@ public struct PermissionsDiffReturn: Codable, Sendable {
     case sinceMs = "sinceMs"
     case truncated = "truncated"
     case unavailable = "unavailable"
+    case windowCovered = "windowCovered"
   }
 }
 

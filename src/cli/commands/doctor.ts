@@ -22,6 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { SQLQueryBindings } from "bun:sqlite";
 import { checkAppManifests, discoverAppManifests } from "../../apps/service.js";
+import { type NoOwnerState, noOwnerNotice, observeNoOwner } from "../../permissions/source/no-owner.js";
 import {
   DEFAULT_PERMISSION_PROVIDER_IDS,
   PERMISSION_PROVIDER_IDS_SETTING,
@@ -292,6 +293,8 @@ type DoctorDeps = {
   localOperatorCan: typeof localOperatorCan;
   materializeSubjectCapabilities: typeof materializeSubjectCapabilities;
   checkAppManifests: typeof checkAppManifests;
+  /** Whether the installation has an owner, and the clock of the grace period (spec permissions/owner-claim). */
+  observeOwnerPresence: () => NoOwnerState;
   discoverAppManifests: typeof discoverAppManifests;
   getRegistry: typeof getRegistry;
   currentWeakPublicReturnCommands: typeof currentWeakPublicReturnCommands;
@@ -407,6 +410,7 @@ const DEFAULT_DEPS: DoctorDeps = {
   localOperatorCan,
   materializeSubjectCapabilities,
   checkAppManifests,
+  observeOwnerPresence: observeNoOwner,
   discoverAppManifests,
   getRegistry,
   currentWeakPublicReturnCommands,
@@ -715,6 +719,8 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
       if (!agents) agents = deps.dbListAgents();
       return buildContactSandboxCheck(agents);
     });
+
+    addCheck(checks, () => buildOwnerPresenceCheck(deps.observeOwnerPresence));
 
     addCheck(checks, () => buildTaskAutomationsCheck(deps));
     addCheck(checks, () => buildCronTargetsCheck(deps));
@@ -2140,6 +2146,55 @@ function buildRegisteredAgentsCheck(agents: ReturnType<typeof dbListAgents>): Le
  * (disk and network of the agent; every ravi call still bounded by the contact's ceiling), and how to
  * turn the sandbox on for one of them. Informational: nothing is wrong by default.
  */
+/**
+ * Whether the installation has an owner (a contact that holds the owner tag and is not blocked). Without one, a
+ * direct message from anyone lands in the operator's own agent session; the operator has a grace period to claim
+ * ownership before that door is closed (spec permissions/owner-claim).
+ */
+export function buildOwnerPresenceCheck(observe: () => NoOwnerState = observeNoOwner): LegacyDoctorCheck {
+  const state = observe();
+  if (state.kind === "owner") {
+    return {
+      id: "permissions.owner_presence",
+      domain: "permissions",
+      title: "Installation owner",
+      status: "ok",
+      summary: `${state.ownerContactIds.length} owner contact(s)`,
+      data: { ownerContacts: state.ownerContactIds.length },
+    };
+  }
+  if (state.kind === "unknown") {
+    return {
+      id: "permissions.owner_presence",
+      domain: "permissions",
+      title: "Installation owner",
+      status: "warn",
+      severity: "warn",
+      summary: "the owner contacts could not be read, so the owner presence is unknown",
+      details: [state.cause],
+      fixHint: "check that the Ravi database is readable (`ravi doctor --domain runtime`), then run this check again",
+    };
+  }
+  return {
+    id: "permissions.owner_presence",
+    domain: "permissions",
+    title: "Installation owner",
+    status: "warn",
+    // `warn` even after the grace period: nothing closes the DM until the close flag exists (PR 2b-2), and a doctor
+    // that exits 1 for it would turn a cron that runs `ravi doctor` red on an installation that has done nothing wrong.
+    severity: "warn",
+    summary: noOwnerNotice(state),
+    fixHint: "at the host terminal: `ravi owner claim`, then send the code to the bot in a direct message",
+    data: {
+      since: state.since,
+      graceDays: state.graceDays,
+      graceEndsAt: state.graceEndsAt,
+      graceExpired: state.graceExpired,
+      daysLeft: state.daysLeft,
+    },
+  };
+}
+
 export function buildContactSandboxCheck(
   agents: ReadonlyArray<Pick<AgentConfig, "id" | "provider" | "model" | "modelPresetId" | "defaults">>,
   resolveProvider: (

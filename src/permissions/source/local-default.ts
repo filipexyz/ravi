@@ -1,3 +1,5 @@
+import { findContactsByTag } from "../../contacts.js";
+import { OWNER_CONTACT_TAG } from "../../knowledge/owner.js";
 import { contactTurnAuthority } from "../../runtime/runtime-request-context.js";
 import { createLocalPermissionSource } from "./local.js";
 import type { PermissionSource } from "./types.js";
@@ -11,7 +13,10 @@ let instance: PermissionSource | null = null;
  * runtime.
  */
 export function getLocalPermissionSource(): PermissionSource {
-  instance ??= createLocalPermissionSource({ turnAuthority: contactTurnAuthority });
+  instance ??= createLocalPermissionSource({
+    turnAuthority: contactTurnAuthority,
+    ownerContacts: () => findContactsByTag(OWNER_CONTACT_TAG),
+  });
   return instance;
 }
 

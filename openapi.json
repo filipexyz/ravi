@@ -116108,6 +116108,9 @@
                     "compared": {
                       "type": "number"
                     },
+                    "coveredDays": {
+                      "type": "number"
+                    },
                     "days": {
                       "type": "number"
                     },
@@ -116115,8 +116118,28 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
+                          "accountId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "agentId": {
                             "type": "string"
+                          },
+                          "channel": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
                           "chatId": {
                             "type": "string"
@@ -116148,6 +116171,8 @@
                           "agentId",
                           "contactId",
                           "chatId",
+                          "channel",
+                          "accountId",
                           "turnId",
                           "recordedHash",
                           "recordedAt",
@@ -116211,8 +116236,28 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
+                          "accountId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "agentId": {
                             "type": "string"
+                          },
+                          "channel": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
                           "chatId": {
                             "type": "string"
@@ -116247,6 +116292,8 @@
                           "agentId",
                           "contactId",
                           "chatId",
+                          "channel",
+                          "accountId",
                           "turnId",
                           "recordedHash",
                           "recordedAt",
@@ -116256,6 +116303,9 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "windowCovered": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -116267,6 +116317,8 @@
                     "unavailable",
                     "missingDecision",
                     "recordingStartedAt",
+                    "coveredDays",
+                    "windowCovered",
                     "truncated"
                   ],
                   "type": "object"
