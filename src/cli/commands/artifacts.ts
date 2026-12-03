@@ -6,7 +6,7 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { file as bunFile } from "bun";
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
-import { basename, isAbsolute, resolve } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { ZodError } from "zod";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import {
@@ -449,7 +449,7 @@ function validateLocalPublishTarget(
 
   let stat: ReturnType<typeof statSync>;
   try {
-    stat = statSync(resolve(reference));
+    stat = statSync(resolveCallerPath(reference, "read"));
   } catch {
     failArtifactUsage("artifacts publish", "Local publish target was not found.", asJson);
   }
@@ -1209,7 +1209,9 @@ export class ArtifactsCommands {
       );
     }
     try {
-      const result = await publishArtifactToConsole(target, {
+      // The daemon reads the bytes of a local target: the caller's file authority covers the exact path it reads.
+      const publishTarget = target.trim().startsWith("art_") ? target : resolveCallerPath(target, "read");
+      const result = await publishArtifactToConsole(publishTarget, {
         project,
         site,
         route,

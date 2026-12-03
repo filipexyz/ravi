@@ -21,7 +21,18 @@ description: |
 
 Funcionalidades do WhatsApp expostas via Omni/Baileys. Permite criar grupos, registrar rotas/sessões Ravi e operar grupos pelo CLI.
 
-**Importante:** Todos os comandos precisam que o Omni esteja rodando com WhatsApp conectado.
+**Dois caminhos.** Conta **nativa** (a linha de canal `active`, sem Omni; padrão para conta nova) e conta do **Omni** (legado). Os comandos de grupo abaixo (`group create`, `list`, `info`, `invite`...) são do Omni e precisam dele rodando com o WhatsApp conectado. Conta nativa tem pareamento e mídia próprios, na seção "Conta nativa" logo depois. Para saber qual é a conta: `ravi channels list`.
+
+## Conta nativa (sem Omni)
+
+- **Parear:** o QR ou o código no terminal é do comando `pair` do grupo `whatsapp`, que roda **só num terminal** da máquina do runner (janela de ~160 s) e falha com `TERMINAL_REQUIRED` fora dele; o hook recusa em turno de agente. Do chat, o **operador verificado** (DM ou canal privado) usa `ravi whatsapp link <conta> --phone <dígitos com DDI>`: o código de 8 caracteres vai num cartão privado só para ele, e o resultado volta à sessão. Número colado no Slack vira link: peça para digitar à mão.
+- **Mídia de saída:** pelo roteador do core, nunca por `omni send`:
+  `ravi media send <arquivo> --account <conta> --to <jid> --channel whatsapp --execute` (`--ptt` para nota de voz em `audio/ogg`; `--caption` onde cabe; áudio, nota de voz e figurinha ignoram legenda e avisam).
+  `ravi stickers send <id> --account <conta> --to <jid> --execute` (WebP, até 1 MiB).
+  O comando devolve um recibo `delivered`, `failed` ou `queued` em até 30 s; `queued` não é entrega confirmada. Arquivo dentro de `~/.ravi` é recusado.
+- **Rode dentro do turno aberto.** Um script em segundo plano que passa do fim do turno falha com `AUTH_REQUIRED` ("context has been revoked"); acompanhe o log com chamadas curtas até o fim.
+- Sem `--execute` o comando só mostra o plano e sai com exit 3.
+- Conta do Omni continua usando `omni send` direto para mídia, e não `ravi media send`.
 
 **Criação de grupo:** `ravi whatsapp group create` usa a API HTTP pública do Omni (`POST /api/v2/instances/:id/groups`) e depois registra chat, rota, participantes e sessão no SQLite local do Ravi. Não use o tópico legado `ravi.whatsapp.group.create`.
 

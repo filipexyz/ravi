@@ -168,6 +168,12 @@ export interface PiRpcStartInput {
    * never told about skills the permission gate would deny.
    */
   disableNativeSkillDiscovery?: boolean;
+  /**
+   * Pass `--no-context-files` so Pi does not load AGENTS.md / CLAUDE.md from the
+   * working directory: set for a clean-context session, whose runtime prompt
+   * leaves the workspace instructions out on purpose.
+   */
+  disableContextFiles?: boolean;
   /** Hard allowlist of tool names for this turn (Pi `--tools`). */
   allowedTools?: string[];
 }
@@ -881,6 +887,7 @@ async function* runPiTurns(
     systemPromptAppend: input.systemPromptAppend,
     extensionPath: materializePiPermissionExtensionFile(),
     ...(input.allowedSkills && input.allowedSkills.length > 0 ? { disableNativeSkillDiscovery: true } : {}),
+    ...(input.workspaceInstructions === "skip" ? { disableContextFiles: true } : {}),
     ...(input.allowedTools && input.allowedTools.length > 0 ? { allowedTools: input.allowedTools } : {}),
   };
   refreshPiStartInputModel(startInput, state.requestedModel ?? input.model, input.modelBroker);
@@ -2169,6 +2176,9 @@ export function buildPiRpcProcessArgs(input: PiRpcStartInput, commandArgs: strin
   if (input.disableNativeSkillDiscovery) {
     args.push("--no-skills");
   }
+  if (input.disableContextFiles) {
+    args.push("--no-context-files");
+  }
   if (input.allowedTools && input.allowedTools.length > 0) {
     args.push("--tools", input.allowedTools.join(","));
   }
@@ -2303,6 +2313,7 @@ async function answerPiExtensionUiRequest(
     approveRuntimeRequest: input.approveRuntimeRequest,
     allowedSkills: input.allowedSkills,
     agentId: input.agentId,
+    dynamicToolNames: new Set((input.dynamicTools ?? []).map((tool) => tool.name)),
   });
   if (!response) {
     return;

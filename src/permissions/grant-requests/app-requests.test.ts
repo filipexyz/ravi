@@ -18,6 +18,7 @@ import {
   APPROVAL_TEST_SUPERADMIN_PHONE,
   seedApprovalContact,
 } from "../../approval/test-support.js";
+import { listActiveAppHooks } from "../../apps/hooks/activation.js";
 import { addContactTag } from "../../contacts.js";
 import {
   AppRequestPlanError,
@@ -594,6 +595,47 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(pt.lines.join("\n")).toContain("Operações liberadas: nba.read.");
       expect(describeAppPlan(plan, "nba", "en").scope).toBe("Scope: app nba, agent nba");
     });
+
+    it("a turn hook is on the card, and the owner's yes is what puts it on the agent's turns", async () => {
+      const folder = join(stateDir, "incoming/hookshop");
+      writeApp(
+        folder,
+        manifest("hookshop", {
+          operations: {
+            "hookshop.prompt": { interface: "script", script: "hooks/prompt.js", mutating: false },
+          },
+          hooks: { prompt: { operation: "hookshop.prompt", timeoutMs: 800, order: 5 } },
+        }),
+      );
+      mkdirSync(join(folder, "hooks"), { recursive: true });
+      writeFileSync(join(folder, "hooks", "prompt.js"), "function main() { return { blocks: [] }; }\n");
+      const install = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(install.appClass).toBe("compose");
+      const installed = await requestGrant({ plan: install, requester }, deps([adapter]));
+      decide(installed.request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      const allow = buildAppAllowPlan("hookshop", "nba", env);
+      expect(allow.hooks?.prompt).toMatch(
+        /^hookshop\.prompt: sandbox:hooks\/prompt\.js@sha256:[0-9a-f]{64} \(800 ms, order 5\)$/,
+      );
+      expect(Object.keys(allow.hooks ?? {})).toEqual(["prompt"]);
+      const pt = describeAppPlan(allow, "nba", "pt").lines.join("\n");
+      expect(pt).toContain("Este app tem gancho no turno");
+      expect(pt).toContain("prompt: hookshop.prompt: sandbox:hooks/prompt.js");
+      // The script's sha256 is what the owner approves: the card carries all 64 characters of it.
+      const scriptSha = /@sha256:([0-9a-f]{64})/.exec(allow.hooks?.prompt ?? "")?.[1] ?? "";
+      expect(scriptSha).toHaveLength(64);
+      expect(pt).toContain(scriptSha);
+      expect(describeAppPlan(allow, "nba", "en").lines.join("\n")).toContain(scriptSha);
+      expect(pt).toContain("ravi apps hooks off hookshop --agent nba");
+      expect(describeAppPlan(allow, "nba", "en").lines.join("\n")).toContain("This app has a turn hook");
+      // the plain app of the section above has no hook: no hook line on its card
+      expect(describeAppPlan(plan, "nba", "pt").lines.join("\n")).not.toContain("gancho no turno");
+      const { request } = await requestGrant({ plan: allow, requester }, deps([adapter]));
+      expect(readReceipt("hookshop", env)?.exposedTo).toEqual([]);
+      decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      expect(readReceipt("hookshop", env)?.exposedTo).toEqual(["nba"]);
+      expect(listActiveAppHooks("nba", "prompt", env)).toMatchObject([{ appId: "hookshop", via: "exposure" }]);
+    }, 30_000);
   });
   describe("review follow-ups of #1244", () => {
     let plan: ReturnType<typeof buildAppAllowPlan>;

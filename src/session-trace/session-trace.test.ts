@@ -223,6 +223,18 @@ describe("session trace query", () => {
     ).toEqual(["adapter.raw"]);
   });
 
+  it("shows the app hook events with --only apps (or app)", () => {
+    recordTraceEvent("channel.message.received", "channel", 1000);
+    recordTraceEvent("apps.prompt_hook", "apps", 1100);
+    recordTraceEvent("response.emitted", "response", 1200);
+
+    for (const only of ["apps", "app"]) {
+      expect(querySessionTrace({ session: "trace-limit", only }).events.map((event) => event.eventType)).toEqual([
+        "apps.prompt_hook",
+      ]);
+    }
+  });
+
   it("records a gateway MCP server left out for a host name as a degraded runtime event", () => {
     const identity = {
       sessionKey: "agent:main:overlap",
@@ -414,6 +426,40 @@ describe("session trace query", () => {
     expect(getSessionTraceBlob(relayed!.requestBlobSha256)?.contentJson).toMatchObject({ acting_for: actingFor });
     const unresolved = recordAdapterRequestTrace({ ...base, turnId: "turn-acting-for-none" });
     expect(getSessionTraceBlob(unresolved!.requestBlobSha256)?.contentJson).toMatchObject({ acting_for: null });
+  });
+
+  it("records whether the workspace instructions were loaded in the adapter request payload", () => {
+    const base = {
+      sessionKey: "agent:main:trace-workspace",
+      sessionName: "trace-workspace",
+      agentId: "main",
+      provider: "claude",
+      model: "haiku",
+      prompt: "hello",
+      systemPrompt: "system",
+      cwd: "/tmp/main",
+      resume: false,
+      fork: false,
+      hasHooks: false,
+      pluginNames: [],
+      mcpServerNames: [],
+      hasRemoteSpawn: false,
+      source: null,
+    };
+    const clean = recordAdapterRequestTrace({
+      ...base,
+      turnId: "turn-clean",
+      workspaceInstructions: "skip",
+      settingSources: [],
+    });
+    expect(getSessionTraceBlob(clean!.requestBlobSha256)?.contentJson).toMatchObject({
+      workspace_instructions: "skip",
+      settings_sources: [],
+    });
+    const normal = recordAdapterRequestTrace({ ...base, turnId: "turn-normal" });
+    expect(getSessionTraceBlob(normal!.requestBlobSha256)?.contentJson).toMatchObject({
+      workspace_instructions: "load",
+    });
   });
 
   it("records the MCP servers declared to the runtime in the adapter request payload", () => {

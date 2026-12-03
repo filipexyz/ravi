@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { enableAppHook } from "../apps/hooks/bindings.js";
+import { manifestFileSha256 } from "../apps/trust.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { createJobPromotionHook } from "./jobs-promote.js";
 
 const ORIGINAL_PROMOTE_ENV = process.env.RAVI_JOBS_PROMOTE;
@@ -161,5 +166,63 @@ describe("turn-bound commands (ravi pr publish)", () => {
     const result = await runHook({ command: `timeout 900 ${publish}`, timeout: 900_000 });
 
     expect(result).toEqual({});
+  });
+});
+
+describe("long-tool detach hook with an app's tool-before hook on the agent", () => {
+  let stateDir: string | null = null;
+  const oldStateDir = process.env.RAVI_STATE_DIR;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-jobs-promote-app-hook-");
+    process.env.RAVI_STATE_DIR = stateDir;
+    const dir = join(stateDir, "apps", "shellguard");
+    mkdirSync(dir, { recursive: true });
+    const operation = { interface: "cli", command: "bun ./hook.ts" };
+    writeFileSync(
+      join(dir, "ravi.app.json"),
+      JSON.stringify({
+        schema: "ravi.app/v1",
+        id: "shellguard",
+        name: "Shell guard",
+        version: "1.0.0",
+        description: "test",
+        interfaces: { cli: { command: operation.command } },
+        context: { allow: [] },
+        permissions: { required: [], optional: [], mutating: [] },
+        operations: { "shellguard.hooks.tool-before": operation },
+        hooks: { toolBefore: { operation: "shellguard.hooks.tool-before", match: { tools: ["Bash"] } } },
+      }),
+    );
+    enableAppHook({
+      appId: "shellguard",
+      agentId: "dev",
+      hook: "toolBefore",
+      enabledBy: "operator",
+      manifestSha256: manifestFileSha256(join(dir, "ravi.app.json")),
+      command: operation.command,
+    });
+  });
+
+  afterEach(async () => {
+    if (oldStateDir === undefined) delete process.env.RAVI_STATE_DIR;
+    else process.env.RAVI_STATE_DIR = oldStateDir;
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("the standalone hook stands down for that agent (the app hook runs it), and still wraps other agents", async () => {
+    expect(await runHook({ command: "git status" }, { sessionName: "dev", agentId: "dev" })).toEqual({});
+    // Inside the app hook it never stands down: the turn-bound hold of `ravi pr publish` stays.
+    const held = await runHook(
+      { command: "ravi pr publish --execute", run_in_background: true },
+      { sessionName: "dev", agentId: "dev", composedByAppHook: true },
+    );
+    expect((held.hookSpecificOutput as { updatedInput?: Record<string, unknown> }).updatedInput).toMatchObject({
+      run_in_background: false,
+    });
+    expect(rewrittenCommand(await runHook({ command: "git status" }, { sessionName: "ops", agentId: "ops" }))).toBe(
+      `'${SCRIPT_PATH}' --session 'ops' --agent 'ops' -- 'git status'`,
+    );
   });
 });

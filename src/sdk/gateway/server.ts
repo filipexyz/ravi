@@ -230,10 +230,6 @@ async function processGatewayRequest(request: Request, url: URL, ctx: GatewayHan
       : unauthorized(authFailureMessage(resolved.reason));
   }
 
-  // Only an authenticated caller gets the command's longer wait on this connection: before the
-  // credential is accepted the socket keeps the listener's default idle cut (review of #1237, B1).
-  if (resolved.authenticated) extendRequestIdle(request, gatewayRequestIdleTimeoutSeconds(ctx.table, request));
-
   if (cmd.access?.consoleOnly && !currentConsoleInvocation()) {
     return errorResponse(403, "ConsoleAuthorityRequired", {
       message: "This command requires signed authority on the dedicated Console listener.",
@@ -273,6 +269,11 @@ async function processGatewayRequest(request: Request, url: URL, ctx: GatewayHan
     allowSuperadmin: ctx.allowSuperadmin,
     contextRecord: resolved.contextRecord,
     cwd: headerCwd.cwd,
+    // The command's longer wait only for an authenticated caller the command accepts: before that the
+    // socket keeps the listener's default idle cut (reviews of #1237, B1 and N1).
+    ...(resolved.authenticated
+      ? { onCommandAuthorized: () => extendRequestIdle(request, gatewayRequestIdleTimeoutSeconds(ctx.table, request)) }
+      : {}),
   });
   return result.response;
 }

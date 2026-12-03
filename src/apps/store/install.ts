@@ -24,6 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { semver } from "bun";
 import packageInfo from "../../../package.json" with { type: "json" };
 import { isExactVersion, satisfiesRange } from "../composition.js";
+import { disableAppHooks } from "../hooks/bindings.js";
 import { DIRECTORY_SKIPLIST, discoverAppManifests, readAppManifestFile } from "../service.js";
 import { classifyAppManifest, type ClassifyOptions } from "./classify.js";
 import {
@@ -67,6 +68,8 @@ export interface StoreOperationContext extends AppStoreContext, ClassifyOptions 
 export interface GrantsDiff {
   contextAllow: { added: string[]; removed: string[] };
   operations: { added: string[]; removed: string[]; changed: string[] };
+  /** Turn hooks (spec apps/hooks): names of the hooks added, removed or changed. */
+  hooks: { added: string[]; removed: string[]; changed: string[] };
 }
 
 export interface StorePlan {
@@ -97,6 +100,8 @@ export function diffGrants(before: AppGrants | null, after: AppGrants): GrantsDi
   const prevAllow = new Set(before?.contextAllow ?? []);
   const nextAllow = new Set(after.contextAllow);
   const prevOps = before?.operations ?? {};
+  const prevHooks = before?.hooks ?? {};
+  const nextHooks = after.hooks ?? {};
   return {
     contextAllow: {
       added: [...nextAllow].filter((entry) => !prevAllow.has(entry)).sort(),
@@ -113,6 +118,17 @@ export function diffGrants(before: AppGrants | null, after: AppGrants): GrantsDi
         .filter((id) => id in prevOps && JSON.stringify(prevOps[id]) !== JSON.stringify(after.operations[id]))
         .sort(),
     },
+    hooks: {
+      added: Object.keys(nextHooks)
+        .filter((name) => !(name in prevHooks))
+        .sort(),
+      removed: Object.keys(prevHooks)
+        .filter((name) => !(name in nextHooks))
+        .sort(),
+      changed: Object.keys(nextHooks)
+        .filter((name) => name in prevHooks && prevHooks[name] !== nextHooks[name])
+        .sort(),
+    },
   };
 }
 
@@ -123,7 +139,10 @@ function grantsEqual(left: AppGrants, right: AppGrants): boolean {
     diff.contextAllow.removed.length === 0 &&
     diff.operations.added.length === 0 &&
     diff.operations.removed.length === 0 &&
-    diff.operations.changed.length === 0
+    diff.operations.changed.length === 0 &&
+    diff.hooks.added.length === 0 &&
+    diff.hooks.removed.length === 0 &&
+    diff.hooks.changed.length === 0
   );
 }
 
@@ -279,7 +298,13 @@ export function inspectPackage(
         `The package declares version ${version}, expected ${expected.version}.`,
       );
     }
-    const classification = classifyAppManifest(record.manifest, ctx);
+    // A script hook's grant line carries the sha256 of the script's content: a version that changes only what the
+    // script does reads as a change of grants, so the exposure is cleared until the owner allows the app again.
+    const byPath = new Map(sorted.map((file) => [file.path, sha256Hex(file.content)]));
+    const classification = classifyAppManifest(record.manifest, {
+      ...ctx,
+      scriptSha256: (scriptPath) => byPath.get(scriptPath) ?? null,
+    });
     return {
       id,
       version,
@@ -616,6 +641,11 @@ export function commitChange(prepared: PreparedChange, ctx: StoreOperationContex
     previous,
   };
   writeReceipt(receipt, ctx.env);
+  // An agent the app is no longer shown to loses what an owner switched on for it (a tool-after hook is a binding):
+  // allowing the app again later must not bring the old switch back without a new approval.
+  for (const agent of previousReceipt?.exposedTo ?? []) {
+    if (!receipt.exposedTo.includes(agent)) disableAppHooks({ appId: plan.id, agentId: agent });
+  }
   pruneOldPackages(receipt, ctx);
   return receipt;
 }
@@ -857,6 +887,8 @@ export function uninstallApp(
   const receipt = readReceipt(id, ctx.env);
   if (!receipt) throw new AppStoreError("APP_NOT_INSTALLED", `${id} is not installed from the store.`, 1, { id });
   untrustApp(id, ctx.env);
+  // Nothing of the app stays switched on for any agent once it is gone.
+  disableAppHooks({ appId: id });
   const trash = join(
     appStoreRoot(ctx.env),
     "trash",
@@ -906,6 +938,8 @@ export function setExposure(
     exposedTo: exposed ? [...receipt.exposedTo, agent].sort() : receipt.exposedTo.filter((entry) => entry !== agent),
   };
   writeReceipt(next, ctx.env);
+  // Taking the app away from an agent takes its switched-on hooks away too (a re-allow starts without them).
+  if (!exposed) disableAppHooks({ appId: id, agentId: agent });
   return { receipt: next, changed: true };
 }
 

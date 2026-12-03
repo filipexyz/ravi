@@ -17,3 +17,5 @@
 
 Revert the generator, tests, spec, and any derived changes together if rollback
 is required. This fix does not change gateway validation or request keys.
+
+Generated files and merges: the committed version files say `REGISTRY_HASH = "unstamped"` and `GIT_SHA = "unknown"`, and the OpenAPI snapshots say `info.version: "snapshot"`, so two pull requests with different commands do not conflict on those lines. When `dev` moves, a pull request that only added its own commands merges cleanly and does not need to be republished; regenerate only if the drift check fails. Two pull requests that add commands next to each other in the sorted order (for example `inbox.enable` and `inbox.items`) still conflict, like any two insertions at the same place of a file. The npm release stamps the real values with `ravi sdk client generate --stamp` after its commit step (`.github/workflows/sdk-release.yml`); never commit a stamped file, `ravi sdk client check` reports it as drift.

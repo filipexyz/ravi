@@ -110,6 +110,19 @@ describe("SettingsCommands", () => {
     expect(settingsStore["permissions.provider_ids"]).toBe("external-authority");
   });
 
+  it("refuses the permissions.source.<area> flags to a scoped caller, for set and delete, and leaves them on legacy", () => {
+    scopeEnforced = true;
+    settingsStore = {};
+    const commands = new SettingsCommands();
+
+    for (const area of ["turn", "gateway", "credentials", "automation", "owner", "writes"]) {
+      const key = `permissions.source.${area}`;
+      expect(() => commands.set(key, "source")).toThrow(/superadmin/);
+      expect(() => commands.delete(key, false, true)).toThrow(/superadmin/);
+      expect(settingsStore[key]).toBeUndefined();
+    }
+  });
+
   it("rejects unknown permission provider ids", () => {
     expect(() => new SettingsCommands().set("permissions.provider_ids", "operator-control,nao-existe")).toThrow(
       /nao-existe/,

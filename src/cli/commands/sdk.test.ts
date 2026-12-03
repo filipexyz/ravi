@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { emitJson } from "../../sdk/openapi/index.js";
+import { snapshotSpecJson } from "../../sdk/committed-artifacts.js";
 import { ContractError } from "../agent-contract.js";
 import { runWithContext } from "../context.js";
 import { getRegistry } from "../registry-snapshot.js";
@@ -128,7 +128,7 @@ describe("SdkOpenApiCommands.check", () => {
     const dir = makeTmpDir("check-clean");
     try {
       const target = join(dir, "openapi.json");
-      writeFileSync(target, `${emitJson(getRegistry())}\n`, "utf8");
+      writeFileSync(target, `${snapshotSpecJson(getRegistry())}\n`, "utf8");
       const capture = captureConsole();
       let payload: { drift: boolean; path: string } | undefined;
       try {

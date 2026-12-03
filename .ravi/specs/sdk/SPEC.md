@@ -76,8 +76,22 @@ hand-maintained SDK surface.
 - Generated source files MUST be byte-stable for the same registry projection,
   generator version, and SDK version.
 - Generated files MUST carry a clear "do not edit" header.
-- Each generated SDK package MUST expose the registry hash it was generated
-  from.
+- Each built SDK package MUST expose the registry hash it was generated from.
+  The committed generated sources MUST NOT carry it: they hold the fixed value
+  `"unstamped"` (and `GIT_SHA` `"unknown"`), and the package build writes the
+  real values with `ravi sdk client|swift|dart generate --stamp` after any
+  commit step. A stamped file MUST NOT be committed; the drift check reports
+  it.
+- Committed generated files MUST NOT carry a value that depends on the whole
+  registry or on the commit (a registry or spec hash, a git SHA, a single line
+  listing every command or type). Every pull request that adds a command
+  rewrites such a line, so two pull requests with different commands always
+  conflict on it and must be republished after each merge into `dev`. The
+  committed OpenAPI snapshots (`docs/openapi.json`, `openapi.json`) use
+  `info.version` `"snapshot"`; the live gateway endpoint keeps the spec hash.
+  `src/sdk/client-codegen/committed-artifacts-merge.test.ts` proves that two
+  pull requests adding commands that are not neighbours in the sorted order
+  merge without conflict in every generated file.
 - Drift checks MUST compare on-disk generated files against a fresh emit.
 - Informational fields such as source Git SHA MAY be masked during drift checks
   when they do not affect the generated API surface.

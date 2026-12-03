@@ -45,7 +45,7 @@ ravi observers rules enable <rule-id>
 ravi observers rules disable <rule-id>
 ravi observers rules rm <rule-id> --execute   # sem --execute é dry-run (exit 3)
 ravi observers rules validate
-ravi observers rules explain --session <session>
+ravi observers rules explain <session>
 
 ravi observers profiles list
 ravi observers profiles show <profile-id>
@@ -66,6 +66,6 @@ ravi contacts list --json                        # base sob observação
 ravi chats lists list --json                     # filas de leitura (se observers usam reading lists)
 ```
 
-⚠️ **Observer rule sem source matching** = dorme pra sempre. Use `ravi observers rules explain --session <session>` pra ver porque uma rule específica não disparou.
+⚠️ **Observer rule sem source matching** = dorme pra sempre. Use `ravi observers rules explain <session>` pra ver porque uma rule específica não disparou.
 
 ⚠️ **Observer rule por tag de contato** depende de `session_participants` ter o contato linkado. Confirme via `ravi observers rules explain` que `source.contactIds` está preenchido.

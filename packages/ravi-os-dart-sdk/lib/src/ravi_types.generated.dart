@@ -1507,6 +1507,94 @@ class AppsGuideReturn {
 
 AppsGuideReturn appsGuideReturnFromJson(Object? json) => AppsGuideReturn.fromJsonValue(json);
 
+class AppsHooksListOptions {
+  const AppsHooksListOptions({this.agent, this.limit, this.offset});
+
+  final String? agent;
+  final String? limit;
+  final String? offset;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+    if (offset != null) {
+      into["offset"] = RaviJson.from(offset);
+    }
+  }
+}
+
+class AppsHooksListReturn {
+  const AppsHooksListReturn({required this.bindings, required this.declared, required this.pagination, required this.total});
+
+  final List<RaviJson> bindings;
+  final List<RaviJson> declared;
+  final RaviJson pagination;
+  final double total;
+
+  factory AppsHooksListReturn.fromJson(Map<String, Object?> json) {
+    return AppsHooksListReturn(
+      bindings: raviJsonAsList(json["bindings"], RaviJson.from),
+      declared: raviJsonAsList(json["declared"], RaviJson.from),
+      pagination: RaviJson.from(json["pagination"]),
+      total: raviJsonAsDouble(json["total"]),
+    );
+  }
+
+  static AppsHooksListReturn fromJsonValue(Object? json) {
+    return AppsHooksListReturn.fromJson(raviJsonObject(json, "AppsHooksListReturn"));
+  }
+}
+
+AppsHooksListReturn appsHooksListReturnFromJson(Object? json) => AppsHooksListReturn.fromJsonValue(json);
+
+class AppsHooksOffOptions {
+  const AppsHooksOffOptions({this.agent, this.hook});
+
+  final String? agent;
+  final String? hook;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (hook != null) {
+      into["hook"] = RaviJson.from(hook);
+    }
+  }
+}
+
+typedef AppsHooksOffReturn = RaviJson;
+
+AppsHooksOffReturn appsHooksOffReturnFromJson(Object? json) => RaviJson.from(json);
+
+class AppsHooksOnOptions {
+  const AppsHooksOnOptions({this.agent, this.execute, this.hook});
+
+  final String? agent;
+  final bool? execute;
+  final String? hook;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (hook != null) {
+      into["hook"] = RaviJson.from(hook);
+    }
+  }
+}
+
+typedef AppsHooksOnReturn = RaviJson;
+
+AppsHooksOnReturn appsHooksOnReturnFromJson(Object? json) => RaviJson.from(json);
+
 class AppsImportCliOptions {
   const AppsImportCliOptions({this.description, this.dryRun, this.force, this.id, this.name, this.skipSkill, this.skipSpec, this.skipUi, this.source});
 
@@ -10288,6 +10376,18 @@ class ContactsBackfillOptions {
 typedef ContactsBackfillReturn = Map<String, RaviJson>;
 
 ContactsBackfillReturn contactsBackfillReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
+
+class ContactsBlockOptions {
+  const ContactsBlockOptions({this.dryRun});
+
+  final bool? dryRun;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (dryRun != null) {
+      into["dryRun"] = RaviJson.from(dryRun);
+    }
+  }
+}
 
 typedef ContactsBlockReturn = Map<String, RaviJson>;
 
@@ -22355,6 +22455,92 @@ class PermissionsDenyReturn {
 
 PermissionsDenyReturn permissionsDenyReturnFromJson(Object? json) => PermissionsDenyReturn.fromJsonValue(json);
 
+class PermissionsDiffOptions {
+  const PermissionsDiffOptions({this.days, this.replay});
+
+  final String? days;
+  final bool? replay;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (days != null) {
+      into["days"] = RaviJson.from(days);
+    }
+    if (replay != null) {
+      into["replay"] = RaviJson.from(replay);
+    }
+  }
+}
+
+class PermissionsDiffReturn {
+  const PermissionsDiffReturn({required this.compared, required this.days, required this.different, required this.missingDecision, required this.recordingStartedAt, required this.same, required this.sinceMs, required this.truncated, required this.unavailable});
+
+  final double compared;
+  final double days;
+  final List<RaviJson> different;
+  final List<RaviJson> missingDecision;
+  final RaviJson recordingStartedAt;
+  final double same;
+  final double sinceMs;
+  final bool truncated;
+  final List<RaviJson> unavailable;
+
+  factory PermissionsDiffReturn.fromJson(Map<String, Object?> json) {
+    return PermissionsDiffReturn(
+      compared: raviJsonAsDouble(json["compared"]),
+      days: raviJsonAsDouble(json["days"]),
+      different: raviJsonAsList(json["different"], RaviJson.from),
+      missingDecision: raviJsonAsList(json["missingDecision"], RaviJson.from),
+      recordingStartedAt: RaviJson.from(json["recordingStartedAt"]),
+      same: raviJsonAsDouble(json["same"]),
+      sinceMs: raviJsonAsDouble(json["sinceMs"]),
+      truncated: raviJsonAsBool(json["truncated"]),
+      unavailable: raviJsonAsList(json["unavailable"], RaviJson.from),
+    );
+  }
+
+  static PermissionsDiffReturn fromJsonValue(Object? json) {
+    return PermissionsDiffReturn.fromJson(raviJsonObject(json, "PermissionsDiffReturn"));
+  }
+}
+
+PermissionsDiffReturn permissionsDiffReturnFromJson(Object? json) => PermissionsDiffReturn.fromJsonValue(json);
+
+class PermissionsInventoryOptions {
+  const PermissionsInventoryOptions({this.code, this.root});
+
+  final bool? code;
+  final String? root;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (code != null) {
+      into["code"] = RaviJson.from(code);
+    }
+    if (root != null) {
+      into["root"] = RaviJson.from(root);
+    }
+  }
+}
+
+class PermissionsInventoryReturn {
+  const PermissionsInventoryReturn({required this.code, required this.data});
+
+  final RaviJson code;
+  final RaviJson data;
+
+  factory PermissionsInventoryReturn.fromJson(Map<String, Object?> json) {
+    return PermissionsInventoryReturn(
+      code: RaviJson.from(json["code"]),
+      data: RaviJson.from(json["data"]),
+    );
+  }
+
+  static PermissionsInventoryReturn fromJsonValue(Object? json) {
+    return PermissionsInventoryReturn.fromJson(raviJsonObject(json, "PermissionsInventoryReturn"));
+  }
+}
+
+PermissionsInventoryReturn permissionsInventoryReturnFromJson(Object? json) => PermissionsInventoryReturn.fromJsonValue(json);
+
 class PermissionsListOptions {
   const PermissionsListOptions({this.chat, this.chatTag, this.force, this.limit, this.offset, this.profile, this.to});
 
@@ -22660,6 +22846,64 @@ class PermissionsResolveReturn {
 }
 
 PermissionsResolveReturn permissionsResolveReturnFromJson(Object? json) => PermissionsResolveReturn.fromJsonValue(json);
+
+class PermissionsShowOptions {
+  const PermissionsShowOptions({this.agent, this.chat});
+
+  final String? agent;
+  final String? chat;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (chat != null) {
+      into["chat"] = RaviJson.from(chat);
+    }
+  }
+}
+
+class PermissionsShowReturn {
+  const PermissionsShowReturn({required this.agentId, required this.breakGlass, required this.capabilityCount, required this.ceilingCount, required this.chatId, required this.chatLabel, required this.contactId, required this.contactName, required this.denied, required this.hash, required this.sentence, required this.source, required this.sources});
+
+  final String agentId;
+  final String breakGlass;
+  final double capabilityCount;
+  final double ceilingCount;
+  final String chatId;
+  final String chatLabel;
+  final String contactId;
+  final RaviJson contactName;
+  final List<String> denied;
+  final String hash;
+  final String sentence;
+  final String source;
+  final List<String> sources;
+
+  factory PermissionsShowReturn.fromJson(Map<String, Object?> json) {
+    return PermissionsShowReturn(
+      agentId: raviJsonAsString(json["agentId"]),
+      breakGlass: raviJsonAsString(json["breakGlass"]),
+      capabilityCount: raviJsonAsDouble(json["capabilityCount"]),
+      ceilingCount: raviJsonAsDouble(json["ceilingCount"]),
+      chatId: raviJsonAsString(json["chatId"]),
+      chatLabel: raviJsonAsString(json["chatLabel"]),
+      contactId: raviJsonAsString(json["contactId"]),
+      contactName: RaviJson.from(json["contactName"]),
+      denied: raviJsonAsList(json["denied"], raviJsonAsString),
+      hash: raviJsonAsString(json["hash"]),
+      sentence: raviJsonAsString(json["sentence"]),
+      source: raviJsonAsString(json["source"]),
+      sources: raviJsonAsList(json["sources"], raviJsonAsString),
+    );
+  }
+
+  static PermissionsShowReturn fromJsonValue(Object? json) {
+    return PermissionsShowReturn.fromJson(raviJsonObject(json, "PermissionsShowReturn"));
+  }
+}
+
+PermissionsShowReturn permissionsShowReturnFromJson(Object? json) => PermissionsShowReturn.fromJsonValue(json);
 
 class PermissionsStatusReturn {
   const PermissionsStatusReturn({required this.authorizationProviders, required this.capabilityMaterializers, required this.guidance, required this.mutationCommands, required this.status});
@@ -25022,14 +25266,18 @@ class SdkClientCheckReturn {
 SdkClientCheckReturn sdkClientCheckReturnFromJson(Object? json) => SdkClientCheckReturn.fromJsonValue(json);
 
 class SdkClientGenerateOptions {
-  const SdkClientGenerateOptions({this.out, this.version});
+  const SdkClientGenerateOptions({this.out, this.stamp, this.version});
 
   final String? out;
+  final bool? stamp;
   final String? version;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (out != null) {
       into["out"] = RaviJson.from(out);
+    }
+    if (stamp != null) {
+      into["stamp"] = RaviJson.from(stamp);
     }
     if (version != null) {
       into["version"] = RaviJson.from(version);
@@ -25098,14 +25346,18 @@ class SdkDartCheckReturn {
 SdkDartCheckReturn sdkDartCheckReturnFromJson(Object? json) => SdkDartCheckReturn.fromJsonValue(json);
 
 class SdkDartGenerateOptions {
-  const SdkDartGenerateOptions({this.out, this.version});
+  const SdkDartGenerateOptions({this.out, this.stamp, this.version});
 
   final String? out;
+  final bool? stamp;
   final String? version;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (out != null) {
       into["out"] = RaviJson.from(out);
+    }
+    if (stamp != null) {
+      into["stamp"] = RaviJson.from(stamp);
     }
     if (version != null) {
       into["version"] = RaviJson.from(version);
@@ -25230,14 +25482,18 @@ class SdkSwiftCheckReturn {
 SdkSwiftCheckReturn sdkSwiftCheckReturnFromJson(Object? json) => SdkSwiftCheckReturn.fromJsonValue(json);
 
 class SdkSwiftGenerateOptions {
-  const SdkSwiftGenerateOptions({this.out, this.version});
+  const SdkSwiftGenerateOptions({this.out, this.stamp, this.version});
 
   final String? out;
+  final bool? stamp;
   final String? version;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (out != null) {
       into["out"] = RaviJson.from(out);
+    }
+    if (stamp != null) {
+      into["stamp"] = RaviJson.from(stamp);
     }
     if (version != null) {
       into["version"] = RaviJson.from(version);
@@ -25926,8 +26182,9 @@ class SessionsConversationsSendReturn {
 SessionsConversationsSendReturn sessionsConversationsSendReturnFromJson(Object? json) => SessionsConversationsSendReturn.fromJsonValue(json);
 
 class SessionsCreateThreadOptions {
-  const SessionsCreateThreadOptions({this.effort, this.from, this.idempotencyKey, this.model, this.provider, this.session, this.thinking});
+  const SessionsCreateThreadOptions({this.cleanContext, this.effort, this.from, this.idempotencyKey, this.model, this.provider, this.session, this.thinking, this.workspaceFrom});
 
+  final bool? cleanContext;
   final String? effort;
   final String? from;
   final String? idempotencyKey;
@@ -25935,8 +26192,12 @@ class SessionsCreateThreadOptions {
   final String? provider;
   final String? session;
   final String? thinking;
+  final String? workspaceFrom;
 
   void encodeBody(Map<String, RaviJson> into) {
+    if (cleanContext != null) {
+      into["cleanContext"] = RaviJson.from(cleanContext);
+    }
     if (effort != null) {
       into["effort"] = RaviJson.from(effort);
     }
@@ -25957,6 +26218,9 @@ class SessionsCreateThreadOptions {
     }
     if (thinking != null) {
       into["thinking"] = RaviJson.from(thinking);
+    }
+    if (workspaceFrom != null) {
+      into["workspaceFrom"] = RaviJson.from(workspaceFrom);
     }
   }
 }

@@ -292,6 +292,73 @@ Ao importar um grupo `ravi <group>`, o importer pode inferir
 `execute:group:<group>`, mas essa lista continua sendo um teto solicitado e
 deve ser revisada.
 
+## Gancho De Prompt (`hooks.prompt`)
+
+Um app pode colocar blocos nomeados em todo turno de um agente: regras do
+cliente, estado de um pedido, contexto do CRM. Declare no manifesto uma operação
+`cli` (não mutating) e aponte o gancho para ela:
+
+```json
+"operations": { "crm.hooks.prompt": { "interface": "cli", "command": "bun ./hook.ts" } },
+"hooks": { "prompt": { "operation": "crm.hooks.prompt", "timeoutMs": 1500, "order": 100 } }
+```
+
+O comando lê no stdin um JSON `ravi.app.hook.prompt.request/v1` (texto do turno,
+agente, sessão, chat e ator) e escreve no stdout
+`{"schema":"ravi.app.hook.prompt.response/v1","blocks":[{"name":"regras","text":"..."}]}`.
+Roda sem shell, na pasta do app, com ambiente mínimo (sem `RAVI_*` e sem
+credencial) e HOME na própria pasta. Tempo máximo 5000 ms; falha nunca derruba o
+turno: o modelo lê `[app <id> indisponível neste turno: <motivo>]`.
+
+- Ligar: `ravi apps hooks on <app> --agent <id> --execute`. Do terminal do
+  operador aplica na hora; de um turno vira pedido ao dono da instalação, que
+  aprova no canal. Agente nunca liga sozinho.
+- A aprovação fica presa ao sha256 do manifesto e ao comando: editou o app, o
+  gancho para (`APP_HOOK_MANIFEST_CHANGED`) até ligar de novo.
+- Desligar: `ravi apps hooks off <app> [--agent <id>]` vale na hora.
+- Ver: `ravi apps hooks list --json` e, por sessão,
+  `ravi sessions trace <sessão> --only apps` (o que cada app injetou, tempo e erro).
+- A operação do gancho é reservada: `ravi apps run` recusa
+  (`APP_OPERATION_RESERVED`).
+
+O texto do bloco entra com peso de instrução do operador, em todo turno, inclusive
+de contato externo: o app vê a conversa inteira. Ligue só app em que confia.
+
+### Ganchos de ferramenta (`hooks.toolBefore`, `hooks.toolAfter`)
+
+Além do prompt, o app pode ver cada chamada de ferramenta do agente.
+
+- `toolBefore`: roda **antes** da ferramenta e decide: deixar seguir, alterar a
+  entrada, bloquear ou responder no lugar. A entrada alterada passa de novo por
+  todas as guardas do Ravi (nada do que o Ravi protege sai de cena) e a trava do
+  `ravi pr publish` continua valendo. Vale em Claude, Codex, Pi e Grok, e nas
+  ferramentas dinâmicas do host.
+- `toolAfter`: roda **depois** e só **observa** o resultado; não altera nada.
+- Ligar: `ravi apps hooks on <app> --agent <id> --hook tool-before|tool-after --execute`
+  (sem `--hook` liga o de prompt). Mesma regra: do terminal aplica; de um turno
+  vira pedido ao dono, que aprova no canal. O cartão mostra comando, `match`
+  (por nome canônico da ferramenta) e `order`.
+- Desligar de dentro de um turno: o gancho `toolBefore` pode ser uma guarda de
+  bloqueio, então desligá-lo pede o **cartão do dono**:
+  `ravi apps hooks off <app> --agent <id> --hook tool-before` (sem `--execute`: de um turno o pedido sai direto ao dono, e nada muda até ele aprovar). Se o
+  `toolBefore` daquele app estiver ligado e você rodar `off` **sem** `--hook`, o
+  comando recusa com `APP_HOOK_OFF_NEEDS_OWNER`; sem `toolBefore` ligado, `off`
+  sem `--hook` desliga na hora. O de `toolAfter` e o de prompt desligam na hora.
+  (O texto de ajuda da flag `--hook` do `off` ainda lista só `prompt` e `tool-after`:
+  está desatualizado, o `tool-before` é aceito.)
+- Cada gancho fica preso ao sha256 do manifesto e ao comando aprovados:
+  manifesto ou comando alterado, o gancho para até ligar de novo.
+- Falha, timeout ou resposta inválida **nunca derruba o turno**: segue sem
+  interceptar e o motivo vai para o trace (`ravi sessions trace <sessão> --only apps`).
+- Chave de contexto própria: `hooks.prompt.context: true` com `context.allow` no
+  manifesto pede uma chave filha para o gancho de prompt chamar o Ravi ao vivo. Ela
+  vale só a interseção do `context.allow` com o que o próprio turno pode, é revogada
+  quando o gancho termina e o dono a vê no cartão. Os ganchos de ferramenta não
+  recebem chave.
+- App de loja: o gancho em script roda numa sandbox (sem arquivos, rede, processo
+  nem ambiente) e só funciona com o app ativo e exposto ao agente; retirar a
+  exposição, atualizar ou desinstalar derruba o gancho.
+
 ## Composicao De Apps
 
 Um app pode oferecer um servico a outros apps (`provides`) e declarar os
@@ -388,6 +455,7 @@ e chamado por outros, avise-os antes: passam a ser recusados ate declarar
 ```bash
 ravi specs get apps/manifest --mode rules --json
 ravi specs get apps/router --mode rules --json
+ravi specs get apps/hooks --mode rules --json
 ravi specs get apps/cli --mode rules --json
 ravi specs get apps/ui --mode rules --json
 ravi specs get apps/scaffold --mode rules --json

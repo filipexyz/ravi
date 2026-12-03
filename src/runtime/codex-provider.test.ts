@@ -7,7 +7,9 @@ import { logger } from "../utils/logger.js";
 import {
   buildCodexDisabledSkillConfig,
   buildCodexExecArgs,
+  buildCodexSystemPromptAppend,
   buildCodexThreadSecurity,
+  buildCodexWorkspaceInstructionArgs,
   CodexAppServerTransportError,
   codexStderrTail,
   createCodexRuntimeProvider,
@@ -5134,4 +5136,21 @@ describe("codex provider with a missing binary", () => {
       process.off("uncaughtException", onUncaught);
     }
   }, 20_000);
+});
+
+describe("codex clean-context sessions", () => {
+  it("turns Codex's own AGENTS.md discovery off only for a clean-context session", () => {
+    expect(buildCodexWorkspaceInstructionArgs("skip")).toEqual(["-c", "project_doc_max_bytes=0"]);
+    expect(buildCodexWorkspaceInstructionArgs("load")).toEqual([]);
+    expect(buildCodexWorkspaceInstructionArgs(undefined)).toEqual([]);
+  });
+
+  it("does not add back the workspace instructions the runtime prompt left out", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-clean-"));
+    writeFileSync(join(cwd, "AGENTS.md"), "# Orchestration\n\nYou orchestrate, never do the work.\n");
+    const clean = await buildCodexSystemPromptAppend(cwd, "## Clean Context\n\nclean", [], "skip");
+    const normal = await buildCodexSystemPromptAppend(cwd, "## Other\n\nx", [], "load");
+    expect(clean).not.toContain("You orchestrate");
+    expect(normal).toContain("You orchestrate");
+  });
 });

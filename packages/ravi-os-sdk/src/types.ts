@@ -1789,6 +1789,103 @@ export type AppsGuideReturn = {
   };
 };
 
+/** Input shape for `apps.hooks.list`. */
+export type AppsHooksListInput = {
+  agent?: string;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `apps.hooks.list`. */
+export type AppsHooksListReturn = {
+  bindings: Array<{
+    agent: string;
+    app: string;
+    enabledAt: number;
+    enabledBy: string;
+    hook: string;
+    via: string;
+  }>;
+  declared: Array<{
+    app: string;
+    hooks: string[];
+    promptInterface: string | null;
+    promptOperation: string | null;
+    store: boolean;
+    toolAfterOperation: string | null;
+    toolBeforeOperation: string | null;
+    toolBeforeTools: string[] | null;
+    valid: boolean;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `apps.hooks.off`. */
+export type AppsHooksOffInput = {
+  agent?: string;
+  app: string;
+  hook?: string;
+};
+
+/** Return shape for `apps.hooks.off`. */
+export type AppsHooksOffReturn = ({
+  agent: string | null;
+  app: string;
+  hook: string | null;
+  removed: number;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
+/** Input shape for `apps.hooks.on`. */
+export type AppsHooksOnInput = {
+  agent?: string;
+  app: string;
+  execute?: boolean;
+  hook?: string;
+};
+
+/** Return shape for `apps.hooks.on`. */
+export type AppsHooksOnReturn = ({
+  agent: string;
+  app: string;
+  changed: boolean;
+  hook: string;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
 /** Input shape for `apps.import-cli`. */
 export type AppsImportCliInput = {
   command: string;
@@ -2145,6 +2242,7 @@ export type AppsRollbackReturn = ({
     grants: {
       connections: string[];
       contextAllow: string[];
+      hooks: Record<string, string>;
       hosts: string[];
       operations: Record<string, {
         mutating: boolean;
@@ -2154,6 +2252,11 @@ export type AppsRollbackReturn = ({
     grantsDiff: ({
       contextAllow: {
         added: string[];
+        removed: string[];
+      };
+      hooks: {
+        added: string[];
+        changed: string[];
         removed: string[];
       };
       operations: {
@@ -2175,6 +2278,7 @@ export type AppsRollbackReturn = ({
     grants: {
       connections: string[];
       contextAllow: string[];
+      hooks: Record<string, string>;
       hosts: string[];
       operations: Record<string, {
         mutating: boolean;
@@ -2479,6 +2583,7 @@ export type AppsUpdateReturn = ({
     grants: {
       connections: string[];
       contextAllow: string[];
+      hooks: Record<string, string>;
       hosts: string[];
       operations: Record<string, {
         mutating: boolean;
@@ -2488,6 +2593,11 @@ export type AppsUpdateReturn = ({
     grantsDiff: ({
       contextAllow: {
         added: string[];
+        removed: string[];
+      };
+      hooks: {
+        added: string[];
+        changed: string[];
         removed: string[];
       };
       operations: {
@@ -2508,6 +2618,7 @@ export type AppsUpdateReturn = ({
     grants: {
       connections: string[];
       contextAllow: string[];
+      hooks: Record<string, string>;
       hosts: string[];
       operations: Record<string, {
         mutating: boolean;
@@ -11104,6 +11215,7 @@ export type ContactsBackfillReturn = Record<string, unknown>;
 /** Input shape for `contacts.block`. */
 export type ContactsBlockInput = {
   contact: string;
+  dryRun?: boolean;
 };
 
 /** Return shape for `contacts.block`. */
@@ -13620,6 +13732,7 @@ export type DbPruneReturn = ({
   auditLog: number;
   costEvents: number;
   expiredSessions: number;
+  limitReached?: boolean;
   messageMetadata: number;
   sessionEvents: number;
   sessionTraceBlobs: number;
@@ -19392,6 +19505,103 @@ export type PermissionsDenyReturn = {
   }>;
 };
 
+/** Input shape for `permissions.diff`. */
+export type PermissionsDiffInput = {
+  days?: string;
+  replay?: boolean;
+};
+
+/** Return shape for `permissions.diff`. */
+export type PermissionsDiffReturn = {
+  compared: number;
+  days: number;
+  different: Array<{
+    agentId: string;
+    chatId: string;
+    contactId: string;
+    currentHash: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+  missingDecision: Array<{
+    agentId: string;
+    chatId: string;
+    contactId: string;
+    startedAt: number;
+    turnId: string;
+  }>;
+  recordingStartedAt: number | null;
+  same: number;
+  sinceMs: number;
+  truncated: boolean;
+  unavailable: Array<{
+    agentId: string;
+    chatId: string;
+    code: string;
+    contactId: string;
+    message: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+};
+
+/** Input shape for `permissions.inventory`. */
+export type PermissionsInventoryInput = {
+  code?: boolean;
+  root?: string;
+};
+
+/** Return shape for `permissions.inventory`. */
+export type PermissionsInventoryReturn = {
+  code: ({
+    families: Array<{
+      byFile: Array<{
+        file: string;
+        lines: number;
+      }>;
+      files: number;
+      id: string;
+      label: string;
+      lines: number;
+    }>;
+    method: string;
+    root: string;
+    scannedFiles: number;
+  }) | null;
+  data: {
+    agents: {
+      byProfile: Array<{
+        count: number;
+        profile: string;
+      }>;
+      total: number;
+      withContactSandbox: number;
+    };
+    chatGrants: {
+      byProfileAndScope: Array<{
+        count: number;
+        profile: string;
+        scope: string;
+      }>;
+      onBlockedOrOptedOut: number;
+      orphaned: number;
+      total: number;
+    };
+    contacts: {
+      byStatus: Array<{
+        count: number;
+        status: string;
+      }>;
+    };
+    owners: {
+      inertOwnerTag: number;
+      withOwnerTag: number;
+    };
+  };
+};
+
 /** Input shape for `permissions.list`. */
 export type PermissionsListInput = {
   chat?: string;
@@ -19663,6 +19873,30 @@ export type PermissionsResolveReturn = {
     id: string;
     type: string;
   }>;
+};
+
+/** Input shape for `permissions.show`. */
+export type PermissionsShowInput = {
+  agent?: string;
+  chat?: string;
+  contact: string;
+};
+
+/** Return shape for `permissions.show`. */
+export type PermissionsShowReturn = {
+  agentId: string;
+  breakGlass: "held" | "withheld" | "none";
+  capabilityCount: number;
+  ceilingCount: number;
+  chatId: string;
+  chatLabel: string;
+  contactId: string;
+  contactName: string | null;
+  denied: string[];
+  hash: string;
+  sentence: string;
+  source: "local";
+  sources: string[];
 };
 
 /** Input shape for `permissions.status`. */
@@ -21100,6 +21334,7 @@ export type SdkClientCheckReturn = {
 /** Input shape for `sdk.client.generate`. */
 export type SdkClientGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -21134,6 +21369,7 @@ export type SdkDartCheckReturn = {
 /** Input shape for `sdk.dart.generate`. */
 export type SdkDartGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -21197,6 +21433,7 @@ export type SdkSwiftCheckReturn = {
 /** Input shape for `sdk.swift.generate`. */
 export type SdkSwiftGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -21867,6 +22104,7 @@ export type SessionsConversationsSendReturn = {
 
 /** Input shape for `sessions.create-thread`. */
 export type SessionsCreateThreadInput = {
+  cleanContext?: boolean;
   effort?: string;
   from?: string;
   idempotencyKey?: string;
@@ -21875,17 +22113,20 @@ export type SessionsCreateThreadInput = {
   provider?: string;
   session?: string;
   thinking?: string;
+  workspaceFrom?: string;
 };
 
 /** Return shape for `sessions.create-thread`. */
 export type SessionsCreateThreadReturn = {
   actionId: "thread.create";
   child: {
+    cleanContext: boolean;
     effortOverride: string | null;
     modelOverride: string | null;
     providerOverride: string | null;
     status: "pending_root_delivery";
     thinkingLevel: string | null;
+    workspaceAgentId: string | null;
   };
   executionMode: "durable";
   idempotencyKey: string;
@@ -22495,11 +22736,21 @@ export type SessionsReportReturn = ({
       completedAt: string | null;
       name: string;
     };
+    lenses?: Array<{
+      lens: "security" | "correctness";
+      model: string;
+      provider: string;
+      publishPending: boolean;
+      replayed: boolean;
+      requestId: string;
+    }>;
     model: string;
     provider: string;
     publishPending: boolean;
     replayed: boolean;
     requestId: string;
+    riskReasons?: string[];
+    runtimeNote?: string;
     status: "dispatched";
   }) | ({
     reason: string;

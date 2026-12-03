@@ -1,0 +1,137 @@
+---
+id: permissions/source
+title: Permission Source
+kind: capability
+domain: permissions
+capability: source
+capabilities:
+  - interface
+  - local
+  - fail-closed
+tags:
+  - permissions
+  - authority
+  - channel-free
+  - console-ready
+applies_to:
+  - src/permissions/source
+owners:
+  - ravi-dev
+status: active
+normative: true
+---
+
+# Permission Source
+
+## Intent
+
+One door for every permission decision. Today more than twenty files compute what a person, an agent or a job
+may do on their own. `PermissionSource` is the single place they will ask, so where the answer lives (this
+installation's tables now, the Console later) is one implementation behind one interface, and callers never see
+which. Design: `research/2026-12-03-permissoes-limpo-desenho.md` (parts 3.2 and 3.4, PR 1a).
+
+This capability is the first slice (PR 1a-i): the interface and its local implementation. No caller uses it yet and it
+changes no behaviour.
+
+## Rules
+
+- `PermissionSource.decide(query)` is the only call callers will make. It returns the capabilities a turn gets, the
+  agent ceiling, where the capabilities came from, and a hash of the canonical set.
+- `LocalPermissionSource` MUST return exactly what the calculation of today returns (`contactTurnAuthority`, the same
+  one a live turn runs and the authority parity report reads). It MUST NOT add, drop or reorder what that returns.
+- A read that fails MUST raise `PermissionSourceError` with `code: AUTHORITY_UNAVAILABLE`, the real cause in `cause`
+  and `retryable: true`. It MUST NOT return an empty or partial answer (invariant I6: a failed lookup is neither
+  "allowed" nor "denied"). The same goes for an answer that carries no capability lists.
+- A malformed question (an unknown `kind`, an empty `agentId`, `contactId` or `chatId`) MUST raise
+  `ACCESS_QUERY_INVALID` (`retryable: false`) without calling the calculation.
+- The capability hash is over the canonical set `permission:objectType:objectId`, deduplicated and sorted. The
+  `source` label, the order and repeats MUST NOT change it.
+- The mode of each area is read by `permissionSourceMode(area)`: `legacy` unless the setting
+  `permissions.source.<area>` is exactly `source`. Every area starts on `legacy`. Anything else (a typo, an empty
+  value, an unreadable setting) is `legacy`.
+- The `permissions.` settings prefix is refused to any enforced scope for `settings set` and `settings delete`, so an
+  agent or a contact never flips a flag. Areas: `turn`, `gateway`, `credentials`, `automation`, `owner`, `writes`.
+- The source MUST NOT name any channel. `local.ts` (the source) has no import path into the runtime; it takes the
+  calculation as a dependency. `local-default.ts` is the only wiring that reaches `contactTurnAuthority`, and no
+  module imports it yet.
+- The equivalence with a live turn holds for the direct turn of a person (`person-turn`) only. A turn of a cron or
+  trigger job, of a task, of a relay (`relayNarrowing`) or of an automation overlay carries marks that
+  `contactTurnAuthority` does not build, and may receive less than `decide()` returns. Those turns MUST NOT use
+  `person-turn` until their own query variant exists (PR 1b and 1e).
+- `PersonTurnQuery.chatId` is the canonical Ravi chat id. The source does not validate it: a raw platform id is read as
+  a chat nobody governs. Callers resolve the id first (as `ravi permissions show` does with `--chat`).
+
+## Commands (read-only)
+
+- `ravi permissions show <contact> --chat <chat> --agent <agent>` asks `LocalPermissionSource` and answers in one
+  sentence: how many capabilities, from which sources, whether break-glass is held, withheld or absent, and the agent
+  ceiling. It needs `--chat` and `--agent` (the agent sets the ceiling) and takes the canonical contact id only: a
+  phone or an identity ref is `CONTACT_NOT_FOUND`, so the command cannot confirm that a person exists. It fails with
+  `CHAT_NOT_FOUND`, `AGENT_REQUIRED`, `AGENT_NOT_FOUND` or `CONTACT_NOT_FOUND` otherwise. A failed read is `AUTHORITY_UNAVAILABLE`.
+- `ravi permissions inventory [--code] [--json]` counts what this installation holds (owners, agents by profile,
+  per-chat grants, contacts by status) with no name, phone or id in the output. With `--code` it also scans a source
+  checkout (`--root`, or the checkout it runs in) for the five families of code that still decide permission, per file.
+  `--code` is for the operator terminal: an agent turn or a remote caller gets `CODE_INVENTORY_OPERATOR_ONLY`. The root
+  must contain `src/permissions/source/` (else `SOURCE_TREE_REQUIRED`); symlinks are never followed; a tree with more
+  than 20 000 entries is refused. The scan leaves out tests and `src/permissions/source/`. A line is any line that
+  matches the family pattern, imports, exports and comments included (`method` in the result), so its counts are larger
+  than the research list of 03/12; the architecture baseline (PR 1a-iii) is generated by this tool, never copied.
+
+## The architecture ratchet (I5)
+
+- No code outside `src/permissions/source/` MAY read or decide permission on its own. The five families (capability
+  evaluation, the per-chat grants table and module, owner and admin tags, the agent ceiling, the turn marks) are
+  scanned in production sources, and what already reads is frozen in `src/permissions/source/code-baseline.json`, per
+  family and per file.
+- The baseline equals the current count (zero slack): `architecture.test.ts` fails when the baseline is above what the
+  code has, so the PR that moves code behind the source lowers the baseline in the same PR, and a number cannot be
+  raised without the change showing in that PR's diff.
+- The baseline MAY only go down: a new file in a family, or more matching lines in a file the baseline lists, fails
+  `architecture.test.ts` (it runs in an existing shard, with no check or gate of its own). Each migration PR (1b to 1g)
+  moves a group of files behind `PermissionSource` and lowers the baseline in the same PR.
+- The baseline is generated, never typed: `bun scripts/permission-code-baseline.ts --update` rewrites it down to the
+  current counts and refuses to raise any; `--update --allow-raise` raises, and the PR must say why. The way of counting
+  (`method`) is part of the file, so changing the scanner forces regenerating it.
+
+### What the ratchet does not catch
+
+It counts lines that match an identifier, so it is a net for the mistake, not a proof. Known gaps (backlog
+`follow-ups-da-1286-…`): two calls on one line count once; a use through an `as` alias is not seen after the import;
+the permission source itself is ignored, so it could re-export a symbol and another file import the new name; and only
+production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`, `workers/`, `scripts/`).
+
+## The decision in the trace
+
+- Every turn writes at most one `permissions.decision` event (group `runtime`) tied to its `turnId` and `runId`, from the
+  context the turn was issued: the hash of the canonical capability set, the number of grants and of `deny_*` entries,
+  the sources, whether break-glass is held, withheld or absent, the authority mode and the actor resolution.
+- The decision is the one the turn started with (the context issued before the turn ran); a grant or revocation during
+  the turn does not write a second event. The hash is not a secret: the capability vocabulary is small and
+  `ravi permissions show` gives the same to anyone who may read permissions.
+- The event keeps the hash and the sources, never the capability list (rebuild it with `ravi permissions show`). The
+  parity replay and the shadow compare by this hash.
+- The event carries the person and the canonical chat of the turn (the trace columns) and the turn origin
+  (`turnOrigin`: `human` for a direct person turn), which is what the parity replay groups and filters by.
+- Writing it MUST NOT stop a turn: a failure to summarize is logged and the turn goes on; the trace write is
+  fail-safe like every other runtime trace.
+
+## The parity replay
+
+- `ravi permissions diff --replay [--days N]` (1 to 90, default 30) takes, for each (agent, person, chat) seen in the
+  window, the most recent `permissions.decision` of a direct person turn (`turnOrigin: human`), asks the permission
+  source what it decides NOW for the same person, agent and chat, and compares the hash with the recorded one.
+- The report has `compared`, `same`, `different` (ids and the two hashes, never a capability list), `unavailable`,
+  `missingDecision`, `recordingStartedAt` and `truncated`. Zero `different`, zero `unavailable` and zero
+  `missingDecision` is the criterion to move an area behind the source (PRs 1b to 1g).
+- The decision event is "at most one per turn": a turn whose summary or write failed has none, and that is unknown, not
+  parity. `missingDecision` lists the direct person turns (`adapter.request`, origin `human`, with a person and a chat)
+  that started at or after the first recorded decision of the window and have no decision of their own. Turns before
+  `recordingStartedAt` were never recorded and are not counted; with no decision at all in the window the report says
+  nothing was recorded yet (`recordingStartedAt: null`), and the command does not print "zero difference".
+- A read that fails is `unavailable` with its code, never `same` and never `different`. A window with more events than
+  the scan reads (20 000) says `truncated`. A payload that cannot be parsed raises. Turns of a job, a relay or an
+  overlay are not compared (their marks are not built by the person-turn calculation).
+
+## Not in this version
+
+The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving any caller. Each is a later PR of the same design, behind the flag of its area.
