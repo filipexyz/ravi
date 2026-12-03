@@ -29465,21 +29465,27 @@ public struct SdkClientCheckReturn: Codable, Sendable {
 
 public struct SdkClientGenerateOptions: Codable, Sendable {
   public var out: String?
+  public var stamp: Bool?
   public var version: String?
 
-  public init(out: String? = nil, version: String? = nil) {
+  public init(out: String? = nil, stamp: Bool? = nil, version: String? = nil) {
     self.out = out
+    self.stamp = stamp
     self.version = version
   }
 
   enum CodingKeys: String, CodingKey {
     case out = "out"
+    case stamp = "stamp"
     case version = "version"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.out {
       body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.stamp {
+      body["stamp"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.version {
       body["version"] = try RaviJSON.fromEncodable(value)
@@ -29549,21 +29555,27 @@ public struct SdkDartCheckReturn: Codable, Sendable {
 
 public struct SdkDartGenerateOptions: Codable, Sendable {
   public var out: String?
+  public var stamp: Bool?
   public var version: String?
 
-  public init(out: String? = nil, version: String? = nil) {
+  public init(out: String? = nil, stamp: Bool? = nil, version: String? = nil) {
     self.out = out
+    self.stamp = stamp
     self.version = version
   }
 
   enum CodingKeys: String, CodingKey {
     case out = "out"
+    case stamp = "stamp"
     case version = "version"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.out {
       body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.stamp {
+      body["stamp"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.version {
       body["version"] = try RaviJSON.fromEncodable(value)
@@ -29698,21 +29710,27 @@ public struct SdkSwiftCheckReturn: Codable, Sendable {
 
 public struct SdkSwiftGenerateOptions: Codable, Sendable {
   public var out: String?
+  public var stamp: Bool?
   public var version: String?
 
-  public init(out: String? = nil, version: String? = nil) {
+  public init(out: String? = nil, stamp: Bool? = nil, version: String? = nil) {
     self.out = out
+    self.stamp = stamp
     self.version = version
   }
 
   enum CodingKeys: String, CodingKey {
     case out = "out"
+    case stamp = "stamp"
     case version = "version"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.out {
       body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.stamp {
+      body["stamp"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.version {
       body["version"] = try RaviJSON.fromEncodable(value)

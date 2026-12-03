@@ -178,6 +178,12 @@ jobs:
             fi
           fi
 
+      # The committed version.ts carries fixed values for the registry hash and git SHA, so two open pull
+      # requests do not conflict on that line after every merge. Only the package built here gets the real ones.
+      # This runs after the commit above, so the stamped file is never committed.
+      - name: Stamp the registry hash and git SHA into the build
+        run: bun src/cli/index.ts sdk client generate --stamp
+
       - name: Build SDK
         working-directory: ${{ env.SDK_DIR }}
         run: bun run build
