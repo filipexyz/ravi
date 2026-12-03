@@ -17,6 +17,8 @@ import {
 import { ownerCommandRequestReturnSchema, sendOwnerRequest } from "../app-owner-request.js";
 import { hasRuntimeInvocationContext } from "../context.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
+import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
+import { cliOffsetPaginationSchema } from "../return-schemas.js";
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -69,12 +71,31 @@ function parseHook(op: string, value: string | undefined, asJson?: boolean): App
 export class AppsHooksCommands {
   @Command({ name: "list", description: "List the app hooks switched on per agent and the apps that declare hooks" })
   @CommandAccess({ kind: "read", resource: "apps", action: "hooks.list", risk: "low" })
-  @Returns(z.object({ bindings: z.array(hookBindingSchema), declared: z.array(declaredHookSchema) }))
+  @Returns(
+    z.object({
+      total: z.number(),
+      pagination: cliOffsetPaginationSchema,
+      bindings: z.array(hookBindingSchema),
+      declared: z.array(declaredHookSchema),
+    }),
+  )
   list(
     @Option({ flags: "--agent <id>", description: "Only this agent" }) agent?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({ flags: "--limit <n>", description: "Page size of the switched-on hooks (default: 50, max: 500)" })
+    limit?: string,
+    @Option({ flags: "--offset <n>", description: "Number of switched-on hooks to skip (default: 0)" }) offset?: string,
   ) {
-    const bindings = listAppHookBindings(agent ? { agentId: agent.trim() } : {}).map((binding) => ({
+    const page = paginateCliItems(listAppHookBindings(agent ? { agentId: agent.trim() } : {}), { limit, offset });
+    const pagination = buildCliOffsetPagination({
+      baseCommand: ["ravi", "apps", "hooks", "list"],
+      limit: page.limit,
+      offset: page.offset,
+      returned: page.items.length,
+      total: page.total,
+      options: ["--agent", agent],
+    });
+    const bindings = page.items.map((binding) => ({
       app: binding.appId,
       agent: binding.agentId,
       hook: binding.hook,
@@ -89,7 +110,7 @@ export class AppsHooksCommands {
         promptOperation: promptHookOf(record)?.operation ?? null,
         valid: record.valid,
       }));
-    const result = { bindings, declared };
+    const result = { total: page.total, pagination, bindings, declared };
     if (asJson) printJson(result);
     else {
       if (bindings.length === 0) console.log("No app hook is on for any agent.");
@@ -99,6 +120,7 @@ export class AppsHooksCommands {
       for (const entry of declared) {
         console.log(`${entry.app} declares ${entry.hooks.join(", ")}${entry.valid ? "" : " (manifest invalid)"}`);
       }
+      if (pagination.nextCommand) console.log(`\nNext page:\n  ${pagination.nextCommand}`);
     }
     return result;
   }

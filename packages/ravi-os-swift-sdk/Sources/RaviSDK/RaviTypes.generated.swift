@@ -1718,18 +1718,30 @@ public struct AppsGuideReturn: Codable, Sendable {
 
 public struct AppsHooksListOptions: Codable, Sendable {
   public var agent: String?
+  public var limit: String?
+  public var offset: String?
 
-  public init(agent: String? = nil) {
+  public init(agent: String? = nil, limit: String? = nil, offset: String? = nil) {
     self.agent = agent
+    self.limit = limit
+    self.offset = offset
   }
 
   enum CodingKeys: String, CodingKey {
     case agent = "agent"
+    case limit = "limit"
+    case offset = "offset"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.agent {
       body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
@@ -1737,15 +1749,21 @@ public struct AppsHooksListOptions: Codable, Sendable {
 public struct AppsHooksListReturn: Codable, Sendable {
   public var bindings: [RaviJSON]
   public var declared: [RaviJSON]
+  public var pagination: RaviJSON
+  public var total: Double
 
-  public init(bindings: [RaviJSON], declared: [RaviJSON]) {
+  public init(bindings: [RaviJSON], declared: [RaviJSON], pagination: RaviJSON, total: Double) {
     self.bindings = bindings
     self.declared = declared
+    self.pagination = pagination
+    self.total = total
   }
 
   enum CodingKeys: String, CodingKey {
     case bindings = "bindings"
     case declared = "declared"
+    case pagination = "pagination"
+    case total = "total"
   }
 }
 
