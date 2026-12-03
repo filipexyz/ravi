@@ -47,8 +47,11 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   app MUST NOT run from a switch alone. A wildcard grant (`use app:*`, full-access) MUST NOT switch a hook on.
 - A store app's turn hook MUST be a `script` operation: a store app whose hook runs a command MUST classify as `code`
   (it runs with the operator's authority and needs `--allow-code`). The hooks the app declares MUST be part of its
-  grants (`grants.hooks`, one line per hook with the operation, how it runs, the time and the order): an update that
-  adds, drops or changes a hook MUST clear the exposure, so the owner allows the app again after seeing the hooks.
+  grants (`grants.hooks`, one line per hook with the operation, how it runs, the time and the order; for a script hook
+  `how it runs` is `sandbox:<path>@sha256:<sha256 of the script's content>`): an update that adds, drops or changes a
+  hook, or only the content of its script, MUST clear the exposure, so the owner allows the app again after seeing the
+  hooks. The sandboxed script of a store app is NOT trusted as a local app's is: what it says goes into every turn as
+  an operator instruction, so what the owner approved is its content.
 - The `ravi apps allow` card (from a turn) and its terminal preview MUST list the app's turn hooks and say that the app
   reads every turn of that agent, external contacts included, that its answer goes in the turn as an operator
   instruction, and how to switch it off at once. A fresh `allow` and an `uninstall` MUST clear the agent's switch-off
@@ -66,7 +69,7 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   (`sandbox:<script>` for a script hook; the command string, not the contents of the script it runs: an edit of that script is the app's, which is trusted). On every turn the runtime MUST compare both with the app on disk; if either
   changed, the hook MUST NOT run (`APP_HOOK_MANIFEST_CHANGED`, with the unavailable line and the trace) until it is
   switched on again. A new approval re-pins the binding. A store app has no binding: its pin is the exposure the owner
-  approved, which the store clears when the app changes.
+  approved, which the store clears when the hook's grant line changes (script content included).
 - `ravi apps hooks off` only takes power away: it MUST apply at once, from anywhere, without approval. For a store app it
   MUST keep the exposure and mark the hook off for that agent; `hooks on` MUST lift that mark (from a turn, through the
   same owner request) and MUST refuse an agent the store app is not allowed to (`APP_HOOK_STORE_NOT_EXPOSED`, with

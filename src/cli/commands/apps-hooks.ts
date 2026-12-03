@@ -16,7 +16,7 @@ import {
   errorDiagnostic,
 } from "../agent-contract.js";
 import { ownerCommandRequestReturnSchema, sendOwnerRequest } from "../app-owner-request.js";
-import { hasRuntimeInvocationContext } from "../context.js";
+import { getContext, hasRuntimeInvocationContext } from "../context.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import { strictCliOffsetPaginationSchema } from "../return-schemas.js";
@@ -251,6 +251,9 @@ export class AppsHooksCommands {
     const agentId = agent?.trim() || undefined;
     let removed = disableAppHooks({ appId: id, agentId, hook: hookName });
     if (isStoreApp(id)) {
+      // The record says who switched it off: the agent of the turn that asked, or the operator at the terminal.
+      const turnAgent = hasRuntimeInvocationContext() ? getContext()?.agentId : undefined;
+      const mutedBy = turnAgent ? `agent:${turnAgent}` : "operator";
       // A store app's hook runs on every agent it is allowed to: switching it off is a mark that keeps the exposure.
       const agents = agentId
         ? [agentId]
@@ -262,7 +265,7 @@ export class AppsHooksCommands {
             ),
           ];
       for (const target of agents) {
-        if (muteAppHook({ appId: id, agentId: target, hook: "prompt", mutedBy: "operator" })) removed += 1;
+        if (muteAppHook({ appId: id, agentId: target, hook: "prompt", mutedBy })) removed += 1;
       }
     }
     const result = { app: id, agent: agentId ?? null, hook: hookName ?? null, removed };

@@ -614,7 +614,10 @@ describe("app install and trust approved by the owner in the channel", () => {
       const installed = await requestGrant({ plan: install, requester }, deps([adapter]));
       decide(installed.request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
       const allow = buildAppAllowPlan("hookshop", "nba", env);
-      expect(allow.hooks).toEqual({ prompt: "hookshop.prompt: sandbox:hooks/prompt.js (800 ms, order 5)" });
+      expect(allow.hooks?.prompt).toMatch(
+        /^hookshop\.prompt: sandbox:hooks\/prompt\.js@sha256:[0-9a-f]{64} \(800 ms, order 5\)$/,
+      );
+      expect(Object.keys(allow.hooks ?? {})).toEqual(["prompt"]);
       const pt = describeAppPlan(allow, "nba", "pt").lines.join("\n");
       expect(pt).toContain("Este app tem gancho no turno");
       expect(pt).toContain("prompt: hookshop.prompt: sandbox:hooks/prompt.js");
