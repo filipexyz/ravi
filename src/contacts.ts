@@ -1,5 +1,5 @@
 import { reassignContactChatGrantsOnMerge } from "./permissions/contact-merge-grants.js";
-import { assertBlockTransitionAllowed, assertIdentityNotOfBlockedContact } from "./permissions/block-policy.js";
+import { assertBlockTransitionAllowed, assertIdentityNotOfBlockedContact } from "./permissions/source/block-policy.js";
 import { configureStateJournalMode, initializeStateSchema } from "./db/schema-owner.js";
 import { assertDatabaseTargetAllowed, openStateDatabase } from "./db/state-boundary.js";
 import { type Database, type SQLQueryBindings } from "bun:sqlite";

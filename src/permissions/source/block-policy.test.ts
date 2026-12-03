@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import { runWithContext, type ToolContext } from "../cli/context.js";
-import { ContactsCommands } from "../cli/commands/contacts.js";
+import { runWithContext, type ToolContext } from "../../cli/context.js";
+import { ContactsCommands } from "../../cli/commands/contacts.js";
 import {
   addContactTag,
   allowContact,
@@ -14,14 +14,14 @@ import {
   unlinkContactIdentity,
   updateContact,
   upsertContact,
-} from "../contacts.js";
-import type { ContextCapability } from "../router/router-db.js";
-import { dbDeleteSetting, dbSetSetting } from "../router/router-db.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { dbCreateTagDefinition } from "../tags/index.js";
+} from "../../contacts.js";
+import type { ContextCapability } from "../../router/router-db.js";
+import { dbDeleteSetting, dbSetSetting } from "../../router/router-db.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import { dbCreateTagDefinition } from "../../tags/index.js";
 import { BLOCK_REVOKES_SETTING } from "./block-policy.js";
 import { applyBlockRevocation, planBlockRevocation } from "./block-revocation.js";
-import { dbEnsureContactChatGrant, dbListContactChatGrants } from "./contact-chat-grants.js";
+import { dbEnsureContactChatGrant, dbListContactChatGrants } from "../contact-chat-grants.js";
 
 setDefaultTimeout(20_000);
 

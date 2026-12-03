@@ -9,8 +9,9 @@ tags:
   - contacts
   - block
 applies_to:
-  - src/permissions/block-policy.ts
-  - src/permissions/block-revocation.ts
+  - src/permissions/source/block-policy.ts
+  - src/permissions/source/block-revocation.ts
+  - src/permissions/source/owner-check.ts
   - src/contacts.ts
   - src/cli/commands/contacts.ts
 owners:

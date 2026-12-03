@@ -105,8 +105,8 @@ import {
   assertMayBlock,
   assertOwnerMayMergeBlocked,
   blockRevokesEnabled,
-} from "../../permissions/block-policy.js";
-import { applyBlockRevocation, planBlockRevocation } from "../../permissions/block-revocation.js";
+} from "../../permissions/source/block-policy.js";
+import { applyBlockRevocation, planBlockRevocation } from "../../permissions/source/block-revocation.js";
 import {
   assertBreakGlassTagWriteAllowed,
   assertNoBreakGlassContactChange,

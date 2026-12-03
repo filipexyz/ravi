@@ -1,5 +1,5 @@
-import { CliExpectedError } from "../cli/expected-error.js";
-import { dbGetSetting } from "../router/router-db.js";
+import { CliExpectedError } from "../../cli/expected-error.js";
+import { dbGetSetting } from "../../router/router-db.js";
 
 /**
  * "Block revokes, and only the owner lifts it" (permission design, PR 2).
