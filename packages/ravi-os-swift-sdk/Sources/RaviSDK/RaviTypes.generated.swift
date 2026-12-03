@@ -12361,6 +12361,24 @@ public struct ContactsBackfillOptions: Codable, Sendable {
 
 public typealias ContactsBackfillReturn = [String: RaviJSON]
 
+public struct ContactsBlockOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
 public typealias ContactsBlockReturn = [String: RaviJSON]
 
 public typealias ContactsCheckReturn = [String: RaviJSON]

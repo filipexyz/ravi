@@ -61585,6 +61585,10 @@ public enum RaviSchemas {
       "contact": {
         "description": "Contact ID or identity",
         "type": "string"
+      },
+      "execute": {
+        "description": "Apply the block. With permissions.block.revokes on, the default is a dry-run that shows the access the block takes away (exit 3)",
+        "type": "boolean"
       }
     },
     "required": [

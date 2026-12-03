@@ -3264,9 +3264,10 @@ class ContactsNamespace {
     );
   }
 
-  Future<ContactsBlockReturn> block(String contact) async {
+  Future<ContactsBlockReturn> block(String contact, [ContactsBlockOptions options = const ContactsBlockOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["contact"] = RaviJson.from(contact);
+    options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["contacts"],
       command: "block",

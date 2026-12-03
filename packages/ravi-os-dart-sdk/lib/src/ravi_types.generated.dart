@@ -10377,6 +10377,18 @@ typedef ContactsBackfillReturn = Map<String, RaviJson>;
 
 ContactsBackfillReturn contactsBackfillReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
 
+class ContactsBlockOptions {
+  const ContactsBlockOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
 typedef ContactsBlockReturn = Map<String, RaviJson>;
 
 ContactsBlockReturn contactsBlockReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);

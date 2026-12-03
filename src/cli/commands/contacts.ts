@@ -100,6 +100,8 @@ import {
   canWriteContacts,
   filterVisibleAgents,
 } from "../../permissions/scope.js";
+import { assertIdentityNotOfBlockedContact, blockRevokesEnabled } from "../../permissions/block-policy.js";
+import { applyBlockRevocation, planBlockRevocation } from "../../permissions/block-revocation.js";
 import {
   assertBreakGlassTagWriteAllowed,
   assertNoBreakGlassContactChange,
@@ -997,6 +999,12 @@ export class ContactsCommands {
   block(
     @Arg("contact", { description: "Contact ID or identity" }) contactRef: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({
+      flags: "--execute",
+      description:
+        "Apply the block. With permissions.block.revokes on, the default is a dry-run that shows the access the block takes away (exit 3)",
+    })
+    execute?: boolean,
   ) {
     failIfChatContact(contactRef);
     const contact = getContact(contactRef);
@@ -1004,18 +1012,39 @@ export class ContactsCommands {
       failContactNotFound("contacts block", contactRef, asJson);
     }
     failIfChatContact(contactRef, contact);
+    const revokes = blockRevokesEnabled();
+    const plan = revokes ? planBlockRevocation(contact.id) : null;
+    if (plan && execute !== true) {
+      // Write brake: blocking now takes the contact's access away, so show it first and exit 3.
+      contractDryRun(
+        "contacts block",
+        {
+          contact: contact.id,
+          chatGrantsToRevoke: plan.grants.length,
+          permissionTagsToRemove: plan.tags,
+        },
+        { asJson },
+      );
+    }
     blockContact(contact.phone, resolveContactPolicyActor());
+    const revoked = plan ? applyBlockRevocation(plan, contact.phone, resolveContactPolicyActor()) : null;
     const updated = getUpdatedContact(contact);
     const payload = {
       status: "blocked" as const,
       target: contactRef,
       contact: serializeContact(updated),
       changedCount: 1,
+      ...(revoked ? { revoked } : {}),
     };
     if (asJson) {
       printJson(payload);
     } else {
       console.log(`✗ Contact blocked: ${contact.id} (${contact.name || formatPhone(contact.phone)})`);
+      if (revoked) {
+        console.log(
+          `  Access revoked: ${revoked.grantsRevoked} chat grant(s), ${revoked.tagsRemoved} permission tag(s), ${revoked.liveContextsRevoked} live turn(s).`,
+        );
+      }
     }
     emitConfigChanged();
     return payload;
@@ -1776,7 +1805,10 @@ export class ContactsCommands {
     if (!channel) fail("--channel is required");
     if (!platformUserId) fail("--id is required");
     const linkTarget = getContact(contactRef);
-    if (linkTarget) assertPrivilegedContactWriteAuthority("contacts link", [linkTarget.id]);
+    if (linkTarget) {
+      assertPrivilegedContactWriteAuthority("contacts link", [linkTarget.id]);
+      assertIdentityNotOfBlockedContact("contacts link", linkTarget.id, linkTarget.status);
+    }
 
     try {
       const details = linkContactIdentity(contactRef, {
@@ -2099,7 +2131,12 @@ export class ContactsCommands {
     if (!source) failContactNotFound("contacts merge", sourceRef, asJson);
     // The write path throws; a preview shows the plan even when break-glass would refuse the merge
     // (a dry-run writes nothing). The admin-authority refusal still blocks the preview.
-    const mergeCheck = () => assertPrivilegedContactWriteAuthority("contacts merge", [source.id, target.id]);
+    const mergeCheck = () => {
+      assertPrivilegedContactWriteAuthority("contacts merge", [source.id, target.id]);
+      // A block is the owner's: merging into or out of a blocked contact would move its identities past the block.
+      assertIdentityNotOfBlockedContact("contacts merge", source.id, source.status);
+      assertIdentityNotOfBlockedContact("contacts merge", target.id, target.status);
+    };
     if (execute === true) mergeCheck();
     const breakGlassRefusal = execute === true ? null : previewBreakGlassRefusal(mergeCheck);
 

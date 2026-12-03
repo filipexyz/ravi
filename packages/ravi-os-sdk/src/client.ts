@@ -4093,11 +4093,13 @@ export class RaviClient {
       });
     },
     /** Block a contact */
-    block: async (contact: string): Promise<ContactsBlockReturn> => {
+    block: async (contact: string, options?: {
+      execute?: boolean;
+    }): Promise<ContactsBlockReturn> => {
       return this.transport.call({
         groupSegments: ["contacts"],
         command: "block",
-        body: { contact },
+        body: { contact, ...(options ?? {}) },
       });
     },
     /** Check contact status (alias for info) */
