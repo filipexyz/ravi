@@ -223,7 +223,14 @@ describe("store app hooks", () => {
 
   it("does not run a store app's hook from a switch alone", () => {
     install(manifestWith({}));
-    enableAppHook({ appId: "hookstore", agentId: "agent-y", hook: "prompt", enabledBy: "operator" });
+    enableAppHook({
+      appId: "hookstore",
+      agentId: "agent-y",
+      hook: "prompt",
+      enabledBy: "operator",
+      manifestSha256: "",
+      command: "",
+    });
     expect(listActiveAppHooks("agent-y", "prompt", env)).toEqual([]);
   });
 
