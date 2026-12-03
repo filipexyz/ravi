@@ -1184,7 +1184,10 @@ export class ArtifactsCommands {
     execute?: boolean,
   ) {
     const parsedArtifactVersion = artifactVersion ? parseInteger(artifactVersion, "--artifact-version") : undefined;
-    const targetPlan = validateLocalPublishTarget(target, parsedArtifactVersion, asJson);
+    // The caller's file authority comes FIRST: before the plan or the "not found" answer, which would tell a caller
+    // without Read whether a file exists. The daemon reads the bytes of a local target with its own authority.
+    const publishSource = target.trim().startsWith("art_") ? target : resolveCallerPath(target, "read");
+    const targetPlan = validateLocalPublishTarget(publishSource, parsedArtifactVersion, asJson);
     if (execute !== true) {
       // Write brake (Manual v2 7.8): publish uploads local bytes to Console
       // and (unless --no-activate) exposes them on a hosted Pages URL —
@@ -1209,9 +1212,7 @@ export class ArtifactsCommands {
       );
     }
     try {
-      // The daemon reads the bytes of a local target: the caller's file authority covers the exact path it reads.
-      const publishTarget = target.trim().startsWith("art_") ? target : resolveCallerPath(target, "read");
-      const result = await publishArtifactToConsole(publishTarget, {
+      const result = await publishArtifactToConsole(publishSource, {
         project,
         site,
         route,

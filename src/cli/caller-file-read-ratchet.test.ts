@@ -1,19 +1,22 @@
 /**
  * Ratchet for daemon-side file reads (spec cli/context): a command handler that reads a path runs in the daemon
  * with the daemon's own filesystem authority, so a read of a path the caller named must pass through
- * `resolveCallerPath` / `assertCallerFileAccess` (caller-cwd.ts). The scan is an AST scan and counts per READ, not
- * per file: every uncovered read is frozen in `caller-file-read-baseline.json` with the reason no turn reaches it,
- * counted per `<file>::<function>`. A new uncovered read, more reads in a listed function, a stale entry (the baseline
+ * `resolveCallerPath` / `assertCallerFileAccess` (caller-cwd.ts). The scan is an AST scan that follows the VALUE inside
+ * one function (see caller-file-read-scan.ts) and counts per READ, not per file: every uncovered read of a
+ * caller-derived path is frozen in `caller-file-read-baseline.json` with the reason no turn reaches it, counted per
+ * `<file>::<function>` (file relative to `src/`). Scope: `src/cli` (commands and their helpers) and `src/sdk` (gateway). A new uncovered read, more reads in a listed function, a stale entry (the baseline
  * must equal today's count: zero slack) or an entry without a reason fails. The baseline only goes down, with
  * `UPDATE_CALLER_READ_BASELINE=1 bun test src/cli/caller-file-read-ratchet.test.ts` (it refuses to raise a number).
  */
 
 import { describe, expect, it } from "bun:test";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { countUncovered, scanFileReads } from "./caller-file-read-scan.js";
 
-const COMMANDS_DIR = join(import.meta.dir, "commands");
+const SRC_DIR = join(import.meta.dir, "..");
+/** The directories scanned: the commands and their helpers, and the gateway that runs them in the daemon. */
+const SCAN_DIRS = ["cli", "sdk"];
 const BASELINE_PATH = join(import.meta.dir, "caller-file-read-baseline.json");
 
 interface Baseline {
@@ -22,11 +25,20 @@ interface Baseline {
   readonly reads: Record<string, { readonly count: number; readonly reason: string }>;
 }
 
-function scanCommands(): Record<string, number> {
-  const reads = readdirSync(COMMANDS_DIR)
-    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir)
     .sort()
-    .flatMap((name) => scanFileReads(name, readFileSync(join(COMMANDS_DIR, name), "utf8")));
+    .flatMap((name) => {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) return sourceFiles(path);
+      return name.endsWith(".ts") && !name.endsWith(".test.ts") && !name.endsWith(".d.ts") ? [path] : [];
+    });
+}
+
+function scanCommands(): Record<string, number> {
+  const reads = SCAN_DIRS.flatMap((dir) => sourceFiles(join(SRC_DIR, dir))).flatMap((path) =>
+    scanFileReads(relative(SRC_DIR, path), readFileSync(path, "utf8")),
+  );
   return countUncovered(reads);
 }
 
@@ -106,10 +118,219 @@ describe("scanner (self-tests: what covers a read and what evades it)", () => {
   });
 
   it("an alias of the check, an aliased read and a read in an arrow still count correctly", () => {
-    const aliasCheck = `import { resolveCallerPath as guard } from "../caller-cwd.js";\nfunction a(p: string) { guard(p); return readFileSync(p); }`;
+    const aliasCheck = `import { resolveCallerPath as guard } from "../caller-cwd.js";\nfunction a(p: string) { const r = guard(p); return readFileSync(r); }`;
     expect(countUncovered(scanFileReads("x.ts", `${imports}${aliasCheck}`))).toEqual({});
     const aliasRead = `import { readFileSync as rd } from "node:fs";\nfunction a(p: string) { return rd(p); }`;
     expect(countUncovered(scanFileReads("x.ts", aliasRead))).toEqual({ "x.ts::a": 1 });
     expect(uncovered(`const send = (p: string) => readFileSync(p);`)).toEqual({ "x.ts::send": 1 });
+  });
+});
+
+describe("scanner (flow: the checked value is the value that is read)", () => {
+  const imports = `import { readFileSync } from "node:fs";\nimport { resolveCallerPath, assertCallerFileAccess } from "../caller-cwd.js";\n`;
+  const uncovered = (body: string) => countUncovered(scanFileReads("x.ts", `${imports}${body}`));
+
+  it("the value the check returned is covered; its alias is covered too", () => {
+    expect(
+      uncovered(`function a(p: string) { const r = resolveCallerPath(p, "read"); return readFileSync(r); }`),
+    ).toEqual({});
+    expect(
+      uncovered(
+        `function a(p: string) { const r = resolveCallerPath(p, "read"); const q = r; return readFileSync(q); }`,
+      ),
+    ).toEqual({});
+    expect(uncovered(`function a(p: string) { return readFileSync(resolveCallerPath(p, "read")); }`)).toEqual({});
+  });
+
+  it("checking one value and reading another is NOT covered (check p, read q)", () => {
+    expect(
+      uncovered(`function a(p: string, q: string) { resolveCallerPath(p, "read"); return readFileSync(q); }`),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(`function a(p: string, q: string) { const r = resolveCallerPath(p, "read"); return readFileSync(q); }`),
+    ).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("a check after the read, or a derived value of an unchecked name, is NOT covered", () => {
+    expect(uncovered(`function a(p: string) { const d = readFileSync(p); resolveCallerPath(p); return d; }`)).toEqual({
+      "x.ts::a": 1,
+    });
+    expect(uncovered(`function a(p: string) { const q = p + ".md"; return readFileSync(q); }`)).toEqual({
+      "x.ts::a": 1,
+    });
+  });
+
+  it("assertCallerFileAccess covers the very name it was given", () => {
+    expect(uncovered(`function a(p: string) { assertCallerFileAccess(p, "read"); return readFileSync(p); }`)).toEqual(
+      {},
+    );
+    expect(
+      uncovered(`function a(p: string, q: string) { assertCallerFileAccess(p, "read"); return readFileSync(q); }`),
+    ).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("a local function that only has the check's name does not cover", () => {
+    const src = `import { readFileSync } from "node:fs";\nfunction resolveCallerPath(p: string) { return p; }\nfunction a(p: string) { return readFileSync(resolveCallerPath(p)); }`;
+    expect(countUncovered(scanFileReads("x.ts", src))).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("a read of a literal or of a module constant is not a caller path and is not counted", () => {
+    expect(uncovered(`const ROOT = "/etc/ravi";\nfunction a() { return readFileSync(ROOT); }`)).toEqual({});
+    expect(uncovered(`function a() { return readFileSync("/etc/hosts"); }`)).toEqual({});
+  });
+
+  it("the evasions the presence scan missed are counted: require, Bun alias, import { file }, reader spawn", () => {
+    const count = (src: string) => countUncovered(scanFileReads("x.ts", src));
+    expect(count(`const fs = require("node:fs");\nfunction a(p: string) { return fs.readFileSync(p); }`)).toEqual({
+      "x.ts::a": 1,
+    });
+    expect(count(`const { readFileSync } = require("fs");\nfunction a(p: string) { return readFileSync(p); }`)).toEqual(
+      {
+        "x.ts::a": 1,
+      },
+    );
+    expect(count(`const B = Bun;\nasync function a(p: string) { return B.file(p).text(); }`)).toEqual({ "x.ts::a": 1 });
+    expect(count(`import { file } from "bun";\nasync function a(p: string) { return file(p).text(); }`)).toEqual({
+      "x.ts::a": 1,
+    });
+    expect(
+      count(`import { spawnSync } from "node:child_process";\nfunction a(p: string) { return spawnSync("cat", [p]); }`),
+    ).toEqual({
+      "x.ts::a": 1,
+    });
+    expect(count(`function a(p: string) { return Bun.spawn(["cat", p]); }`)).toEqual({ "x.ts::a": 1 });
+    expect(
+      count(`import { exec } from "node:child_process";\nfunction a(p: string) { return exec("cat " + p); }`),
+    ).toEqual({
+      "x.ts::a": 1,
+    });
+  });
+
+  it("a spawn of a command that is not a reader is not a read", () => {
+    expect(
+      countUncovered(
+        scanFileReads(
+          "x.ts",
+          `import { spawnSync } from "node:child_process";\nfunction a(p: string) { return spawnSync("git", ["status"]); }`,
+        ),
+      ),
+    ).toEqual({});
+  });
+});
+
+describe("scanner (flow: the false greens a security review proved)", () => {
+  const imports = `import { readFileSync } from "node:fs";\nimport { resolve, join } from "node:path";\nimport { resolveCallerPath } from "../caller-cwd.js";\n`;
+  const uncovered = (body: string) => countUncovered(scanFileReads("x.ts", `${imports}${body}`));
+
+  it("a check of one property does not cover another property of the same options object", () => {
+    expect(
+      uncovered(
+        `function a(opts: { a: string; b: string }) { resolveCallerPath(opts.a); return readFileSync(opts.b); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(
+        `function a(opts: { a: string; b: string }) { const ok = resolveCallerPath(opts.a); return readFileSync(opts.b); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(
+        `function a(opts: { a: string; b: string }) { const r = resolveCallerPath(opts.a); return readFileSync(r) + readFileSync(opts.a); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("a checked property is its own value: opts.a checked does not cover opts.b, and does cover opts.a", () => {
+    const imp = `import { assertCallerFileAccess } from "../caller-cwd.js";\n`;
+    const count = (body: string) => countUncovered(scanFileReads("x.ts", `${imports}${imp}${body}`));
+    expect(
+      count(
+        `function a(opts: { a: string; b: string }) { opts.a = resolveCallerPath(opts.a); return readFileSync(opts.b); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      count(
+        `function a(opts: { a: string; b: string }) { opts.a = resolveCallerPath(opts.a); return readFileSync(opts.a); }`,
+      ),
+    ).toEqual({});
+    expect(
+      count(
+        `function a(opts: { a: string; b: string }) { assertCallerFileAccess(opts.a, "read"); return readFileSync(opts.b); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      count(
+        `function a(opts: { a: string; b: string }) { assertCallerFileAccess(opts.a, "read"); return readFileSync(opts.a); }`,
+      ),
+    ).toEqual({});
+  });
+
+  it("a conditional, comma or array that only CONTAINS the check does not make the other branch checked", () => {
+    expect(
+      uncovered(
+        `function a(p: string, flag: boolean) { const q = flag ? resolveCallerPath(p) : p; return readFileSync(q); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(
+        `function a(p: string, o: string) { const [x, y] = [resolveCallerPath(p), o]; return readFileSync(y); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(`function a(p: string, q: string) { const r = (resolveCallerPath(p), q); return readFileSync(r); }`),
+    ).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("a reassignment after the check forgets it", () => {
+    expect(uncovered(`function a(p: string) { let q = resolveCallerPath(p); q = p; return readFileSync(q); }`)).toEqual(
+      { "x.ts::a": 1 },
+    );
+  });
+
+  it("a check that does not dominate the read does not cover it (no braces, other branch, after the read)", () => {
+    expect(uncovered(`function a(p: string) { if (false) resolveCallerPath(p); return readFileSync(p); }`)).toEqual({
+      "x.ts::a": 1,
+    });
+    expect(
+      uncovered(
+        `function a(p: string, f: boolean) { let r = p; if (f) { r = resolveCallerPath(p); } return readFileSync(r); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(`function a(p: string) { try { resolveCallerPath(p); } catch {} return readFileSync(p); }`),
+    ).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("a bare resolveCallerPath(p) does not make a RAW read of p covered (the read resolves against the daemon's cwd)", () => {
+    expect(uncovered(`function a(p: string) { resolveCallerPath(p); return readFileSync(p); }`)).toEqual({
+      "x.ts::a": 1,
+    });
+  });
+
+  it("what is legitimate stays covered: the returned value, a pure path of it, a constant part, a null branch", () => {
+    expect(
+      uncovered(`function a(p: string) { const r = resolveCallerPath(p); return readFileSync(resolve(r)); }`),
+    ).toEqual({});
+    expect(
+      uncovered(
+        `function a(p: string) { const dir = resolve(resolveCallerPath(p)); return readFileSync(join(dir, "index.md")); }`,
+      ),
+    ).toEqual({});
+    expect(
+      uncovered(
+        `function a(p?: string) { const q = p ? resolveCallerPath(p) : undefined; return q ? readFileSync(q) : null; }`,
+      ),
+    ).toEqual({});
+    expect(
+      uncovered(
+        `function a(opts: { file: string }) { const f = resolveCallerPath(opts.file); return readFileSync(f); }`,
+      ),
+    ).toEqual({});
+    // a part that comes from the caller is not a constant: join(checked, rel) is a new value.
+    expect(
+      uncovered(
+        `function a(p: string, rel: string) { const dir = resolveCallerPath(p); return readFileSync(join(dir, rel)); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
   });
 });

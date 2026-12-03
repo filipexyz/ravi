@@ -156,15 +156,34 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   break-glass OR a held relay (`relayNarrowing` without
   `relayCallerUnrestricted`). A held relay carries no `deny_*` marks, so a
   check on break-glass limits alone let it read outside the session workspace.
-  Both stay in the session workspace and temp. The ratchet counts per READ, not per
-  file or command: `src/cli/caller-file-read-scan.ts` is an AST scan of
-  `src/cli/commands/*.ts` and a read is covered only when a function that encloses it
-  (the handler or the helper it sits in) calls `resolveCallerPath` or
-  `assertCallerFileAccess`. Every uncovered read is frozen in
-  `src/cli/caller-file-read-baseline.json`, per `<file>::<function>`, with the reason no
-  turn reaches it, in `src/cli/caller-file-read-ratchet.test.ts`; a new uncovered read, a
-  higher count, a stale entry (zero slack) or an entry without a reason fails, and the
-  baseline only goes down (`UPDATE_CALLER_READ_BASELINE=1` refuses to raise a number).
+  Both stay in the session workspace and temp. The ratchet counts per READ of a
+  CALLER-DERIVED path and follows the VALUE, not the presence of a check:
+  `src/cli/caller-file-read-scan.ts` is an AST scan of `src/cli/**` and `src/sdk/**`. A
+  path is caller-derived when it comes from a function parameter or from a value built from
+  one; a read of a literal or of a module constant is not counted. A value is known by its
+  access path: `opts.a` and `opts.b` are different values, and a check of one does not cover
+  the other. A read is covered only when every caller-derived access path in its path
+  argument is CHECKED at the read: the value `resolveCallerPath` returned (inline, or
+  assigned to a name), an alias of it, a pure path of it (`resolve(checked)`,
+  `join(checked, "file.md")` with parts that carry nothing of the caller), a conditional or
+  `||`/`??` whose every branch is checked, or the very value passed to
+  `assertCallerFileAccess`. Only a statement that DOMINATES the read sets this state (a
+  statement of a block that encloses the read, before the statement that holds it: not a
+  branch of an `if`, not a `try` body, not after the read), and a reassignment forgets it.
+  A bare `resolveCallerPath(p)` does NOT make a raw read of `p` covered (the check resolves
+  against the caller's cwd, the read against the daemon's); a conditional with an unchecked
+  branch, a comma or array that only contains the check, checking `p` and reading `q`,
+  checking after the read, and a local function that only has the check's name (the check
+  counts only when imported from `caller-cwd`) do not cover either. Reads seen:
+  `node:fs` and `fs/promises` by import, `require`, dynamic import, namespace or
+  destructuring, `Bun.file` (also `import { file } from "bun"` and `const B = Bun`), and the
+  spawn of a reader command (`cat`, `cp`, `head`, `tar`, ...; a spawn whose command is built
+  from a value counts as a read of that value). Every uncovered read is frozen in
+  `src/cli/caller-file-read-baseline.json`, per `<file>::<function>` (file relative to
+  `src/`), with the reason no turn reaches it, in `src/cli/caller-file-read-ratchet.test.ts`;
+  a new uncovered read, a higher count, a stale entry (zero slack) or an entry without a
+  reason fails, and the baseline only goes down (`UPDATE_CALLER_READ_BASELINE=1` refuses to
+  raise a number).
   `agenda --file` (also refused over the gateway), `audio --text-file` (confined to the
   caller's cwd, not the daemon's), `apps install --from`, `apps index sign` (file and
   `--key`), `bridge enroll`, `slack canvas-create --markdown-file`, `slack canvas-artifact-publish
@@ -187,12 +206,20 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   context, or a session without a cwd) nothing is a workspace: only the session temp
   directory is reachable (none without a session), and the refusal says the workspace is unknown. The
   caller's declared cwd never stands in for it (fail closed).
-- What the ratchet does NOT see, on purpose: the scan is intraprocedural, so a read in a helper
-  that every caller guards (`readDestinationSshConfig`, `checkLocalPath`) is frozen in the
-  baseline with that reason rather than proved; `require("node:fs")` and a read done in an
-  auxiliary module (`src/pages/ship.ts`, the bridge and app plan builders) are not scanned; a call
-  that only appears in a comment or a string does not count, and a check imported under an alias
-  does. The behavior tests in `daemon-file-read-access.test.ts` (media, audio, apps install and
+- What the ratchet does NOT see, on purpose: the flow is inside ONE function. A value that
+  crosses a function or a module is not followed, so a read in a helper that every caller
+  guards (`readDestinationSshConfig`, `checkLocalPath`) is frozen in the baseline with that
+  reason, which the scan does NOT prove (the behavior tests pin the callers instead); a
+  module variable assigned in another function, a class field set by the constructor and
+  `process.env` are not caller parameters and are not counted; WRITES of a caller path
+  (`writeFileSync`, `rm`, `mkdir`, `rename`, `--out`) are not seen (the behavior tests pin
+  `--out`); a path rebuilt from strings (`p + ".md"`, a template) counts as derived from `p`
+  and is covered only if `p` was checked; a read through a library that opens files for you
+  (a YAML or archive loader handed the path) is not a read of the scan; `src/apps`,
+  `src/artifacts`, `src/pages` and the other directories outside `src/cli` and `src/sdk` are
+  NOT scanned (their helpers receive a path the command layer resolved): that is an open
+  gap, listed in the backlog. A call that only appears in a comment or a string does not
+  count. The behavior tests in `daemon-file-read-access.test.ts` (media, audio, apps install and
   sign, bridge enroll, slack canvas, sdk check, credential destinations) are what pin each
   command. Reads by reference that only the operator's terminal reaches
   (`runtime credentials add --auth-profile`, `import --from-codex-home`,
