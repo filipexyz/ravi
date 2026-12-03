@@ -24,6 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { semver } from "bun";
 import packageInfo from "../../../package.json" with { type: "json" };
 import { isExactVersion, satisfiesRange } from "../composition.js";
+import { disableAppHooks } from "../hooks/bindings.js";
 import { DIRECTORY_SKIPLIST, discoverAppManifests, readAppManifestFile } from "../service.js";
 import { classifyAppManifest, type ClassifyOptions } from "./classify.js";
 import {
@@ -640,6 +641,11 @@ export function commitChange(prepared: PreparedChange, ctx: StoreOperationContex
     previous,
   };
   writeReceipt(receipt, ctx.env);
+  // An agent the app is no longer shown to loses what an owner switched on for it (a tool-after hook is a binding):
+  // allowing the app again later must not bring the old switch back without a new approval.
+  for (const agent of previousReceipt?.exposedTo ?? []) {
+    if (!receipt.exposedTo.includes(agent)) disableAppHooks({ appId: plan.id, agentId: agent });
+  }
   pruneOldPackages(receipt, ctx);
   return receipt;
 }
@@ -881,6 +887,8 @@ export function uninstallApp(
   const receipt = readReceipt(id, ctx.env);
   if (!receipt) throw new AppStoreError("APP_NOT_INSTALLED", `${id} is not installed from the store.`, 1, { id });
   untrustApp(id, ctx.env);
+  // Nothing of the app stays switched on for any agent once it is gone.
+  disableAppHooks({ appId: id });
   const trash = join(
     appStoreRoot(ctx.env),
     "trash",
@@ -930,6 +938,8 @@ export function setExposure(
     exposedTo: exposed ? [...receipt.exposedTo, agent].sort() : receipt.exposedTo.filter((entry) => entry !== agent),
   };
   writeReceipt(next, ctx.env);
+  // Taking the app away from an agent takes its switched-on hooks away too (a re-allow starts without them).
+  if (!exposed) disableAppHooks({ appId: id, agentId: agent });
   return { receipt: next, changed: true };
 }
 

@@ -7,11 +7,18 @@ import type { AppAllowGrantPlan } from "../../permissions/grant-requests/types.j
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { getAppManifest } from "../service.js";
 import { classifyAppManifest } from "../store/classify.js";
-import { commitChange, prepareLocalInstall, setExposure } from "../store/install.js";
+import { commitChange, prepareLocalInstall, setExposure, uninstallApp } from "../store/install.js";
 import { readReceipt } from "../store/receipts.js";
 import type { RaviAppManifest, RaviAppManifestRecord } from "../types.js";
-import { listActiveAppHooks, listAllActiveAppHooks } from "./activation.js";
-import { clearAppHookMutes, disableAppHooks, enableAppHook, muteAppHook, unmuteAppHook } from "./bindings.js";
+import { listActiveAppHooks, listAllActiveAppHooks, listRunnableBindings } from "./activation.js";
+import {
+  clearAppHookMutes,
+  disableAppHooks,
+  enableAppHook,
+  listAppHookBindings,
+  muteAppHook,
+  unmuteAppHook,
+} from "./bindings.js";
 import { hookGrantsOf, promptHookOf, validateAppHooks } from "./manifest.js";
 import { type AppPromptHookTraceEvent, withAppPromptHooks } from "./prompt-preamble.js";
 import { runAppPromptHook } from "./runner.js";
@@ -255,6 +262,82 @@ describe("store app hooks", () => {
     expect(changed.plan.grantsDiff?.hooks.changed).toEqual(["prompt"]);
     const dropped = { ...manifestWith({}), hooks: undefined } as unknown as RaviAppManifest;
     expect(prepareLocalInstall(appDir(dropped), {}, { env }).plan.grantsDiff?.hooks.removed).toEqual(["prompt"]);
+  });
+
+  /** A store app (class `code`, installed with --allow-code) whose tool-after hook runs a command. */
+  function installToolAfterApp() {
+    const manifest = {
+      ...manifestWith({}),
+      operations: {
+        "hookstore.prompt": { interface: "script", script: "hooks/prompt.js", mutating: false },
+        "hookstore.after": { interface: "cli", command: "ravi apps list", mutating: false },
+      },
+      hooks: {
+        prompt: { operation: "hookstore.prompt", timeoutMs: 800 },
+        toolAfter: { operation: "hookstore.after", timeoutMs: 800 },
+      },
+    } as unknown as RaviAppManifest;
+    install(manifest, ECHO_SCRIPT, true);
+  }
+  const bindToolAfter = () =>
+    enableAppHook({
+      appId: "hookstore",
+      agentId: "agent-x",
+      hook: "toolAfter",
+      enabledBy: "owner",
+      manifestSha256: "sha",
+      command: "ravi apps list",
+    });
+
+  it("runs a store app's tool-after hook only while the app is installed and shown to that agent", () => {
+    installToolAfterApp();
+    expect(readReceipt("hookstore", env)?.class).toBe("code");
+    // Switched on while the app is not shown to the agent: it does not run, whatever the binding says.
+    bindToolAfter();
+    expect(listAppHookBindings({ agentId: "agent-x" })).toHaveLength(1);
+    expect(listRunnableBindings("agent-x", "toolAfter", env)).toEqual([]);
+    setExposure("hookstore", "agent-x", true, { env });
+    bindToolAfter();
+    expect(listRunnableBindings("agent-x", "toolAfter", env).map((entry) => entry.appId)).toEqual(["hookstore"]);
+    // Another agent has no binding, and a store app's prompt hook is still not run from a binding.
+    expect(listRunnableBindings("agent-y", "toolAfter", env)).toEqual([]);
+    expect(listActiveAppHooks("agent-x", "toolAfter", env).map((entry) => entry.appId)).toEqual(["hookstore"]);
+  });
+
+  it("takes a store app's switched-on hooks away with the exposure, and a new allow does not bring them back", () => {
+    installToolAfterApp();
+    setExposure("hookstore", "agent-x", true, { env });
+    bindToolAfter();
+    expect(listRunnableBindings("agent-x", "toolAfter", env)).toHaveLength(1);
+    setExposure("hookstore", "agent-x", false, { env });
+    expect(listAppHookBindings({ agentId: "agent-x" })).toEqual([]);
+    setExposure("hookstore", "agent-x", true, { env });
+    expect(listRunnableBindings("agent-x", "toolAfter", env)).toEqual([]);
+  });
+
+  it("takes them away when an update clears the exposure and when the app is uninstalled", () => {
+    installToolAfterApp();
+    setExposure("hookstore", "agent-x", true, { env });
+    bindToolAfter();
+    // The update changes what the hook runs: grants differ, the exposure is cleared, the binding goes with it.
+    const changed = {
+      ...manifestWith({}),
+      operations: {
+        "hookstore.prompt": { interface: "script", script: "hooks/prompt.js", mutating: false },
+        "hookstore.after": { interface: "cli", command: "ravi apps show", mutating: false },
+      },
+      hooks: {
+        prompt: { operation: "hookstore.prompt", timeoutMs: 800 },
+        toolAfter: { operation: "hookstore.after", timeoutMs: 800 },
+      },
+    } as unknown as RaviAppManifest;
+    commitChange(prepareLocalInstall(appDir(changed), { allowCode: true }, { env }), { env });
+    expect(listAppHookBindings({ agentId: "agent-x" })).toEqual([]);
+    setExposure("hookstore", "agent-x", true, { env });
+    bindToolAfter();
+    expect(listAppHookBindings({ agentId: "agent-x" })).toHaveLength(1);
+    uninstallApp("hookstore", { env });
+    expect(listAppHookBindings()).toEqual([]);
   });
 
   it("clears the exposure when an update changes only what the hook's script does, and the hook stops until allowed again", () => {

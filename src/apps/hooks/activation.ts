@@ -4,6 +4,7 @@
  * (`ravi apps allow`), unless the hook was switched off for that agent. A wildcard grant never counts as either:
  * only the exposure the owner approved for that agent, or the hook the operator switched on.
  */
+import { storeExposureFor } from "../store/gate.js";
 import { listReceipts, readReceipt } from "../store/receipts.js";
 import { type AppHookBinding, isAppHookMuted, listAppHookBindings } from "./bindings.js";
 import type { AppHookActivation, AppHookName } from "./types.js";
@@ -50,16 +51,36 @@ export function listExposedStoreHooks(
   return out;
 }
 
+/**
+ * Whether a switched-on binding runs now. A local app's does. A store app's prompt hook follows its exposure, never a
+ * binding; any other hook of a store app (`toolAfter`) needs its binding AND the app still active and shown to that
+ * agent, read at the moment of use: an exposure that was taken away, a quarantine or an uninstall stops it at once.
+ */
+export function bindingRuns(binding: AppHookBinding, env: NodeJS.ProcessEnv = process.env): boolean {
+  const exposure = storeExposureFor(binding.appId, binding.agentId, env);
+  if (exposure === "not-store") return true;
+  return binding.hook !== "prompt" && exposure === "exposed";
+}
+
+/** The switched-on bindings of `hook` for `agentId` that run now (see `bindingRuns`). */
+export function listRunnableBindings(
+  agentId: string,
+  hook: AppHookName,
+  env: NodeJS.ProcessEnv = process.env,
+): AppHookBinding[] {
+  return listAppHookBindings({ agentId })
+    .filter((binding) => binding.hook === hook)
+    .filter((binding) => bindingRuns(binding, env));
+}
+
 /** Every hook that runs for `agentId`: the switched-on local apps plus the exposed store apps (once per app). */
 export function listActiveAppHooks(
   agentId: string,
   hook: AppHookName,
   env: NodeJS.ProcessEnv = process.env,
 ): ActiveAppHook[] {
-  const switched = listAppHookBindings({ agentId })
-    .filter((binding) => binding.hook === hook)
-    // A store app never runs from a switch: its hook follows the exposure the owner approved.
-    .filter((binding) => !isStoreApp(binding.appId, env))
+  const switched = listRunnableBindings(agentId, hook, env)
+    // A store app's prompt hook never runs from a switch: it follows the exposure the owner approved.
     .map((binding): ActiveAppHook => ({ ...binding, via: "hooks-on" }));
   const exposed = listExposedStoreHooks(agentId, hook, env);
   const seen = new Set(switched.map((entry) => entry.appId));
@@ -69,7 +90,7 @@ export function listActiveAppHooks(
 /** Every hook that runs on any agent, for `apps hooks list`: the switched-on local apps and the exposed store apps. */
 export function listAllActiveAppHooks(env: NodeJS.ProcessEnv = process.env): ActiveAppHook[] {
   const out: ActiveAppHook[] = listAppHookBindings()
-    .filter((binding) => !isStoreApp(binding.appId, env))
+    .filter((binding) => bindingRuns(binding, env))
     .map((binding): ActiveAppHook => ({ ...binding, via: "hooks-on" }));
   const agents = new Set<string>();
   for (const receipt of listReceipts(env)) for (const agent of receipt.exposedTo) agents.add(agent);
