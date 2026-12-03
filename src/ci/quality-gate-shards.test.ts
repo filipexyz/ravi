@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { YAML } from "bun";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 type WorkflowJob = {
@@ -108,6 +108,8 @@ it("Quality Gate fails unless every gated job succeeded", () => {
 const gateVerdict = (needs: Record<string, { result: string; outputs?: object }>) => {
   const verdict = workflow.jobs["quality-gate"]!.steps!.find((step) => step.env?.NEEDS === "${{ toJSON(needs) }}")!;
   const program = verdict.run!.match(/jq -e '([\s\S]*?)' > \/dev\/null/)![1]!;
+  // A change to the shape of the step must not turn the extraction into a program that passes by accident.
+  expect(program).toContain("docs-only");
   const run = spawnSync("jq", ["-e", program], { input: JSON.stringify(needs) });
   return run.status === 0;
 };
@@ -148,6 +150,49 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
   expect(gateVerdict(codeNeeds("false", { "docs-tests": "success" }))).toBe(false);
 });
 
+// The fast path of a documentation-only pull request skips the test shards, so every test that READS one of the
+// markdown files it may change must run in `test:docs`. This ratchet finds the candidate readers by text: a test
+// file that reads files (`readFileSync`, `readFile`, `Bun.file`, `readdir`, `existsSync`), resolves from the repository
+// (`import.meta.dir`/`url`, `repoRoot`, `REPO`, `process.cwd()`) and names an allowed path (`docs/`, `.mdx`,
+// `.ravi/specs`, `SKILL.md`, `/skills`, `README.md`, `AGENTS.md`, `CLAUDE.md`). A candidate must be selected by
+// `test:docs` or be listed below WITH the reason it does not read an allowed file. A new reader that is in neither fails.
+const NOT_DOC_READERS: Record<string, string> = {
+  "src/ci/quality-gate-shards.test.ts": "reads ci.yml and package.json, and names the allowed paths only as test data",
+  "src/runtime/session-trace.test.ts": "writes its own AGENTS.md fixtures into a temporary directory",
+  "src/sdk/client-codegen/committed-artifacts-merge.test.ts": "reads the generated SDK and openapi files, not markdown",
+};
+const docsScriptSelects = (file: string) => {
+  const script = pkg.scripts["test:docs"]!;
+  const tokens = script
+    .split(/\s+/)
+    .map((token) => token.replace(/;+$/, ""))
+    .filter((token) => token.startsWith("src/") || token.startsWith("scripts/"));
+  return tokens.some((token) => (token.endsWith("/") ? file.startsWith(token) : token === file));
+};
+const listTests = (dir: string): string[] =>
+  readdirSync(resolve(root, dir)).flatMap((name) => {
+    const rel = `${dir}/${name}`;
+    if (name === "node_modules" || name.startsWith(".")) return [];
+    const stat = statSync(resolve(root, rel));
+    if (stat.isDirectory()) return listTests(rel);
+    return /\.test\.ts$/.test(name) ? [rel] : [];
+  });
+const READS_FILES = /readFileSync|readFile\(|Bun\.file|readdirSync|readdir\(|existsSync/;
+const FROM_THE_REPO = /import\.meta\.(dir|url)|__dirname|process\.cwd\(\)|repoRoot|REPO_ROOT|\bREPO\b/;
+const NAMES_AN_ALLOWED_PATH =
+  /docs\/|\.mdx\b|\.ravi\/specs|SKILL\.md|\/skills\b|README\.md|AGENTS\.md|CLAUDE\.md|CONTRIBUTING\.md/;
+it("every test that reads an allowed documentation file runs in `test:docs` (or says why it does not)", () => {
+  const candidates = [...listTests("src"), ...listTests("scripts")].filter((file) => {
+    const text = readFileSync(resolve(root, file), "utf8");
+    return READS_FILES.test(text) && FROM_THE_REPO.test(text) && NAMES_AN_ALLOWED_PATH.test(text);
+  });
+  expect(candidates.length).toBeGreaterThan(5);
+  const missing = candidates.filter((file) => !docsScriptSelects(file) && !(file in NOT_DOC_READERS));
+  expect(missing, `a documentation-only pull request skips the shards: add these tests to test:docs`).toEqual([]);
+  // An exemption that no longer matches is stale.
+  for (const file of Object.keys(NOT_DOC_READERS)) expect(candidates, file).toContain(file);
+});
+
 // The path rule of `changes`: documentation only means EVERY changed file is markdown in an allowed place.
 const docsPattern = () => {
   const paths = workflow.jobs.changes!.steps!.find((step) => step.id === "paths") as { run: string };
@@ -184,6 +229,8 @@ it("`changes` calls a pull request documentation only just for markdown docs, sp
 
 it("a pull request that changes the workflow itself, or has no diff, is never documentation only", () => {
   const paths = workflow.jobs.changes!.steps!.find((step) => step.id === "paths") as { run: string };
+  // A rename counts by its old path too: code moved to a `docs/...md` path must not look like documentation only.
+  expect(paths.run).toContain("git diff --name-only --no-renames HEAD^1 HEAD");
   // `all()` (a push, a manual run, no diff, an error) turns docs-only off.
   expect(paths.run).toContain('echo "docs-only=false"');
   expect(paths.run).toContain('if [ "$EVENT" != "pull_request" ]; then all; exit 0; fi');

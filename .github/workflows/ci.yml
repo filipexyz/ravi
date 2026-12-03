@@ -58,7 +58,8 @@ jobs:
           all() { { echo "sdk-node18=true"; echo "launcher=true"; echo "preload=true"; echo "docs-only=false"; } >> "$GITHUB_OUTPUT"; }
           if [ "$EVENT" != "pull_request" ]; then all; exit 0; fi
           # The merge commit of a pull request has the base as first parent: the diff is the pull request's own.
-          if ! files=$(git diff --name-only HEAD^1 HEAD 2>/dev/null) || [ -z "$files" ]; then all; exit 0; fi
+          # `--no-renames`: a file moved INTO a documentation path is a deletion of code plus an addition, and both paths count.
+          if ! files=$(git diff --name-only --no-renames HEAD^1 HEAD 2>/dev/null) || [ -z "$files" ]; then all; exit 0; fi
           echo "$files"
           common='^(\.github/workflows/ci\.yml|package\.json|bun\.lock|tsconfig[^/]*\.json)$'
           match() { if echo "$files" | grep -Eq "$1|$common"; then echo true; else echo false; fi; }
