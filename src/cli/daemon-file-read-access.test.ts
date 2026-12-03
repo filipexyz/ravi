@@ -137,6 +137,28 @@ describe("daemon-side file reads follow the caller's file authority", () => {
     }
   });
 
+  it("keeps a held relay inside the session workspace too (the predicate that lets it escape the sandbox)", async () => {
+    // A relay whose caller does not cover the agent (`relayNarrowing` without
+    // `relayCallerUnrestricted`) carries no deny_* marks, yet it is held below the
+    // agent and may take a literal `ravi ...` call out of the Codex sandbox.
+    const base = context(workspace, SESSION, "mutate:media:send", "use:tool:Read");
+    const heldRelay: ToolContext = {
+      ...base,
+      context: { ...base.context!, metadata: { relayNarrowing: true } },
+    };
+    const refused = await failure(() => runWithContext(heldRelay, () => send(operatorFile)));
+    expect(refused.code).toBe("PERMISSION_DENIED");
+    const own = await failure(() => runWithContext(heldRelay, () => send(inside)));
+    expect(own.code).toBe("WRITE_REQUIRES_EXECUTE");
+    // An unrestricted relay (the operator's own) keeps reading where Read allows.
+    const unrestricted: ToolContext = {
+      ...base,
+      context: { ...base.context!, metadata: { relayNarrowing: true, relayCallerUnrestricted: true } },
+    };
+    const allowed = await failure(() => runWithContext(unrestricted, () => send(operatorFile)));
+    expect(allowed.code).toBe("WRITE_REQUIRES_EXECUTE");
+  });
+
   it("does not narrow the operator", async () => {
     const error = await failure(() => runWithContext(operator(), () => send(operatorFile)));
     expect(error.code).toBe("WRITE_REQUIRES_EXECUTE");

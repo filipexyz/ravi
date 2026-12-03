@@ -20,11 +20,8 @@
 
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import {
-  isActorBreakGlassLimited,
-  providerConfigWriteDenial,
-  providerFileReadDenial,
-} from "../permissions/provider-config-paths.js";
+import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
+import { providerConfigWriteDenial, providerFileReadDenial } from "../permissions/provider-config-paths.js";
 import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
 import { getContext } from "./context.js";
 import { CliExpectedError } from "./expected-error.js";
@@ -75,6 +72,10 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
   const can = (permission: string, objectType: string, objectId: string) =>
     canWithCapabilityContext(context, permission, objectType, objectId);
   const tool = mode === "write" ? "Write" : "Read";
+  // The same predicate that lets a held Codex turn take a literal `ravi ...` call
+  // out of its sandbox (`canEscalateRestrictedRaviCli`): a person held below the
+  // agent's break-glass, or a held relay. Both stay in the session workspace.
+  const held = isTurnHeldBelowAgent(context);
   const allowed = can("use", "tool", tool) || can("execute", "executable", "*") || can("admin", "system", "*");
   const denial = !allowed
     ? `Permission denied: this context cannot ${mode} local files (${path}); it needs use:tool:${tool}`
@@ -85,15 +86,15 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
           targets: [path],
           // A limited person's workspace is the authenticated session's, never the cwd the
           // caller declares (`x-ravi-cwd` is chosen by the caller: a `cd` would move it).
-          cwd: isActorBreakGlassLimited(context) ? authenticatedSessionWorkspace(context) : getCallerCwd(),
-          restrictToWorkspace: isActorBreakGlassLimited(context),
+          cwd: held ? authenticatedSessionWorkspace(context) : getCallerCwd(),
+          restrictToWorkspace: held,
         })
       : providerFileReadDenial({
           can,
           agentId: ctx?.agentId ?? context.agentId,
           targets: [path],
-          cwd: isActorBreakGlassLimited(context) ? authenticatedSessionWorkspace(context) : getCallerCwd(),
-          restrictToWorkspace: isActorBreakGlassLimited(context),
+          cwd: held ? authenticatedSessionWorkspace(context) : getCallerCwd(),
+          restrictToWorkspace: held,
         });
   if (denial) {
     throw new CliExpectedError(denial, "PERMISSION_DENIED", 1, "Ask the operator for file access, or use stdout");
