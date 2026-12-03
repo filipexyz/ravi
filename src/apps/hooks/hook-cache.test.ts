@@ -398,3 +398,55 @@ describe("blocks the live runtime already read", () => {
     expect(collapseDeliveredBlocks("solo", LIVE, blocks).size).toBe(0);
   });
 });
+
+describe("an answer built with the hook's own key (PR 6)", () => {
+  beforeEach(() => resetAppHookCaches());
+
+  function keyed(r: ReturnType<typeof rig>, issued: boolean) {
+    const manifest = record("crm");
+    const withKey = {
+      ...manifest,
+      manifest: {
+        ...(manifest.manifest as Record<string, unknown>),
+        context: { allow: ["execute:group:bases"] },
+        hooks: { prompt: { operation: "crm.prompt", context: true } },
+      },
+    } as unknown as RaviAppManifestRecord;
+    return {
+      ...r.deps,
+      manifest: () => withKey,
+      isLoopTurn: () => false,
+      issueKey: () =>
+        issued
+          ? {
+              ok: true as const,
+              key: {
+                contextKey: "rctx_k",
+                contextId: "ctx_k",
+                capabilities: ["execute:group:bases"],
+                dropped: [],
+                revoke: () => {},
+              },
+            }
+          : { ok: false as const, reason: "this turn grants none of the app's context.allow" },
+    };
+  }
+
+  it("is never cached: the key carries this turn's authority, so the next turn calls the app again", async () => {
+    const r = rig(() => ({ blocks: [BLOCK], cache: { ttlSec: 600, scope: "agent" } }));
+    const deps = keyed(r, true);
+    await withAppPromptHooks(prompt(), ctx, deps);
+    await withAppPromptHooks(prompt("de novo"), ctx, deps);
+    expect(r.calls).toBe(2);
+    expect(r.traces.map((event) => event.cache)).toEqual(["none", "none"]);
+  });
+
+  it("an answer built without a key (the turn lent none) is cached as usual", async () => {
+    const r = rig(() => ({ blocks: [BLOCK], cache: { ttlSec: 600, scope: "agent" } }));
+    const deps = keyed(r, false);
+    await withAppPromptHooks(prompt(), ctx, deps);
+    await withAppPromptHooks(prompt("de novo"), ctx, deps);
+    expect(r.calls).toBe(1);
+    expect(r.traces.map((event) => event.cache)).toEqual(["miss", "hit"]);
+  });
+});

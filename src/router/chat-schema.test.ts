@@ -82,6 +82,14 @@ describe("identity chat schema", () => {
     ]);
   });
 
+  it("adds the thread workspace columns to slack_thread_lifecycle", () => {
+    const columns = (getDb().prepare("PRAGMA table_info(slack_thread_lifecycle)").all() as Array<{ name: string }>).map(
+      (column) => column.name,
+    );
+    expect(columns).toContain("workspace_instructions");
+    expect(columns).toContain("workspace_agent_id");
+  });
+
   it("migrates existing chat rows before installing canonical-write indexes", () => {
     const legacyDb = openStateDatabase(join(stateDir!, "ravi.db"));
     prepareThreadFence(legacyDb);

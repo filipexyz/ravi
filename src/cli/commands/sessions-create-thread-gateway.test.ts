@@ -45,6 +45,9 @@ const context = {
     { permission: "modify", objectType: "session", objectId: "main-slack", source: "test" },
     { permission: "access", objectType: "session", objectId: "main-renamed", source: "test" },
     { permission: "modify", objectType: "session", objectId: "main-renamed", source: "test" },
+    // `--workspace-from` needs to use the agent: modify on `reviewer`; only view on `viewonly`.
+    { permission: "modify", objectType: "agent", objectId: "reviewer", source: "test" },
+    { permission: "view", objectType: "agent", objectId: "viewonly", source: "test" },
   ],
   metadata: { authorityMode: "delegated" },
   createdAt: Date.now(),
@@ -76,13 +79,13 @@ afterEach(async () => {
 });
 
 /** What the gateway answers to `ravi sessions create-thread` when the CLI runs inside an agent turn. */
-async function createThread(body: Record<string, unknown>) {
+async function createThread(body: Record<string, unknown>, contextRecord: Record<string, unknown> = context) {
   const result = await dispatch(
     command!,
     { session: "main-slack", ...body },
     {},
     {
-      contextRecord: context,
+      contextRecord: contextRecord as typeof context,
       emitAudit: () => {},
     },
   );
@@ -218,6 +221,37 @@ describe("sessions create-thread through the gateway, with the real handler", ()
     expect(count("channel_outbound_publish_jobs")).toBe(2);
   });
 
+  it("records --clean-context on the thread request, and a clean request is not a repeat of a normal one", async () => {
+    const normal = await createThread({ message: "Review the branch" });
+    const clean = await createThread({ message: "Review the branch", cleanContext: true });
+    const cleanAgain = await createThread({ message: "Review the branch", cleanContext: true });
+
+    expect(clean.status).toBe(200);
+    expect(sessionCreateThreadReturnSchema.safeParse(clean.body).error?.issues ?? []).toEqual([]);
+    expect(normal.body.child.cleanContext).toBe(false);
+    expect(clean.body.child.cleanContext).toBe(true);
+    expect(clean.body.replayed).toBe(false);
+    expect(clean.body.requestId).not.toBe(normal.body.requestId);
+    expect(cleanAgain.body).toMatchObject({ replayed: true, requestId: clean.body.requestId });
+    const stored = (id: string) =>
+      (
+        getDb().prepare("SELECT workspace_instructions FROM slack_thread_lifecycle WHERE request_id = ?").get(id) as {
+          workspace_instructions: string | null;
+        }
+      ).workspace_instructions;
+    expect(stored(clean.body.requestId)).toBe("skip");
+    expect(stored(normal.body.requestId)).toBeNull();
+    expect(count("slack_thread_lifecycle")).toBe(2);
+  });
+
+  it("refuses a key that created a normal thread when the repeat asks for a clean one", async () => {
+    await createThread({ message: "Review the branch", idempotencyKey: "rev-1" });
+    const clean = await createThread({ message: "Review the branch", idempotencyKey: "rev-1", cleanContext: true });
+
+    expect(clean.body).toMatchObject({ success: false, error: { code: "THREAD_IDEMPOTENCY_KEY_REUSED" } });
+    expect(count("slack_thread_lifecycle")).toBe(1);
+  });
+
   it("answers a repeat after the parent was renamed with the job the outbox saved, not a conflict with it", async () => {
     // The outbox fingerprints the whole request, including the name of the session that asked: a job rebuilt
     // under the new name would be refused as a different job for the same key.
@@ -260,5 +294,67 @@ describe("the thread commands that follow create-thread", () => {
 
     expect(sessionThreadConfigureReturnSchema.safeParse(result).error?.issues ?? []).toEqual([]);
     expect(result).toMatchObject({ status: "configured", changed: true, thread: { requestId, status: "open" } });
+  });
+});
+
+describe("create-thread --workspace-from", () => {
+  it("reads the chosen agent's instructions, but the child stays the parent's agent in the parent's directory", async () => {
+    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
+    const created = await createThread({ message: "Review the PR", workspaceFrom: "reviewer" });
+    expect(created.status).toBe(200);
+    expect(sessionCreateThreadReturnSchema.safeParse(created.body).error?.issues ?? []).toEqual([]);
+    expect(created.body.child).toMatchObject({ workspaceAgentId: "reviewer", cleanContext: false });
+    const requestId = created.body.requestId as string;
+    markSlackThreadRootDelivered({ requestId, providerThreadId: "1713000000.000200" });
+    await finalizeSlackThreadCreation(requestId, {
+      publishPrompt: async () => {},
+      publishEvent: async () => {},
+      publishOutbound: async () => {},
+    });
+    const child = getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000200");
+    // Agent, permissions and working directory (the file boundary of a limited person) stay the parent's;
+    // the request carries the workspace whose instructions the runtime reads.
+    expect(child).toMatchObject({ agentId: "ravi", agentCwd: "/tmp/ravi" });
+    expect(
+      (
+        getDb()
+          .prepare("SELECT workspace_agent_id FROM slack_thread_lifecycle WHERE request_id = ?")
+          .get(requestId) as {
+          workspace_agent_id: string | null;
+        }
+      ).workspace_agent_id,
+    ).toBe("reviewer");
+    // A thread in another workspace is another request, not a repeat of the same message.
+    const plain = await createThread({ message: "Review the PR" });
+    expect(plain.body.replayed).toBe(false);
+    expect(plain.body.child.workspaceAgentId).toBeNull();
+  });
+
+  it("refuses an agent that does not exist, one the caller can only see, or any agent from a limited turn", async () => {
+    dbCreateAgent({ id: "hidden", cwd: "/tmp/hidden" });
+    dbCreateAgent({ id: "viewonly", cwd: "/tmp/viewonly" });
+    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
+    const missing = await createThread({ message: "Review the PR", workspaceFrom: "ghost" });
+    const hidden = await createThread({ message: "Review the PR", workspaceFrom: "hidden" });
+    const viewOnly = await createThread({ message: "Review the PR", workspaceFrom: "viewonly" });
+    // A person held below the agent (deny_admin / deny_execute) cannot choose another workspace, even one the
+    // agent may use: a contact must not steer a thread with the instructions of an agent above it.
+    const limited = await createThread(
+      { message: "Review the PR", workspaceFrom: "reviewer" },
+      {
+        ...context,
+        capabilities: [
+          ...context.capabilities,
+          { permission: "deny_admin", objectType: "system", objectId: "*", source: "test" },
+          { permission: "deny_execute", objectType: "executable", objectId: "*", source: "test" },
+        ],
+      },
+    );
+    expect(missing.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_FOUND" } });
+    for (const refused of [hidden, viewOnly, limited]) {
+      expect(refused.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_ALLOWED" } });
+    }
+    expect(limited.body.error.message).toContain("held below its agent");
+    expect(count("slack_thread_lifecycle")).toBe(0);
   });
 });

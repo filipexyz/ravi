@@ -62,6 +62,12 @@ export interface DispatchOptions {
   contextRecord?: ContextRecord | null;
   /** Caller working directory for relative file arguments (from `x-ravi-cwd`). */
   cwd?: string;
+  /**
+   * Called once the caller may run this command (scope, command access and the write gate all
+   * passed), right before the handler runs. The gateway uses it to give the request the command's
+   * declared wait only when the command will actually run.
+   */
+  onCommandAuthorized?: () => void;
 }
 
 export interface AuditEvent {
@@ -205,6 +211,8 @@ async function dispatchCommand(
     const auditEmitted = await emitDispatchAudit(audit, opts.emitAudit);
     return { response, audit: auditEmitted ? audit : null };
   }
+
+  opts.onCommandAuthorized?.();
 
   let outcome: CliAuditOutcome = "succeeded";
   let auditExitCode: number | undefined;

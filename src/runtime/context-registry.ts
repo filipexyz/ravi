@@ -384,6 +384,7 @@ export function issueRuntimeContext(input: IssueRuntimeContextInput): ContextRec
       throw capabilityNotGrantedByParentError(capability);
     }
   }
+  const limits = inheritedTurnLimits(input.parent);
 
   return createRuntimeContext({
     kind: input.kind ?? "cli-runtime",
@@ -391,7 +392,7 @@ export function issueRuntimeContext(input: IssueRuntimeContextInput): ContextRec
     sessionKey: identity.sessionKey,
     sessionName: identity.sessionName,
     source: input.identity ? undefined : input.parent.source,
-    capabilities: requestedCapabilities,
+    capabilities: dedupeCapabilities([...requestedCapabilities, ...limits.capabilities]),
     metadata: buildDerivedContextMetadata(
       input.parent,
       input.cliName,
@@ -638,6 +639,12 @@ function buildDerivedContextMetadata(
     Object.assign(derived, sessionActorMetadata);
   }
 
+  // The marks that hold a turn below its agent are host-owned like the lineage:
+  // a child carries the parent's, and caller-supplied metadata cannot forge or drop them.
+  for (const key of TURN_LIMIT_METADATA_KEYS) delete derived[key];
+  if (derived.actorAuthorizationMode === "user-overlay") delete derived.actorAuthorizationMode;
+  Object.assign(derived, inheritedTurnLimits(parent).metadata);
+
   // A child cannot discard or replace the parent's live bridge lease.
   for (const key of Object.keys(derived)) if (key.startsWith("bridge")) delete derived[key];
   if (parent.metadata?.bridgeTurnId) {
@@ -646,6 +653,34 @@ function buildDerivedContextMetadata(
     derived.authorityResolver = "console-bridge-v2";
   }
   return derived;
+}
+
+const TURN_LIMIT_METADATA_KEYS = [
+  "actorBreakGlassWithheld",
+  "relayNarrowing",
+  "relayCallerUnrestricted",
+  "userOverlayChat",
+] as const;
+
+/**
+ * The marks that hold a turn below its agent, as a child context must carry
+ * them: the parent's `deny_*` capabilities (break-glass withheld) and the
+ * metadata the automation, cron and Bash guards read (`actorBreakGlassWithheld`,
+ * the relay marks, the contact chat overlay). Those guards read the caller's own
+ * context, not its lineage, so a child issued without them (an app hook's key,
+ * an app operation, `context issue`) would write automation as the whole agent
+ * from a turn held below it (review of #1260, B1; the class of #953 and #962).
+ */
+export function inheritedTurnLimits(parent: Pick<ContextRecord, "capabilities" | "metadata">): {
+  capabilities: ContextCapability[];
+  metadata: Record<string, unknown>;
+} {
+  const capabilities = (parent.capabilities ?? []).filter((capability) => capability.permission.startsWith("deny_"));
+  const metadata: Record<string, unknown> = {};
+  const source = parent.metadata ?? {};
+  for (const key of TURN_LIMIT_METADATA_KEYS) if (source[key] !== undefined) metadata[key] = source[key];
+  if (source.actorAuthorizationMode === "user-overlay") metadata.actorAuthorizationMode = "user-overlay";
+  return { capabilities, metadata };
 }
 
 const PROJECTED_SESSION_ACTOR_KEYS = [

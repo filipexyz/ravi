@@ -21965,6 +21965,7 @@ export type SessionsConversationsSendReturn = {
 
 /** Input shape for `sessions.create-thread`. */
 export type SessionsCreateThreadInput = {
+  cleanContext?: boolean;
   effort?: string;
   from?: string;
   idempotencyKey?: string;
@@ -21973,17 +21974,20 @@ export type SessionsCreateThreadInput = {
   provider?: string;
   session?: string;
   thinking?: string;
+  workspaceFrom?: string;
 };
 
 /** Return shape for `sessions.create-thread`. */
 export type SessionsCreateThreadReturn = {
   actionId: "thread.create";
   child: {
+    cleanContext: boolean;
     effortOverride: string | null;
     modelOverride: string | null;
     providerOverride: string | null;
     status: "pending_root_delivery";
     thinkingLevel: string | null;
+    workspaceAgentId: string | null;
   };
   executionMode: "durable";
   idempotencyKey: string;
