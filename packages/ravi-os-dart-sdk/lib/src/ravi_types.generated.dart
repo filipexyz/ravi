@@ -25130,14 +25130,18 @@ class SdkClientCheckReturn {
 SdkClientCheckReturn sdkClientCheckReturnFromJson(Object? json) => SdkClientCheckReturn.fromJsonValue(json);
 
 class SdkClientGenerateOptions {
-  const SdkClientGenerateOptions({this.out, this.version});
+  const SdkClientGenerateOptions({this.out, this.stamp, this.version});
 
   final String? out;
+  final bool? stamp;
   final String? version;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (out != null) {
       into["out"] = RaviJson.from(out);
+    }
+    if (stamp != null) {
+      into["stamp"] = RaviJson.from(stamp);
     }
     if (version != null) {
       into["version"] = RaviJson.from(version);
@@ -25206,14 +25210,18 @@ class SdkDartCheckReturn {
 SdkDartCheckReturn sdkDartCheckReturnFromJson(Object? json) => SdkDartCheckReturn.fromJsonValue(json);
 
 class SdkDartGenerateOptions {
-  const SdkDartGenerateOptions({this.out, this.version});
+  const SdkDartGenerateOptions({this.out, this.stamp, this.version});
 
   final String? out;
+  final bool? stamp;
   final String? version;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (out != null) {
       into["out"] = RaviJson.from(out);
+    }
+    if (stamp != null) {
+      into["stamp"] = RaviJson.from(stamp);
     }
     if (version != null) {
       into["version"] = RaviJson.from(version);
@@ -25338,14 +25346,18 @@ class SdkSwiftCheckReturn {
 SdkSwiftCheckReturn sdkSwiftCheckReturnFromJson(Object? json) => SdkSwiftCheckReturn.fromJsonValue(json);
 
 class SdkSwiftGenerateOptions {
-  const SdkSwiftGenerateOptions({this.out, this.version});
+  const SdkSwiftGenerateOptions({this.out, this.stamp, this.version});
 
   final String? out;
+  final bool? stamp;
   final String? version;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (out != null) {
       into["out"] = RaviJson.from(out);
+    }
+    if (stamp != null) {
+      into["stamp"] = RaviJson.from(stamp);
     }
     if (version != null) {
       into["version"] = RaviJson.from(version);

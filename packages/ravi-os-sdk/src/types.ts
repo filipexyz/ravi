@@ -21180,6 +21180,7 @@ export type SdkClientCheckReturn = {
 /** Input shape for `sdk.client.generate`. */
 export type SdkClientGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -21214,6 +21215,7 @@ export type SdkDartCheckReturn = {
 /** Input shape for `sdk.dart.generate`. */
 export type SdkDartGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -21277,6 +21279,7 @@ export type SdkSwiftCheckReturn = {
 /** Input shape for `sdk.swift.generate`. */
 export type SdkSwiftGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 

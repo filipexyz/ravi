@@ -332,8 +332,16 @@ describe("client-codegen :: emitAll", () => {
 
   it("imports return types from ./types.js", () => {
     const { output } = emitMockSdk();
-    expect(output.client).toContain("import type { ArtifactsShowReturn");
+    expect(output.client).toContain("import type {\n  ArtifactsShowReturn,");
     expect(output.client).toContain('from "./types.js"');
+  });
+
+  it("lists the imported return types one per line, so two pull requests adding commands do not conflict", () => {
+    const { output } = emitMockSdk();
+    const importBlock = output.client.slice(output.client.indexOf("import type {\n"));
+    const names = importBlock.slice(0, importBlock.indexOf("} from")).split("\n").slice(1, -1);
+    expect(names.length).toBeGreaterThan(0);
+    for (const line of names) expect(line).toMatch(/^ {2}[A-Za-z0-9]+,$/);
   });
 
   it("disambiguates commands that are also namespace nodes", () => {

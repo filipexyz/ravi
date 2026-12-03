@@ -267,7 +267,12 @@ export function emitClient(commands: CommandRegistryEntry[]): string {
   while (fieldLines.length > 0 && fieldLines[fieldLines.length - 1] === "") fieldLines.pop();
 
   const importList = [...typeImports].sort();
-  const importLine = importList.length > 0 ? `import type { ${importList.join(", ")} } from "./types.js";` : "";
+  // One name per line: a single-line list is one line that every pull request adding a command rewrites, so two
+  // pull requests with different commands always conflicted on it.
+  const importLine =
+    importList.length > 0
+      ? `import type {\n${importList.map((name) => `  ${name},`).join("\n")}\n} from "./types.js";`
+      : "";
 
   const headerBlock = [HEADER, "", 'import type { Transport } from "./transport/types.js";'];
   if (importLine) headerBlock.push(importLine);

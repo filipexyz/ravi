@@ -111591,6 +111591,10 @@ public enum RaviSchemas {
         "description": "Target directory for the generated files",
         "type": "string"
       },
+      "stamp": {
+        "description": "Write the real registry hash and git SHA into version.ts (npm release build only; never commit a stamped file)",
+        "type": "boolean"
+      },
       "version": {
         "description": "SDK semver baked into version.ts",
         "type": "string"
@@ -111716,6 +111720,10 @@ public enum RaviSchemas {
         "default": "packages/ravi-os-dart-sdk/lib/src",
         "description": "Target directory for the generated Dart files",
         "type": "string"
+      },
+      "stamp": {
+        "description": "Write the real registry hash and git SHA into ravi_version.generated.dart (package builds only; never commit a stamped file)",
+        "type": "boolean"
       },
       "version": {
         "description": "SDK semver baked into ravi_version.generated.dart",
@@ -111944,6 +111952,10 @@ public enum RaviSchemas {
         "default": "packages/ravi-os-swift-sdk/Sources/RaviSDK",
         "description": "Target directory for the generated Swift files",
         "type": "string"
+      },
+      "stamp": {
+        "description": "Write the real registry hash and git SHA into RaviVersion.generated.swift (package builds only; never commit a stamped file)",
+        "type": "boolean"
       },
       "version": {
         "description": "SDK semver baked into RaviVersion.generated.swift",
