@@ -41,7 +41,7 @@ ravi pr publish --execute --json \
 | `REMOTE_REF_CHANGED` / `NON_FAST_FORWARD` | o GitHub devolveu outro ref ou o remoto andou: confira por REST se o head remoto já é o seu SHA (a corrida interna às vezes publica e ainda assim reclama); se não é, integre o remoto por merge ou escolha outro branch |
 | `RUNTIME_CONTEXT_INACTIVE` | o turno fechou no meio; refaça com o turno aberto |
 | 403 `mutate:pr:publish` | a sessão não tem o grant; leve ao operador, não amplie por conta própria |
-| `PUBLICATION_SESSION_REQUIRED` / `SESSION_NOT_FOUND` | `--reply-session <sessão>` depende do tipo de turno: turno de `Execute` vindo do pai pede a flag com a sessão que recebe o follow de CI; turno de gatilho (gh-follow) recusa a flag; em sessão comum ela tem de ser a própria sessão. A flag não dá autoridade |
+| `PUBLICATION_SESSION_REQUIRED` (terminal) / `USAGE_ERROR` (`--reply-session`) | dentro de uma sessão o publish segue o CI nela mesma e você **não precisa** de `--reply-session`; se passar, tem de ser a própria sessão (outra sessão dá `USAGE_ERROR`). `--reply-session <sessão>` é do **terminal do operador**: nomeia a sessão cujo chat recebe o follow de CI (ela precisa de um destino de chat) e não dá autoridade |
 
 Regra geral de erro: leia `code`, `retryable` e `mayHaveRun`. Se a operação **muda estado** (publicar, enviar, apagar) e `mayHaveRun` não for falso, confira o estado antes de repetir; só repita sem conferir um comando de leitura.
 
@@ -85,7 +85,7 @@ ravi sessions close-thread --session <sessão> --return "<resultado curto>"
 - `--effort` é proporcional ao trabalho: `medium` para executar plano pronto; `high` para revisão e bug de causa desconhecida; `ultra` só para desenho do zero.
 - `--workspace-from <agente>` sobe a thread lendo as instruções (`AGENTS.md`) de outro agente, mantendo agente, permissões e pasta do pai; exige permissão de modificar esse agente e é recusado em turno de pessoa limitada. `--clean-context` sobe sem as instruções de workspace.
 - `thread-send` devolve `Receipt: queued|duplicate`; repetir o mesmo comando em 60 s é seguro com `--idempotency-key`. Saída vazia com exit 0 sob carga não é "entregue": confira em `sessions threads`.
-- `thread-send` enfileira atrás do turno em andamento (padrão). `--steer` e `--immediate` interrompem o turno vivo e **descartam** o trabalho dele: use só quando a instrução não pode esperar. Instrução enviada não se recolhe: uma mensagem nova fica atrás das antigas na fila.
+- `thread-send` entra como follow-up atrás do turno em andamento (padrão). `--steer` entrega ao turno ativo depois das próximas barreiras seguras de ferramenta; `--immediate` entrega já, em vez de enfileirar. Use só quando a instrução não pode esperar. Instrução enviada não se recolhe: uma mensagem nova fica atrás das antigas na fila, e interromper o turno não apaga o que já foi enviado.
 - `close-thread` pede `--session`; o posicional dá `USAGE_ERROR` sem barulho.
 - Trabalho de natureza nova abre thread nova; `thread-send` só continua o mesmo objetivo.
 
