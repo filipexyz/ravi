@@ -25,6 +25,7 @@ const dbPruneReturnSchema = z.object({
   vacuumed: z.boolean(),
   vacuumedBytesReclaimed: z.number().optional(),
   walCheckpointed: z.boolean(),
+  limitReached: z.boolean().optional(),
 });
 import { join } from "node:path";
 
