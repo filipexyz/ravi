@@ -104369,6 +104369,9 @@ public enum RaviSchemas {
                 },
                 "type": "array"
               },
+              "method": {
+                "type": "string"
+              },
               "root": {
                 "type": "string"
               },
@@ -104378,6 +104381,7 @@ public enum RaviSchemas {
             },
             "required": [
               "root",
+              "method",
               "scannedFiles",
               "families"
             ],

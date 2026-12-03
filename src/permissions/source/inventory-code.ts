@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 /**
@@ -42,8 +42,16 @@ export interface PermissionCodeFamilyInventory {
   readonly byFile: readonly { readonly file: string; readonly lines: number }[];
 }
 
+/** What a "line" is in the counts, so nobody compares them with another list by accident. */
+export const PERMISSION_CODE_COUNT_METHOD =
+  "lines that match the family pattern in production .ts files, imports, exports and comments included; tests and src/permissions/source/ left out";
+
+/** A checkout has a few thousand sources; more than this is not a Ravi tree and is refused before it is read. */
+export const PERMISSION_CODE_MAX_FILES = 20_000;
+
 export interface PermissionCodeInventory {
   readonly root: string;
+  readonly method: string;
   readonly scannedFiles: number;
   readonly families: readonly PermissionCodeFamilyInventory[];
 }
@@ -58,13 +66,23 @@ function isProductionSource(relPath: string): boolean {
   return true;
 }
 
-function listSourceFiles(root: string): string[] {
+/**
+ * Symlinks are never followed (`lstat`): a link can loop forever or lead out of the tree, and a source checkout has
+ * none that matter here. A tree with more than `PERMISSION_CODE_MAX_FILES` sources is refused.
+ */
+function listSourceFiles(root: string, maxEntries: number): string[] {
   const out: string[] = [];
+  let visited = 0;
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir)) {
       if (entry === "node_modules" || entry === ".git") continue;
       const full = join(dir, entry);
-      const info = statSync(full);
+      const info = lstatSync(full);
+      if (info.isSymbolicLink()) continue;
+      visited += 1;
+      if (visited > maxEntries) {
+        throw new Error(`The tree under ${root} has more than ${maxEntries} entries: not a Ravi checkout.`);
+      }
       if (info.isDirectory()) walk(full);
       else if (isProductionSource(relative(root, full))) out.push(full);
     }
@@ -74,8 +92,8 @@ function listSourceFiles(root: string): string[] {
 }
 
 /** Scan a source tree. The root must contain `src/`; any read error is raised, never counted as zero. */
-export function scanPermissionCode(root: string): PermissionCodeInventory {
-  const files = listSourceFiles(root);
+export function scanPermissionCode(root: string, options: { maxEntries?: number } = {}): PermissionCodeInventory {
+  const files = listSourceFiles(root, options.maxEntries ?? PERMISSION_CODE_MAX_FILES);
   const counts = new Map<PermissionCodeFamilyId, Map<string, number>>(
     PERMISSION_CODE_FAMILIES.map((family) => [family.id, new Map<string, number>()]),
   );
@@ -90,6 +108,7 @@ export function scanPermissionCode(root: string): PermissionCodeInventory {
   }
   return {
     root,
+    method: PERMISSION_CODE_COUNT_METHOD,
     scannedFiles: files.length,
     families: PERMISSION_CODE_FAMILIES.map((family) => {
       const byFile = [...counts.get(family.id)!.entries()]

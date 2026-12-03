@@ -116153,6 +116153,9 @@
                               },
                               "type": "array"
                             },
+                            "method": {
+                              "type": "string"
+                            },
                             "root": {
                               "type": "string"
                             },
@@ -116162,6 +116165,7 @@
                           },
                           "required": [
                             "root",
+                            "method",
                             "scannedFiles",
                             "families"
                           ],

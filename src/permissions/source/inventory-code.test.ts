@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { scanPermissionCode } from "./inventory-code.js";
+import { PERMISSION_CODE_COUNT_METHOD, scanPermissionCode } from "./inventory-code.js";
 
 let root: string;
 
@@ -50,6 +50,35 @@ describe("scanPermissionCode", () => {
     expect(inv.families.find((f) => f.id === "capability-evaluation")!.byFile).toEqual([
       { file: "src/real.ts", lines: 1 },
     ]);
+  });
+
+  it("never follows a symlink: a loop does not hang the scan and a link out of the tree is not read", () => {
+    const outside = mkdtempSync(join(tmpdir(), "ravi-perm-code-outside-"));
+    try {
+      writeFileSync(join(outside, "secret.ts"), "canWithCapabilities(x)\n");
+      put("src/real.ts", "canWithCapabilities(x)\n");
+      symlinkSync(root, join(root, "src", "loop"));
+      symlinkSync(outside, join(root, "src", "escape"));
+      symlinkSync(join(outside, "secret.ts"), join(root, "src", "linked.ts"));
+      const inv = scanPermissionCode(root);
+      expect(inv.scannedFiles).toBe(1);
+      expect(inv.families.find((f) => f.id === "capability-evaluation")!.byFile).toEqual([
+        { file: "src/real.ts", lines: 1 },
+      ]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a tree with more entries than a checkout can have, before reading it", () => {
+    for (let i = 0; i < 6; i++) put(`src/f${i}.ts`, "canWithCapabilities(x)\n");
+    expect(() => scanPermissionCode(root, { maxEntries: 3 })).toThrow("not a Ravi checkout");
+  });
+
+  it("says what a line is in the counts", () => {
+    put("src/a.ts", "x\n");
+    expect(scanPermissionCode(root).method).toBe(PERMISSION_CODE_COUNT_METHOD);
+    expect(PERMISSION_CODE_COUNT_METHOD).toContain("imports");
   });
 
   it("raises when the tree has no src/ instead of reporting zero", () => {
