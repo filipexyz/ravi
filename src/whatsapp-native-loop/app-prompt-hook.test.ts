@@ -261,9 +261,9 @@ describe("store app script hook on a real turn", () => {
   });
 
   it("runs the sandboxed script of a store app on the agent it is allowed to", async () => {
-    await dm("QUARTO pedido");
-    const [seen] = await seenWith("QUARTO pedido");
-    expect(seen!.content).toMatch(/\[app hookstore\/eco [0-9a-f]{6}\]\nECO-DA-LOJA wa-agent\n\[\/app /);
+    await dm("SETIMO pedido");
+    const [seen] = await seenWith("SETIMO pedido");
+    expect(seen!.content).toMatch(/\[app hookstore\/eco [0-9a-f]{16}\]\nECO-DA-LOJA wa-agent\n\[\/app /);
     const event = hookEvents()
       .filter((entry) => entry.payload.app === "hookstore")
       .at(-1);
@@ -273,8 +273,8 @@ describe("store app script hook on a real turn", () => {
 
   it("lets the turn go on when a store script runs past its time, and says why", async () => {
     clearAppHookMutes({ appId: "hookslow", agentId: loop.line.agentId });
-    await dm("QUINTO pedido");
-    const [seen] = await seenWith("QUINTO pedido");
+    await dm("OITAVO pedido");
+    const [seen] = await seenWith("OITAVO pedido");
     expect(seen!.content).toContain("[app hookslow indisponível neste turno: tempo esgotado em 400 ms]");
     expect(seen!.content).toContain("ECO-DA-LOJA wa-agent");
     const event = hookEvents()
@@ -287,8 +287,8 @@ describe("store app script hook on a real turn", () => {
   it("stops the hook of a store app that is switched off and keeps the app allowed", async () => {
     muteAppHook({ appId: "hookslow", agentId: loop.line.agentId, hook: "prompt", mutedBy: "operator" });
     muteAppHook({ appId: "hookstore", agentId: loop.line.agentId, hook: "prompt", mutedBy: "operator" });
-    await dm("SEXTO pedido");
-    const [seen] = await seenWith("SEXTO pedido");
+    await dm("NONO pedido");
+    const [seen] = await seenWith("NONO pedido");
     expect(seen!.content).not.toContain("[app hookstore");
     expect(seen!.content).not.toContain("[app hookslow");
     const env = { ...process.env, RAVI_STATE_DIR: loop.stateDir };
