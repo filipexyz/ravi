@@ -19,6 +19,18 @@ import { manifestFileSha256 } from "../trust.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { type ActiveAppHook, listActiveAppHooks } from "./activation.js";
 import type { AppHookBinding } from "./bindings.js";
+import {
+  type AppHookContinuity,
+  APP_HOOK_UNCHANGED_NOTE,
+  answerCacheKey,
+  appManifestFingerprint,
+  cacheDeclarationOf,
+  cacheScopeValue,
+  collapseDeliveredBlocks,
+  readCachedAnswer,
+  rememberCacheDeclaration,
+  storeCachedAnswer,
+} from "./hook-cache.js";
 import { promptHookCommand, promptHookOf } from "./manifest.js";
 import { appHookErrorCause, appHookFailure, runAppPromptHook } from "./runner.js";
 import {
@@ -57,6 +69,10 @@ export interface AppPromptHookTraceEvent {
   readonly outcome: AppPromptHookOutcome;
   /** The blocks that went into the turn: name, size, sha256 and the full text. */
   readonly delivered: ReadonlyArray<AppPromptHookBlock & { bytes: number; sha256: string }>;
+  /** `hit`: the blocks came from the core's cache and the app was not called; `miss`: it was called and cached; `none`. */
+  readonly cache?: "hit" | "miss" | "none";
+  /** The blocks that went as one line because the live runtime already read them whole. */
+  readonly collapsed?: readonly string[];
 }
 
 interface AppRun {
@@ -184,7 +200,11 @@ function applyTurnLimit(runs: AppRun[]): AppRun[] {
 }
 
 /** The preamble text, or null when no app has anything to say this turn. Exported for the tests. */
-export function renderAppPromptPreamble(runs: readonly AppRun[], nonce: string): string | null {
+export function renderAppPromptPreamble(
+  runs: readonly AppRun[],
+  nonce: string,
+  collapsed: ReadonlySet<string> = new Set(),
+): string | null {
   if (runs.length === 0) return null;
   const blocks: string[] = [];
   const names: string[] = [];
@@ -195,8 +215,13 @@ export function renderAppPromptPreamble(runs: readonly AppRun[], nonce: string):
       continue;
     }
     for (const block of run.outcome.blocks) {
-      names.push(`${run.appId}/${block.name}`);
-      blocks.push(`[app ${run.appId}/${block.name} ${nonce}]\n${block.text}\n[/app ${nonce}]`);
+      const key = `${run.appId}/${block.name}`;
+      names.push(key);
+      blocks.push(
+        collapsed.has(key)
+          ? `[app ${key} ${nonce}] ${APP_HOOK_UNCHANGED_NOTE}`
+          : `[app ${key} ${nonce}]\n${block.text}\n[/app ${nonce}]`,
+      );
     }
   }
   // The header goes on every turn of an agent with a hook on, blocks or not: the turn always has a current nonce,
@@ -272,6 +297,8 @@ function recordTrace(event: AppPromptHookTraceEvent): void {
             cause: outcome.cause,
             ...(outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}),
           }),
+      cache: event.cache ?? "none",
+      ...(event.collapsed && event.collapsed.length > 0 ? { collapsed: event.collapsed } : {}),
       blocks: event.delivered.map((block) => ({
         name: block.name,
         bytes: block.bytes,
@@ -325,7 +352,12 @@ export function appPromptHooksOn(agentId: string): boolean {
  */
 export async function withAppPromptHooks(
   prompt: RuntimeLaunchPrompt,
-  ctx: { agentId: string; sessionName: string },
+  ctx: {
+    agentId: string;
+    sessionName: string;
+    /** The live runtime the turn reaches; a function is read after the apps answered. */
+    continuity?: AppHookContinuity | null | (() => AppHookContinuity | null);
+  },
   deps: AppPromptHookDeps = {},
 ): Promise<RuntimeLaunchPrompt> {
   if (prompt._appHookPreamble || prompt._resumeStashedMessages) return prompt;
@@ -387,11 +419,11 @@ export async function withAppPromptHooks(
           },
         };
       }
-      // A local app's hook is pinned to what the operator switched on; a store app's follows the exposure the owner
+      // A hook is pinned to what the operator switched on unless it runs by exposure; a store app's follows the exposure the owner
       // approved, which the store clears when the app's grants change: the hook line of the grants carries the operation,
       // the timeout, the order and the sha256 of the script's content (spec apps/hooks).
       const changed =
-        binding.via === "hooks-on" ? approvalMismatch(app, binding, deps.manifestSha256 ?? manifestFileSha256) : null;
+        binding.via === "exposure" ? null : approvalMismatch(app, binding, deps.manifestSha256 ?? manifestFileSha256);
       if (changed) {
         return {
           appId,
@@ -413,7 +445,60 @@ export async function withAppPromptHooks(
         operator,
         at: startedAt,
       });
+      const fingerprint = appManifestFingerprint(app);
+      const bindingStamp = String(binding.enabledAt);
+      const declared = cacheDeclarationOf(appId, ctx.agentId);
+      const declaredScope = declared ? cacheScopeValue(declared.scope, request, ctx.sessionName) : null;
+      if (declared && declaredScope) {
+        const key = answerCacheKey({
+          appId,
+          agentId: ctx.agentId,
+          bindingStamp,
+          fingerprint,
+          scope: declared.scope,
+          scopeValue: declaredScope,
+          operator,
+        });
+        const cached = readCachedAnswer(key, now());
+        if (cached) {
+          return {
+            appId,
+            version: app.version,
+            order: hook.order,
+            outcome: { ok: true, blocks: cached, ms: 0, cache: declared, cacheState: "hit" },
+          };
+        }
+      }
       const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, { env: deps.env, now });
+      if (outcome.ok) {
+        // What the app asked for now replaces what it asked for before; an answer without a cache clears it.
+        rememberCacheDeclaration(appId, ctx.agentId, outcome.cache);
+        const scopeValue = outcome.cache ? cacheScopeValue(outcome.cache.scope, request, ctx.sessionName) : null;
+        if (outcome.cache && scopeValue) {
+          storeCachedAnswer(
+            answerCacheKey({
+              appId,
+              agentId: ctx.agentId,
+              bindingStamp,
+              fingerprint,
+              scope: outcome.cache.scope,
+              scopeValue,
+              operator,
+            }),
+            appId,
+            outcome.blocks,
+            outcome.cache.ttlSec,
+            now(),
+          );
+          return {
+            appId,
+            via: binding.via,
+            version: app.version,
+            order: hook.order,
+            outcome: { ...outcome, cacheState: "miss" },
+          };
+        }
+      }
       return { appId, via: binding.via, version: app.version, order: hook.order, outcome };
     }),
   );
@@ -422,7 +507,27 @@ export async function withAppPromptHooks(
     (left, right) => left.order - right.order || left.appId.localeCompare(right.appId),
   );
   const nonce = (deps.nonce ?? newAppTurnNonce)();
-  const preamble = renderAppPromptPreamble(ordered, nonce);
+  // What the live runtime already read whole goes as one line; with no live runtime nothing collapses (spec apps/hooks).
+  const deliveredBlocks = ordered.flatMap((run) =>
+    run.outcome.ok
+      ? run.outcome.blocks.map((block) => ({
+          key: `${run.appId}/${block.name}`,
+          appId: run.appId,
+          sha256: sha256(block.text),
+          stamp: String(byApp.get(run.appId)?.enabledAt ?? ""),
+        }))
+      : [],
+  );
+  let collapsed: Set<string> = new Set();
+  try {
+    // Read now, after the apps answered: a runtime replaced meanwhile must not be taken for the one the turn started on.
+    const continuity = typeof ctx.continuity === "function" ? ctx.continuity() : (ctx.continuity ?? null);
+    collapsed = collapseDeliveredBlocks(ctx.sessionName, continuity, deliveredBlocks);
+  } catch {
+    // no-cause: the ledger only saves tokens; if it fails every block goes whole, which is always correct.
+    collapsed = new Set();
+  }
+  const preamble = renderAppPromptPreamble(ordered, nonce, collapsed);
 
   const record = deps.record ?? recordTrace;
   for (const run of ordered) {
@@ -434,6 +539,8 @@ export async function withAppPromptHooks(
         appVersion: run.version,
         via: run.via,
         outcome: run.outcome,
+        cache: run.outcome.ok ? (run.outcome.cacheState ?? "none") : "none",
+        collapsed: [...collapsed].filter((key) => key.startsWith(`${run.appId}/`)),
         delivered: run.outcome.ok
           ? run.outcome.blocks.map((block) => ({
               ...block,

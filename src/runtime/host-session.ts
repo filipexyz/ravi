@@ -192,6 +192,11 @@ export interface RuntimeHostStreamingSession {
   /** Whether the SDK is currently compacting (do not interrupt during compaction) */
   compacting: boolean;
   /**
+   * How many times this live runtime entered compaction. A prompt hook block the model read before a compaction may
+   * be gone from its context, so the app hooks send blocks whole again when this changes (spec apps/hooks).
+   */
+  compactionEpoch?: number;
+  /**
    * Whether external compaction announcements may be externalized for the turn
    * effectively executing. Snapshotted per turn from the turn's origin so that
    * automation-originated turns compact silently while human/channel turns may
