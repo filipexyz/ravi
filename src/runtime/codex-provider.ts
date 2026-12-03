@@ -593,7 +593,7 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
   };
 }
 
-function createCodexRuntimeStartRequest(
+export function createCodexRuntimeStartRequest(
   hostServices: RuntimeHostServices,
 ): NonNullable<RuntimePrepareSessionResult["startRequest"]> {
   return {
@@ -669,6 +669,8 @@ async function authorizeCodexCommandExecution(
     command,
     input: request.input,
     eventData: buildCodexApprovalEventData(request),
+    // A call the model made; Codex cannot run a changed command, so an app's change is refused (spec apps/hooks).
+    runAppHooks: true,
   });
 }
 
@@ -680,6 +682,7 @@ async function authorizeCodexFileChange(
     toolName: request.toolName ?? "Edit",
     input: request.input,
     eventData: buildCodexApprovalEventData(request),
+    runAppHooks: true,
   });
 }
 

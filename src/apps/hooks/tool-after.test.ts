@@ -173,9 +173,10 @@ describe("hooks.toolAfter in the manifest", () => {
     ).toContain("must not be mutating");
   });
 
-  it("still refuses toolBefore until it ships", () => {
-    expect(validateAppHooks(manifestOf({ toolBefore: { operation: "m.after" } })).join(" ")).toContain(
-      "hooks.toolBefore is not supported yet",
+  it("accepts toolBefore beside toolAfter and refuses a hook nobody designed", () => {
+    expect(validateAppHooks(manifestOf({ toolBefore: { operation: "m.after" } }))).toEqual([]);
+    expect(validateAppHooks(manifestOf({ toolMiddle: { operation: "m.after" } })).join(" ")).toContain(
+      "Unknown hook: hooks.toolMiddle",
     );
   });
 
