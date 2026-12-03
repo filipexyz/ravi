@@ -57,7 +57,8 @@ every access request reaches that person in the chat.
   waits, bounded, for Ravi's send record when the number is also an agent account of another instance; the Omni
   path has no such proof and counts that number as an agent, so it fails closed), not a bot, not an edit, not a
   history sync;
-  and only when the whole message is the code (explicit shape, at most 400 characters). The adapter answers in the
+  and only when the whole message is the code (explicit shape, at most 400 characters; a line before the code that is
+  not the channel's own header makes it a note, not a claim). The adapter answers in the
   same chat and acknowledges the message; a reply that does not go out never holds a claim already decided. The
   session dispatcher keeps reading the code as a reserve (`interceptOwnerClaimPrompt`): a code consumed at the channel
   is no longer live there. Anything else goes on untouched; a code-shaped message with no live code is not a claim.

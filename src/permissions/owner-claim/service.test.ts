@@ -372,5 +372,11 @@ describe("owner claim intake (before any agent)", () => {
     );
     expect(extractOwnerClaimCode("[whatsapp +55 X mid:Y] código: 7kq2 9xhm 4rtv")).toBe("7KQ29XHM4RTV");
     expect(extractOwnerClaimCode("[whatsapp +55 X mid:Y] desenvolvido")).toBeNull();
+    // A header on its own line, then the code, is still the whole message.
+    expect(extractOwnerClaimCode("[whatsapp +55 X mid:Y]\n7KQ2-9XHM-4RTV")).toBe("7KQ29XHM4RTV");
+    // But the person's own words before the code are not: it is a note with a code in it, not a claim.
+    expect(extractOwnerClaimCode("Keep this for reference\n7KQ2-9XHM-4RTV")).toBeNull();
+    expect(extractOwnerClaimCode("[whatsapp +55 X mid:Y] guarda isso\n7KQ2-9XHM-4RTV")).toBeNull();
+    expect(extractOwnerClaimCode("oi\n\n7KQ2-9XHM-4RTV")).toBeNull();
   });
 });

@@ -88,6 +88,15 @@ describe("owner claim at the channel's first point", () => {
     expect(getOwnerClaimCode(issued.id)?.status).toBe("active");
   });
 
+  it("does not take a note that merely ends with a code: the person's own words before it make it no claim", () => {
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
+    expect(
+      consumeOwnerClaimAtIngress(dm(`Keep this for reference\n${issued.code}`, APPROVAL_TEST_STRANGER_PHONE), deps),
+    ).toEqual({ handled: false });
+    expect(getOwnerClaimCode(issued.id)?.status).toBe("active");
+    expect(currentOwnerContactIds()).toEqual([]);
+  });
+
   it("does nothing while no code is live", () => {
     expect(consumeOwnerClaimAtIngress(dm("ABCD-EFGH-JKMN", APPROVAL_TEST_STRANGER_PHONE), deps)).toEqual({
       handled: false,
