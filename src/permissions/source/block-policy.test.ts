@@ -36,8 +36,8 @@ beforeEach(async () => {
     tags: ["permission-owner"],
   }).id;
   const breno = createContact({ phone: "5511900008101", name: "Breno", status: "allowed" });
-  OWNER = ctx(["admin:system:*"], ownerContactId);
-  ADMIN_NOT_OWNER = ctx(["admin:system:*"], breno.id);
+  OWNER = ctx(["admin:system:*"], ownerContactId, false, { directHumanTurn: true });
+  ADMIN_NOT_OWNER = ctx(["admin:system:*"], breno.id, false, { directHumanTurn: true });
   dbCreateTagDefinition({
     slug: "permission-chat-reader",
     label: "chat reader",
@@ -392,7 +392,9 @@ describe("merging a blocked contact and the owner", () => {
     runWithContext(ctx(["admin:system:*"], ownerContactId, true), () => {
       expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
     });
-    runWithContext(ctx(["admin:system:*"], ownerContactId), () => blockContact(victim.phone));
+    runWithContext(ctx(["admin:system:*"], ownerContactId, false, { directHumanTurn: true }), () =>
+      blockContact(victim.phone),
+    );
     expect(getContact(victim.phone)?.status).toBe("blocked");
   });
 });
@@ -420,6 +422,47 @@ describe("the owner cannot be forged through a context someone else issued", () 
     flagOn();
     const victim = seed("5511900008503", "Pedro");
     runWithContext(ctx(["admin:system:*"], ownerContactId, false, { parentContextId: "ctx_parent" }), () => {
+      expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
+    });
+  });
+});
+
+describe("the owner is only a direct human turn stamped by the host (positive allowlist)", () => {
+  const ADMIN = ["admin:system:*"];
+  // Every path that carries the owner's identity but is not the owner typing. None of them holds the stamp.
+  const NOT_DIRECT: Array<[string, Record<string, unknown>]> = [
+    ["a relay of the owner's request", { relayNarrowing: true, relayCallerContactId: "owner" }],
+    ["a thread opened by a work handoff", { relayNarrowing: true, turnOrigin: { producer: "session-relay" } }],
+    ["a cron the owner created", { actorResolution: "resolved", cronJobId: "job-1" }],
+    ["a trigger the owner created", { actorResolution: "resolved", triggerId: "trg-1" }],
+    ["a child context somebody issued", { parentContextId: "ctx_parent" }],
+    ["a delegation to the owner's session", { identityDelegation: { agentId: "main" } }],
+    ["a projection of the owner's actor", { actorProjection: { source: "thread" } }],
+    ["a context that merely names the owner", {}],
+  ];
+
+  for (const [label, metadata] of NOT_DIRECT) {
+    it(`${label} is not the owner`, () => {
+      flagOn();
+      const victim = seed(`55119000087${NOT_DIRECT.findIndex(([name]) => name === label)}1`, "Pedro");
+      runWithContext(ctx(ADMIN, ownerContactId, false, metadata), () => {
+        expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
+      });
+      expect(getContact(victim.phone)?.status).toBe("allowed");
+    });
+  }
+
+  it("control: the same owner with the host's stamp blocks", () => {
+    flagOn();
+    const victim = seed("5511900008799", "Pedro");
+    runWithContext(ctx(ADMIN, ownerContactId, false, { directHumanTurn: true }), () => blockContact(victim.phone));
+    expect(getContact(victim.phone)?.status).toBe("blocked");
+  });
+
+  it("a stamp on a child context does not make it the owner", () => {
+    flagOn();
+    const victim = seed("5511900008798", "Pedro");
+    runWithContext(ctx(ADMIN, ownerContactId, false, { directHumanTurn: true, parentContextId: "ctx_parent" }), () => {
       expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
     });
   });

@@ -13,3 +13,4 @@
 - Merging a blocked duplicate INTO the owner contact MUST leave it allowed with `permission-owner`; folding the owner into a blocked contact MUST be refused with nothing merged; the tests fail if the keep-owner plan or the owner-as-source refusal is removed.
 - A turn that only projects the owner's identity MUST NOT block; the test fails if the `actorProjection` check is removed.
 - A context issued by another process (host-set `parentContextId` or `identityDelegation`) MUST NOT count as the owner even when it carries the owner as actor; the test fails if that check is removed.
+- The owner MUST be only the operator or a host-stamped direct human turn; the table test in `block-policy.test.ts` (relay, thread, cron, trigger, child, delegation, projection, bare context) fails if the stamp requirement is removed from `owner-check.ts`, and `runtime-request-context.test.ts` fails if the stamp is written on a turn another turn or an automation produced.
