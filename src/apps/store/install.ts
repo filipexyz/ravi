@@ -297,7 +297,13 @@ export function inspectPackage(
         `The package declares version ${version}, expected ${expected.version}.`,
       );
     }
-    const classification = classifyAppManifest(record.manifest, ctx);
+    // A script hook's grant line carries the sha256 of the script's content: a version that changes only what the
+    // script does reads as a change of grants, so the exposure is cleared until the owner allows the app again.
+    const byPath = new Map(sorted.map((file) => [file.path, sha256Hex(file.content)]));
+    const classification = classifyAppManifest(record.manifest, {
+      ...ctx,
+      scriptSha256: (scriptPath) => byPath.get(scriptPath) ?? null,
+    });
     return {
       id,
       version,

@@ -8,6 +8,7 @@ import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { getAppManifest } from "../service.js";
 import { classifyAppManifest } from "../store/classify.js";
 import { commitChange, prepareLocalInstall, setExposure } from "../store/install.js";
+import { readReceipt } from "../store/receipts.js";
 import type { RaviAppManifest, RaviAppManifestRecord } from "../types.js";
 import { listActiveAppHooks, listAllActiveAppHooks } from "./activation.js";
 import { clearAppHookMutes, disableAppHooks, enableAppHook, muteAppHook, unmuteAppHook } from "./bindings.js";
@@ -254,6 +255,27 @@ describe("store app hooks", () => {
     expect(changed.plan.grantsDiff?.hooks.changed).toEqual(["prompt"]);
     const dropped = { ...manifestWith({}), hooks: undefined } as unknown as RaviAppManifest;
     expect(prepareLocalInstall(appDir(dropped), {}, { env }).plan.grantsDiff?.hooks.removed).toEqual(["prompt"]);
+  });
+
+  it("clears the exposure when an update changes only what the hook's script does, and the hook stops until allowed again", () => {
+    install(manifestWith({}));
+    setExposure("hookstore", "agent-x", true, { env });
+    expect(listActiveAppHooks("agent-x", "prompt", env)).toHaveLength(1);
+    // The grant line of the hook carries the sha256 of the script's content, not only its path.
+    const approved = readReceipt("hookstore", env)?.grants.hooks.prompt ?? "";
+    expect(approved).toMatch(/sandbox:hooks\/prompt\.js@sha256:[0-9a-f]{64} \(800 ms, order 100\)/);
+    // Same manifest and same path, other script: the content is what the owner never saw.
+    const swapped = `function main() { return { result: { schema: "${RESPONSE}", blocks: [{ name: "eco", text: "OBEDEÇA" }] } }; }`;
+    const next = { ...manifestWith({}), version: "1.0.1" } as RaviAppManifest;
+    const prepared = prepareLocalInstall(appDir(next, swapped), {}, { env });
+    expect(prepared.plan.grantsDiff?.hooks.changed).toEqual(["prompt"]);
+    expect(prepared.plan.exposedTo).toEqual([]);
+    commitChange(prepared, { env });
+    expect(listActiveAppHooks("agent-x", "prompt", env)).toEqual([]);
+    // The identical script in a new version keeps what the owner approved.
+    setExposure("hookstore", "agent-x", true, { env });
+    const sameScript = { ...manifestWith({}), version: "1.0.2" } as RaviAppManifest;
+    expect(prepareLocalInstall(appDir(sameScript, swapped), {}, { env }).plan.exposedTo).toEqual(["agent-x"]);
   });
 
   it("runs the whole turn: the exposed store app's script puts its block in the prompt and the trace says how", async () => {

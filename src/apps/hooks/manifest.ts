@@ -120,8 +120,15 @@ export function promptHookOf(record: RaviAppManifestRecord): AppPromptHookDeclar
  * What an app's hooks are, as one short line per hook: the operation, how it runs, its time and order. The store keeps
  * it in the app's grants, so adding a hook, dropping it or changing any of this reads as a change of grants: the
  * exposure is cleared and the owner allows the app again after seeing it.
+ *
+ * With `scriptSha256`, a script hook's line also carries the sha256 of the script's content (`sandbox:<path>@sha256:<hex>`,
+ * `@sha256:none` when the package has no such file): a version that changes only what the script does then reads as a
+ * change of grants too, and the exposure is cleared. The store passes it; a caller without the package leaves it out.
  */
-export function hookGrantsOf(manifest: RaviAppManifest): Record<string, string> {
+export function hookGrantsOf(
+  manifest: RaviAppManifest,
+  scriptSha256?: (scriptPath: string) => string | null,
+): Record<string, string> {
   const hooks = manifest.hooks;
   if (!isObject(hooks)) return {};
   const out: Record<string, string> = {};
@@ -130,8 +137,11 @@ export function hookGrantsOf(manifest: RaviAppManifest): Record<string, string> 
     const operationId = value.operation.trim();
     const operation = operationsOf(manifest)[operationId];
     let runs = "unknown";
-    if (isObject(operation) && operation.interface === "script") runs = `sandbox:${String(operation.script ?? "")}`;
-    else if (isObject(operation) && typeof operation.command === "string") runs = operation.command.trim();
+    if (isObject(operation) && operation.interface === "script") {
+      const script = String(operation.script ?? "");
+      runs = `sandbox:${script}`;
+      if (scriptSha256) runs += `@sha256:${scriptSha256(script) ?? "none"}`;
+    } else if (isObject(operation) && typeof operation.command === "string") runs = operation.command.trim();
     const timeout = typeof value.timeoutMs === "number" ? value.timeoutMs : APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS;
     const order = typeof value.order === "number" ? value.order : APP_PROMPT_HOOK_DEFAULT_ORDER;
     out[name] = `${operationId}: ${runs} (${timeout} ms, order ${order})`;

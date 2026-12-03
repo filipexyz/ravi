@@ -388,7 +388,8 @@ export async function withAppPromptHooks(
         };
       }
       // A local app's hook is pinned to what the operator switched on; a store app's follows the exposure the owner
-      // approved, which the store clears when the manifest or any file of the package changes.
+      // approved, which the store clears when the app's grants change: the hook line of the grants carries the operation,
+      // the timeout, the order and the sha256 of the script's content (spec apps/hooks).
       const changed =
         binding.via === "hooks-on" ? approvalMismatch(app, binding, deps.manifestSha256 ?? manifestFileSha256) : null;
       if (changed) {

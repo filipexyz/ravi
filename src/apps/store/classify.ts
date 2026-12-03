@@ -52,6 +52,8 @@ export interface AppClassification {
 
 export interface ClassifyOptions {
   registry?: RegistrySnapshot;
+  /** The sha256 of a package file's content by path, or null when the package has no such file (pins a script hook). */
+  scriptSha256?: (scriptPath: string) => string | null;
 }
 
 interface CommandSite {
@@ -261,7 +263,7 @@ export function classifyAppManifest(manifest: RaviAppManifest, options: Classify
     operations,
     hosts: [],
     connections: [],
-    hooks: hookGrantsOf(manifest),
+    hooks: hookGrantsOf(manifest, options.scriptSha256),
   };
   return { class: reasons.length === 0 ? "compose" : "code", reasons, grants };
 }
