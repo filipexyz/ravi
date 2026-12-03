@@ -47,6 +47,10 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   operator switched it on (`app_hook_bindings`); a store app is on for the agents it is exposed to (`ravi apps allow`),
   unless the hook was switched off for that agent (`app_hook_mutes`) and as long as the receipt is `active`. A store
   app MUST NOT run from a switch alone. A wildcard grant (`use app:*`, full-access) MUST NOT switch a hook on.
+- Any other hook of a store app (`toolAfter`; `toolBefore` when it lands) needs its switch (`ravi apps hooks on`) AND the
+  app active and exposed to that agent, checked at the moment the hook would run, never only when it was switched on.
+  Taking the exposure away from an agent, an update that clears it, quarantine or uninstall MUST stop the hook at once,
+  and the removal or the clearing MUST also drop the switch, so a later `ravi apps allow` does not bring it back.
 - A store app's turn hook MUST be a `script` operation: a store app whose hook runs a command MUST classify as `code`
   (it runs with the operator's authority and needs `--allow-code`). The hooks the app declares MUST be part of its
   grants (`grants.hooks`, one line per hook with the operation, how it runs, the time and the order; for a script hook

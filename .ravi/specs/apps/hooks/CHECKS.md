@@ -53,7 +53,7 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts and app-tool-after
   `require`/`process`/`fetch`, missing file); manifest validation of script hooks; `compose` with a script hook and
   `code` with a command hook; the hook runs only on the agents a store app is allowed to (a switch alone never runs it);
   switch-off keeps the exposure and `on` lifts it; an update that changes a hook, or only the content of its script (same
-  path, same manifest), clears the exposure and the hook stops, and one that only moves the version keeps it; the whole turn through `withAppPromptHooks` with the exposed store app and `via` in the
+  path, same manifest), clears the exposure and the hook stops, and one that only moves the version keeps it; a store app's tool-after switch runs only while the app is exposed to the agent, and removing the exposure, an update that clears it or an uninstall drops the switch (a new allow does not revive it); the whole turn through `withAppPromptHooks` with the exposed store app and `via` in the
   trace; the `app-allow` card lists the hooks (en and pt) and the card of a plan without hooks does not.
 - `app-prompt-hook.test.ts`: real dispatcher, real CLI child, deterministic provider: the block in the agent's prompt
   and `apps.prompt_hook` in the trace; `APP_HOOK_TIMEOUT` and the unavailable line; no call after `hooks off`.
