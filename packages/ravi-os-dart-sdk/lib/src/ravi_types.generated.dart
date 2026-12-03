@@ -1508,27 +1508,39 @@ class AppsGuideReturn {
 AppsGuideReturn appsGuideReturnFromJson(Object? json) => AppsGuideReturn.fromJsonValue(json);
 
 class AppsHooksListOptions {
-  const AppsHooksListOptions({this.agent});
+  const AppsHooksListOptions({this.agent, this.limit, this.offset});
 
   final String? agent;
+  final String? limit;
+  final String? offset;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (agent != null) {
       into["agent"] = RaviJson.from(agent);
     }
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+    if (offset != null) {
+      into["offset"] = RaviJson.from(offset);
+    }
   }
 }
 
 class AppsHooksListReturn {
-  const AppsHooksListReturn({required this.bindings, required this.declared});
+  const AppsHooksListReturn({required this.bindings, required this.declared, required this.pagination, required this.total});
 
   final List<RaviJson> bindings;
   final List<RaviJson> declared;
+  final RaviJson pagination;
+  final double total;
 
   factory AppsHooksListReturn.fromJson(Map<String, Object?> json) {
     return AppsHooksListReturn(
       bindings: raviJsonAsList(json["bindings"], RaviJson.from),
       declared: raviJsonAsList(json["declared"], RaviJson.from),
+      pagination: RaviJson.from(json["pagination"]),
+      total: raviJsonAsDouble(json["total"]),
     );
   }
 

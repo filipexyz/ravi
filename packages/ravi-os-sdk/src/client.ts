@@ -451,6 +451,8 @@ export class RaviClient {
       /** List the app hooks switched on per agent and the apps that declare hooks */
       list: async (options?: {
         agent?: string;
+        limit?: string;
+        offset?: string;
       }): Promise<AppsHooksListReturn> => {
         return this.transport.call({
           groupSegments: ["apps","hooks"],
