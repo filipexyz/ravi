@@ -47,7 +47,7 @@ function readInstructions(task?: string, taskFile?: string): string {
   if (task?.trim()) return task;
   if (taskFile?.trim()) {
     try {
-      return readFileSync(taskFile, "utf8");
+      return readFileSync(resolveCallerPath(taskFile, "read"), "utf8");
     } catch (error) {
       fail(`Cannot read --task-file: ${errorMessage(error)}`);
     }
