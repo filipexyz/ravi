@@ -1,0 +1,186 @@
+/**
+ * Behavior tests for the commands the caller-file-read ratchet cannot prove by itself (the scan follows a value inside
+ * one function only). Each runs the command in the person's runtime context, a contact held below a full-access
+ * agent with no Read tool, and checks the command refuses an operator file BEFORE it reads or uploads it, and
+ * before any plan reveals whether the file exists. A mutant that removes the check from a command fails its test.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createArtifact } from "../artifacts/store.js";
+import { getOrCreateSession } from "../router/index.js";
+import { dbCreateAgent } from "../router/router-db.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { AgendaCommands } from "./commands/agenda.js";
+import { ArtifactsCommands } from "./commands/artifacts.js";
+import { DevinSessionCommands } from "./commands/devin.js";
+import { SlackCommands } from "./commands/slack.js";
+import { runWithContext, type ToolContext } from "./context.js";
+
+const SESSION = "agent:support:behavior";
+
+function heldContext(cwd: string): ToolContext {
+  return {
+    agentId: "support",
+    cwd,
+    context: {
+      contextId: "ctx_support_behavior",
+      contextKey: "rctx_support_behavior",
+      kind: "turn-runtime",
+      agentId: "support",
+      sessionKey: SESSION,
+      capabilities: ["mutate:media:send", "use:tool:Bash", "deny_execute:executable:*"].map((value) => {
+        const [permission, objectType, objectId] = value.split(":");
+        return { permission: permission!, objectType: objectType!, objectId: objectId! };
+      }),
+      createdAt: 0,
+    },
+  };
+}
+
+async function failure(run: () => unknown): Promise<{ code?: string; message: string }> {
+  try {
+    await run();
+  } catch (error) {
+    return error as { code?: string; message: string };
+  }
+  throw new Error("expected the command to fail");
+}
+
+describe("commands that read a caller-named file refuse before they read it (turn without Read)", () => {
+  let stateDir: string;
+  const workspace = join(homedir(), `ravi-read-behavior-workspace-${process.pid}`);
+  const outside = join(homedir(), `ravi-read-behavior-operator-${process.pid}`);
+  const operatorFile = join(outside, "contrato.md");
+  const missing = join(outside, "does-not-exist.md");
+  const silent = console.log;
+  const held = () => ({ ...heldContext(workspace), transport: "gateway" as const });
+
+  beforeAll(async () => {
+    stateDir = await createIsolatedRaviState("read-behavior-");
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(operatorFile, "# operator contract\n");
+    dbCreateAgent({ id: "support", cwd: workspace });
+    getOrCreateSession(SESSION, "support", workspace, { name: "behavior" });
+    console.log = () => {};
+  });
+
+  afterAll(async () => {
+    console.log = silent;
+    rmSync(workspace, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+    await cleanupIsolatedRaviState(stateDir);
+  });
+
+  it("artifacts publish <path> refuses an operator file, in the dry-run and with --execute, and never says if it exists", async () => {
+    const publish = (target: string, execute: boolean) =>
+      runWithContext(held(), () =>
+        new ArtifactsCommands().publish(
+          target,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          execute,
+        ),
+      );
+    const dry = await failure(() => publish(operatorFile, false));
+    expect(`${dry.code ?? ""} ${dry.message}`).toMatch(/PERMISSION_DENIED|use:tool:Read/);
+    const executed = await failure(() => publish(operatorFile, true));
+    expect(`${executed.code ?? ""} ${executed.message}`).toMatch(/PERMISSION_DENIED|use:tool:Read/);
+    // A path that does not exist is refused the same way: the answer never reveals whether the file is there.
+    const gone = await failure(() => publish(missing, false));
+    expect(`${gone.code ?? ""} ${gone.message}`).toMatch(/PERMISSION_DENIED|use:tool:Read/);
+    expect(gone.message).not.toMatch(/not found|no such file|ENOENT/i);
+  });
+
+  it("slack canvas-artifact-publish <file> refuses an operator file before it reads it", async () => {
+    const error = await failure(() =>
+      runWithContext(held(), () =>
+        new SlackCommands().canvasArtifactPublish(
+          operatorFile,
+          undefined,
+          "C0TESTCANVAS",
+          undefined,
+          undefined,
+          undefined,
+          true,
+          true,
+        ),
+      ),
+    );
+    expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED|use:tool:Read/);
+  });
+
+  it("agenda briefing --file refuses an operator file before the briefing is read", async () => {
+    const error = await failure(() =>
+      runWithContext(held(), () => new AgendaCommands().briefing("evt_1", undefined, operatorFile, undefined, true)),
+    );
+    expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED|use:tool:Read|not available|operator/i);
+  });
+
+  it("devin sessions create --prompt-file refuses an operator file before it reads the prompt", async () => {
+    const error = await failure(() =>
+      runWithContext(held(), () => new DevinSessionCommands().create(undefined, operatorFile)),
+    );
+    expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED|use:tool:Read/);
+  });
+
+  it("slack canvas-artifact-publish <artifact id> of the turn's own artifact refuses a file link swapped to an operator file (the refresh re-reads the path)", async () => {
+    const link = join(workspace, "swapped.md");
+    symlinkSync(operatorFile, link);
+    const artifact = createArtifact({
+      kind: "markdown",
+      title: "swapped",
+      filePath: link,
+      sessionKey: SESSION,
+    } as never);
+    const reader = (): ToolContext => {
+      const base = heldContext(workspace);
+      return {
+        ...base,
+        transport: "gateway",
+        context: {
+          ...(base.context as NonNullable<ToolContext["context"]>),
+          capabilities: [
+            { permission: "mutate", objectType: "media", objectId: "send" },
+            { permission: "use", objectType: "tool", objectId: "Read" },
+            { permission: "deny_execute", objectType: "executable", objectId: "*" },
+          ],
+        },
+      };
+    };
+    const error = await failure(() =>
+      runWithContext(reader(), () =>
+        new SlackCommands().canvasArtifactPublish(
+          artifact.id,
+          undefined,
+          "C0TESTCANVAS",
+          undefined,
+          undefined,
+          undefined,
+          true,
+          true,
+        ),
+      ),
+    );
+    expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED|workspace|Read/i);
+  });
+});
