@@ -10,3 +10,5 @@
 - `contacts remove` of a blocked contact MUST be refused; the test fails if the guard in `deleteContact` is removed.
 - The owner's merge of a blocked contact MUST leave the survivor blocked with no chat grant; the test fails if the re-block is removed.
 - An inbound message MUST NOT change a blocked contact's status.
+- Merging a blocked duplicate INTO the owner contact MUST leave it allowed with `permission-owner`; folding the owner into a blocked contact MUST be refused with nothing merged; the tests fail if the keep-owner plan or the owner-as-source refusal is removed.
+- A turn that only projects the owner's identity MUST NOT block; the test fails if the `actorProjection` check is removed.

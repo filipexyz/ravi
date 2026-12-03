@@ -12,6 +12,9 @@ export function callerIsInstallationOwner(): boolean {
   const scope = getScopeContext();
   if (isScopeEnforced(scope)) return false;
   if (!scope.context) return !scope.agentId;
+  // A turn that only carries the owner's identity (a thread, a cron, a trigger the owner started) is a projection: the
+  // owner is the person at the turn, not what the person delegated.
+  if (scope.context.metadata?.actorProjection) return false;
   const principal = scope.context.metadata?.actorPrincipal;
   if (typeof principal !== "string" || !principal.startsWith("contact:")) return false;
   const details = getContactDetails(principal.slice("contact:".length));

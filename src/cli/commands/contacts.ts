@@ -105,6 +105,7 @@ import {
   assertMayBlock,
   assertOwnerMayMergeBlocked,
   blockRevokesEnabled,
+  planBlockedMerge,
 } from "../../permissions/source/block-policy.js";
 import { applyBlockRevocation, planBlockRevocation } from "../../permissions/source/block-revocation.js";
 import {
@@ -2148,6 +2149,7 @@ export class ContactsCommands {
       // A block is the owner's: merging into or out of a blocked contact would move its identities past the block.
       assertOwnerMayMergeBlocked("contacts merge", source.id, source.status);
       assertOwnerMayMergeBlocked("contacts merge", target.id, target.status);
+      planBlockedMerge(source, target);
     };
     if (execute === true) mergeCheck();
     const breakGlassRefusal = execute === true ? null : previewBreakGlassRefusal(mergeCheck);
@@ -2181,11 +2183,17 @@ export class ContactsCommands {
     }
 
     try {
-      const result = mergeContacts(target.id, source.id);
-      if (blockRevokesEnabled() && (source.status === "blocked" || target.status === "blocked")) {
-        // The merged contact stays blocked and holds none of the access the two carried.
+      const mergePlan = planBlockedMerge(source, target);
+      if (mergePlan === "block-survivor" && target.status !== "blocked") {
+        // Block the survivor BEFORE the merge: if the process stops in between, nothing was merged and the survivor is
+        // blocked, the safe side. The access it carries goes first, so a half-done run leaves it allowed, not half-blocked.
         applyBlockRevocation(planBlockRevocation(target.id), target.phone, resolveContactPolicyActor());
         blockContact(target.phone, resolveContactPolicyActor());
+      }
+      const result = mergeContacts(target.id, source.id);
+      if (mergePlan === "block-survivor") {
+        // Anything the merge moved onto the survivor goes too.
+        applyBlockRevocation(planBlockRevocation(target.id), target.phone, resolveContactPolicyActor());
       }
       const payload = {
         status: "merged" as const,

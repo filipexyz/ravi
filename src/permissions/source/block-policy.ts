@@ -126,3 +126,28 @@ export function assertOwnerMayMergeBlocked(action: string, contactId: string, co
     "Ask the owner to run the merge; the result stays blocked.",
   );
 }
+
+export type BlockedMergePlan = "none" | "block-survivor" | "keep-owner";
+
+/**
+ * What a merge involving a blocked contact does (flag on). The owner contact must be the survivor, and then it keeps its
+ * mark and its status: the blocked contact enters with none of its power. Any other survivor ends blocked and holds none of
+ * the access the two carried. Judged before the merge writes anything, so a refusal leaves the merge undone.
+ */
+export function planBlockedMerge(
+  source: { id: string; status: string | null; tags: readonly string[] },
+  target: { id: string; status: string | null; tags: readonly string[] },
+): BlockedMergePlan {
+  if (!blockRevokesEnabled() || (source.status !== "blocked" && target.status !== "blocked")) return "none";
+  const sourceIsOwner = source.tags.includes(OWNER_PERMISSION_TAG);
+  const targetIsOwner = target.tags.includes(OWNER_PERMISSION_TAG);
+  if (targetIsOwner) return "keep-owner";
+  if (sourceIsOwner) {
+    throw refusal(
+      "OWNER_PROTECTED",
+      `Contact ${source.id} is the installation owner and cannot be merged into a contact that ends blocked.`,
+      "Run the merge with the owner contact as the target, so it survives with its mark and its status.",
+    );
+  }
+  return "block-survivor";
+}

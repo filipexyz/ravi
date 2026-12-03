@@ -7,3 +7,5 @@
 - `IDENTITY_OF_BLOCKED_CONTACT` on link, unlink or merge: unblock first, then change identities.
 - To merge a blocked contact, run `ravi contacts merge` as the owner: the result is blocked and keeps no access.
 - If `contacts block` stops half way, the contact is still allowed and the access is partly gone: run it again.
+- Merging the owner contact's own duplicate is a terminal act (break-glass): `ravi contacts merge <duplicate> <owner contact> --execute`, with the owner contact as the target.
+- To remove a blocked contact: unblock it first (the owner), then `contacts remove`.

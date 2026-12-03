@@ -53,7 +53,7 @@ afterEach(async () => {
   stateDir = null;
 });
 
-function ctx(capabilities: string[], actorContactId?: string): ToolContext {
+function ctx(capabilities: string[], actorContactId?: string, projected = false): ToolContext {
   const caps: ContextCapability[] = capabilities.map((value) => {
     const [permission, objectType, objectId] = value.split(":");
     return { permission: permission!, objectType: objectType!, objectId: objectId!, source: "test" };
@@ -71,7 +71,14 @@ function ctx(capabilities: string[], actorContactId?: string): ToolContext {
       sessionKey: "agent:crm:main",
       sessionName: "crm-main",
       capabilities: caps,
-      ...(actorContactId ? { metadata: { actorPrincipal: `contact:${actorContactId}` } } : {}),
+      ...(actorContactId
+        ? {
+            metadata: {
+              actorPrincipal: `contact:${actorContactId}`,
+              ...(projected ? { actorProjection: { source: "thread" } } : {}),
+            },
+          }
+        : {}),
       createdAt: 0,
     },
   };
@@ -347,5 +354,39 @@ describe("the other doors out of a block", () => {
     runWithContext(OWNER, () => new ContactsCommands().merge(fourth.id, third.id, true, true));
     expect(getContact(third.phone)?.status).toBe("blocked");
     expect(dbListContactChatGrants({ contactId: third.id })).toHaveLength(0);
+  });
+});
+
+describe("merging a blocked contact and the owner", () => {
+  it("the owner contact survives with its mark and status when a blocked duplicate merges into it", () => {
+    flagOn();
+    const duplicate = seed("5511900008401", "Dona duplicada");
+    runWithContext(OWNER, () => blockContact(duplicate.phone));
+    const owner = getContact(ownerContactId)!;
+    // Merging the owner contact's own identities is a terminal act (break-glass): no turn, the local operator.
+    new ContactsCommands().merge(duplicate.id, owner.id, true, true);
+    const survivor = getContact(owner.phone);
+    expect(survivor?.status).toBe("allowed");
+    expect(getContactDetails(owner.id)?.policy?.tags ?? []).toContain("permission-owner");
+  });
+
+  it("refuses to fold the owner contact into a blocked one, and merges nothing", () => {
+    flagOn();
+    const blockedOne = seed("5511900008402", "Bloqueado");
+    runWithContext(OWNER, () => blockContact(blockedOne.phone));
+    const owner = getContact(ownerContactId)!;
+    expect(codeOf(() => new ContactsCommands().merge(owner.id, blockedOne.id, true, true))).toBe("OWNER_PROTECTED");
+    expect(getContact(owner.phone)?.status).toBe("allowed");
+    expect(getContact(blockedOne.phone)?.status).toBe("blocked");
+  });
+
+  it("a thread that only carries the owner's identity does not count as the owner", () => {
+    flagOn();
+    const victim = seed("5511900008403", "Pedro");
+    runWithContext(ctx(["admin:system:*"], ownerContactId, true), () => {
+      expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
+    });
+    runWithContext(ctx(["admin:system:*"], ownerContactId), () => blockContact(victim.phone));
+    expect(getContact(victim.phone)?.status).toBe("blocked");
   });
 });
