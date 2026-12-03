@@ -51,3 +51,13 @@ ravi sessions trace <session> --only permissions.decision
 
 The `permissions.decision` event of the turn has the hash, the counts, the sources and the break-glass state. To see
 the capabilities behind a hash, ask `ravi permissions show <contact> --chat <chat> --agent <agent>` and compare hashes.
+
+## Before turning on an area: the replay
+
+```bash
+ravi permissions diff --replay --days 30
+```
+
+The area may move behind the source only with zero `different`, zero `unavailable` and zero `missingDecision` in the window (`NO DECISION RECORDED` lines are turns whose decision was never written: look at the daemon log for the cause). A `different` line
+names the agent, person and chat and the two hashes: `ravi permissions show <person> --chat <chat> --agent <agent>`
+tells what the source decides now, and `ravi sessions trace <session> --only permissions.decision` what the turn ran with.

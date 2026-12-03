@@ -19505,6 +19505,48 @@ export type PermissionsDenyReturn = {
   }>;
 };
 
+/** Input shape for `permissions.diff`. */
+export type PermissionsDiffInput = {
+  days?: string;
+  replay?: boolean;
+};
+
+/** Return shape for `permissions.diff`. */
+export type PermissionsDiffReturn = {
+  compared: number;
+  days: number;
+  different: Array<{
+    agentId: string;
+    chatId: string;
+    contactId: string;
+    currentHash: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+  missingDecision: Array<{
+    agentId: string;
+    chatId: string;
+    contactId: string;
+    startedAt: number;
+    turnId: string;
+  }>;
+  recordingStartedAt: number | null;
+  same: number;
+  sinceMs: number;
+  truncated: boolean;
+  unavailable: Array<{
+    agentId: string;
+    chatId: string;
+    code: string;
+    contactId: string;
+    message: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+};
+
 /** Input shape for `permissions.inventory`. */
 export type PermissionsInventoryInput = {
   code?: boolean;

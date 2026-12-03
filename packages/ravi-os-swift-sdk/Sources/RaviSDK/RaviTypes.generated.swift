@@ -26422,6 +26422,66 @@ public struct PermissionsDenyReturn: Codable, Sendable {
   }
 }
 
+public struct PermissionsDiffOptions: Codable, Sendable {
+  public var days: String?
+  public var replay: Bool?
+
+  public init(days: String? = nil, replay: Bool? = nil) {
+    self.days = days
+    self.replay = replay
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case days = "days"
+    case replay = "replay"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.days {
+      body["days"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.replay {
+      body["replay"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsDiffReturn: Codable, Sendable {
+  public var compared: Double
+  public var days: Double
+  public var different: [RaviJSON]
+  public var missingDecision: [RaviJSON]
+  public var recordingStartedAt: RaviJSON
+  public var same: Double
+  public var sinceMs: Double
+  public var truncated: Bool
+  public var unavailable: [RaviJSON]
+
+  public init(compared: Double, days: Double, different: [RaviJSON], missingDecision: [RaviJSON], recordingStartedAt: RaviJSON, same: Double, sinceMs: Double, truncated: Bool, unavailable: [RaviJSON]) {
+    self.compared = compared
+    self.days = days
+    self.different = different
+    self.missingDecision = missingDecision
+    self.recordingStartedAt = recordingStartedAt
+    self.same = same
+    self.sinceMs = sinceMs
+    self.truncated = truncated
+    self.unavailable = unavailable
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case compared = "compared"
+    case days = "days"
+    case different = "different"
+    case missingDecision = "missingDecision"
+    case recordingStartedAt = "recordingStartedAt"
+    case same = "same"
+    case sinceMs = "sinceMs"
+    case truncated = "truncated"
+    case unavailable = "unavailable"
+  }
+}
+
 public struct PermissionsInventoryOptions: Codable, Sendable {
   public var code: Bool?
   public var root: String?
