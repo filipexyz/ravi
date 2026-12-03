@@ -1792,6 +1792,8 @@ export type AppsGuideReturn = {
 /** Input shape for `apps.hooks.list`. */
 export type AppsHooksListInput = {
   agent?: string;
+  limit?: string;
+  offset?: string;
 };
 
 /** Return shape for `apps.hooks.list`. */
@@ -1809,6 +1811,16 @@ export type AppsHooksListReturn = {
     promptOperation: string | null;
     valid: boolean;
   }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
 };
 
 /** Input shape for `apps.hooks.off`. */

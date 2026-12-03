@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "e30be8dac6a73a74"
+    "version": "16a2124e30b4b39e"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11232,6 +11232,14 @@
                   "agent": {
                     "description": "Only this agent",
                     "type": "string"
+                  },
+                  "limit": {
+                    "description": "Page size of the switched-on hooks (default: 50, max: 500)",
+                    "type": "string"
+                  },
+                  "offset": {
+                    "description": "Number of switched-on hooks to skip (default: 0)",
+                    "type": "string"
                   }
                 },
                 "type": "object"
@@ -11314,9 +11322,61 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "pagination": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "hasMore": {
+                          "type": "boolean"
+                        },
+                        "limit": {
+                          "type": "number"
+                        },
+                        "nextCommand": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "nextOffset": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "offset": {
+                          "type": "number"
+                        },
+                        "returned": {
+                          "type": "number"
+                        },
+                        "total": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "limit",
+                        "offset",
+                        "returned",
+                        "total"
+                      ],
+                      "type": "object"
+                    },
+                    "total": {
+                      "type": "number"
                     }
                   },
                   "required": [
+                    "total",
+                    "pagination",
                     "bindings",
                     "declared"
                   ],

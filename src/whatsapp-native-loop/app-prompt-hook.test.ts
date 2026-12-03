@@ -97,6 +97,15 @@ async function seenWith(marker: string, timeoutMs = 20_000) {
   }
 }
 
+/** Waits for the agent's answer to the turn that carried `marker` to leave through sendText: the turn is over end to end. */
+async function answered(marker: string, timeoutMs = 20_000): Promise<void> {
+  await loop.server.waitFor(
+    `the answer to ${marker}`,
+    () => loop.server.sent.some((message) => String(message.args.text ?? "").includes(marker)),
+    timeoutMs,
+  );
+}
+
 function hookEvents(): Array<{ status: string; payload: Record<string, unknown> }> {
   const rows = getDb()
     .prepare("SELECT status, payload_json FROM session_events WHERE event_type = 'apps.prompt_hook' ORDER BY id")
@@ -114,6 +123,9 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  // As full-loop.test.ts does after each answer: let the outbound of the last turn settle before the teardown, so the
+  // runner drains clean (a send still in flight at teardown fails the drain with CHANNEL_RUNNER_DRAIN_UNPROVEN).
+  await sleep(1_500);
   await loop?.stop();
   await nats?.stop();
 }, 60_000);
@@ -139,6 +151,7 @@ describe("app prompt hook on a real turn", () => {
     expect(event?.payload).toMatchObject({ app: APP, hook: "prompt", result: "blocks" });
     const blocks = (event?.payload.blocks ?? []) as Array<{ text: string }>;
     expect(blocks[0]?.text).toBe("BLOCO-DO-APP para wa-agent (chat)");
+    await answered("PRIMEIRO pedido");
   }, 60_000);
 
   it("lets the turn go on when the hook times out, and says why", async () => {
@@ -152,6 +165,8 @@ describe("app prompt hook on a real turn", () => {
     expect(event?.status).toBe("failed");
     expect(event?.payload).toMatchObject({ app: APP, code: "APP_HOOK_TIMEOUT" });
     expect(String(event?.payload.cause)).toContain(`${HOOK_TIMEOUT_MS} ms`);
+    // The turn goes on to the end: its answer reaches the chat.
+    await answered("SEGUNDO pedido");
     writeFileSync(join(appDir, "mode"), "ok");
   }, 60_000);
 
@@ -162,6 +177,7 @@ describe("app prompt hook on a real turn", () => {
     const [seen] = await seenWith("TERCEIRO pedido");
     expect(seen!.content).not.toContain("[app hookdemo");
     expect(calls()).toHaveLength(before);
+    await answered("TERCEIRO pedido");
   }, 60_000);
 });
 
