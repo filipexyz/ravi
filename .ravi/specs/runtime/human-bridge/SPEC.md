@@ -42,8 +42,11 @@ owners:
   enroll plan pins the file's sha256, enrollment id, organization, issuer, key
   id, epoch and the epoch it replaces; the revoke plan pins the current epoch.
   The approval re-runs every enrollment check and applies nothing if a pin
-  moved. `bridge init` only creates the local identity and prints its public
-  material, so a turn runs it directly.
+  moved. The card shows the authority key's id and fingerprint (sha256 of the
+  public key) and the installation id, marked as from the file the agent gave,
+  so the owner can compare them with the Console. From a turn, `bridge init`
+  asks the owner only to create the identity (`bridge.init`); an existing
+  identity is read, never replaced.
 - Conversations are NEW private `agent:<agent>:console:<uuid>` sessions. Existing
   channel sessions cannot be adopted. Every read, receipt and cursor is bound
   to the owner, enrollment, project and authorized agent. Name/email is not an ID.

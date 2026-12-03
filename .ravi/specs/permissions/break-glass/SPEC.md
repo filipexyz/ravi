@@ -289,7 +289,7 @@ and agents may run, so it follows the same owner request as raising an agent:
   describes it to the owner, says whether it is already in place, and applies
   it after re-checking every pin. A plan for a command with no definition in
   the runtime fails closed. The cooldown after a "no" is per command and
-  target. Registered: `bridge.enroll`, `bridge.revoke` (spec
+  target. Registered: `bridge.init`, `bridge.enroll`, `bridge.revoke` (spec
   runtime/human-bridge) and `apps.index.sign` (spec apps/store).
 - Not covered here (follow-ups, design in the PR): `db prune` (its apply is
   asynchronous), and ending `CLI_ONLY_COMMAND` for every other command.

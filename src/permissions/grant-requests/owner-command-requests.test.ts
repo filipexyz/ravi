@@ -1,21 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   APPROVAL_TEST_SLACK_OWNER_PHONE,
   APPROVAL_TEST_SUPERADMIN_PHONE,
   seedApprovalContact,
 } from "../../approval/test-support.js";
-import { buildAppsIndexSignPlan } from "../../apps/store/sign-owner-command.js";
+import { addBlock } from "../../apps/store/index-build.js";
+import { buildAppsIndexSignPlan, setSignFileReaderForTest } from "../../apps/store/sign-owner-command.js";
 import { ed25519PublicKeyFromPrivatePem, verifyDetachedSignature } from "../../apps/store/trust.js";
 import { runtimeIdentity } from "../../bridge/auth.js";
-import { buildBridgeEnrollPlan, buildBridgeRevokePlan } from "../../bridge/owner-commands.js";
+import {
+  buildBridgeEnrollPlan,
+  buildBridgeInitPlan,
+  buildBridgeRevokePlan,
+  keyFingerprint,
+} from "../../bridge/owner-commands.js";
 import { bridgeStateDir, getBridgeStore } from "../../bridge/store.js";
 import { addContactTag } from "../../contacts.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { setPermissionAuditPublisherForTest } from "../denials.js";
 import { describeOwnerPlan } from "./describe-app.js";
+import { ownerCommandDefinition } from "./owner-commands.js";
 import {
   GRANT_REQUEST_TTL_MS,
   decideGrantRequest,
@@ -138,6 +145,45 @@ describe("operator commands a turn asks the owner to run", () => {
       expect(adapter.delivered).toEqual([]);
     });
 
+    it("review B3: the card shows the authority key's id and fingerprint and the installation; another key shows another fingerprint", () => {
+      const real = describeOwnerPlan(buildBridgeEnrollPlan(file), requester, "pt").lines.join("\n");
+      const fingerprint = keyFingerprint(String(enrollment.issuerPublicKey));
+      expect(real).toContain(`impressão digital ${fingerprint}`);
+      expect(real).toContain("id test");
+      expect(real).toContain(`Instalação ${enrollment.installationId}`);
+      // A forged file with the same issuer and organization but the attacker's key.
+      const attacker = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+      writeFileSync(file, JSON.stringify({ ...enrollment, issuerPublicKey: attacker }));
+      const forged = describeOwnerPlan(buildBridgeEnrollPlan(file), requester, "pt").lines.join("\n");
+      expect(forged).not.toContain(fingerprint);
+      expect(forged).toContain(`impressão digital ${keyFingerprint(attacker)}`);
+    });
+
+    it("review N3: an enrollment with the same id and epoch but another key or organization is not 'already in place'", async () => {
+      const plan = buildBridgeEnrollPlan(file);
+      approve((await requestGrant({ plan, requester }, deps([adapter]))).request.id);
+      const definition = ownerCommandDefinition("bridge.enroll");
+      expect(definition.held(plan)).toBe(true);
+      expect(definition.held({ ...plan, pins: { ...plan.pins, issuerKeyFingerprint: "0".repeat(32) } })).toBe(false);
+      expect(definition.held({ ...plan, pins: { ...plan.pins, orgId: randomUUID() } })).toBe(false);
+    });
+
+    it("review N2: from a turn, creating the bridge identity asks the owner; an existing identity is never replaced", async () => {
+      const before = runtimeIdentity(bridgeStateDir()).runtimeId;
+      const init = buildBridgeInitPlan();
+      await expect(requestGrant({ plan: init, requester }, deps([adapter]))).rejects.toMatchObject({
+        code: "already_held",
+      });
+      expect(ownerCommandDefinition("bridge.init").apply(init).changed).toBe(false);
+      expect(runtimeIdentity(bridgeStateDir()).runtimeId).toBe(before);
+      rmSync(join(bridgeStateDir(), "identity.json"));
+      const { request } = await requestGrant({ plan: init, requester }, deps([adapter]));
+      expect(request.grantorContactIds).toEqual([owner.id]);
+      expect(existsSync(join(bridgeStateDir(), "identity.json"))).toBe(false);
+      expect(approve(request.id).outcome).toBe("applied");
+      expect(existsSync(join(bridgeStateDir(), "identity.json"))).toBe(true);
+    });
+
     it("tells the owner who asks, which authority and that the file came from the agent", () => {
       const pt = describeOwnerPlan(buildBridgeEnrollPlan(file), requester, "pt");
       expect(pt.title).toBe("Pedido para ligar a ponte humana do Console");
@@ -174,61 +220,101 @@ describe("operator commands a turn asks the owner to run", () => {
   });
 
   describe("apps index sign", () => {
-    let indexFile: string;
+    let repo: string;
+    let blocklistFile: string;
     let keyPath: string;
     let pem: string;
+    const oldKeysDir = process.env.RAVI_APP_SIGNING_KEYS_DIR;
+    const newPem = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
     beforeEach(() => {
-      const repo = join(stateDir, "index-repo");
+      repo = join(stateDir, "index-repo");
       mkdirSync(repo, { recursive: true });
-      indexFile = join(repo, "index.json");
-      writeFileSync(indexFile, '{"serial":1}\n');
-      pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-      keyPath = join(stateDir, "publish.pem");
+      addBlock({
+        repoDir: repo,
+        id: "bad-app",
+        version: "1.0.0",
+        reason: "pulled",
+        now: new Date("2026-12-01T00:00:00Z"),
+      });
+      blocklistFile = join(repo, "blocklist.json");
+      const keysDir = join(stateDir, "signing-keys");
+      mkdirSync(keysDir, { recursive: true });
+      process.env.RAVI_APP_SIGNING_KEYS_DIR = keysDir;
+      pem = newPem();
+      keyPath = join(keysDir, "block.pem");
       writeFileSync(keyPath, pem);
     });
 
-    it("signs exactly the approved file with the approved key", async () => {
-      const plan = buildAppsIndexSignPlan(indexFile, keyPath);
+    afterEach(() => {
+      setSignFileReaderForTest();
+      if (oldKeysDir === undefined) delete process.env.RAVI_APP_SIGNING_KEYS_DIR;
+      else process.env.RAVI_APP_SIGNING_KEYS_DIR = oldKeysDir;
+    });
+
+    it("signs exactly the approved file with the approved key, and the card shows what it vouches for", async () => {
+      const plan = buildAppsIndexSignPlan(blocklistFile, keyPath);
       expect(plan.pins.publicKey).toBe(ed25519PublicKeyFromPrivatePem(pem));
+      const card = describeOwnerPlan(plan, requester, "pt").lines.join("\n");
+      expect(card).toContain("blocklist serial");
+      expect(card).toContain("bad-app@1.0.0");
+      expect(card).toContain(String(plan.pins.sha256));
+      expect(card).toContain("do arquivo informado pelo agente");
       const { request } = await requestGrant({ plan, requester }, deps([adapter]));
-      expect(existsSync(`${indexFile}.sig`)).toBe(false);
+      expect(existsSync(`${blocklistFile}.sig`)).toBe(false);
       expect(approve(request.id).outcome).toBe("applied");
-      const signature = readFileSync(`${indexFile}.sig`, "utf8").trim();
-      expect(verifyDetachedSignature(readFileSync(indexFile), signature, [String(plan.pins.publicKey)])).toBe(true);
+      const signature = readFileSync(`${blocklistFile}.sig`, "utf8").trim();
+      expect(verifyDetachedSignature(readFileSync(blocklistFile), signature, [String(plan.pins.publicKey)])).toBe(true);
       await expect(requestGrant({ plan, requester }, deps([adapter]))).rejects.toMatchObject({
         code: "already_held",
       });
     });
 
-    it("applies nothing when the file or the key changed after the request", async () => {
-      const first = await requestGrant(
-        { plan: buildAppsIndexSignPlan(indexFile, keyPath), requester },
+    it("review B2: a file swapped right after the approved bytes were read is not what gets signed", async () => {
+      const approvedBytes = readFileSync(blocklistFile);
+      const { request } = await requestGrant(
+        { plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester },
         deps([adapter]),
       );
-      writeFileSync(indexFile, '{"serial":2}\n');
+      setSignFileReaderForTest((path) => {
+        const data = readFileSync(path);
+        // The agent swaps the file between the check and the signature.
+        writeFileSync(path, '{"forged":true}\n');
+        return data;
+      });
+      expect(approve(request.id).outcome).toBe("applied");
+      const signature = readFileSync(`${blocklistFile}.sig`, "utf8").trim();
+      const publicKey = ed25519PublicKeyFromPrivatePem(pem);
+      expect(verifyDetachedSignature(approvedBytes, signature, [publicKey])).toBe(true);
+      expect(verifyDetachedSignature(readFileSync(blocklistFile), signature, [publicKey])).toBe(false);
+    });
+
+    it("applies nothing when the file or the key changed after the request", async () => {
+      const first = await requestGrant(
+        { plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester },
+        deps([adapter]),
+      );
+      addBlock({ repoDir: repo, id: "worse-app", reason: "pulled", now: new Date("2026-12-01T00:00:00Z") });
       const changedFile = approve(first.request.id);
       expect(changedFile.outcome).toBe("failed");
       expect(changedFile.reason).toContain("changed after the request");
-      expect(existsSync(`${indexFile}.sig`)).toBe(false);
+      expect(existsSync(`${blocklistFile}.sig`)).toBe(false);
 
       nowMs += 31 * 60 * 1000;
       const second = await requestGrant(
-        { plan: buildAppsIndexSignPlan(indexFile, keyPath), requester },
+        { plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester },
         deps([adapter]),
       );
-      writeFileSync(
-        keyPath,
-        generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-      );
+      writeFileSync(keyPath, newPem());
       const changedKey = approve(second.request.id);
       expect(changedKey.outcome).toBe("failed");
       expect(changedKey.reason).toContain("signing key changed");
-      expect(existsSync(`${indexFile}.sig`)).toBe(false);
+      expect(existsSync(`${blocklistFile}.sig`)).toBe(false);
     });
 
     it("after a no, the same file is not asked again for 30 minutes; another file still can be", async () => {
       const { request } = await requestGrant(
-        { plan: buildAppsIndexSignPlan(indexFile, keyPath), requester },
+        { plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester },
         deps([adapter]),
       );
       const refused = decideGrantRequest(
@@ -241,22 +327,49 @@ describe("operator commands a turn asks the owner to run", () => {
         deps([adapter]),
       );
       expect(refused.kind).toBe("decided");
-      writeFileSync(indexFile, '{"serial":5}\n');
+      addBlock({ repoDir: repo, id: "other-app", reason: "pulled", now: new Date("2026-12-01T00:00:00Z") });
       await expect(
-        requestGrant({ plan: buildAppsIndexSignPlan(indexFile, keyPath), requester }, deps([adapter])),
+        requestGrant({ plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester }, deps([adapter])),
       ).rejects.toMatchObject({ code: "recently_rejected" });
-      const keysFile = join(stateDir, "index-repo", "keys.json");
-      writeFileSync(keysFile, "{}\n");
-      const other = await requestGrant({ plan: buildAppsIndexSignPlan(keysFile, keyPath), requester }, deps([adapter]));
+      const otherRepo = join(stateDir, "other-repo");
+      mkdirSync(otherRepo, { recursive: true });
+      addBlock({ repoDir: otherRepo, id: "x", reason: "", now: new Date("2026-12-01T00:00:00Z") });
+      const other = await requestGrant(
+        { plan: buildAppsIndexSignPlan(join(otherRepo, "blocklist.json"), keyPath), requester },
+        deps([adapter]),
+      );
       expect(other.request.status).toBe("pending");
     });
 
-    it("refuses another file name or a relative path before anyone is asked", () => {
-      const other = join(stateDir, "secrets.json");
+    it("review B1: keys.json, another file name or a relative path is refused before anyone is asked", () => {
+      const keysFile = join(repo, "keys.json");
+      writeFileSync(keysFile, "{}\n");
+      expect(() => buildAppsIndexSignPlan(keysFile, keyPath)).toThrow(/only from the operator's terminal/);
+      const other = join(repo, "secrets.json");
       writeFileSync(other, "{}");
-      expect(() => buildAppsIndexSignPlan(other, keyPath)).toThrow(/Only keys.json, index.json and blocklist.json/);
-      expect(() => buildAppsIndexSignPlan("index.json", keyPath)).toThrow(/absolute paths/);
+      expect(() => buildAppsIndexSignPlan(other, keyPath)).toThrow(/Only index.json and blocklist.json/);
+      expect(() => buildAppsIndexSignPlan("blocklist.json", keyPath)).toThrow(/absolute paths/);
+      const notBlocklist = join(stateDir, "fake", "blocklist.json");
+      mkdirSync(join(stateDir, "fake"), { recursive: true });
+      writeFileSync(notBlocklist, '{"anything":1}');
+      expect(() => buildAppsIndexSignPlan(notBlocklist, keyPath)).toThrow(/not a valid blocklist/);
       expect(adapter.delivered).toEqual([]);
+    });
+
+    it("review N1: a key outside the signing-key folder, or a file that is not a key, is refused without its content", () => {
+      const outside = join(stateDir, "outside.pem");
+      writeFileSync(outside, pem);
+      expect(() => buildAppsIndexSignPlan(blocklistFile, outside)).toThrow(/signing-key folder/);
+      const notKey = join(String(process.env.RAVI_APP_SIGNING_KEYS_DIR), "notes.txt");
+      writeFileSync(notKey, "secret-token-value");
+      let message = "";
+      try {
+        buildAppsIndexSignPlan(blocklistFile, notKey);
+      } catch (error) {
+        message = error instanceof Error ? `${error.message} ${JSON.stringify(error)}` : String(error);
+      }
+      expect(message).toContain("not a readable Ed25519 private key");
+      expect(message).not.toContain("secret-token-value");
     });
   });
 

@@ -16,7 +16,12 @@ import {
   revokeEnrollment,
   writeEnrollment,
 } from "../../bridge/enroll.js";
-import { buildBridgeEnrollPlan, buildBridgeRevokePlan } from "../../bridge/owner-commands.js";
+import {
+  bridgeIdentityExists,
+  buildBridgeEnrollPlan,
+  buildBridgeInitPlan,
+  buildBridgeRevokePlan,
+} from "../../bridge/owner-commands.js";
 import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/types.js";
 
 function failEnroll(op: string, error: unknown): never {
@@ -31,11 +36,24 @@ export class BridgeCommands {
   @Command({
     name: "init",
     description:
-      "Create a local bridge identity and print only its public enrollment material. It trusts nobody, so a turn may run it too",
+      "Create a local bridge identity and print only its public enrollment material. From a turn, creating it asks the installation owner; an existing identity is only read, never replaced",
   })
-  @CommandAccess({ kind: "mutate", resource: "bridge", action: "init", risk: "medium" })
-  @Returns(z.object({ success: z.literal(true), runtimeId: z.string(), publicKey: z.string() }))
-  init(@Option({ flags: "--json", description: "Machine output" }) _json?: boolean) {
+  @CommandAccess({ kind: "mutate", resource: "bridge", action: "init", risk: "medium", requiresConfirmation: true })
+  @Returns(
+    z.union([
+      z.object({ success: z.literal(true), runtimeId: z.string(), publicKey: z.string() }),
+      ownerCommandRequestReturnSchema,
+    ]),
+  )
+  async init(
+    @Option({ flags: "--json", description: "Machine output" }) _json?: boolean,
+    @Option({ flags: "--execute", description: "From a turn: send the request to the owner (default shows the plan)" })
+    execute?: boolean,
+  ) {
+    if (hasRuntimeInvocationContext() && !bridgeIdentityExists()) {
+      // Creating the machine's bridge key pair is the owner's call; reading the existing one is not.
+      return sendOwnerRequest("bridge init", buildBridgeInitPlan(), { asJson: true, execute: execute === true });
+    }
     mkdirSync(bridgeStateDir(), { recursive: true, mode: 0o700 });
     const { runtimeId, publicKey } = runtimeIdentity(bridgeStateDir());
     const payload = { success: true as const, runtimeId, publicKey };

@@ -3,10 +3,15 @@
  * exact enrollment (file sha256, id, issuer, organization, epoch) or the exact
  * revocation (id and current epoch), and the approval re-checks them.
  */
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { shown } from "../permissions/grant-requests/describe-app.js";
 import { safeId } from "../permissions/grant-requests/labels.js";
 import { registerOwnerCommand } from "../permissions/grant-requests/owner-commands.js";
 import type { OwnerCommandGrantPlan } from "../permissions/grant-requests/types.js";
+import { runtimeIdentity } from "./auth.js";
+import { bridgeStateDir } from "./store.js";
 import {
   BridgeEnrollError,
   checkEnrollment,
@@ -17,6 +22,12 @@ import {
 } from "./enroll.js";
 
 export const BRIDGE_ENROLL_COMMAND = "bridge.enroll";
+export const BRIDGE_INIT_COMMAND = "bridge.init";
+
+/** A short, comparable fingerprint of the authority's public key: sha256 of the key text, first 32 hex. */
+export function keyFingerprint(publicKey: string): string {
+  return createHash("sha256").update(publicKey.trim()).digest("hex").slice(0, 32);
+}
 export const BRIDGE_REVOKE_COMMAND = "bridge.revoke";
 
 const text = (plan: OwnerCommandGrantPlan, key: string): string => String(plan.pins[key] ?? "");
@@ -36,6 +47,8 @@ export function buildBridgeEnrollPlan(path: string): OwnerCommandGrantPlan {
       orgId: enrollment.orgId,
       issuer: enrollment.issuer,
       issuerKeyId: enrollment.issuerKeyId,
+      issuerKeyFingerprint: keyFingerprint(enrollment.issuerPublicKey),
+      installationId: enrollment.installationId,
       epoch: enrollment.epoch,
       active: enrollment.active,
       previousEpoch,
@@ -72,11 +85,16 @@ registerOwnerCommand({
     const previous = plan.pins.previousEpoch;
     const file = shown(text(plan, "path"));
     const sha = safeId(text(plan, "sha256")).slice(0, 12);
+    const keyId = shown(text(plan, "issuerKeyId"), 60);
+    const fingerprint = safeId(text(plan, "issuerKeyFingerprint"));
+    const installation = safeId(text(plan, "installationId"));
     return pt
       ? {
           title: "Pedido para ligar a ponte humana do Console",
           lines: [
             `${who} pede para registrar a autoridade do Console ${issuer} (organização ${org}) nesta instalação.`,
+            `Chave da autoridade, do arquivo informado pelo agente: id ${keyId}, impressão digital ${fingerprint}. Confira com a impressão que o Console mostra antes de aprovar.`,
+            `Instalação ${installation}, do arquivo informado pelo agente.`,
             `Registro ${id}, época ${epoch}${previous === null ? " (novo)" : ` (substitui a época ${previous})`}, ${plan.pins.active ? "ativo" : "inativo"}.`,
             `Arquivo (informado pelo agente): ${file} (sha256 ${sha}).`,
             "Quem essa autoridade aprovar passa a conversar com os agentes desta instalação pelo Console. Se o arquivo mudar antes da aprovação, nada é aplicado.",
@@ -88,6 +106,8 @@ registerOwnerCommand({
           title: "Console human bridge enrollment requested",
           lines: [
             `${who} asks to pin the Console authority ${issuer} (organization ${org}) on this installation.`,
+            `Authority key, from the file the agent gave: id ${keyId}, fingerprint ${fingerprint}. Compare it with the fingerprint the Console shows before you approve.`,
+            `Installation ${installation}, from the file the agent gave.`,
             `Enrollment ${id}, epoch ${epoch}${previous === null ? " (new)" : ` (replaces epoch ${previous})`}, ${plan.pins.active ? "active" : "inactive"}.`,
             `File (given by the agent): ${file} (sha256 ${sha}).`,
             "People that authority approves can then talk to this installation's agents from the Console. If the file changes before you approve, nothing is applied.",
@@ -102,7 +122,10 @@ registerOwnerCommand({
       value !== null &&
       value.epoch === Number(plan.pins.epoch) &&
       value.active === plan.pins.active &&
-      value.issuer === plan.pins.issuer
+      value.issuer === plan.pins.issuer &&
+      value.orgId === plan.pins.orgId &&
+      value.issuerKeyId === plan.pins.issuerKeyId &&
+      keyFingerprint(value.issuerPublicKey) === plan.pins.issuerKeyFingerprint
     );
   },
   apply(plan) {
@@ -111,6 +134,16 @@ registerOwnerCommand({
       throw new BridgeEnrollError(
         "INVALID_ENROLLMENT",
         "The enrollment file changed after the request; nothing was applied. Ask again.",
+      );
+    }
+    if (
+      keyFingerprint(enrollment.issuerPublicKey) !== plan.pins.issuerKeyFingerprint ||
+      enrollment.issuerKeyId !== plan.pins.issuerKeyId ||
+      enrollment.installationId !== plan.pins.installationId
+    ) {
+      throw new BridgeEnrollError(
+        "INVALID_ENROLLMENT",
+        "The authority key in the enrollment changed after the request; nothing was applied. Ask again.",
       );
     }
     const { previousEpoch } = checkEnrollment(enrollment);
@@ -158,6 +191,58 @@ registerOwnerCommand({
   },
   apply(plan) {
     revokeEnrollment(text(plan, "enrollmentId"), Number(plan.pins.epoch));
+    return { changed: true };
+  },
+});
+
+/** The plan for creating this runtime's bridge identity; refused when one already exists (it is never replaced). */
+export function buildBridgeInitPlan(): OwnerCommandGrantPlan {
+  return {
+    profile: "owner-command",
+    command: BRIDGE_INIT_COMMAND,
+    target: "identity",
+    pins: { dir: bridgeStateDir() },
+  };
+}
+
+export function bridgeIdentityExists(): boolean {
+  return existsSync(join(bridgeStateDir(), "identity.json"));
+}
+
+registerOwnerCommand({
+  command: BRIDGE_INIT_COMMAND,
+  describe(_plan, who, language) {
+    return language === "pt"
+      ? {
+          title: "Pedido para criar a identidade da ponte do Console",
+          lines: [
+            `${who} pede para criar a identidade desta máquina para a ponte humana do Console (um par de chaves local).`,
+            "Ela não confia em ninguém sozinha: só um registro aprovado depois liga a ponte. Uma identidade que já existe nunca é trocada.",
+          ],
+          scope: "Escopo: ponte humana, identidade desta máquina",
+          applied: "A identidade da ponte do Console foi criada.",
+        }
+      : {
+          title: "Console bridge identity requested",
+          lines: [
+            `${who} asks to create this machine's identity for the Console human bridge (a local key pair).`,
+            "It trusts nobody by itself: only an enrollment approved later turns the bridge on. An existing identity is never replaced.",
+          ],
+          scope: "Scope: human bridge, this machine's identity",
+          applied: "The Console bridge identity was created.",
+        };
+  },
+  held: () => bridgeIdentityExists(),
+  apply(plan) {
+    if (plan.pins.dir !== bridgeStateDir()) {
+      throw new BridgeEnrollError(
+        "INVALID_ENROLLMENT",
+        "The bridge state folder changed after the request; nothing was created.",
+      );
+    }
+    if (bridgeIdentityExists()) return { changed: false };
+    mkdirSync(bridgeStateDir(), { recursive: true, mode: 0o700 });
+    runtimeIdentity(bridgeStateDir());
     return { changed: true };
   },
 });

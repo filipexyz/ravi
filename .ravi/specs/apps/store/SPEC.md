@@ -85,10 +85,15 @@ can do without the operator's explicit, per-agent decision.
   sees it. From a turn, `revoke` answers only what it changed, not which
   agents still see the app. `apps index sign` is a gateway and SDK command:
   from a turn it is an owner request (`owner-command` plan `apps.index.sign`)
-  pinning the file (only `keys.json`, `index.json` or `blocklist.json`, by
-  absolute path), its sha256, the key path and the key's public key; the
-  approval re-reads the file and the key and signs only if both are
-  unchanged. The private key never leaves the host. The other `apps index *`
+  for `index.json` or `blocklist.json` only, by absolute path. `keys.json`
+  (the root of trust) MUST NOT be signed from a turn. The key MUST be inside
+  the Ravi signing-key folder (`RAVI_APP_SIGNING_KEYS_DIR`, default
+  `~/.ravi-keys`). The card shows the resolved path, size, full sha256 and
+  what the signature vouches for (serial and the apps and versions, or the
+  blocked entries), marked as from the file the agent gave. The approval
+  reads the file once, checks the sha256 of those bytes and signs those same
+  bytes (no second read), and writes the `.sig` atomically; a changed key
+  signs nothing. The private key never leaves the host. The other `apps index *`
   commands are still `@CliOnly` and refuse a runtime context with
   `APP_STORE_OPERATOR_ONLY`, exit 3.
 - An agent an `allow` or `install --allow` plan names MUST exist when the plan

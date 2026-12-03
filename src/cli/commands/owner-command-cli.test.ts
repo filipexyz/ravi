@@ -1,9 +1,10 @@
 import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { APPROVAL_TEST_SLACK_OWNER_PHONE, seedApprovalContact } from "../../approval/test-support.js";
+import { addBlock } from "../../apps/store/index-build.js";
 import { ed25519PublicKeyFromPrivatePem, verifyDetachedSignature } from "../../apps/store/trust.js";
 import { getBridgeStore } from "../../bridge/store.js";
 import { addContactTag } from "../../contacts.js";
@@ -70,6 +71,7 @@ describe("from a turn, apps index sign asks the owner instead of refusing", () =
   });
 
   afterEach(async () => {
+    delete process.env.RAVI_APP_SIGNING_KEYS_DIR;
     resetGrantApprovalAdaptersForTest();
     setPermissionAuditPublisherForTest();
     getBridgeStore().close();
@@ -82,10 +84,13 @@ describe("from a turn, apps index sign asks the owner instead of refusing", () =
   it("the turn gets a pending request; the owner's approval writes the signature", async () => {
     const repo = join(stateDir, "repo");
     mkdirSync(repo, { recursive: true });
-    const file = join(repo, "blocklist.json");
-    writeFileSync(file, '{"serial":1}\n');
+    addBlock({ repoDir: repo, id: "bad-app", reason: "pulled", now: new Date("2026-12-01T00:00:00Z") });
+    const file = realpathSync(join(repo, "blocklist.json"));
     const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-    const key = join(stateDir, "block.pem");
+    const keysDir = join(stateDir, "signing-keys");
+    mkdirSync(keysDir, { recursive: true });
+    process.env.RAVI_APP_SIGNING_KEYS_DIR = keysDir;
+    const key = join(keysDir, "block.pem");
     writeFileSync(key, pem);
 
     const result = await inTurn(() => new AppsIndexCommands().sign(file, key, true, true));
@@ -111,10 +116,20 @@ describe("from a turn, apps index sign asks the owner instead of refusing", () =
     expect(verifyDetachedSignature(readFileSync(file), signature, [ed25519PublicKeyFromPrivatePem(pem)])).toBe(true);
   });
 
-  it("bridge init runs from a turn and returns the public material only", async () => {
-    const result = await inTurn(() => new BridgeCommands().init(true));
-    expect(Object.keys(result).sort()).toEqual(["publicKey", "runtimeId", "success"]);
-    expect(String(result.publicKey)).toContain("PUBLIC KEY");
-    expect(delivered).toEqual([]);
+  it("bridge init from a turn asks the owner to create the identity, then only reads it", async () => {
+    const first = await inTurn(() => new BridgeCommands().init(true, true));
+    expect(first).toMatchObject({ status: "pending", profile: "owner-command", command: "bridge.init" });
+    if (!first || !("requestId" in first)) throw new Error("expected a pending request");
+    decideGrantRequest({
+      requestId: first.requestId,
+      decision: "approve",
+      actor: { channel: "whatsapp", senderId: APPROVAL_TEST_SLACK_OWNER_PHONE },
+      deliveredTo: owner.id,
+    });
+    const second = await inTurn(() => new BridgeCommands().init(true, true));
+    if (!second || !("publicKey" in second)) throw new Error("expected the public material");
+    expect(Object.keys(second).sort()).toEqual(["publicKey", "runtimeId", "success"]);
+    expect(String(second.publicKey)).toContain("PUBLIC KEY");
+    expect(delivered).toEqual([first.requestId]);
   });
 });
