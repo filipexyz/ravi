@@ -25,7 +25,7 @@ import {
 } from "../../apps/store/install.js";
 import { loadCachedSource, refreshSource } from "../../apps/store/source.js";
 import { OFFICIAL_APP_SOURCE } from "../../apps/store/trust.js";
-import { AppStoreError } from "../../apps/store/types.js";
+import { APP_CLASSES, AppStoreError, appGrantsSchema, appReceiptSchema } from "../../apps/store/types.js";
 import { publish } from "../../nats.js";
 import {
   AppRequestPlanError,
@@ -79,18 +79,26 @@ const exposureReturnSchema = z.object({
 });
 
 /** The store plan and receipt as the operator's terminal returns them. */
-const storePlanReturnSchema = z
-  .object({
-    action: z.enum(["install", "update", "rollback"]),
-    id: z.string(),
-    source: z.enum(["official", "local"]),
-    version: z.string(),
-    treeHash: z.string(),
-  })
-  .passthrough();
-const storeReceiptReturnSchema = z
-  .object({ id: z.string(), version: z.string(), treeHash: z.string(), exposedTo: z.array(z.string()) })
-  .passthrough();
+const storeChangeListSchema = z.object({ added: z.array(z.string()), removed: z.array(z.string()) });
+const storePlanReturnSchema = z.object({
+  action: z.enum(["install", "update", "rollback"]),
+  id: z.string(),
+  source: z.enum(["official", "local"]),
+  version: z.string(),
+  class: z.enum(APP_CLASSES),
+  treeHash: z.string(),
+  grants: appGrantsSchema,
+  from: z.object({ version: z.string(), treeHash: z.string() }).nullable(),
+  grantsDiff: z
+    .object({
+      contextAllow: storeChangeListSchema,
+      operations: storeChangeListSchema.extend({ changed: z.array(z.string()) }),
+    })
+    .nullable(),
+  exposedTo: z.array(z.string()),
+  notes: z.array(z.string()),
+});
+const storeReceiptReturnSchema = appReceiptSchema;
 
 /** Build the official install or update plan a turn sends to the owner; plan errors carry their next step. */
 async function officialPlanForTurn(
