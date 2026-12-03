@@ -30,4 +30,9 @@
   `src/channels/slack/socket-mode.test.ts` ("owner claim"): the claim is read before the link flow, the cloud chat,
   the dispatcher / route / hold (a colleague the owner guard holds still gets the code through), the reply goes out
   through the adapter's own sender, and an echo or a bot is never offered as a verified human.
+- Cells {no route, `dmPolicy` open, pairing, closed} per adapter: `src/channels/slack/socket-mode.test.ts` ("in the cell",
+  real claim service: the code still makes a newcomer the owner where an ordinary DM is held; mutant: the claim moved
+  after the hold kills the pairing and no-route cells), `src/omni/consumer-context.test.ts` and
+  `src/channels/whatsapp/inbound.test.ts` (the claim before the policy, route and dispatcher in each cell). A media caption
+  with the code is never a claim on the Omni path.
 

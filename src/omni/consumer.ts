@@ -900,7 +900,8 @@ export class OmniConsumer {
     const ownerClaim = (this.options.consumeOwnerClaim ?? consumeOwnerClaimAtIngress)({
       text: payload.content.text ?? "",
       isDirectMessage: !isGroup,
-      verifiedHumanSender: !providerSelfEcho && !editInfo && effectiveActorType !== "agent",
+      verifiedHumanSender:
+        !providerSelfEcho && !editInfo && effectiveActorType !== "agent" && payload.content.type === "text",
       sender: {
         channel: sessionChannel,
         senderId: senderPhone,
