@@ -10127,6 +10127,16 @@ class RaviSchemas {
           "store": {
             "type": "boolean"
           },
+          "toolAfterOperation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "valid": {
             "type": "boolean"
           }
@@ -10137,6 +10147,7 @@ class RaviSchemas {
           "promptOperation",
           "promptInterface",
           "store",
+          "toolAfterOperation",
           "valid"
         ],
         "type": "object"
@@ -10217,7 +10228,7 @@ class RaviSchemas {
       "type": "string"
     },
     "hook": {
-      "description": "Only this hook (default: every hook)",
+      "description": "Only this hook: prompt or tool-after (default: every hook)",
       "type": "string"
     }
   },
@@ -10286,7 +10297,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "hook": {
-      "description": "Hook to switch on (only prompt in this version)",
+      "description": "Hook to switch on: prompt (default) or tool-after",
       "type": "string"
     }
   },

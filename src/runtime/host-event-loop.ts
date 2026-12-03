@@ -1,3 +1,4 @@
+import { fireAppToolAfterHooks } from "../apps/hooks/tool-after.js";
 import { syncRuntimeSessionGoal } from "./session-goals.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -4350,6 +4351,22 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             metadata: event.metadata,
           },
           preview: toolName,
+        });
+
+        // App `toolAfter` hooks only observe: scheduled after this step, never awaited (spec apps/hooks).
+        fireAppToolAfterHooks({
+          sessionKey: session.sessionKey,
+          sessionName,
+          agentId: agent.id,
+          toolId,
+          toolName,
+          toolInput,
+          content: event.content,
+          isError: event.isError ?? false,
+          durationMs,
+          source: streaming.currentSource,
+          provenance: streaming.currentTurnProvenance ?? classifyTurnProvenance({ source: streaming.currentSource }),
+          at: Date.now(),
         });
 
         safeEmit(`ravi.session.${sessionName}.tool`, {

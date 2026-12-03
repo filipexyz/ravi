@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "f069c2c45987dbcd"
+    "version": "8735577c09d38f58"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11326,6 +11326,16 @@
                           "store": {
                             "type": "boolean"
                           },
+                          "toolAfterOperation": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "valid": {
                             "type": "boolean"
                           }
@@ -11336,6 +11346,7 @@
                           "promptOperation",
                           "promptInterface",
                           "store",
+                          "toolAfterOperation",
                           "valid"
                         ],
                         "type": "object"
@@ -11437,7 +11448,7 @@
                     "type": "string"
                   },
                   "hook": {
-                    "description": "Only this hook (default: every hook)",
+                    "description": "Only this hook: prompt or tool-after (default: every hook)",
                     "type": "string"
                   }
                 },
@@ -11532,7 +11543,7 @@
                     "type": "boolean"
                   },
                   "hook": {
-                    "description": "Hook to switch on (only prompt in this version)",
+                    "description": "Hook to switch on: prompt (default) or tool-after",
                     "type": "string"
                   }
                 },
@@ -11654,7 +11665,7 @@
           }
         },
         "security": [],
-        "summary": "Switch an app's prompt hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel",
+        "summary": "Switch an app's prompt or tool-after hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel",
         "tags": [
           "apps"
         ]
