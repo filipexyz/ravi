@@ -1,0 +1,1 @@
+^(docs/.+\.mdx?|design/.+\.md|\.ravi/specs/.+\.md|src/plugins/internal/[^/]+/skills/.+\.md|[^/]+\.md)$

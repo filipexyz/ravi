@@ -11,6 +11,7 @@ import {
   runQualityGate,
   runSpecGate,
 } from "./quality-gate.js";
+import { isDocsFastPathDiff } from "./docs-fast-path.js";
 
 const tempRoots: string[] = [];
 let isolatedStateDir: string | null = null;
@@ -120,6 +121,21 @@ describe("extractChangedSpecIds", () => {
   it("handles domain-level specs", () => {
     const files = [".ravi/specs/quality/SPEC.md"];
     expect(extractChangedSpecIds(files)).toEqual(["quality"]);
+  });
+});
+
+describe("the documentation fast path and isDocsOnlyDiff", () => {
+  it("anything the CI fast path accepts is also documentation-only for the coverage gate, never the reverse", () => {
+    const accepted = ["README.md", "docs/guide/a.md", "docs/x.mdx", "design/n.md", ".ravi/specs/quality/SPEC.md"];
+    for (const file of accepted) {
+      expect(isDocsFastPathDiff([file]), file).toBe(true);
+      expect(isDocsOnlyDiff([file]), file).toBe(true);
+    }
+    // The coverage gate is broader on purpose (it only decides whether coverage applies); the fast path skips tests.
+    for (const file of ["docs/openapi.json", "src/omni/README.md", ".ravi/other.json"]) {
+      expect(isDocsOnlyDiff([file]), file).toBe(true);
+      expect(isDocsFastPathDiff([file]), file).toBe(false);
+    }
   });
 });
 

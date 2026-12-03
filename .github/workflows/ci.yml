@@ -68,8 +68,10 @@ jobs:
           # Documentation only: EVERY changed file is a markdown file in one of these places, and nothing else. A single
           # file outside the list (code, JSON, a workflow, the lockfile, a script, a fixture) runs every job as before.
           # Skills and specs are here because they are read by tests: those run in `docs-tests`.
-          docs='^(docs/.+\.mdx?|design/.+\.md|\.ravi/specs/.+\.md|src/plugins/internal/[^/]+/skills/.+\.md|[^/]+\.md)$'
-          if echo "$files" | grep -Evq "$docs"; then docs_only=false; else docs_only=true; fi
+          # The list lives in `.github/docs-only-paths.regex`, the one definition: `src/ci/docs-fast-path.ts` and the
+          # tests read the same file. A pull request that edits the file is not documentation only (it is under `.github/`).
+          docs=$(cat .github/docs-only-paths.regex 2>/dev/null) || docs=''
+          if [ -z "$docs" ] || echo "$files" | grep -Evq "$docs"; then docs_only=false; else docs_only=true; fi
           {
             echo "sdk-node18=$(match '^packages/ravi-os-sdk/')"
             echo "launcher=$(match "$launcher")"

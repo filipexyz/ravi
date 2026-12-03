@@ -1,7 +1,18 @@
 import { expect, it } from "bun:test";
 import { YAML } from "bun";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { isDocsFastPathDiff } from "./docs-fast-path.js";
 import { resolve } from "node:path";
 
 type WorkflowJob = {
@@ -193,18 +204,15 @@ it("every test that reads an allowed documentation file runs in `test:docs` (or 
   for (const file of Object.keys(NOT_DOC_READERS)) expect(candidates, file).toContain(file);
 });
 
-// The path rule of `changes`: documentation only means EVERY changed file is markdown in an allowed place.
-const docsPattern = () => {
-  const paths = workflow.jobs.changes!.steps!.find((step) => step.id === "paths") as { run: string };
-  return new RegExp(paths.run.match(/docs='([^']+)'/)![1]!);
-};
+// The path rule of `changes` lives in `.github/docs-only-paths.regex` (the workflow script and `isDocsFastPathDiff` read
+// the same file): documentation only means EVERY changed file is markdown in an allowed place.
 it("`changes` calls a pull request documentation only just for markdown docs, specs and skills", () => {
-  const re = docsPattern();
-  const docsOnly = (files: string[]) => files.every((file) => re.test(file));
+  const docsOnly = (files: string[]) => isDocsFastPathDiff(files);
   expect(docsOnly(["README.md", "docs/guide/a.md", "docs/x.mdx", "design/notes.md"])).toBe(true);
   expect(docsOnly([".ravi/specs/quality/ci-gates/SPEC.md"])).toBe(true);
   expect(docsOnly(["src/plugins/internal/ravi-system/skills/solucoes/SKILL.md"])).toBe(true);
   expect(docsOnly(["src/plugins/internal/ravi-dev/skills/x/references/cli.md"])).toBe(true);
+  expect(docsOnly([])).toBe(false);
   // One file outside the list makes the whole pull request a code one.
   for (const code of [
     "src/foo.ts",
@@ -213,6 +221,7 @@ it("`changes` calls a pull request documentation only just for markdown docs, sp
     "docs/openapi.json",
     "openapi.json",
     ".github/workflows/ci.yml",
+    ".github/docs-only-paths.regex",
     ".githooks/pre-commit",
     "scripts/x.ts",
     "src/plugins/internal/ravi-system/skills/solucoes/script.ts",
@@ -225,6 +234,68 @@ it("`changes` calls a pull request documentation only just for markdown docs, sp
     expect(docsOnly(["README.md", code]), code).toBe(false);
     expect(docsOnly([code]), code).toBe(false);
   }
+});
+
+// The real `changes` script, run on a throwaway repository whose HEAD is a merge commit like the one a pull request
+// run checks out (first parent = the base). A rename of code into `docs/` is the case a plain `--name-only` hides.
+const runChanges = (script: string, edit: (repo: string) => void) => {
+  const repo = mkdtempSync(resolve(tmpdir(), "ravi-changes-"));
+  try {
+    const git = (...args: string[]) => {
+      const run = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+      if (run.status !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr}`);
+      return run.stdout;
+    };
+    git("init", "-q", "-b", "base");
+    git("config", "user.email", "ci@example.test");
+    git("config", "user.name", "ci");
+    mkdirSync(resolve(repo, "src"), { recursive: true });
+    mkdirSync(resolve(repo, "docs"), { recursive: true });
+    mkdirSync(resolve(repo, ".github"), { recursive: true });
+    copyFileSync(resolve(root, ".github/docs-only-paths.regex"), resolve(repo, ".github/docs-only-paths.regex"));
+    writeFileSync(
+      resolve(repo, "src/feature.test.ts"),
+      "export const feature = 'a long enough body to be a rename'\n".repeat(20),
+    );
+    writeFileSync(resolve(repo, "README.md"), "# readme\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    git("checkout", "-q", "-b", "pr");
+    edit(repo);
+    git("add", "-A");
+    git("commit", "-q", "-m", "change");
+    git("checkout", "-q", "base");
+    git("merge", "-q", "--no-ff", "-m", "merge", "pr");
+    const out = resolve(repo, "gh-output");
+    writeFileSync(out, "");
+    const run = spawnSync("bash", ["-c", script], {
+      cwd: repo,
+      encoding: "utf8",
+      env: { ...process.env, EVENT: "pull_request", GITHUB_OUTPUT: out },
+    });
+    expect(run.status, run.stderr).toBe(0);
+    return Object.fromEntries(
+      readFileSync(out, "utf8")
+        .split("\n")
+        .filter((line) => line.includes("="))
+        .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+    ) as Record<string, string>;
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+};
+it("`changes` run for real: a rename of code into docs/ is not documentation only, and a markdown edit is", () => {
+  const script = (workflow.jobs.changes!.steps!.find((step) => step.id === "paths") as { run: string }).run;
+  const renameCode = (repo: string) => {
+    spawnSync("git", ["mv", "src/feature.test.ts", "docs/feature.md"], { cwd: repo });
+  };
+  const editMarkdown = (repo: string) => writeFileSync(resolve(repo, "README.md"), "# readme\n\nmore\n");
+  expect(runChanges(script, renameCode)["docs-only"]).toBe("false");
+  expect(runChanges(script, editMarkdown)["docs-only"]).toBe("true");
+  // The mutant: without `--no-renames` the rename shows only its destination and the pull request looks like documentation.
+  const mutant = script.replace("--no-renames ", "");
+  expect(mutant).not.toBe(script);
+  expect(runChanges(mutant, renameCode)["docs-only"]).toBe("true");
 });
 
 it("a pull request that changes the workflow itself, or has no diff, is never documentation only", () => {
