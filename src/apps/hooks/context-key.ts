@@ -17,7 +17,7 @@ import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { resolveRuntimePromptSource } from "../../runtime/runtime-request-builder.js";
 import { issueTurnAuthorityForAppHook } from "../../runtime/runtime-request-context.js";
 import { resolveRuntimeTurnOrigin } from "../../runtime/turn-origin.js";
-import { canWithCapabilityContext } from "../../permissions/capability-context.js";
+import { canWithCapabilityContext } from "../../permissions/provider-runtime.js";
 import { tryParseRaviAppCapability } from "../command.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { appHookErrorCause } from "./runner.js";
