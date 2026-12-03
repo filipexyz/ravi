@@ -54,12 +54,16 @@ import {
   CHANNEL_OUTBOUND_CONSUMER,
   CHANNEL_OUTBOUND_STREAM,
   ensureChannelOutboundInfrastructure,
+  invalidateChannelOutboundInfrastructureCache,
+  isChannelOutboundMissingResourceError,
   type ChannelOutboundJob,
 } from "./outbound-stream.js";
 
 const log = logger.child("channels:outbound-consumer");
 const sc = StringCodec();
 const CONSUMER_RETRY_DELAY_MS = 2_000;
+/** Consecutive recreate attempts before the consume loop reports that the stream cannot be recovered. */
+const MAX_INFRASTRUCTURE_RECOVERIES = 5;
 const SLACK_AUTOMATIC_EGRESS_CONFLICT = "slack_bot_reply_egress_content_conflict";
 export const CHANNEL_OUTBOUND_MISSING_ADAPTER_RETRY_BASE_MS = 30_000;
 export const CHANNEL_OUTBOUND_MISSING_ADAPTER_RETRY_MAX_MS = 5 * 60_000;
@@ -153,6 +157,7 @@ export class ChannelOutboundConsumer {
   private readonly workDrain = new TrackedWorkDrain("channels.outbound-jobs-and-receipts");
   private loopPromise: Promise<void> | null = null;
   private lastMessageAt: number | undefined;
+  private infrastructureRecoveries = 0;
   private lastError: ChannelOutboundConsumerRuntimeStatus["lastError"] | undefined;
 
   constructor(private readonly options: ChannelOutboundConsumerOptions) {}
@@ -231,6 +236,7 @@ export class ChannelOutboundConsumer {
           abort_on_missing_resource: true,
         });
         this.lastError = undefined;
+        this.infrastructureRecoveries = 0;
 
         for await (const msg of messages) {
           if (!this.shouldContinue()) {
@@ -253,6 +259,29 @@ export class ChannelOutboundConsumer {
         }
       } catch (error) {
         if (!this.shouldContinue()) break;
+        if (isChannelOutboundMissingResourceError(error)) {
+          // The stream or consumer was deleted while this process lives. The ready cache would hide it for ever
+          // ("stream not found" on every retry, no reply delivered), so forget it and let the next pass recreate it.
+          this.infrastructureRecoveries += 1;
+          invalidateChannelOutboundInfrastructureCache({ phase: "consume_loop", error });
+          this.lastError = {
+            phase: "consume_loop",
+            message:
+              this.infrastructureRecoveries > MAX_INFRASTRUCTURE_RECOVERIES
+                ? `${errorMessage(error)} (the CHANNEL_OUTBOUND stream could not be recreated after ${MAX_INFRASTRUCTURE_RECOVERIES} attempts; check that NATS JetStream is up and writable, then restart the channels runner)`
+                : `${errorMessage(error)} (recreating the CHANNEL_OUTBOUND stream)`,
+            at: Date.now(),
+          };
+          if (this.infrastructureRecoveries === MAX_INFRASTRUCTURE_RECOVERIES + 1) {
+            log.error("CHANNEL_OUTBOUND recovery keeps failing; replies are not being delivered", {
+              attempts: this.infrastructureRecoveries - 1,
+              error,
+              nextStep: "check that NATS JetStream is up and writable, then run `ravi channels restart`",
+            });
+          }
+          await delay(CONSUMER_RETRY_DELAY_MS);
+          continue;
+        }
         this.lastError = {
           phase: "consume_loop",
           message: errorMessage(error),

@@ -104,6 +104,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/backend.test.ts",
     "src/channels/health.test.ts",
     "src/channels/outbound-consumer.test.ts",
+    // CHANNEL_OUTBOUND deleted under a live process: the ready cache is invalidated and the stream recreated (real nats-server).
+    "src/channels/outbound-stream-recovery.test.ts",
     // Durable outbound publish outbox: retry/backoff, retention and burst coalescing.
     "src/channels/outbound-publish-outbox.test.ts",
     // The router of the three outbound media producers: who sends the file, what is refused, what the sender is told.
