@@ -9,6 +9,7 @@
 import {
   appBlockedReason,
   appRespondedReason,
+  appToolBeforeHookWants,
   appToolBeforeHooksOn,
   canonicalAppHookToolName,
   runAppToolBeforeChain,
@@ -62,6 +63,36 @@ export interface AppToolBeforeHookOptions {
   sessionName: string;
   /** Ravi's own PreToolUse checks, run again over a changed input. */
   recheck: readonly RuntimeHookMatcher[];
+  /**
+   * Ravi's own input rewrites (RTK; the job promotion with the `ravi pr publish` hold). Hooks' `updatedInput` do not
+   * compose, so while an app wants a tool the standalone rewrite hooks stand down and run here instead, never off:
+   * `before` on the model's input, the app sees the result; `after` on the input the app left, so a safety rewrite
+   * (the hold of a turn-bound command, the job wrapper) applies to what actually runs and no app can take it off.
+   */
+  rewrites?: { before?: readonly RuntimeHookMatcher[]; after?: readonly RuntimeHookMatcher[] };
+}
+
+/** Runs Ravi's rewrite hooks in order over one input; each sees the input the previous one left. */
+async function applyRewrites(
+  rewrites: readonly RuntimeHookMatcher[] | undefined,
+  input: HookInput,
+  toolName: string,
+  toolInput: Record<string, unknown>,
+  toolUseId: string | null,
+  context: { signal: AbortSignal },
+): Promise<Record<string, unknown>> {
+  let current = toolInput;
+  for (const matcher of rewrites ?? []) {
+    if (!matcherWants(matcher.matcher, toolName)) continue;
+    for (const rewrite of matcher.hooks as HookCallback[]) {
+      const output = await rewrite({ ...input, tool_input: current }, toolUseId, context);
+      const updated = (output?.hookSpecificOutput as { updatedInput?: unknown } | undefined)?.updatedInput;
+      if (updated && typeof updated === "object" && !Array.isArray(updated)) {
+        current = updated as Record<string, unknown>;
+      }
+    }
+  }
+  return current;
 }
 
 export function createAppToolBeforePreToolUseHook(options: AppToolBeforeHookOptions): RuntimeHookMatcher {
@@ -69,13 +100,17 @@ export function createAppToolBeforePreToolUseHook(options: AppToolBeforeHookOpti
     const agentId = options.getAgentId();
     const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
     if (!agentId || !toolName || !appToolBeforeHooksOn(agentId)) return {};
-    const toolInput =
+    const modelInput =
       input.tool_input && typeof input.tool_input === "object" && !Array.isArray(input.tool_input)
         ? (input.tool_input as Record<string, unknown>)
         : {};
+    const canonical = canonicalAppHookToolName(toolName, modelInput);
+    // Same test as the standalone rewrite hooks use to stand down: when it holds they run here, so they never go off.
+    if (!appToolBeforeHookWants(agentId, canonical)) return {};
+    const toolInput = await applyRewrites(options.rewrites?.before, input, toolName, modelInput, toolUseId, context);
     const chain = await runAppToolBeforeChain(
       { agentId, sessionName: options.sessionName },
-      { name: toolName, canonical: canonicalAppHookToolName(toolName, toolInput), input: toolInput, callId: toolUseId },
+      { name: toolName, canonical, input: toolInput, callId: toolUseId },
     );
     if (chain.kind === "block" || chain.kind === "respond") {
       const reason =
@@ -92,7 +127,13 @@ export function createAppToolBeforePreToolUseHook(options: AppToolBeforeHookOpti
       });
       return deny(reason);
     }
-    if (chain.kind === "none" || chain.modifiedBy.length === 0) return {};
+    const finish = async (appInput: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const finalInput = await applyRewrites(options.rewrites?.after, input, toolName, appInput, toolUseId, context);
+      return JSON.stringify(finalInput) === JSON.stringify(modelInput)
+        ? {}
+        : { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: finalInput } };
+    };
+    if (chain.kind === "none" || chain.modifiedBy.length === 0) return finish(toolInput);
     if (RAVI_REWRITTEN_TOOLS.has(toolName)) {
       // Ravi's own hook rewrites this tool's input (the answers of a question, the plan's approval); two rewrites of one
       // call do not compose, so an app's change is refused instead of being lost or losing Ravi's.
@@ -127,7 +168,7 @@ export function createAppToolBeforePreToolUseHook(options: AppToolBeforeHookOpti
         }
       }
     }
-    return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: chain.input } };
+    return finish(chain.input);
   };
   return { hooks: [hook] };
 }

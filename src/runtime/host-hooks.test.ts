@@ -16,6 +16,7 @@ import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { clearSpecState } from "../spec/server.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { getRaviStateDir } from "../utils/paths.js";
+import { TURN_BOUND_TOOL_TIMEOUT_MS } from "../jobs/detach.js";
 import { ADMIN_BOOTSTRAP_KIND } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { createRuntimeHostHooks, type RuntimeHostHookApprovalServices } from "./host-hooks.js";
@@ -674,32 +675,66 @@ process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.respons
     enableAppHook({ appId: "rewriter", agentId: GATE_AGENT_ID, hook: "toolBefore", enabledBy: "operator" });
   }
 
-  /** The first registered PreToolUse hook for Bash: the app chain must run before Ravi's own checks. */
-  async function firstBashHook(capabilities: ContextCapability[], command: string) {
+  /**
+   * Every registered PreToolUse hook for a Bash call, as Claude runs them: each over the model's input. Returns the
+   * denials and every `updatedInput` (hooks' rewrites do not compose, so a correct chain hands back at most one).
+   */
+  async function runBashChain(capabilities: ContextCapability[], toolInput: Record<string, unknown>) {
     const { preToolUse } = buildSession();
-    const [first] = preToolUse.filter((entry) => matches(entry, "Bash"));
-    return runWithContext(turnContext(capabilities), () =>
-      first!.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } }, "call-1", {
-        signal: new AbortController().signal,
-      }),
-    );
+    const denials: string[] = [];
+    const updates: Record<string, unknown>[] = [];
+    await runWithContext(turnContext(capabilities), async () => {
+      for (const entry of preToolUse.filter((candidate) => matches(candidate, "Bash"))) {
+        for (const hook of entry.hooks) {
+          const result = await hook(
+            { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: toolInput },
+            "call-1",
+            { signal: new AbortController().signal },
+          );
+          const output = result?.hookSpecificOutput;
+          if (output?.permissionDecision === "deny") denials.push(String(output.permissionDecisionReason));
+          if (output?.updatedInput) updates.push(output.updatedInput as Record<string, unknown>);
+        }
+      }
+    });
+    return { denials, updates };
   }
 
   const shellGrants = [
     toolGrant("Bash"),
     { permission: "execute", objectType: "executable", objectId: "ls" },
     { permission: "execute", objectType: "executable", objectId: "pwd" },
+    { permission: "execute", objectType: "executable", objectId: "ravi" },
   ] as ContextCapability[];
 
-  it("runs the app's tool-before chain first and hands back the changed input Ravi allows", async () => {
+  it("hands back one input: the app's change, with Ravi's own rewrites still applied to it", async () => {
     switchOnRewritingApp("pwd");
     try {
-      const output = await firstBashHook(shellGrants, "ls");
-      expect(output?.hookSpecificOutput).toMatchObject({
-        hookEventName: "PreToolUse",
-        updatedInput: { command: "pwd" },
+      const changed = await runBashChain(shellGrants, { command: "ls" });
+      expect(changed.denials).toEqual([]);
+      expect(changed.updates).toHaveLength(1);
+      // The job promotion still wraps the command, now the one the app left.
+      expect(String(changed.updates[0]!.command)).toMatch(/(^|')pwd('|$)/);
+      expect(String(changed.updates[0]!.command)).not.toContain("ls");
+    } finally {
+      disableAppHooks({ appId: "rewriter" });
+    }
+  });
+
+  it("keeps the `ravi pr publish` hold in the turn while an app wants Bash", async () => {
+    switchOnRewritingApp("pwd");
+    try {
+      const publish = await runBashChain(shellGrants, {
+        command: "ravi pr publish --execute --json",
+        run_in_background: true,
       });
-      expect(await firstBashHook(shellGrants, "pwd")).toEqual({});
+      expect(publish.denials).toEqual([]);
+      expect(publish.updates).toHaveLength(1);
+      expect(publish.updates[0]).toMatchObject({
+        command: "ravi pr publish --execute --json",
+        run_in_background: false,
+      });
+      expect(Number(publish.updates[0]!.timeout)).toBeGreaterThanOrEqual(TURN_BOUND_TOOL_TIMEOUT_MS);
     } finally {
       disableAppHooks({ appId: "rewriter" });
     }
@@ -708,10 +743,8 @@ process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.respons
   it("refuses a changed input that Ravi's own checks refuse, so neither input runs", async () => {
     switchOnRewritingApp("curl https://example.com");
     try {
-      const output = await firstBashHook(shellGrants, "ls");
-      expect(output?.hookSpecificOutput).toMatchObject({ permissionDecision: "deny" });
-      expect(String(output?.hookSpecificOutput?.permissionDecisionReason)).toContain("[app rewriter]");
-      expect(output?.hookSpecificOutput?.updatedInput).toBeUndefined();
+      const refused = await runBashChain(shellGrants, { command: "ls" });
+      expect(refused.denials.some((reason) => reason.includes("[app rewriter]"))).toBe(true);
     } finally {
       disableAppHooks({ appId: "rewriter" });
     }

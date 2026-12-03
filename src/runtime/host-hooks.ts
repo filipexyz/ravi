@@ -101,8 +101,6 @@ export function createRuntimeHostHooks({
   ];
   const hooks: Record<string, RuntimeHookMatcher[]> = {
     PreToolUse: [
-      // App tool-before hooks (spec apps/hooks): the chain of the apps on for this agent, first.
-      createAppToolBeforePreToolUseHook({ getAgentId: () => agent.id, sessionName, recheck: raviChecks }),
       ...raviChecks,
       // No secret-stripping hook here: rewriting the command cannot remove
       // secrets (hooks' updatedInput does not compose, and the parent env stays
@@ -111,6 +109,18 @@ export function createRuntimeHostHooks({
       createRtkRewriteHook({ getAgentId: () => agent.id }),
       // Comando que se declara longo vira job em background em vez de prender o turno.
       createJobPromotionHook({ sessionName, agentId: agent.id, cwd: sessionCwd }),
+      // App tool-before hooks (spec apps/hooks), after Ravi's own: the chain of the apps on for this agent. While an
+      // app wants the tool, the two rewrites above stand down and run inside this hook (RTK before the app, the job
+      // promotion with the `ravi pr publish` hold after it), so the app never takes any of Ravi's off.
+      createAppToolBeforePreToolUseHook({
+        getAgentId: () => agent.id,
+        sessionName,
+        recheck: raviChecks,
+        rewrites: {
+          before: [createRtkRewriteHook({ getAgentId: () => agent.id, composedByAppHook: true })],
+          after: [createJobPromotionHook({ sessionName, agentId: agent.id, cwd: sessionCwd, composedByAppHook: true })],
+        },
+      }),
     ],
     PermissionRequest: [
       {

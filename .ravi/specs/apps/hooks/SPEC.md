@@ -102,11 +102,14 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 - An input changed by an app MUST go through every Ravi guard again (tool permission, command permission, Pages link
   guard). If a guard refuses the new input, the call is refused and the original input MUST NOT run. A provider that
   cannot run a changed input on that call MUST refuse it with a text saying so, never run the original.
-- Per provider: Claude runs the chain in the first PreToolUse hook and returns `updatedInput` (a change to
+- Per provider: Claude runs the chain in a PreToolUse hook after Ravi's own and returns `updatedInput` (a change to
   `AskUserQuestion` or `ExitPlanMode`, whose input Ravi rewrites itself, is refused); Pi rewrites a shell command and
   refuses a change to any other field of the call; Codex and Grok refuse a change; host dynamic tools (`mcp_call` of Codex, Pi and Grok) rewrite the arguments.
-  While an app wants `Bash` for the agent, the RTK rewrite and the job promotion step aside (two hooks' `updatedInput`
-  do not compose).
+- An app hook MUST NOT turn off any of Ravi's own checks or rewrites. On Claude the checks (Pages link guard, tool
+  permission, shell guard) run in their own hooks over the model's input and again over an input the app changed.
+  Hooks' `updatedInput` do not compose, so while an app wants a tool Ravi's rewrites of it run inside the app hook:
+  the RTK rewrite before the app (the app sees its result) and the job promotion, with the turn-bound hold of
+  `ravi pr publish`, after it, over the input the app left, so the hold and the job wrapper apply to what runs.
 - `block` reaches the model as `[app <app>] bloqueou esta chamada: <reason>`. `respond` is a native result only for host
   dynamic tools; elsewhere it reaches the model as a refusal carrying the app's text, and the tool does not run. In
   both forms the text starts with `[app <app>] respondeu no lugar da ferramenta`, so the model never takes it for the

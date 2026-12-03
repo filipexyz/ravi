@@ -203,8 +203,16 @@ describe("long-tool detach hook with an app's tool-before hook on the agent", ()
     stateDir = null;
   });
 
-  it("steps aside for that agent, so the app's change is the one that runs, and still wraps other agents", async () => {
+  it("the standalone hook stands down for that agent (the app hook runs it), and still wraps other agents", async () => {
     expect(await runHook({ command: "git status" }, { sessionName: "dev", agentId: "dev" })).toEqual({});
+    // Inside the app hook it never stands down: the turn-bound hold of `ravi pr publish` stays.
+    const held = await runHook(
+      { command: "ravi pr publish --execute", run_in_background: true },
+      { sessionName: "dev", agentId: "dev", composedByAppHook: true },
+    );
+    expect((held.hookSpecificOutput as { updatedInput?: Record<string, unknown> }).updatedInput).toMatchObject({
+      run_in_background: false,
+    });
     expect(rewrittenCommand(await runHook({ command: "git status" }, { sessionName: "ops", agentId: "ops" }))).toBe(
       `'${SCRIPT_PATH}' --session 'ops' --agent 'ops' -- 'git status'`,
     );

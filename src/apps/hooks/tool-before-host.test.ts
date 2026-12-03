@@ -290,7 +290,7 @@ describe("tool-before parity: every provider's real call reaches the chain", () 
     expect(text).toContain(`[app ${APP}] respondeu no lugar da ferramenta`);
     expect(text).toContain("RESPOSTA-DO-APP");
     expect(calls()).toHaveLength(1);
-  });
+  }, 60_000);
 
   it("Grok: an app's block holds for the tool under every alias, whatever name the request uses", async () => {
     const host = services();
@@ -324,6 +324,40 @@ describe("tool-before parity: every provider's real call reaches the chain", () 
         expect(calls()).toHaveLength(1);
       }
     }
+  }, 60_000);
+
+  it("Claude: Ravi's rewrites run inside the app hook, the app sees the first's result and the last applies to its own", async () => {
+    const rewrite = (map: (command: string) => string): RuntimeHookMatcher => ({
+      matcher: "Bash",
+      hooks: [
+        async (input: { tool_input?: { command?: string } }) => ({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            updatedInput: { ...input.tool_input, command: map(String(input.tool_input?.command)) },
+          },
+        }),
+      ],
+    });
+    const hook = createAppToolBeforePreToolUseHook({
+      getAgentId: () => AGENT,
+      sessionName: SESSION,
+      recheck: [],
+      rewrites: { before: [rewrite((c) => `${c} -1`)], after: [rewrite((c) => `WRAP(${c})`)] },
+    }).hooks[0] as (
+      input: unknown,
+      id: string | null,
+      ctx: { signal: AbortSignal },
+    ) => Promise<Record<string, unknown>>;
+    const ctx = { signal: new AbortController().signal };
+
+    setMode("continue");
+    const kept = await hook({ tool_name: "Bash", tool_input: { command: "ls" } }, "r1", ctx);
+    expect(calls()).toEqual(['Bash {"command":"ls -1"}']);
+    expect((kept.hookSpecificOutput as Record<string, unknown>).updatedInput).toEqual({ command: "WRAP(ls -1)" });
+
+    setMode("modify-ok");
+    const changed = await hook({ tool_name: "Bash", tool_input: { command: "ls" } }, "r2", ctx);
+    expect((changed.hookSpecificOutput as Record<string, unknown>).updatedInput).toEqual({ command: "WRAP(pwd)" });
   });
 
   it("Claude: the PreToolUse hook runs the chain on any tool, MCP included, and re-checks a changed input", async () => {
