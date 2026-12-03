@@ -11,7 +11,7 @@ import { safeId } from "../permissions/grant-requests/labels.js";
 import { registerOwnerCommand } from "../permissions/grant-requests/owner-commands.js";
 import type { OwnerCommandGrantPlan } from "../permissions/grant-requests/types.js";
 import { runtimeIdentity } from "./auth.js";
-import { bridgeStateDir } from "./store.js";
+import { bridgeStateDir, type Enrollment } from "./store.js";
 import {
   BridgeEnrollError,
   checkEnrollment,
@@ -35,7 +35,11 @@ const text = (plan: OwnerCommandGrantPlan, key: string): string => String(plan.p
 /** The plan for enrolling the document at `path`, checked now as the terminal would. */
 export function buildBridgeEnrollPlan(path: string): OwnerCommandGrantPlan {
   const { enrollment, sha256 } = readEnrollmentFile(path);
-  const { previousEpoch } = checkEnrollment(enrollment);
+  // The exact document already in place is not a replacement: the plan is built so the core answers
+  // "already in place" instead of the epoch rule. Same epoch with any other field stays invalid.
+  const stored = currentEnrollment(enrollment.id);
+  const { previousEpoch } =
+    stored && sameEnrollment(stored, enrollment) ? { previousEpoch: stored.epoch } : checkEnrollment(enrollment);
   return {
     profile: "owner-command",
     command: BRIDGE_ENROLL_COMMAND,
@@ -54,6 +58,11 @@ export function buildBridgeEnrollPlan(path: string): OwnerCommandGrantPlan {
       previousEpoch,
     },
   };
+}
+
+function sameEnrollment(left: Enrollment, right: Enrollment): boolean {
+  const keys = Object.keys(right).sort() as (keyof Enrollment)[];
+  return keys.length === Object.keys(left).length && keys.every((key) => left[key] === right[key]);
 }
 
 /** The plan for revoking one enrollment, pinned to its current epoch. */
@@ -93,8 +102,9 @@ registerOwnerCommand({
           title: "Pedido para ligar a ponte humana do Console",
           lines: [
             `${who} pede para registrar a autoridade do Console ${issuer} (organização ${org}) nesta instalação.`,
-            `Chave da autoridade, do arquivo informado pelo agente: id ${keyId}, impressão digital ${fingerprint}. Confira com a impressão que o Console mostra antes de aprovar.`,
-            `Instalação ${installation}, do arquivo informado pelo agente.`,
+            `Chave da autoridade, do arquivo informado pelo agente: id ${keyId} (o id que o Console dá à chave; confira com o Console).`,
+            `Impressão digital calculada pelo Ravi (sha256 do texto da chave pública, 32 hex): ${fingerprint}. O Console pode não mostrar esse valor; ele serve para comparar este pedido com outro arquivo.`,
+            `Instalação ${installation}, do arquivo informado pelo agente (só exibida; o Ravi não guarda o id da própria instalação para conferir).`,
             `Registro ${id}, época ${epoch}${previous === null ? " (novo)" : ` (substitui a época ${previous})`}, ${plan.pins.active ? "ativo" : "inativo"}.`,
             `Arquivo (informado pelo agente): ${file} (sha256 ${sha}).`,
             "Quem essa autoridade aprovar passa a conversar com os agentes desta instalação pelo Console. Se o arquivo mudar antes da aprovação, nada é aplicado.",
@@ -106,8 +116,9 @@ registerOwnerCommand({
           title: "Console human bridge enrollment requested",
           lines: [
             `${who} asks to pin the Console authority ${issuer} (organization ${org}) on this installation.`,
-            `Authority key, from the file the agent gave: id ${keyId}, fingerprint ${fingerprint}. Compare it with the fingerprint the Console shows before you approve.`,
-            `Installation ${installation}, from the file the agent gave.`,
+            `Authority key, from the file the agent gave: id ${keyId} (the id the Console gives the key; compare it with the Console).`,
+            `Fingerprint computed by Ravi (sha256 of the public key text, 32 hex): ${fingerprint}. The Console may not show this value; it lets you compare this request with another file.`,
+            `Installation ${installation}, from the file the agent gave (shown only; Ravi does not hold its own installation id to check it).`,
             `Enrollment ${id}, epoch ${epoch}${previous === null ? " (new)" : ` (replaces epoch ${previous})`}, ${plan.pins.active ? "active" : "inactive"}.`,
             `File (given by the agent): ${file} (sha256 ${sha}).`,
             "People that authority approves can then talk to this installation's agents from the Console. If the file changes before you approve, nothing is applied.",
