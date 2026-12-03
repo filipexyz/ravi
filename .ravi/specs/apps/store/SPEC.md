@@ -83,8 +83,19 @@ can do without the operator's explicit, per-agent decision.
   the agent and session that did it. That event stays in the audit stream:
   nothing notifies the owner, so a description MUST NOT promise that the owner
   sees it. From a turn, `revoke` answers only what it changed, not which
-  agents still see the app. `apps index *` is still `@CliOnly` and refuses a
-  runtime context with `APP_STORE_OPERATOR_ONLY`, exit 3.
+  agents still see the app. `apps index sign` is a gateway and SDK command:
+  from a turn it is an owner request (`owner-command` plan `apps.index.sign`)
+  for `index.json` or `blocklist.json` only, by absolute path. `keys.json`
+  (the root of trust) MUST NOT be signed from a turn. The key MUST be inside
+  the Ravi signing-key folder (`RAVI_APP_SIGNING_KEYS_DIR`, default
+  `~/.ravi-keys`). The card shows the resolved path, size, full sha256 and
+  what the signature vouches for (serial and the apps and versions, or the
+  blocked entries), marked as from the file the agent gave. The approval
+  reads the file once, checks the sha256 of those bytes and signs those same
+  bytes (no second read), and writes the `.sig` atomically; a changed key
+  signs nothing. The private key never leaves the host. The other `apps index *`
+  commands are still `@CliOnly` and refuse a runtime context with
+  `APP_STORE_OPERATOR_ONLY`, exit 3.
 - An agent an `allow` or `install --allow` plan names MUST exist when the plan
   is built (`APP_ALLOW_AGENT_NOT_FOUND`, nobody is asked) and when it is
   applied. The exposure write checks the installed tree hash on the same
@@ -130,8 +141,11 @@ can do without the operator's explicit, per-agent decision.
   a copy, so applying one MUST NOT remove it: copies are pruned when one is
   staged or applied, after one hour (a request waits 10 minutes) and past 20
   copies, oldest first. One asker (agent, or session when there is no agent)
-  MAY keep at most 3 official requests waiting; a fourth is refused with
-  `APP_OFFICIAL_REQUESTS_PENDING` before anything is downloaded or staged. At approval the staged copy MUST still hash to the approved tree,
+  MUST NOT keep more than 3 official requests waiting; a fourth is refused
+  with `APP_OFFICIAL_REQUESTS_PENDING` before anything is downloaded or
+  staged. The quota is the agent's, not the person's: on a shared agent one
+  contact can hold the three places. At approval the staged copy MUST still
+  hash to the approved tree,
   the version MUST NOT be in the cached blocklist, and the installed version
   MUST be the one the plan replaces; otherwise nothing is applied. When the
   grants change, the card says that every agent that sees the app loses it,

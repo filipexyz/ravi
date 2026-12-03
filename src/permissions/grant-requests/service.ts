@@ -21,6 +21,9 @@ import {
   applyAppTrustPlan,
   appTrustHeld,
 } from "./apply-app.js";
+import { ownerPlanCapability } from "./describe-app.js";
+import { ownerCommandDefinition } from "./owner-commands.js";
+import "./owner-command-definitions.js";
 import {
   claimGrantRequest,
   createGrantRequest,
@@ -49,6 +52,8 @@ import {
   isAppAllowGrantPlan,
   isAppGrantPlan,
   isAppInstallGrantPlan,
+  isOwnerCommandGrantPlan,
+  isOwnerDescribedPlan,
   isAppTrustGrantPlan,
   isContactChatGrantPlan,
   planNeedsOwner,
@@ -200,6 +205,7 @@ function planAlreadyHeld(plan: GrantRequestPlan): boolean {
   if (isAppTrustGrantPlan(plan)) return appTrustHeld(plan);
   if (isAppInstallGrantPlan(plan)) return appInstallHeld(plan);
   if (isAppAllowGrantPlan(plan)) return appAllowHeld(plan);
+  if (isOwnerCommandGrantPlan(plan)) return ownerCommandDefinition(plan.command).held(plan);
   return agentRuntimeProfileOf(plan.agentId) === "full-access";
 }
 
@@ -257,6 +263,12 @@ export function previewGrantRequest(
 function alreadyHeldError(plan: GrantRequestPlan, closedOpenRequest = false): GrantRequestError {
   // Only a real request closes anything: the plan writes nothing, so it never says it closed a request.
   const closed = closedOpenRequest ? " An open identical request was closed." : "";
+  if (isOwnerCommandGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `${plan.command} for ${plan.target} is already in place: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
   if (isAppTrustGrantPlan(plan)) {
     return new GrantRequestError(
       "already_held",
@@ -304,9 +316,11 @@ function noEligibleGrantorError(plan?: GrantRequestPlan): GrantRequestError {
   if (plan && planNeedsOwner(plan)) {
     return new GrantRequestError(
       "no_eligible_grantor",
-      plan && isAppGrantPlan(plan)
-        ? "Installing, updating, rolling back, trusting or showing an app to an agent is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
-        : "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
+      plan && isOwnerCommandGrantPlan(plan)
+        ? `Running ${plan.command} from a turn is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked.`
+        : plan && isAppGrantPlan(plan)
+          ? "Installing, updating, rolling back, trusting or showing an app to an agent is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
+          : "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
     );
   }
   return new GrantRequestError(
@@ -525,7 +539,7 @@ function applyApproved(
   now: number,
 ): GrantRequestRecord {
   const plan = request.plan;
-  if (isAppGrantPlan(plan)) return applyApprovedAppPlan(request, plan, actor, approverContactId, now);
+  if (isOwnerDescribedPlan(plan)) return applyApprovedAppPlan(request, plan, actor, approverContactId, now);
   if (isAgentContactSandboxGrantPlan(plan)) {
     return applyApprovedContactSandboxPlan(request, plan, actor, approverContactId, now);
   }
@@ -677,7 +691,7 @@ function applyApprovedContactSandboxPlan(
 
 function applyApprovedAppPlan(
   request: GrantRequestRecord,
-  plan: Extract<GrantRequestPlan, { profile: "app-trust" | "app-install" | "app-allow" }>,
+  plan: Extract<GrantRequestPlan, { profile: "app-trust" | "app-install" | "app-allow" | "owner-command" }>,
   actor: VerifiedActor,
   approverContactId: string,
   now: number,
@@ -685,21 +699,23 @@ function applyApprovedAppPlan(
   let changed = false;
   let errorText: string | undefined;
   try {
-    changed = isAppTrustGrantPlan(plan)
-      ? applyAppTrustPlan(plan).changed
-      : isAppAllowGrantPlan(plan)
-        ? applyAppAllowPlan(plan).changed
-        : applyAppInstallPlan(plan).changed;
+    changed = isOwnerCommandGrantPlan(plan)
+      ? ownerCommandDefinition(plan.command).apply(plan).changed
+      : isAppTrustGrantPlan(plan)
+        ? applyAppTrustPlan(plan).changed
+        : isAppAllowGrantPlan(plan)
+          ? applyAppAllowPlan(plan).changed
+          : applyAppInstallPlan(plan).changed;
   } catch (error) {
     errorText = error instanceof Error ? error.message : String(error);
-    log.warn("Approved app request could not be applied", { requestId: request.id, error: errorText });
+    log.warn("Approved owner request could not be applied", { requestId: request.id, error: errorText });
   }
   emitPermissionGrantAudit({
     agentId: request.requester.agentId ?? "unknown",
     requestId: request.id,
-    capability: `${plan.profile}:${plan.appId}`,
+    capability: ownerPlanCapability(plan),
     intent: plan.profile,
-    scope: "app",
+    scope: isOwnerCommandGrantPlan(plan) ? "owner-command" : "app",
     clicker: { channel: actor.channel, userId: actor.senderId, actorId: approverContactId },
     profile: null,
     capabilities: [],

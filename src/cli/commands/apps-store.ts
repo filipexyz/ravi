@@ -37,7 +37,14 @@ import {
 import { readReceipt } from "../../apps/store/receipts.js";
 import { trustApp } from "../../apps/trust.js";
 import type { AppInstallGrantPlan } from "../../permissions/grant-requests/types.js";
-import { appsOwnerRequestReturnSchema, failAppRequestPlan, sendAppOwnerRequest } from "../app-owner-request.js";
+import {
+  appsOwnerRequestReturnSchema,
+  failAppRequestPlan,
+  ownerCommandRequestReturnSchema,
+  sendAppOwnerRequest,
+  sendOwnerRequest,
+} from "../app-owner-request.js";
+import { buildAppsIndexSignPlan } from "../../apps/store/sign-owner-command.js";
 import { grantRequester } from "../grant-requester.js";
 import { getAppManifest, normalizeAppId } from "../../apps/service.js";
 import {
@@ -785,16 +792,44 @@ export class AppsIndexCommands {
     }
   }
 
-  @Command({ name: "sign", description: "Sign keys.json, index.json or blocklist.json with an Ed25519 key file" })
-  @CommandAccess({ kind: "mutate", resource: "apps.index", action: "sign", risk: "medium" })
-  @CliOnly()
+  @Command({
+    name: "sign",
+    description:
+      "Sign keys.json, index.json or blocklist.json with an Ed25519 key file. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies",
+  })
+  @CommandAccess({ kind: "mutate", resource: "apps.index", action: "sign", risk: "medium", requiresConfirmation: true })
+  @Returns(
+    z.union([
+      z.object({ file: z.string(), signature: z.string(), publicKey: z.string() }),
+      ownerCommandRequestReturnSchema,
+    ]),
+  )
   async sign(
-    @Arg("file", { description: "File to sign; writes <file>.sig" }) file: string,
-    @Option({ flags: "--key <path>", description: "Ed25519 private key (PKCS#8 PEM)" }) key?: string,
+    @Arg("file", { description: "File to sign; writes <file>.sig (absolute from a turn)" }) file: string,
+    @Option({ flags: "--key <path>", description: "Ed25519 private key (PKCS#8 PEM; absolute from a turn)" })
+    key?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({ flags: "--execute", description: "From a turn: send the request to the owner (default shows the plan)" })
+    execute?: boolean,
   ) {
     const op = "apps index sign";
-    requireOperatorTerminal(op, asJson);
+    if (hasRuntimeInvocationContext()) {
+      // A turn never signs with the host's key by itself: the owner approves this file and this key.
+      if (!key) {
+        contractFail(op, "USAGE_ERROR", "--key <path> is required.", {
+          asJson,
+          exitCode: CONTRACT_EXIT_USAGE,
+          diagnostic: errorDiagnostic("--key <path> is required.", { operation: op }),
+        });
+      }
+      let plan: ReturnType<typeof buildAppsIndexSignPlan>;
+      try {
+        plan = buildAppsIndexSignPlan(file, key);
+      } catch (error) {
+        failStore(op, error, asJson);
+      }
+      return sendOwnerRequest(op, plan, { asJson, execute: execute === true });
+    }
     try {
       const result = signFile(resolve(file), readKey(op, key, asJson));
       const payload = { file: resolve(file), signature: `${resolve(file)}.sig`, publicKey: result.publicKey };

@@ -545,6 +545,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/permissions/grant-requests/service.test.ts",
     // App install and trust approved by the owner in the channel, never a terminal.
     "src/permissions/grant-requests/app-requests.test.ts",
+    // Operator commands (bridge, index signing) approved by the owner in the channel.
+    "src/permissions/grant-requests/owner-command-requests.test.ts",
     "src/approval/service.test.ts",
     "src/approval/grantor.test.ts",
     "src/approval/decision.test.ts",
@@ -558,6 +560,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/apps/restricted-turn.test.ts",
     "src/permissions/grant-requests/app-requests.test.ts",
     "src/cli/commands/apps-owner-request.test.ts",
+    "src/permissions/grant-requests/owner-command-requests.test.ts",
+    "src/cli/commands/owner-command-cli.test.ts",
     "src/apps/router.test.ts",
     "src/apps/youtube/client.test.ts",
     "src/apps/youtube/credential-authority.test.ts",

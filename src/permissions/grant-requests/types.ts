@@ -41,7 +41,24 @@ export type GrantRequestPlan =
   | AgentContactSandboxGrantPlan
   | AppTrustGrantPlan
   | AppInstallGrantPlan
-  | AppAllowGrantPlan;
+  | AppAllowGrantPlan
+  | OwnerCommandGrantPlan;
+
+/**
+ * One operator command a turn asked to run, pinned to what the owner reads.
+ * The core does not know the command: a definition registered by the module
+ * that owns it describes it, says whether it is already in place, and applies
+ * it after re-checking the pins (see `owner-commands.ts`).
+ */
+export interface OwnerCommandGrantPlan {
+  readonly profile: "owner-command";
+  /** Registry name of the command, e.g. `bridge.enroll`. */
+  readonly command: string;
+  /** What a "no" closes for 30 minutes, e.g. the enrollment id or the signed file. */
+  readonly target: string;
+  /** Every value the owner reads and the apply re-checks; values the asker gave are labelled by the definition. */
+  readonly pins: Readonly<Record<string, string | number | boolean | null>>;
+}
 
 /** Full access for one contact in one chat. */
 export interface ContactChatGrantPlan {
@@ -196,6 +213,17 @@ export function isAppGrantPlan(
   return plan.profile === "app-trust" || plan.profile === "app-install" || plan.profile === "app-allow";
 }
 
+export function isOwnerCommandGrantPlan(plan: GrantRequestPlan): plan is OwnerCommandGrantPlan {
+  return plan.profile === "owner-command";
+}
+
+/** Plans whose card text comes from a core description (apps and operator commands), not from labels. */
+export function isOwnerDescribedPlan(
+  plan: GrantRequestPlan,
+): plan is AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan | OwnerCommandGrantPlan {
+  return isAppGrantPlan(plan) || isOwnerCommandGrantPlan(plan);
+}
+
 /** Plans about one agent (its profile or its contact sandbox). */
 export function isAgentGrantPlan(
   plan: GrantRequestPlan,
@@ -222,6 +250,8 @@ export function planTargetKey(plan: GrantRequestPlan): string {
     case "app-allow":
       // A no for one agent does not close the app for another agent.
       return `app-allow\u0000${plan.appId}\u0000${plan.agentId}`;
+    case "owner-command":
+      return `owner-command\u0000${plan.command}\u0000${plan.target}`;
   }
 }
 
@@ -269,6 +299,15 @@ export function planExactKey(plan: GrantRequestPlan): string {
       ]);
     case "app-allow":
       return JSON.stringify([plan.profile, plan.appId, plan.agentId, plan.treeHash]);
+    case "owner-command":
+      return JSON.stringify([
+        plan.profile,
+        plan.command,
+        plan.target,
+        Object.keys(plan.pins)
+          .sort()
+          .map((key) => [key, plan.pins[key]]),
+      ]);
   }
 }
 

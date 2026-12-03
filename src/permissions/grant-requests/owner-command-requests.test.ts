@@ -1,0 +1,382 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  APPROVAL_TEST_SLACK_OWNER_PHONE,
+  APPROVAL_TEST_SUPERADMIN_PHONE,
+  seedApprovalContact,
+} from "../../approval/test-support.js";
+import { addBlock } from "../../apps/store/index-build.js";
+import { buildAppsIndexSignPlan, setSignFileReaderForTest } from "../../apps/store/sign-owner-command.js";
+import { ed25519PublicKeyFromPrivatePem, verifyDetachedSignature } from "../../apps/store/trust.js";
+import { runtimeIdentity } from "../../bridge/auth.js";
+import {
+  buildBridgeEnrollPlan,
+  buildBridgeInitPlan,
+  buildBridgeRevokePlan,
+  keyFingerprint,
+} from "../../bridge/owner-commands.js";
+import { bridgeStateDir, getBridgeStore } from "../../bridge/store.js";
+import { addContactTag } from "../../contacts.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import { setPermissionAuditPublisherForTest } from "../denials.js";
+import { describeOwnerPlan } from "./describe-app.js";
+import { ownerCommandDefinition } from "./owner-commands.js";
+import {
+  GRANT_REQUEST_TTL_MS,
+  decideGrantRequest,
+  requestGrant,
+  type GrantRequestServiceDependencies,
+} from "./service.js";
+import type { GrantApprovalChannelAdapter, OwnerCommandGrantPlan, ReachableContact } from "./types.js";
+
+let stateDir: string;
+let nowMs = 1_000_000;
+const oldCwd = process.cwd();
+const oldStateDir = process.env.RAVI_STATE_DIR;
+
+function fakeAdapter(reachable: ReachableContact[]): GrantApprovalChannelAdapter & { delivered: string[] } {
+  const delivered: string[] = [];
+  return {
+    channel: "chan-a",
+    delivered,
+    listReachableContacts: () => reachable,
+    deliver: async ({ contactId }) => {
+      delivered.push(contactId);
+      return { ref: { messageId: `m-${delivered.length}` } };
+    },
+  };
+}
+
+function deps(adapters: GrantApprovalChannelAdapter[]): GrantRequestServiceDependencies {
+  return { now: () => nowMs, adapters: () => adapters, ttlMs: GRANT_REQUEST_TTL_MS };
+}
+
+describe("operator commands a turn asks the owner to run", () => {
+  let owner: ReturnType<typeof seedApprovalContact>;
+  let otherAdmin: ReturnType<typeof seedApprovalContact>;
+  let adapter: ReturnType<typeof fakeAdapter>;
+  const requester = { agentId: "nba", sessionName: "nba-dm", channel: "whatsapp" };
+  const as = (phone: string) => ({ channel: "whatsapp", senderId: phone });
+  const decide = (requestId: string, phone: string, deliveredTo: string) =>
+    decideGrantRequest({ requestId, decision: "approve", actor: as(phone), deliveredTo }, deps([adapter]));
+  const approve = (requestId: string) => {
+    const decided = decide(requestId, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+    if (decided.kind !== "decided") throw new Error(`not decided: ${decided.kind}`);
+    return decided.request;
+  };
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-owner-commands-");
+    process.chdir(stateDir);
+    process.env.RAVI_STATE_DIR = stateDir;
+    setPermissionAuditPublisherForTest(async () => {});
+    nowMs = 1_000_000;
+    owner = seedApprovalContact({ phone: APPROVAL_TEST_SLACK_OWNER_PHONE, name: "Owner", tags: ["permission.admin"] });
+    addContactTag(owner.id, "permission-owner");
+    otherAdmin = seedApprovalContact({
+      phone: APPROVAL_TEST_SUPERADMIN_PHONE,
+      name: "Admin",
+      tags: ["permission.admin"],
+    });
+    adapter = fakeAdapter([
+      { contactId: owner.id, address: {} },
+      { contactId: otherAdmin.id, address: {} },
+    ]);
+  });
+
+  afterEach(async () => {
+    getBridgeStore().close();
+    process.chdir(oldCwd);
+    if (oldStateDir === undefined) delete process.env.RAVI_STATE_DIR;
+    else process.env.RAVI_STATE_DIR = oldStateDir;
+    setPermissionAuditPublisherForTest();
+    await cleanupIsolatedRaviState(stateDir);
+  });
+
+  describe("bridge enroll and revoke", () => {
+    let file: string;
+    let enrollment: Record<string, unknown>;
+    beforeEach(() => {
+      mkdirSync(bridgeStateDir(), { recursive: true });
+      const identity = runtimeIdentity(bridgeStateDir());
+      enrollment = {
+        id: randomUUID(),
+        orgId: randomUUID(),
+        installationId: randomUUID(),
+        runtimeId: identity.runtimeId,
+        issuer: "https://console.test",
+        issuerPublicKey: identity.publicKey,
+        issuerKeyId: "test",
+        epoch: 1,
+        active: true,
+      };
+      file = join(stateDir, "enrollment.json");
+      writeFileSync(file, JSON.stringify(enrollment));
+    });
+
+    it("asks only the owner; their approval pins exactly that document", async () => {
+      const plan = buildBridgeEnrollPlan(file);
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      expect(request.grantorContactIds).toEqual([owner.id]);
+      expect(getBridgeStore().enrollment(String(enrollment.id))).toBeNull();
+      expect(decide(request.id, APPROVAL_TEST_SUPERADMIN_PHONE, otherAdmin.id).kind).not.toBe("decided");
+      const decided = approve(request.id);
+      expect(decided.outcome).toBe("applied");
+      expect(getBridgeStore().enrollment(String(enrollment.id))).toMatchObject({ epoch: 1, active: true });
+      await expect(requestGrant({ plan, requester }, deps([adapter]))).rejects.toMatchObject({
+        code: "already_held",
+      });
+    });
+
+    it("applies nothing when the file changed after the request", async () => {
+      const { request } = await requestGrant({ plan: buildBridgeEnrollPlan(file), requester }, deps([adapter]));
+      writeFileSync(file, JSON.stringify({ ...enrollment, issuer: "https://other.test" }));
+      const decided = approve(request.id);
+      expect(decided.outcome).toBe("failed");
+      expect(decided.reason).toContain("changed after the request");
+      expect(getBridgeStore().enrollment(String(enrollment.id))).toBeNull();
+    });
+
+    it("refuses an enrollment for another runtime before anyone is asked", () => {
+      writeFileSync(file, JSON.stringify({ ...enrollment, runtimeId: randomUUID() }));
+      expect(() => buildBridgeEnrollPlan(file)).toThrow(/another runtime/);
+      expect(adapter.delivered).toEqual([]);
+    });
+
+    it("review B3: the card shows the authority key's id and fingerprint and the installation; another key shows another fingerprint", () => {
+      const real = describeOwnerPlan(buildBridgeEnrollPlan(file), requester, "pt").lines.join("\n");
+      const fingerprint = keyFingerprint(String(enrollment.issuerPublicKey));
+      expect(real).toContain(`impressão digital ${fingerprint}`);
+      expect(real).toContain("id test");
+      expect(real).toContain(`Instalação ${enrollment.installationId}`);
+      // A forged file with the same issuer and organization but the attacker's key.
+      const attacker = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+      writeFileSync(file, JSON.stringify({ ...enrollment, issuerPublicKey: attacker }));
+      const forged = describeOwnerPlan(buildBridgeEnrollPlan(file), requester, "pt").lines.join("\n");
+      expect(forged).not.toContain(fingerprint);
+      expect(forged).toContain(`impressão digital ${keyFingerprint(attacker)}`);
+    });
+
+    it("review N3: an enrollment with the same id and epoch but another key or organization is not 'already in place'", async () => {
+      const plan = buildBridgeEnrollPlan(file);
+      approve((await requestGrant({ plan, requester }, deps([adapter]))).request.id);
+      const definition = ownerCommandDefinition("bridge.enroll");
+      expect(definition.held(plan)).toBe(true);
+      expect(definition.held({ ...plan, pins: { ...plan.pins, issuerKeyFingerprint: "0".repeat(32) } })).toBe(false);
+      expect(definition.held({ ...plan, pins: { ...plan.pins, orgId: randomUUID() } })).toBe(false);
+    });
+
+    it("review N2: from a turn, creating the bridge identity asks the owner; an existing identity is never replaced", async () => {
+      const before = runtimeIdentity(bridgeStateDir()).runtimeId;
+      const init = buildBridgeInitPlan();
+      await expect(requestGrant({ plan: init, requester }, deps([adapter]))).rejects.toMatchObject({
+        code: "already_held",
+      });
+      expect(ownerCommandDefinition("bridge.init").apply(init).changed).toBe(false);
+      expect(runtimeIdentity(bridgeStateDir()).runtimeId).toBe(before);
+      rmSync(join(bridgeStateDir(), "identity.json"));
+      const { request } = await requestGrant({ plan: init, requester }, deps([adapter]));
+      expect(request.grantorContactIds).toEqual([owner.id]);
+      expect(existsSync(join(bridgeStateDir(), "identity.json"))).toBe(false);
+      expect(approve(request.id).outcome).toBe("applied");
+      expect(existsSync(join(bridgeStateDir(), "identity.json"))).toBe(true);
+    });
+
+    it("tells the owner who asks, which authority and that the file came from the agent", () => {
+      const pt = describeOwnerPlan(buildBridgeEnrollPlan(file), requester, "pt");
+      expect(pt.title).toBe("Pedido para ligar a ponte humana do Console");
+      expect(pt.lines.join("\n")).toContain("O agente nba pede para registrar a autoridade do Console");
+      expect(pt.lines.join("\n")).toContain("Arquivo (informado pelo agente)");
+    });
+
+    it("revoke: the owner's approval disables it; an enrollment that moved after the ask is left alone", async () => {
+      const enroll = await requestGrant({ plan: buildBridgeEnrollPlan(file), requester }, deps([adapter]));
+      approve(enroll.request.id);
+      const revoke = await requestGrant(
+        { plan: buildBridgeRevokePlan(String(enrollment.id)), requester },
+        deps([adapter]),
+      );
+      expect(getBridgeStore().enrollment(String(enrollment.id))?.active).toBe(true);
+      expect(approve(revoke.request.id).outcome).toBe("applied");
+      expect(getBridgeStore().enrollment(String(enrollment.id))).toMatchObject({ active: false, epoch: 2 });
+
+      writeFileSync(file, JSON.stringify({ ...enrollment, epoch: 3 }));
+      const again = await requestGrant({ plan: buildBridgeEnrollPlan(file), requester }, deps([adapter]));
+      approve(again.request.id);
+      const stale = await requestGrant(
+        { plan: buildBridgeRevokePlan(String(enrollment.id)), requester },
+        deps([adapter]),
+      );
+      writeFileSync(file, JSON.stringify({ ...enrollment, epoch: 4 }));
+      const moved = await requestGrant({ plan: buildBridgeEnrollPlan(file), requester }, deps([adapter]));
+      approve(moved.request.id);
+      const refused = approve(stale.request.id);
+      expect(refused.outcome).toBe("failed");
+      expect(refused.reason).toContain("changed after the request");
+      expect(getBridgeStore().enrollment(String(enrollment.id))).toMatchObject({ active: true, epoch: 4 });
+    });
+  });
+
+  describe("apps index sign", () => {
+    let repo: string;
+    let blocklistFile: string;
+    let keyPath: string;
+    let pem: string;
+    const oldKeysDir = process.env.RAVI_APP_SIGNING_KEYS_DIR;
+    const newPem = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+    beforeEach(() => {
+      repo = join(stateDir, "index-repo");
+      mkdirSync(repo, { recursive: true });
+      addBlock({
+        repoDir: repo,
+        id: "bad-app",
+        version: "1.0.0",
+        reason: "pulled",
+        now: new Date("2026-12-01T00:00:00Z"),
+      });
+      blocklistFile = join(repo, "blocklist.json");
+      const keysDir = join(stateDir, "signing-keys");
+      mkdirSync(keysDir, { recursive: true });
+      process.env.RAVI_APP_SIGNING_KEYS_DIR = keysDir;
+      pem = newPem();
+      keyPath = join(keysDir, "block.pem");
+      writeFileSync(keyPath, pem);
+    });
+
+    afterEach(() => {
+      setSignFileReaderForTest();
+      if (oldKeysDir === undefined) delete process.env.RAVI_APP_SIGNING_KEYS_DIR;
+      else process.env.RAVI_APP_SIGNING_KEYS_DIR = oldKeysDir;
+    });
+
+    it("signs exactly the approved file with the approved key, and the card shows what it vouches for", async () => {
+      const plan = buildAppsIndexSignPlan(blocklistFile, keyPath);
+      expect(plan.pins.publicKey).toBe(ed25519PublicKeyFromPrivatePem(pem));
+      const card = describeOwnerPlan(plan, requester, "pt").lines.join("\n");
+      expect(card).toContain("blocklist serial");
+      expect(card).toContain("bad-app@1.0.0");
+      expect(card).toContain(String(plan.pins.sha256));
+      expect(card).toContain("do arquivo informado pelo agente");
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      expect(existsSync(`${blocklistFile}.sig`)).toBe(false);
+      expect(approve(request.id).outcome).toBe("applied");
+      const signature = readFileSync(`${blocklistFile}.sig`, "utf8").trim();
+      expect(verifyDetachedSignature(readFileSync(blocklistFile), signature, [String(plan.pins.publicKey)])).toBe(true);
+      await expect(requestGrant({ plan, requester }, deps([adapter]))).rejects.toMatchObject({
+        code: "already_held",
+      });
+    });
+
+    it("review B2: a file swapped right after the approved bytes were read is not what gets signed", async () => {
+      const approvedBytes = readFileSync(blocklistFile);
+      const { request } = await requestGrant(
+        { plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester },
+        deps([adapter]),
+      );
+      setSignFileReaderForTest((path) => {
+        const data = readFileSync(path);
+        // The agent swaps the file between the check and the signature.
+        writeFileSync(path, '{"forged":true}\n');
+        return data;
+      });
+      expect(approve(request.id).outcome).toBe("applied");
+      const signature = readFileSync(`${blocklistFile}.sig`, "utf8").trim();
+      const publicKey = ed25519PublicKeyFromPrivatePem(pem);
+      expect(verifyDetachedSignature(approvedBytes, signature, [publicKey])).toBe(true);
+      expect(verifyDetachedSignature(readFileSync(blocklistFile), signature, [publicKey])).toBe(false);
+    });
+
+    it("applies nothing when the file or the key changed after the request", async () => {
+      const first = await requestGrant(
+        { plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester },
+        deps([adapter]),
+      );
+      addBlock({ repoDir: repo, id: "worse-app", reason: "pulled", now: new Date("2026-12-01T00:00:00Z") });
+      const changedFile = approve(first.request.id);
+      expect(changedFile.outcome).toBe("failed");
+      expect(changedFile.reason).toContain("changed after the request");
+      expect(existsSync(`${blocklistFile}.sig`)).toBe(false);
+
+      nowMs += 31 * 60 * 1000;
+      const second = await requestGrant(
+        { plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester },
+        deps([adapter]),
+      );
+      writeFileSync(keyPath, newPem());
+      const changedKey = approve(second.request.id);
+      expect(changedKey.outcome).toBe("failed");
+      expect(changedKey.reason).toContain("signing key changed");
+      expect(existsSync(`${blocklistFile}.sig`)).toBe(false);
+    });
+
+    it("after a no, the same file is not asked again for 30 minutes; another file still can be", async () => {
+      const { request } = await requestGrant(
+        { plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester },
+        deps([adapter]),
+      );
+      const refused = decideGrantRequest(
+        {
+          requestId: request.id,
+          decision: "reject",
+          actor: as(APPROVAL_TEST_SLACK_OWNER_PHONE),
+          deliveredTo: owner.id,
+        },
+        deps([adapter]),
+      );
+      expect(refused.kind).toBe("decided");
+      addBlock({ repoDir: repo, id: "other-app", reason: "pulled", now: new Date("2026-12-01T00:00:00Z") });
+      await expect(
+        requestGrant({ plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester }, deps([adapter])),
+      ).rejects.toMatchObject({ code: "recently_rejected" });
+      const otherRepo = join(stateDir, "other-repo");
+      mkdirSync(otherRepo, { recursive: true });
+      addBlock({ repoDir: otherRepo, id: "x", reason: "", now: new Date("2026-12-01T00:00:00Z") });
+      const other = await requestGrant(
+        { plan: buildAppsIndexSignPlan(join(otherRepo, "blocklist.json"), keyPath), requester },
+        deps([adapter]),
+      );
+      expect(other.request.status).toBe("pending");
+    });
+
+    it("review B1: keys.json, another file name or a relative path is refused before anyone is asked", () => {
+      const keysFile = join(repo, "keys.json");
+      writeFileSync(keysFile, "{}\n");
+      expect(() => buildAppsIndexSignPlan(keysFile, keyPath)).toThrow(/only from the operator's terminal/);
+      const other = join(repo, "secrets.json");
+      writeFileSync(other, "{}");
+      expect(() => buildAppsIndexSignPlan(other, keyPath)).toThrow(/Only index.json and blocklist.json/);
+      expect(() => buildAppsIndexSignPlan("blocklist.json", keyPath)).toThrow(/absolute paths/);
+      const notBlocklist = join(stateDir, "fake", "blocklist.json");
+      mkdirSync(join(stateDir, "fake"), { recursive: true });
+      writeFileSync(notBlocklist, '{"anything":1}');
+      expect(() => buildAppsIndexSignPlan(notBlocklist, keyPath)).toThrow(/not a valid blocklist/);
+      expect(adapter.delivered).toEqual([]);
+    });
+
+    it("review N1: a key outside the signing-key folder, or a file that is not a key, is refused without its content", () => {
+      const outside = join(stateDir, "outside.pem");
+      writeFileSync(outside, pem);
+      expect(() => buildAppsIndexSignPlan(blocklistFile, outside)).toThrow(/signing-key folder/);
+      const notKey = join(String(process.env.RAVI_APP_SIGNING_KEYS_DIR), "notes.txt");
+      writeFileSync(notKey, "secret-token-value");
+      let message = "";
+      try {
+        buildAppsIndexSignPlan(blocklistFile, notKey);
+      } catch (error) {
+        message = error instanceof Error ? `${error.message} ${JSON.stringify(error)}` : String(error);
+      }
+      expect(message).toContain("not a readable Ed25519 private key");
+      expect(message).not.toContain("secret-token-value");
+    });
+  });
+
+  it("a plan for a command this runtime does not know applies nothing", async () => {
+    const plan: OwnerCommandGrantPlan = { profile: "owner-command", command: "nope.unknown", target: "x", pins: {} };
+    // The registry is consulted when deciding whether the plan is already in place, so the ask itself fails closed.
+    await expect(requestGrant({ plan, requester }, deps([adapter]))).rejects.toThrow(/No owner-approved command/);
+    expect(adapter.delivered).toEqual([]);
+  });
+});
