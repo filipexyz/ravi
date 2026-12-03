@@ -26422,6 +26422,45 @@ public struct PermissionsDenyReturn: Codable, Sendable {
   }
 }
 
+public struct PermissionsInventoryOptions: Codable, Sendable {
+  public var code: Bool?
+  public var root: String?
+
+  public init(code: Bool? = nil, root: String? = nil) {
+    self.code = code
+    self.root = root
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case code = "code"
+    case root = "root"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.code {
+      body["code"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.root {
+      body["root"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsInventoryReturn: Codable, Sendable {
+  public var code: RaviJSON
+  public var data: RaviJSON
+
+  public init(code: RaviJSON, data: RaviJSON) {
+    self.code = code
+    self.data = data
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case code = "code"
+    case data = "data"
+  }
+}
+
 public struct PermissionsListOptions: Codable, Sendable {
   public var chat: String?
   public var chatTag: String?
@@ -26803,6 +26842,78 @@ public struct PermissionsResolveReturn: Codable, Sendable {
     case scopes = "scopes"
     case tagSlug = "tagSlug"
     case targets = "targets"
+  }
+}
+
+public struct PermissionsShowOptions: Codable, Sendable {
+  public var agent: String?
+  public var chat: String?
+
+  public init(agent: String? = nil, chat: String? = nil) {
+    self.agent = agent
+    self.chat = chat
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case chat = "chat"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chat {
+      body["chat"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsShowReturn: Codable, Sendable {
+  public var agentId: String
+  public var breakGlass: String
+  public var capabilityCount: Double
+  public var ceilingCount: Double
+  public var chatId: String
+  public var chatLabel: String
+  public var contactId: String
+  public var contactName: RaviJSON
+  public var denied: [String]
+  public var hash: String
+  public var sentence: String
+  public var source: String
+  public var sources: [String]
+
+  public init(agentId: String, breakGlass: String, capabilityCount: Double, ceilingCount: Double, chatId: String, chatLabel: String, contactId: String, contactName: RaviJSON, denied: [String], hash: String, sentence: String, source: String, sources: [String]) {
+    self.agentId = agentId
+    self.breakGlass = breakGlass
+    self.capabilityCount = capabilityCount
+    self.ceilingCount = ceilingCount
+    self.chatId = chatId
+    self.chatLabel = chatLabel
+    self.contactId = contactId
+    self.contactName = contactName
+    self.denied = denied
+    self.hash = hash
+    self.sentence = sentence
+    self.source = source
+    self.sources = sources
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agentId = "agentId"
+    case breakGlass = "breakGlass"
+    case capabilityCount = "capabilityCount"
+    case ceilingCount = "ceilingCount"
+    case chatId = "chatId"
+    case chatLabel = "chatLabel"
+    case contactId = "contactId"
+    case contactName = "contactName"
+    case denied = "denied"
+    case hash = "hash"
+    case sentence = "sentence"
+    case source = "source"
+    case sources = "sources"
   }
 }
 

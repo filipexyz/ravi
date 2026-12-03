@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { blockContact, createContact } from "../../contacts.js";
+import { runApprovedBreakGlassGrant } from "../break-glass.js";
 import { dbEnsureContactChatGrant } from "../contact-chat-grants.js";
 import { buildRuntimeRequestContext } from "../../runtime/runtime-request-context.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
@@ -9,6 +10,7 @@ import { getOrCreateSession } from "../../router/sessions.js";
 import { dbCreateTagDefinition } from "../../tags/index.js";
 import type { AgentConfig } from "../../router/index.js";
 import type { TaskRuntimeResolution } from "../../tasks/types.js";
+import { canWithCapabilities } from "../capability-snapshot.js";
 import { canonicalCapabilityKeys, capabilitySetHash } from "./canonical.js";
 import { getLocalPermissionSource, resetLocalPermissionSourceForTests } from "./local-default.js";
 
@@ -165,6 +167,30 @@ describe("the default local permission source, against a live turn", () => {
   it("an unknown contact id gets what a live turn gets", () => {
     const chat = groupChat("120363400000001006@g.us");
     expectSameAsLiveTurn("contact-that-does-not-exist", chat);
+  });
+
+  it("a person with no grant, with a full-access agent, gets what a live turn gets: the agent's power minus break-glass", () => {
+    // Raising an agent to full-access is a break-glass write: made here the way an approved request makes it.
+    runApprovedBreakGlassGrant("test: full-access agent fixture", () =>
+      dbUpdateAgent(agent.id, { defaults: { runtimePermissions: { profile: "full-access" } } }),
+    );
+    const chat = groupChat("120363400000001008@g.us");
+    const ana = createContact({ phone: "5511900001008", name: "Ana", status: "allowed" });
+    const decision = expectSameAsLiveTurn(ana.id, chat);
+    const keys = canonicalCapabilityKeys(decision.capabilities);
+    expect(keys).toContain("deny_admin:system:*");
+    expect(keys).toContain("deny_execute:executable:*");
+    // The wildcard is still in the list but held back by the deny entries, so the turn cannot use it.
+    expect(canWithCapabilities([...decision.capabilities], "admin", "system", "*")).toBe(false);
+    expect(canWithCapabilities([...decision.capabilities], "execute", "executable", "*")).toBe(false);
+  });
+
+  it("the installation owner gets what a live turn gets", () => {
+    const chat = groupChat("120363400000001009@g.us");
+    const owner = runApprovedBreakGlassGrant("test: owner fixture", () =>
+      createContact({ phone: "5511900001009", name: "Owner", status: "allowed", tags: ["permission-owner"] }),
+    );
+    expectSameAsLiveTurn(owner.id, chat);
   });
 
   it("is one shared instance until reset, and counts its reads", () => {

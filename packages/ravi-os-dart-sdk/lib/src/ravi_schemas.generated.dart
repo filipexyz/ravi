@@ -104300,6 +104300,243 @@ class RaviSchemas {
 }
 ''';
 
+  static const permissionsInventoryInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "description": "Also scan the source tree for code that decides permission itself",
+      "type": "boolean"
+    },
+    "root": {
+      "description": "Source tree for --code (default: the current checkout)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const permissionsInventoryReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "families": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "byFile": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "lines": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "lines"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "files": {
+                    "type": "number"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "lines": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "id",
+                  "label",
+                  "files",
+                  "lines",
+                  "byFile"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "root": {
+              "type": "string"
+            },
+            "scannedFiles": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "root",
+            "scannedFiles",
+            "families"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "data": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "additionalProperties": false,
+          "properties": {
+            "byProfile": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "type": "number"
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile",
+                  "count"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "total": {
+              "type": "number"
+            },
+            "withContactSandbox": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "total",
+            "byProfile",
+            "withContactSandbox"
+          ],
+          "type": "object"
+        },
+        "chatGrants": {
+          "additionalProperties": false,
+          "properties": {
+            "byProfileAndScope": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "type": "number"
+                  },
+                  "profile": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile",
+                  "scope",
+                  "count"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "onBlockedOrOptedOut": {
+              "type": "number"
+            },
+            "orphaned": {
+              "type": "number"
+            },
+            "total": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "total",
+            "byProfileAndScope",
+            "orphaned",
+            "onBlockedOrOptedOut"
+          ],
+          "type": "object"
+        },
+        "contacts": {
+          "additionalProperties": false,
+          "properties": {
+            "byStatus": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "type": "number"
+                  },
+                  "status": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status",
+                  "count"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "byStatus"
+          ],
+          "type": "object"
+        },
+        "owners": {
+          "additionalProperties": false,
+          "properties": {
+            "inertOwnerTag": {
+              "type": "number"
+            },
+            "withOwnerTag": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "withOwnerTag",
+            "inertOwnerTag"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "owners",
+        "agents",
+        "chatGrants",
+        "contacts"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "data",
+    "code"
+  ],
+  "type": "object"
+}
+''';
+
   static const permissionsListInputSchema = r'''
 {
   "additionalProperties": false,
@@ -105571,6 +105808,112 @@ class RaviSchemas {
     "confirmation",
     "hints",
     "denial"
+  ],
+  "type": "object"
+}
+''';
+
+  static const permissionsShowInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Agent that answers in that chat",
+      "type": "string"
+    },
+    "chat": {
+      "description": "Scope contact grants to one chat (canonical chat id, platform chat id, or 'current'). Threads inherit their chat.",
+      "type": "string"
+    },
+    "contact": {
+      "description": "Contact id, phone or platform identity",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contact"
+  ],
+  "type": "object"
+}
+''';
+
+  static const permissionsShowReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agentId": {
+      "type": "string"
+    },
+    "breakGlass": {
+      "enum": [
+        "held",
+        "withheld",
+        "none"
+      ],
+      "type": "string"
+    },
+    "capabilityCount": {
+      "type": "number"
+    },
+    "ceilingCount": {
+      "type": "number"
+    },
+    "chatId": {
+      "type": "string"
+    },
+    "chatLabel": {
+      "type": "string"
+    },
+    "contactId": {
+      "type": "string"
+    },
+    "contactName": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "denied": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "hash": {
+      "type": "string"
+    },
+    "sentence": {
+      "type": "string"
+    },
+    "source": {
+      "const": "local",
+      "type": "string"
+    },
+    "sources": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "source",
+    "contactId",
+    "contactName",
+    "chatId",
+    "chatLabel",
+    "agentId",
+    "capabilityCount",
+    "ceilingCount",
+    "hash",
+    "sources",
+    "breakGlass",
+    "denied",
+    "sentence"
   ],
   "type": "object"
 }

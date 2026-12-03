@@ -2,8 +2,22 @@
 
 ## Read what the local source decides
 
-The local source is not wired to any caller yet. To see what a live turn of a person gets today, use the same
-calculation it wraps: `ravi authority parity` (read-only).
+```bash
+ravi permissions show <contact> --chat <canonical-chat-id> --agent <agent-id>
+```
+
+One sentence: how many capabilities the person gets in that chat with that agent, from which sources, and whether
+break-glass is held, withheld or absent. Pass the canonical chat id (`ravi chats list --json`), not the channel's raw id.
+
+## Count what this installation holds, and where code still decides
+
+```bash
+ravi permissions inventory            # data: owners, agents, grants, contacts (counts only)
+ravi permissions inventory --code     # also the five families of code that decide permission, per file
+```
+
+`--code` needs a source checkout (run it inside the repository or pass `--root <dir>`). Run the data inventory on every
+installation before turning on any `permissions.source.<area>` flag: `owners.withOwnerTag` must be at least 1.
 
 ## A flag `permissions.source.<area>`
 

@@ -19505,6 +19505,60 @@ export type PermissionsDenyReturn = {
   }>;
 };
 
+/** Input shape for `permissions.inventory`. */
+export type PermissionsInventoryInput = {
+  code?: boolean;
+  root?: string;
+};
+
+/** Return shape for `permissions.inventory`. */
+export type PermissionsInventoryReturn = {
+  code: ({
+    families: Array<{
+      byFile: Array<{
+        file: string;
+        lines: number;
+      }>;
+      files: number;
+      id: string;
+      label: string;
+      lines: number;
+    }>;
+    root: string;
+    scannedFiles: number;
+  }) | null;
+  data: {
+    agents: {
+      byProfile: Array<{
+        count: number;
+        profile: string;
+      }>;
+      total: number;
+      withContactSandbox: number;
+    };
+    chatGrants: {
+      byProfileAndScope: Array<{
+        count: number;
+        profile: string;
+        scope: string;
+      }>;
+      onBlockedOrOptedOut: number;
+      orphaned: number;
+      total: number;
+    };
+    contacts: {
+      byStatus: Array<{
+        count: number;
+        status: string;
+      }>;
+    };
+    owners: {
+      inertOwnerTag: number;
+      withOwnerTag: number;
+    };
+  };
+};
+
 /** Input shape for `permissions.list`. */
 export type PermissionsListInput = {
   chat?: string;
@@ -19776,6 +19830,30 @@ export type PermissionsResolveReturn = {
     id: string;
     type: string;
   }>;
+};
+
+/** Input shape for `permissions.show`. */
+export type PermissionsShowInput = {
+  agent?: string;
+  chat?: string;
+  contact: string;
+};
+
+/** Return shape for `permissions.show`. */
+export type PermissionsShowReturn = {
+  agentId: string;
+  breakGlass: "held" | "withheld" | "none";
+  capabilityCount: number;
+  ceilingCount: number;
+  chatId: string;
+  chatLabel: string;
+  contactId: string;
+  contactName: string | null;
+  denied: string[];
+  hash: string;
+  sentence: string;
+  source: "local";
+  sources: string[];
 };
 
 /** Input shape for `permissions.status`. */

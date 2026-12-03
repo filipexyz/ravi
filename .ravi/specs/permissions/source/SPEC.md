@@ -51,11 +51,28 @@ changes no behaviour.
   value, an unreadable setting) is `legacy`.
 - The `permissions.` settings prefix is refused to any enforced scope for `settings set` and `settings delete`, so an
   agent or a contact never flips a flag. Areas: `turn`, `gateway`, `credentials`, `automation`, `owner`, `writes`.
-- The source MUST NOT name any channel. It has no import path into the runtime: the default wiring that reaches
-  `contactTurnAuthority` is `local-default.ts`, which no module imports yet.
+- The source MUST NOT name any channel. `local.ts` (the source) has no import path into the runtime; it takes the
+  calculation as a dependency. `local-default.ts` is the only wiring that reaches `contactTurnAuthority`, and no
+  module imports it yet.
+- The equivalence with a live turn holds for the direct turn of a person (`person-turn`) only. A turn of a cron or
+  trigger job, of a task, of a relay (`relayNarrowing`) or of an automation overlay carries marks that
+  `contactTurnAuthority` does not build, and may receive less than `decide()` returns. Those turns MUST NOT use
+  `person-turn` until their own query variant exists (PR 1b and 1e).
+- `PersonTurnQuery.chatId` is the canonical Ravi chat id. The source does not validate it: a raw platform id is read as
+  a chat nobody governs. Callers resolve the id first (as `ravi permissions show` does with `--chat`).
+
+## Commands (read-only)
+
+- `ravi permissions show <contact> --chat <chat> --agent <agent>` asks `LocalPermissionSource` and answers in one
+  sentence: how many capabilities, from which sources, whether break-glass is held, withheld or absent, and the agent
+  ceiling. It needs `--chat` and `--agent` (the agent sets the ceiling) and fails with `CHAT_NOT_FOUND`,
+  `AGENT_REQUIRED`, `AGENT_NOT_FOUND` or `CONTACT_NOT_FOUND` otherwise. A failed read is `AUTHORITY_UNAVAILABLE`.
+- `ravi permissions inventory [--code] [--json]` counts what this installation holds (owners, agents by profile,
+  per-chat grants, contacts by status) with no name, phone or id in the output. With `--code` it also scans a source
+  checkout (`--root`, or the checkout it runs in) for the five families of code that still decide permission, per file;
+  without `src/` it fails with `SOURCE_TREE_REQUIRED`. The scan leaves out tests and `src/permissions/source/`.
 
 ## Not in this version
 
-The write side (`request`, `narrow`, `submitApproval`), `inventory`, `ravi permissions show|inventory`, the
-architecture test that forbids reading permission outside the source, the per-turn decision hash in the trace, the
+The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, the architecture test that forbids reading permission outside the source, the per-turn decision hash in the trace, the
 parity replay, and moving any caller. Each is a later PR of the same design, behind the flag of its area.
