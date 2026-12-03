@@ -54,4 +54,24 @@ describe("hooks in the manifest", () => {
     ).toContain("must not be mutating");
     expect(validateAppHooks(base({ prompt: { operation: "crm.hooks.prompt", extra: 1 } }))[0]).toContain("Unknown key");
   });
+
+  it("a hook asks for a key only with context.allow to cut it to (PR 6)", () => {
+    const withAllow = (hooks: unknown, allow: unknown) =>
+      ({ ...base(hooks), context: { allow } }) as unknown as RaviAppManifest;
+    expect(
+      validateAppHooks(
+        withAllow({ prompt: { operation: "crm.hooks.prompt", context: true } }, ["execute:group:bases"]),
+      ),
+    ).toEqual([]);
+    expect(validateAppHooks(withAllow({ prompt: { operation: "crm.hooks.prompt", context: true } }, []))[0]).toContain(
+      "needs context.allow",
+    );
+    expect(validateAppHooks(base({ prompt: { operation: "crm.hooks.prompt", context: true } }))[0]).toContain(
+      "needs context.allow",
+    );
+    expect(validateAppHooks(base({ prompt: { operation: "crm.hooks.prompt", context: "yes" } }))[0]).toContain(
+      "true or false",
+    );
+    expect(validateAppHooks(base({ prompt: { operation: "crm.hooks.prompt", context: false } }))).toEqual([]);
+  });
 });

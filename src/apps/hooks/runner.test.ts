@@ -136,6 +136,18 @@ describe("app prompt hook runner", () => {
     }
   });
 
+  it("hands the child its own key (PR 6), never the turn's, when one was issued", async () => {
+    const app = appWith(`
+      process.stdout.write(JSON.stringify({ schema: "${APP_HOOK_PROMPT_RESPONSE_SCHEMA}", blocks: [{ name: "key", text: String(process.env.RAVI_CONTEXT_KEY) }] }));
+    `);
+    const outcome = await runAppPromptHook(app, hook(), request, {
+      env: { PATH: process.env.PATH, RAVI_CONTEXT_KEY: "rctx_the_turns_key" },
+      contextKey: "rctx_hook_child",
+    });
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.blocks[0]?.text).toBe("rctx_hook_child");
+  });
+
   it("reports a command that cannot start", async () => {
     const app = appWith(ok([]));
     const operations = app.manifest?.operations as Record<string, { command: string }>;

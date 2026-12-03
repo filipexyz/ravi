@@ -159,3 +159,150 @@ describe("app prompt hooks in the turn", () => {
     expect(appHookTurnKind({ prompt: "x" } as RuntimeLaunchPrompt)).toBe("cli");
   });
 });
+
+describe("app prompt hook context key (PR 6)", () => {
+  function contextRecord(id: string): RaviAppManifestRecord {
+    const base = record(id) as unknown as { manifest: Record<string, unknown> };
+    return {
+      ...base,
+      manifest: {
+        ...base.manifest,
+        context: { allow: ["execute:group:bases"] },
+        hooks: { prompt: { operation: `${id}.prompt`, context: true } },
+      },
+    } as unknown as RaviAppManifestRecord;
+  }
+
+  it("a hook that asks for a key runs with it, and the key is revoked when the hook ends", async () => {
+    const seen: Array<string | undefined> = [];
+    const events: string[] = [];
+    const t = deps({ crm: { ok: true, blocks: [{ name: "x", text: "y" }], ms: 1 } });
+    const out = await withAppPromptHooks(
+      prompt(),
+      { agentId: "agent-x", sessionName: "s" },
+      {
+        ...t.deps,
+        manifest: contextRecord,
+        run: async (
+          _app: RaviAppManifestRecord,
+          _hook: unknown,
+          request: AppPromptHookRequest,
+          options?: { contextKey?: string },
+        ) => {
+          seen.push(options?.contextKey);
+          events.push("run");
+          return { ok: true, blocks: [{ name: "x", text: request.app.id }], ms: 1 };
+        },
+        issueKey: () => ({
+          ok: true,
+          key: {
+            contextKey: "rctx_hook",
+            contextId: "ctx_hook",
+            capabilities: ["execute:group:bases"],
+            dropped: [],
+            revoke: () => events.push("revoke"),
+          },
+        }),
+      },
+    );
+    expect(seen).toEqual(["rctx_hook"]);
+    expect(events).toEqual(["run", "revoke"]);
+    expect(out._runtimePrompt).toContain("[app crm/x 7f3a]");
+    expect(t.traces[0]?.context).toEqual({
+      issued: true,
+      contextId: "ctx_hook",
+      capabilities: ["execute:group:bases"],
+      dropped: [],
+    });
+  });
+
+  it("revokes the key even when the hook throws", async () => {
+    const events: string[] = [];
+    const t = deps({ crm: { ok: true, blocks: [], ms: 1 } });
+    await withAppPromptHooks(
+      prompt(),
+      { agentId: "agent-x", sessionName: "s" },
+      {
+        ...t.deps,
+        manifest: contextRecord,
+        run: async () => {
+          events.push("run");
+          throw new Error("boom");
+        },
+        issueKey: () => ({
+          ok: true,
+          key: { contextKey: "k", contextId: "c", capabilities: [], dropped: [], revoke: () => events.push("revoke") },
+        }),
+      },
+    ).catch(() => undefined);
+    expect(events).toEqual(["run", "revoke"]);
+  });
+
+  it("a hook that did not ask for a key never gets one", async () => {
+    const seen: Array<string | undefined> = [];
+    let issued = 0;
+    const t = deps({ crm: { ok: true, blocks: [], ms: 1 } });
+    await withAppPromptHooks(
+      prompt(),
+      { agentId: "agent-x", sessionName: "s" },
+      {
+        ...t.deps,
+        run: async (
+          _a: RaviAppManifestRecord,
+          _h: unknown,
+          _r: AppPromptHookRequest,
+          options?: { contextKey?: string },
+        ) => {
+          seen.push(options?.contextKey);
+          return { ok: true, blocks: [], ms: 1 };
+        },
+        issueKey: () => {
+          issued += 1;
+          return { ok: false, reason: "unused" };
+        },
+      },
+    );
+    expect(issued).toBe(0);
+    expect(seen).toEqual([undefined]);
+  });
+
+  it("no key issued: the hook still runs, without a key, and the trace says why", async () => {
+    const seen: Array<string | undefined> = [];
+    const t = deps({ crm: { ok: true, blocks: [], ms: 1 } });
+    await withAppPromptHooks(
+      prompt(),
+      { agentId: "agent-x", sessionName: "s" },
+      {
+        ...t.deps,
+        manifest: contextRecord,
+        run: async (
+          _a: RaviAppManifestRecord,
+          _h: unknown,
+          _r: AppPromptHookRequest,
+          options?: { contextKey?: string },
+        ) => {
+          seen.push(options?.contextKey);
+          return { ok: true, blocks: [], ms: 1 };
+        },
+        issueKey: () => ({ ok: false, reason: "this turn grants none of the app's context.allow" }),
+      },
+    );
+    expect(seen).toEqual([undefined]);
+    expect(t.traces[0]?.context).toEqual({ issued: false, reason: "this turn grants none of the app's context.allow" });
+  });
+
+  it("loop guard: a turn a hook's key started runs no hook at all", async () => {
+    const t = deps({ crm: { ok: true, blocks: [{ name: "x", text: "y" }], ms: 1 } });
+    const out = await withAppPromptHooks(
+      prompt(),
+      { agentId: "agent-x", sessionName: "s" },
+      {
+        ...t.deps,
+        isLoopTurn: () => true,
+      },
+    );
+    expect(t.calls).toHaveLength(0);
+    expect(out._runtimePrompt).toBe(prompt()._runtimePrompt);
+    expect(out._appHookPreamble).toBe(true);
+  });
+});

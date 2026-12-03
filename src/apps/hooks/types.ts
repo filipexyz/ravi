@@ -31,6 +31,11 @@ export interface AppPromptHookDeclaration {
   readonly operation: string;
   readonly timeoutMs: number;
   readonly order: number;
+  /**
+   * Whether the hook gets a context key to call Ravi live (PR 6): a child of this turn's authority cut to the app's
+   * `context.allow`, revoked when the hook ends. Off unless the manifest says `"context": true`.
+   */
+  readonly context: boolean;
 }
 
 export type AppHookFailureCode =

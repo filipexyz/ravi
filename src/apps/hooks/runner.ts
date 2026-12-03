@@ -236,7 +236,12 @@ export async function runAppPromptHook(
   app: RaviAppManifestRecord,
   hook: AppPromptHookDeclaration,
   request: AppPromptHookRequest,
-  options: { env?: NodeJS.ProcessEnv; now?: () => number } = {},
+  options: {
+    env?: NodeJS.ProcessEnv;
+    now?: () => number;
+    /** The hook's own key (PR 6), set only when the hook asked for one and it was issued; never the turn's. */
+    contextKey?: string;
+  } = {},
 ): Promise<AppPromptHookOutcome> {
   const now = options.now ?? Date.now;
   const startedAt = now();
@@ -270,7 +275,9 @@ export async function runAppPromptHook(
   }
   const run = await spawnHook(invocation.executable, invocation.argv, {
     cwd: dirname(app.path),
-    env: buildAppHookEnv(options.env ?? process.env),
+    env: options.contextKey
+      ? { ...buildAppHookEnv(options.env ?? process.env), RAVI_CONTEXT_KEY: options.contextKey }
+      : buildAppHookEnv(options.env ?? process.env),
     stdin: `${JSON.stringify(request)}\n`,
     timeoutMs: hook.timeoutMs,
     maxStdoutBytes: APP_PROMPT_HOOK_MAX_APP_BYTES,

@@ -23,6 +23,18 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
 - `bindings.test.ts`: on per agent, off at once (mutant without the agent filter fails), manifest validation.
 - `app-prompt-hook.test.ts`: real dispatcher, real CLI child, deterministic provider: the block in the agent's prompt
   and `apps.prompt_hook` in the trace; `APP_HOOK_TIMEOUT` and the unavailable line; no call after `hooks off`.
+- `context-key.test.ts` (PR 6, real registry): the hook authority equals the turn's for the same contact prompt (same
+  capabilities, same admin/executable answer); `context.allow` entries the turn cannot grant are dropped (forgery:
+  `admin:system:*` asked by the app on a turn without it); a turn with admin gives the hook only the manifest's list
+  (mutant `inheritCapabilities: true` fails); no key when the turn grants none, with the authority revoked; `revoke()`
+  kills the key; no `context.allow`, no key; a Console bridge turn lends nothing; loop guard on a relay from the key,
+  after revocation too, and through grandchildren.
+- `prompt-preamble.test.ts` (PR 6): the key is handed only to a hook that asked, revoked after the run and after a
+  throw (mutant without the `finally` fails), the trace keeps what was issued or why not; a loop turn runs no hook
+  (mutant without the guard fails).
+- `app-hook-context-key.test.ts` (PR 6, full loop): on a real turn the hook, in its own process, resolves a live
+  `app-hook` key holding exactly the turn ∩ `context.allow`, never admin unless the turn holds it; the key is dead
+  after the hook.
 
 ## After release
 

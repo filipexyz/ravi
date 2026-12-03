@@ -42,7 +42,20 @@ export function validateAppHooks(manifest: RaviAppManifest): string[] {
       continue;
     }
     for (const key of Object.keys(value)) {
-      if (!["operation", "timeoutMs", "order"].includes(key)) errors.push(`Unknown key hooks.${name}.${key}.`);
+      if (!["operation", "timeoutMs", "order", "context"].includes(key))
+        errors.push(`Unknown key hooks.${name}.${key}.`);
+    }
+    if (value.context !== undefined) {
+      if (typeof value.context !== "boolean") {
+        errors.push(`hooks.${name}.context must be true or false.`);
+      } else if (value.context) {
+        const allow = isObject(manifest.context) ? manifest.context.allow : undefined;
+        if (!Array.isArray(allow) || allow.length === 0) {
+          errors.push(
+            `hooks.${name}.context needs context.allow: the hook's key is cut to it, so an empty list would give nothing.`,
+          );
+        }
+      }
     }
     const operationId = typeof value.operation === "string" ? value.operation.trim() : "";
     if (!operationId) {
@@ -90,6 +103,7 @@ export function promptHookOf(record: RaviAppManifestRecord): AppPromptHookDeclar
     operation: prompt.operation.trim(),
     timeoutMs: typeof prompt.timeoutMs === "number" ? prompt.timeoutMs : APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS,
     order: typeof prompt.order === "number" ? prompt.order : APP_PROMPT_HOOK_DEFAULT_ORDER,
+    context: prompt.context === true,
   };
 }
 

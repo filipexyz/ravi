@@ -19,6 +19,7 @@ import type { RaviAppManifestRecord } from "../types.js";
 import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
 import { promptHookOf } from "./manifest.js";
 import { runAppPromptHook } from "./runner.js";
+import { type AppHookContextKeyResult, issueAppHookContextKey, isAppHookLoopTurn } from "./context-key.js";
 import {
   APP_HOOK_PROMPT_REQUEST_SCHEMA,
   APP_PROMPT_HOOK_MAX_TURN_BYTES,
@@ -39,6 +40,10 @@ export interface AppPromptHookDeps {
   nonce?: () => string;
   now?: () => number;
   env?: NodeJS.ProcessEnv;
+  /** Issues the hook's own key when the manifest asks for one (PR 6). */
+  issueKey?: typeof issueAppHookContextKey;
+  /** Whether this turn was started by a hook's key: then no hook runs (loop guard). */
+  isLoopTurn?: (prompt: RuntimeLaunchPrompt) => boolean;
 }
 
 /** What the trace keeps for one app on one turn (`apps.prompt_hook`, group `apps`). */
@@ -50,13 +55,25 @@ export interface AppPromptHookTraceEvent {
   readonly outcome: AppPromptHookOutcome;
   /** The blocks that went into the turn: name, size, sha256 and the full text. */
   readonly delivered: ReadonlyArray<AppPromptHookBlock & { bytes: number; sha256: string }>;
+  /** The key the hook got (PR 6): its capabilities and what the turn could not grant, or why there was none. */
+  readonly context?: AppHookContextTrace;
 }
+
+export type AppHookContextTrace =
+  | {
+      readonly issued: true;
+      readonly contextId: string;
+      readonly capabilities: readonly string[];
+      readonly dropped: readonly string[];
+    }
+  | { readonly issued: false; readonly reason: string };
 
 interface AppRun {
   readonly appId: string;
   readonly version: string | null;
   readonly order: number;
   readonly outcome: AppPromptHookOutcome;
+  readonly context?: AppHookContextTrace;
 }
 
 /** The turn kind the hook is told, from the marks the prompt already carries. */
@@ -226,6 +243,7 @@ function recordTrace(event: AppPromptHookTraceEvent): void {
             cause: outcome.cause,
             ...(outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}),
           }),
+      ...(event.context ? { context: event.context } : {}),
       blocks: event.delivered.map((block) => ({
         name: block.name,
         bytes: block.bytes,
@@ -259,6 +277,16 @@ export async function withAppPromptHooks(
   deps: AppPromptHookDeps = {},
 ): Promise<RuntimeLaunchPrompt> {
   if (prompt._appHookPreamble || prompt._resumeStashedMessages) return prompt;
+  // Loop guard (PR 6): a turn a hook's key started does not ask the hooks again, so a hook that writes to a session
+  // cannot feed itself. It reads the turn's own origin, never text.
+  let loop = false;
+  try {
+    loop = (deps.isLoopTurn ?? ((p: RuntimeLaunchPrompt) => isAppHookLoopTurn(p)))(prompt);
+  } catch {
+    // no-cause: an unreadable origin cannot prove a loop; the turn runs its hooks as usual.
+    loop = false;
+  }
+  if (loop) return { ...prompt, _appHookPreamble: true };
   let bindings: AppHookBinding[];
   try {
     bindings = (deps.bindings ?? ((agentId: string) => listAppHookBindings({ agentId })))(ctx.agentId).filter(
@@ -322,8 +350,47 @@ export async function withAppPromptHooks(
         operator,
         at: startedAt,
       });
-      const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, { env: deps.env, now });
-      return { appId, version: app.version, order: hook.order, outcome };
+      if (!hook.context) {
+        const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, { env: deps.env, now });
+        return { appId, version: app.version, order: hook.order, outcome };
+      }
+      let issued: AppHookContextKeyResult;
+      try {
+        issued = (deps.issueKey ?? issueAppHookContextKey)({
+          app,
+          appId,
+          agentId: ctx.agentId,
+          sessionName: ctx.sessionName,
+          prompt,
+          timeoutMs: hook.timeoutMs,
+        });
+      } catch (error) {
+        issued = { ok: false, reason: error instanceof Error ? error.message : String(error) };
+      }
+      try {
+        const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, {
+          env: deps.env,
+          now,
+          ...(issued.ok ? { contextKey: issued.key.contextKey } : {}),
+        });
+        return {
+          appId,
+          version: app.version,
+          order: hook.order,
+          outcome,
+          context: issued.ok
+            ? {
+                issued: true,
+                contextId: issued.key.contextId,
+                capabilities: issued.key.capabilities,
+                dropped: issued.key.dropped,
+              }
+            : { issued: false, reason: issued.reason },
+        };
+      } finally {
+        // The key never outlives the hook: revoked here, whatever the hook did (timeout, crash, success).
+        if (issued.ok) issued.key.revoke();
+      }
     }),
   );
 
@@ -342,6 +409,7 @@ export async function withAppPromptHooks(
         appId: run.appId,
         appVersion: run.version,
         outcome: run.outcome,
+        ...(run.context ? { context: run.context } : {}),
         delivered: run.outcome.ok
           ? run.outcome.blocks.map((block) => ({
               ...block,
