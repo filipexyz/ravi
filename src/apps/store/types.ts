@@ -46,6 +46,11 @@ export const appGrantsSchema = z.object({
   hosts: z.array(z.string()).default([]),
   /** Credential connections the app may use (connector class; empty for compose). */
   connections: z.array(z.string()).default([]),
+  /**
+   * The turn hooks the app declares, one line each (spec apps/hooks): a hook runs on every turn of an agent the app is
+   * exposed to, so adding, dropping or changing one is a change of grants.
+   */
+  hooks: z.record(z.string(), z.string()).default({}),
 });
 export type AppGrants = z.infer<typeof appGrantsSchema>;
 

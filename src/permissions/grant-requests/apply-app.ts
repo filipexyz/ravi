@@ -34,6 +34,7 @@ import {
 } from "../../apps/trust.js";
 import type { RaviAppManifestRecord } from "../../apps/types.js";
 import type { AppAllowGrantPlan, AppInstallGrantPlan, AppTrustGrantPlan } from "./types.js";
+import { clearAppHookMutes } from "../../apps/hooks/bindings.js";
 
 /**
  * Trust the manifest only if it is the sha the owner approved. Only that
@@ -72,10 +73,13 @@ export function describeGrantsDiff(diff: GrantsDiff | null): { added: string[]; 
       ...diff.contextAllow.added.map((entry) => `context ${entry}`),
       ...diff.operations.added.map((entry) => `operation ${entry}`),
       ...diff.operations.changed.map((entry) => `operation ${entry} (changed)`),
+      ...diff.hooks.added.map((entry) => `turn hook ${entry}`),
+      ...diff.hooks.changed.map((entry) => `turn hook ${entry} (changed)`),
     ],
     removed: [
       ...diff.contextAllow.removed.map((entry) => `context ${entry}`),
       ...diff.operations.removed.map((entry) => `operation ${entry}`),
+      ...diff.hooks.removed.map((entry) => `turn hook ${entry}`),
     ],
   };
 }
@@ -289,6 +293,8 @@ export function applyAppAllowPlan(
       env,
       expectedTreeHash: plan.treeHash,
     });
+    // The card told the owner which hooks start with this exposure: an old "switch off" does not outlive a fresh allow.
+    clearAppHookMutes({ appId: plan.appId, agentId: plan.agentId });
     return { changed, exposedTo: [...next.exposedTo].sort() };
   } catch (error) {
     if (error instanceof AppStoreError && error.code === "APP_CHANGED") {

@@ -67,6 +67,8 @@ export interface StoreOperationContext extends AppStoreContext, ClassifyOptions 
 export interface GrantsDiff {
   contextAllow: { added: string[]; removed: string[] };
   operations: { added: string[]; removed: string[]; changed: string[] };
+  /** Turn hooks (spec apps/hooks): names of the hooks added, removed or changed. */
+  hooks: { added: string[]; removed: string[]; changed: string[] };
 }
 
 export interface StorePlan {
@@ -97,6 +99,8 @@ export function diffGrants(before: AppGrants | null, after: AppGrants): GrantsDi
   const prevAllow = new Set(before?.contextAllow ?? []);
   const nextAllow = new Set(after.contextAllow);
   const prevOps = before?.operations ?? {};
+  const prevHooks = before?.hooks ?? {};
+  const nextHooks = after.hooks ?? {};
   return {
     contextAllow: {
       added: [...nextAllow].filter((entry) => !prevAllow.has(entry)).sort(),
@@ -113,6 +117,17 @@ export function diffGrants(before: AppGrants | null, after: AppGrants): GrantsDi
         .filter((id) => id in prevOps && JSON.stringify(prevOps[id]) !== JSON.stringify(after.operations[id]))
         .sort(),
     },
+    hooks: {
+      added: Object.keys(nextHooks)
+        .filter((name) => !(name in prevHooks))
+        .sort(),
+      removed: Object.keys(prevHooks)
+        .filter((name) => !(name in nextHooks))
+        .sort(),
+      changed: Object.keys(nextHooks)
+        .filter((name) => name in prevHooks && prevHooks[name] !== nextHooks[name])
+        .sort(),
+    },
   };
 }
 
@@ -123,7 +138,10 @@ function grantsEqual(left: AppGrants, right: AppGrants): boolean {
     diff.contextAllow.removed.length === 0 &&
     diff.operations.added.length === 0 &&
     diff.operations.removed.length === 0 &&
-    diff.operations.changed.length === 0
+    diff.operations.changed.length === 0 &&
+    diff.hooks.added.length === 0 &&
+    diff.hooks.removed.length === 0 &&
+    diff.hooks.changed.length === 0
   );
 }
 

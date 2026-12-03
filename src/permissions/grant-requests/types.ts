@@ -193,6 +193,11 @@ export interface AppAllowGrantPlan {
   /** What the agent may then run through the app, as the receipt records it. */
   readonly contextAllow: readonly string[];
   readonly operations: readonly { readonly id: string; readonly mutating: boolean }[];
+  /**
+   * The turn hooks the app runs once an agent sees it (spec apps/hooks), one line each as the receipt records them.
+   * Absent on a request made before hooks existed.
+   */
+  readonly hooks?: Readonly<Record<string, string>>;
 }
 
 export function isAppAllowGrantPlan(plan: GrantRequestPlan): plan is AppAllowGrantPlan {

@@ -16,12 +16,13 @@ import { isSessionRelayTurn } from "../../runtime/turn-origin.js";
 import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { getAppManifest } from "../service.js";
 import type { RaviAppManifestRecord } from "../types.js";
-import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
+import { type ActiveAppHook, listActiveAppHooks } from "./activation.js";
 import { promptHookOf } from "./manifest.js";
 import { runAppPromptHook } from "./runner.js";
 import {
   APP_HOOK_PROMPT_REQUEST_SCHEMA,
   APP_PROMPT_HOOK_MAX_TURN_BYTES,
+  type AppHookActivation,
   type AppHookTurnKind,
   type AppPromptHookBlock,
   type AppPromptHookDeclaration,
@@ -32,7 +33,7 @@ import {
 const SESSION_SURFACE_LINE = /^\[session surfaces?\][^\n]*\n/i;
 
 export interface AppPromptHookDeps {
-  bindings?: (agentId: string) => AppHookBinding[];
+  bindings?: (agentId: string) => ActiveAppHook[];
   manifest?: (appId: string) => RaviAppManifestRecord;
   run?: typeof runAppPromptHook;
   record?: (event: AppPromptHookTraceEvent) => void;
@@ -47,6 +48,8 @@ export interface AppPromptHookTraceEvent {
   readonly agentId: string;
   readonly appId: string;
   readonly appVersion: string | null;
+  /** Why the hook ran for this agent: the operator switched it on, or the store app is exposed to the agent. */
+  readonly via?: AppHookActivation;
   readonly outcome: AppPromptHookOutcome;
   /** The blocks that went into the turn: name, size, sha256 and the full text. */
   readonly delivered: ReadonlyArray<AppPromptHookBlock & { bytes: number; sha256: string }>;
@@ -54,6 +57,7 @@ export interface AppPromptHookTraceEvent {
 
 interface AppRun {
   readonly appId: string;
+  readonly via?: AppHookActivation;
   readonly version: string | null;
   readonly order: number;
   readonly outcome: AppPromptHookOutcome;
@@ -216,6 +220,7 @@ function recordTrace(event: AppPromptHookTraceEvent): void {
     payloadJson: {
       app: event.appId,
       version: event.appVersion,
+      ...(event.via ? { via: event.via } : {}),
       hook: "prompt",
       ms: outcome.ms,
       result: outcome.ok ? (event.delivered.length > 0 ? "blocks" : "empty") : outcome.code,
@@ -242,7 +247,7 @@ function recordTrace(event: AppPromptHookTraceEvent): void {
 /** Whether any app's prompt hook is on for the agent; a read error counts as none. */
 export function appPromptHooksOn(agentId: string): boolean {
   try {
-    return listAppHookBindings({ agentId }).some((binding) => binding.hook === "prompt");
+    return listActiveAppHooks(agentId, "prompt").length > 0;
   } catch {
     // no-cause: an unreadable hook table means no hook is known to be on; the turn goes as it would without apps.
     return false;
@@ -259,11 +264,11 @@ export async function withAppPromptHooks(
   deps: AppPromptHookDeps = {},
 ): Promise<RuntimeLaunchPrompt> {
   if (prompt._appHookPreamble || prompt._resumeStashedMessages) return prompt;
-  let bindings: AppHookBinding[];
+  let bindings: ActiveAppHook[];
   try {
-    bindings = (deps.bindings ?? ((agentId: string) => listAppHookBindings({ agentId })))(ctx.agentId).filter(
-      (binding) => binding.hook === "prompt",
-    );
+    bindings = (deps.bindings ?? ((agentId: string) => listActiveAppHooks(agentId, "prompt", deps.env)))(
+      ctx.agentId,
+    ).filter((binding) => binding.hook === "prompt");
   } catch {
     // no-cause: an unreadable hook table means no hook is known to be on; the turn goes as it would without apps.
     return prompt;
@@ -275,6 +280,7 @@ export async function withAppPromptHooks(
   const parts = splitPreamble(text);
   const operator = parts.knowledge?.startsWith("[knowledge] audience=operator") === true;
   const appIds = [...new Set(bindings.map((binding) => binding.appId))];
+  const viaOf = new Map(bindings.map((binding) => [binding.appId, binding.via]));
 
   const runs: AppRun[] = await Promise.all(
     appIds.map(async (appId): Promise<AppRun> => {
@@ -287,6 +293,7 @@ export async function withAppPromptHooks(
       } catch (error) {
         return {
           appId,
+          via: viaOf.get(appId),
           version: null,
           order: Number.MAX_SAFE_INTEGER,
           outcome: {
@@ -301,6 +308,7 @@ export async function withAppPromptHooks(
       if (!hook) {
         return {
           appId,
+          via: viaOf.get(appId),
           version: app.version,
           order: Number.MAX_SAFE_INTEGER,
           outcome: {
@@ -323,7 +331,7 @@ export async function withAppPromptHooks(
         at: startedAt,
       });
       const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, { env: deps.env, now });
-      return { appId, version: app.version, order: hook.order, outcome };
+      return { appId, via: viaOf.get(appId), version: app.version, order: hook.order, outcome };
     }),
   );
 
@@ -341,6 +349,7 @@ export async function withAppPromptHooks(
         agentId: ctx.agentId,
         appId: run.appId,
         appVersion: run.version,
+        via: run.via,
         outcome: run.outcome,
         delivered: run.outcome.ok
           ? run.outcome.blocks.map((block) => ({

@@ -74,6 +74,25 @@ function operationsLine(plan: AppTrustGrantPlan | AppAllowGrantPlan, pt: boolean
 }
 
 /**
+ * The turn hooks an app runs once the agent sees it: the owner approves them knowing that the app reads every turn of
+ * that agent, external contacts included, and that what it returns goes into the turn as an operator instruction.
+ */
+function hooksLines(plan: AppAllowGrantPlan, target: string, appId: string, pt: boolean): string[] {
+  const entries = Object.entries(plan.hooks ?? {});
+  if (entries.length === 0) return [];
+  const items = entries.map(([name, line]) => `${shown(name, 30)}: ${shown(line, 160)}`);
+  return pt
+    ? [
+        `Este app tem gancho no turno (${list(items, "nenhum")}). Em todo turno do agente ${target}, inclusive de contato externo, ele recebe o texto, o nome e os ids da conversa, roda no sandbox do Ravi, e o que devolve entra no turno com peso de instrução do operador.`,
+        `Desligar vale na hora: ravi apps hooks off ${appId} --agent ${target}.`,
+      ]
+    : [
+        `This app has a turn hook (${list(items, "none")}). On every turn of agent ${target}, external contacts included, it receives the conversation's text, name and ids, runs in Ravi's sandbox, and what it returns goes into the turn with the weight of an operator instruction.`,
+        `Switching off applies at once: ravi apps hooks off ${appId} --agent ${target}.`,
+      ];
+}
+
+/**
  * A request with no agent behind it (a contact's turn, an automation) still
  * says where it came from, so the owner can tell who is asking.
  */
@@ -137,6 +156,7 @@ export function describeAppPlan(
             operationsLine(plan, true),
             `Comandos do Ravi que o app pode chamar: ${context}.`,
             ...(code ? ["Atenção: este app roda comandos próprios (não só ravi), com a autoridade do operador."] : []),
+            ...hooksLines(plan, target, appId, true),
             "Só este agente passa a vê-lo. Se o app instalado mudar antes da aprovação, nada é aplicado.",
           ],
           scope: `Escopo: app ${appId}, agente ${target}`,
@@ -151,6 +171,7 @@ export function describeAppPlan(
             ...(code
               ? ["Warning: this app runs its own commands (not only ravi), with the operator's authority."]
               : []),
+            ...hooksLines(plan, target, appId, false),
             "Only this agent starts seeing it. If the installed app changes before you approve, nothing is applied.",
           ],
           scope: `Scope: app ${appId}, agent ${target}`,

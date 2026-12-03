@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import type { RaviAppManifestRecord } from "../types.js";
-import type { AppHookBinding } from "./bindings.js";
+import type { ActiveAppHook } from "./activation.js";
 import { type AppPromptHookTraceEvent, appHookTurnKind, withAppPromptHooks } from "./prompt-preamble.js";
 import type { AppPromptHookOutcome, AppPromptHookRequest } from "./types.js";
 
@@ -32,12 +32,13 @@ function record(id: string, order = 100): RaviAppManifestRecord {
   } as unknown as RaviAppManifestRecord;
 }
 
-const binding = (appId: string): AppHookBinding => ({
+const binding = (appId: string): ActiveAppHook => ({
   appId,
   agentId: "agent-x",
   hook: "prompt",
   enabledAt: 1,
   enabledBy: "operator",
+  via: "hooks-on",
 });
 
 function deps(outcomes: Record<string, AppPromptHookOutcome>, orders: Record<string, number> = {}) {

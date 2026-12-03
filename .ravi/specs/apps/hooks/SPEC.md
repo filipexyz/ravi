@@ -36,18 +36,36 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 
 ## Rules
 
-- `hooks.prompt.operation` MUST name an operation of the same manifest with `interface: "cli"` and a `command`, and MUST
-  NOT be mutating. `timeoutMs` (default 1500) MUST be at most 5000; `order` (default 100) is an integer from 0 to
+- `hooks.prompt.operation` MUST name an operation of the same manifest with `interface: "cli"` and a `command`, or with
+  `interface: "script"` and a `.js` package path in `script` (no `handoff`, no `input`), and MUST NOT be mutating. `timeoutMs` (default 1500) MUST be at most 5000; `order` (default 100) is an integer from 0 to
   1000000. Unknown hooks and unknown keys MUST be refused by `apps check`.
 - A hook operation MUST be reserved for the runtime: `ravi <app> <op>` and `ravi apps run` refuse it with
   `APP_OPERATION_RESERVED`, and help does not list it.
-- A prompt hook MUST run only for an agent it was switched on for (`app_hook_bindings`). A wildcard grant
-  (`use app:*`, full-access) MUST NOT switch a hook on.
+- A prompt hook MUST run only for an agent it is on for. A local app (repo, plugin, `$RAVI_HOME`) is on where the
+  operator switched it on (`app_hook_bindings`); a store app is on for the agents it is exposed to (`ravi apps allow`),
+  unless the hook was switched off for that agent (`app_hook_mutes`) and as long as the receipt is `active`. A store
+  app MUST NOT run from a switch alone. A wildcard grant (`use app:*`, full-access) MUST NOT switch a hook on.
+- A store app's turn hook MUST be a `script` operation: a store app whose hook runs a command MUST classify as `code`
+  (it runs with the operator's authority and needs `--allow-code`). The hooks the app declares MUST be part of its
+  grants (`grants.hooks`, one line per hook with the operation, how it runs, the time and the order): an update that
+  adds, drops or changes a hook MUST clear the exposure, so the owner allows the app again after seeing the hooks.
+- The `ravi apps allow` card (from a turn) and its terminal preview MUST list the app's turn hooks and say that the app
+  reads every turn of that agent, external contacts included, that its answer goes in the turn as an operator
+  instruction, and how to switch it off at once. A fresh `allow` and an `uninstall` MUST clear the agent's switch-off
+  marks of that app.
+- A `script` hook runs in the QuickJS sandbox (no disk, network, environment, process or host function), in a fresh
+  child process per run. It gets the request as `input.args[0]` (a JSON text) and MUST answer
+  `{ "result": { "schema": "ravi.app.hook.prompt.response/v1", "blocks": [...] } }`; `result` is checked like a command
+  hook's stdout. It runs `timeoutMs` plus up to 1500 ms to start the sandbox, so the turn waits at most that, and the
+  64 KiB answer limit applies to the whole script output.
 - `ravi apps hooks on <app> --agent <id>` MUST apply only from the operator's terminal (with `--execute`); from a turn it
   MUST NOT write the binding nor send anyone to a terminal: it asks the installation owner through the grant-request
   core (`owner-command` `apps.hooks.on`). The card MUST show the app, the agent, the command that will run on every turn
   and the manifest's sha256; the approval MUST switch nothing on if the manifest, the operation or the command moved.
-- `ravi apps hooks off` only takes power away: it MUST apply at once, from anywhere, without approval.
+- `ravi apps hooks off` only takes power away: it MUST apply at once, from anywhere, without approval. For a store app it
+  MUST keep the exposure and mark the hook off for that agent; `hooks on` MUST lift that mark (from a turn, through the
+  same owner request) and MUST refuse an agent the store app is not allowed to (`APP_HOOK_STORE_NOT_EXPOSED`, with
+  `ravi apps allow` as the next step).
 - The runtime MUST run the prompt hook once per prompt in the session dispatcher, right after the Knowledge preamble,
   with every app on for the agent in parallel. A restart replay (`_daemonRestartResume`) and a stash drain
   (`_resumeStashedMessages`) MUST NOT run the hooks again; `_appHookPreamble` marks a prompt whose hooks already ran.
@@ -72,10 +90,11 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   (size and limit) and `APP_HOOK_SPAWN_FAILED` (the system's cause, a missing app or manifest).
 - Every app run on a turn MUST be recorded in the session trace as `apps.prompt_hook` (group `apps`, `--only apps`):
   app, version, ms, result, the code and cause on failure, and each delivered block with name, size, sha256 and full
-  text.
+  text, and `via` (`hooks-on` or `exposure`) says why the hook ran for the agent.
 
 ## Not in this version
 
-- `interface: "script"` hooks (store apps), the `apps allow` preview of hooks and clearing exposure on a hooks change
-  (PR 2); `cache` and "same block as last turn" (PR 3); tool hooks (PR 4 and 5); a context key for the hook (PR 6).
+- `cache` and "same block as last turn" (PR 3); tool hooks (PR 4 and 5); a context key for the hook (PR 6).
+- A script hook starts a fresh sandbox process on every turn (about as long as a script operation takes to start); the
+  cache of PR 3 is what removes that cost for a block that did not change.
 - When several messages join one turn, each keeps the app blocks it was given (one `[apps]` line per turn is PR 3).

@@ -21,6 +21,12 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
 - `prompt-preamble.test.ts`: position after the surface and Knowledge lines with the nonce, order, the unavailable line,
   an untouched turn with no hook on, no second run, the 96 KiB per-turn limit (mutant without it fails), a missing app.
 - `bindings.test.ts`: on per agent, off at once (mutant without the agent filter fails), manifest validation.
+- `store-hooks.test.ts`: a script hook in the real sandbox (blocks, timeout, error, invalid and too-large answer, no
+  `require`/`process`/`fetch`, missing file); manifest validation of script hooks; `compose` with a script hook and
+  `code` with a command hook; the hook runs only on the agents a store app is allowed to (a switch alone never runs it);
+  switch-off keeps the exposure and `on` lifts it; an update that changes a hook clears the exposure and one that only
+  moves the version keeps it; the whole turn through `withAppPromptHooks` with the exposed store app and `via` in the
+  trace; the `app-allow` card lists the hooks (en and pt) and the card of a plan without hooks does not.
 - `app-prompt-hook.test.ts`: real dispatcher, real CLI child, deterministic provider: the block in the agent's prompt
   and `apps.prompt_hook` in the trace; `APP_HOOK_TIMEOUT` and the unavailable line; no call after `hooks off`.
 

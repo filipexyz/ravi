@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { disableAppHooks, enableAppHook } from "../apps/hooks/bindings.js";
+import { clearAppHookMutes, disableAppHooks, enableAppHook, muteAppHook } from "../apps/hooks/bindings.js";
+import { commitChange, prepareLocalInstall, setExposure } from "../apps/store/install.js";
+import { readReceipt } from "../apps/store/receipts.js";
 import { APP_HOOK_PROMPT_RESPONSE_SCHEMA } from "../apps/hooks/types.js";
 import { getDb } from "../router/router-db.js";
 import { FullLoop, startTestNats, type TestNats } from "./harness.js";
@@ -159,5 +162,79 @@ describe("app prompt hook on a real turn", () => {
     const [seen] = await seenWith("TERCEIRO pedido");
     expect(seen!.content).not.toContain("[app hookdemo");
     expect(calls()).toHaveLength(before);
+  }, 60_000);
+});
+
+/** A store app (installed through the store, allowed to the agent) whose hook is a script in the sandbox. */
+function installStoreApp(id: string, script: string, timeoutMs: number): void {
+  const dir = mkdtempSync(join(tmpdir(), `ravi-store-hook-${id}-`));
+  mkdirSync(join(dir, "hooks"), { recursive: true });
+  writeFileSync(join(dir, "hooks", "prompt.js"), script);
+  writeFileSync(
+    join(dir, "ravi.app.json"),
+    JSON.stringify({
+      schema: "ravi.app/v1",
+      id,
+      name: id,
+      version: "1.0.0",
+      description: "Store app with a sandboxed turn hook, used by the full-loop test",
+      interfaces: { cli: { command: "ravi apps" } },
+      context: { allow: [] },
+      permissions: { required: [], optional: [], mutating: [] },
+      operations: { [`${id}.prompt`]: { interface: "script", script: "hooks/prompt.js", mutating: false } },
+      hooks: { prompt: { operation: `${id}.prompt`, timeoutMs } },
+    }),
+  );
+  const env = { ...process.env, RAVI_STATE_DIR: loop.stateDir };
+  commitChange(prepareLocalInstall(dir, {}, { env }), { env });
+  setExposure(id, loop.line.agentId, true, { env });
+}
+
+describe("store app script hook on a real turn", () => {
+  const ECHO = `function main(input) {
+    const request = JSON.parse(input.args[0]);
+    return { result: { schema: "${APP_HOOK_PROMPT_RESPONSE_SCHEMA}", blocks: [{ name: "eco", text: "ECO-DA-LOJA " + request.agent.id }] } };
+  }`;
+
+  beforeAll(() => {
+    installStoreApp("hookstore", ECHO, 1500);
+    installStoreApp("hookslow", "function main() { while (true) {} }", 400);
+    // `hookslow` stays allowed but starts off, so the echo turn is not delayed by it.
+    muteAppHook({ appId: "hookslow", agentId: loop.line.agentId, hook: "prompt", mutedBy: "operator" });
+  });
+
+  it("runs the sandboxed script of a store app on the agent it is allowed to", async () => {
+    await dm("QUARTO pedido");
+    const [seen] = await seenWith("QUARTO pedido");
+    expect(seen!.content).toMatch(/\[app hookstore\/eco [0-9a-f]{6}\]\nECO-DA-LOJA wa-agent\n\[\/app /);
+    const event = hookEvents()
+      .filter((entry) => entry.payload.app === "hookstore")
+      .at(-1);
+    expect(event?.status).toBe("ok");
+    expect(event?.payload).toMatchObject({ app: "hookstore", via: "exposure", result: "blocks" });
+  }, 60_000);
+
+  it("lets the turn go on when a store script runs past its time, and says why", async () => {
+    clearAppHookMutes({ appId: "hookslow", agentId: loop.line.agentId });
+    await dm("QUINTO pedido");
+    const [seen] = await seenWith("QUINTO pedido");
+    expect(seen!.content).toContain("[app hookslow indisponível neste turno: tempo esgotado em 400 ms]");
+    expect(seen!.content).toContain("ECO-DA-LOJA wa-agent");
+    const event = hookEvents()
+      .filter((entry) => entry.payload.app === "hookslow")
+      .at(-1);
+    expect(event?.status).toBe("failed");
+    expect(event?.payload).toMatchObject({ code: "APP_HOOK_TIMEOUT", via: "exposure" });
+  }, 60_000);
+
+  it("stops the hook of a store app that is switched off and keeps the app allowed", async () => {
+    muteAppHook({ appId: "hookslow", agentId: loop.line.agentId, hook: "prompt", mutedBy: "operator" });
+    muteAppHook({ appId: "hookstore", agentId: loop.line.agentId, hook: "prompt", mutedBy: "operator" });
+    await dm("SEXTO pedido");
+    const [seen] = await seenWith("SEXTO pedido");
+    expect(seen!.content).not.toContain("[app hookstore");
+    expect(seen!.content).not.toContain("[app hookslow");
+    const env = { ...process.env, RAVI_STATE_DIR: loop.stateDir };
+    expect(readReceipt("hookstore", env)?.exposedTo).toContain(loop.line.agentId);
   }, 60_000);
 });

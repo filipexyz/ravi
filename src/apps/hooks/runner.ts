@@ -7,9 +7,12 @@
 import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { resolveRaviAppCommand } from "../command.js";
+import { readScriptSource } from "../script-operation.js";
+import { AppScriptError, runAppScript } from "../script-sandbox.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import {
   APP_HOOK_PROMPT_RESPONSE_SCHEMA,
+  APP_HOOK_SCRIPT_STARTUP_MS,
   APP_HOOK_STDERR_TAIL_BYTES,
   APP_PROMPT_HOOK_BLOCK_NAME_PATTERN,
   APP_PROMPT_HOOK_MAX_APP_BYTES,
@@ -161,12 +164,12 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-/** The blocks of a response, or the reason the response is refused. Exported for the tests. */
-export function parsePromptHookResponse(
-  stdout: string,
-):
+type ParsedPromptHookResponse =
   | { ok: true; blocks: AppPromptHookBlock[] }
-  | { ok: false; code: "APP_HOOK_OUTPUT_INVALID" | "APP_HOOK_OUTPUT_TOO_LARGE"; cause: string } {
+  | { ok: false; code: "APP_HOOK_OUTPUT_INVALID" | "APP_HOOK_OUTPUT_TOO_LARGE"; cause: string };
+
+/** The blocks of a response, or the reason the response is refused. Exported for the tests. */
+export function parsePromptHookResponse(stdout: string): ParsedPromptHookResponse {
   const trimmed = stdout.trim();
   if (!trimmed)
     return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: "stdout was empty; expected one JSON object." };
@@ -180,7 +183,12 @@ export function parsePromptHookResponse(
       cause: `stdout is not JSON (${error instanceof Error ? error.message : String(error)}).`,
     };
   }
-  if (!isObject(parsed)) return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: "stdout is not a JSON object." };
+  return parsePromptHookValue(parsed, "stdout");
+}
+
+/** The same check for a response that is already a value (a script hook's `result`). */
+export function parsePromptHookValue(parsed: unknown, where: string): ParsedPromptHookResponse {
+  if (!isObject(parsed)) return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: `${where} is not a JSON object.` };
   if (parsed.schema !== APP_HOOK_PROMPT_RESPONSE_SCHEMA) {
     return {
       ok: false,
@@ -246,6 +254,7 @@ export async function runAppPromptHook(
     operations && typeof operations === "object" && !Array.isArray(operations)
       ? (operations as Record<string, unknown>)[hook.operation]
       : undefined;
+  if (hook.interface === "script") return runScriptHook(app, hook, request, startedAt, now);
   const command = isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
   if (!command) {
     return {
@@ -327,4 +336,97 @@ export async function runAppPromptHook(
     };
   }
   return { ok: true, blocks: parsed.blocks, ms };
+}
+
+/**
+ * A script hook: the app's JavaScript runs in the QuickJS sandbox (no disk, network, environment or process) and gets
+ * the request as `input.args[0]`, a JSON text. It answers `{ result: { schema, blocks } }`; the same checks as for a
+ * command hook apply to `result`. The time limit is `timeoutMs` of run time plus the sandbox start (spec apps/hooks).
+ */
+async function runScriptHook(
+  app: RaviAppManifestRecord,
+  hook: AppPromptHookDeclaration,
+  request: AppPromptHookRequest,
+  startedAt: number,
+  now: () => number,
+): Promise<AppPromptHookOutcome> {
+  const elapsed = () => Math.max(0, now() - startedAt);
+  let source: string;
+  try {
+    source = readScriptSource(dirname(app.path), hook.script ?? "");
+  } catch (error) {
+    return {
+      ok: false,
+      code: "APP_HOOK_SPAWN_FAILED",
+      cause: `cannot read the script of ${hook.operation}: ${error instanceof Error ? error.message : String(error)}`,
+      reason: "o script do gancho não pôde ser lido",
+      ms: elapsed(),
+    };
+  }
+  try {
+    const output = await runAppScript(
+      source,
+      { args: [JSON.stringify(request)], files: {} },
+      {
+        timeoutMs: hook.timeoutMs,
+        startupMs: APP_HOOK_SCRIPT_STARTUP_MS,
+        outputBytes: APP_PROMPT_HOOK_MAX_APP_BYTES,
+      },
+    );
+    const parsed = parsePromptHookValue(output.result, "result");
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        code: parsed.code,
+        cause: parsed.cause,
+        reason: parsed.code === "APP_HOOK_OUTPUT_TOO_LARGE" ? "resposta grande demais" : "resposta inválida",
+        ms: elapsed(),
+      };
+    }
+    return { ok: true, blocks: parsed.blocks, ms: elapsed() };
+  } catch (error) {
+    return scriptFailure(error, hook, elapsed());
+  }
+}
+
+/** The failure of a script hook as the hook codes say it: the sandbox's own errors, told by what they mean. */
+function scriptFailure(error: unknown, hook: AppPromptHookDeclaration, ms: number): AppPromptHookOutcome {
+  if (error instanceof AppScriptError) {
+    const message = error.message;
+    if (error.code === "APP_SCRIPT_LIMIT" && /ran longer than|did not return in time/i.test(message)) {
+      return {
+        ok: false,
+        code: "APP_HOOK_TIMEOUT",
+        cause: `no answer within ${hook.timeoutMs} ms of run time (plus up to ${APP_HOOK_SCRIPT_STARTUP_MS} ms to start the sandbox); the sandbox process was killed.`,
+        reason: `tempo esgotado em ${hook.timeoutMs} ms`,
+        ms,
+      };
+    }
+    if (error.code === "APP_SCRIPT_LIMIT" && /returned more than \d+ bytes/i.test(message)) {
+      return {
+        ok: false,
+        code: "APP_HOOK_OUTPUT_TOO_LARGE",
+        cause: `the script returned more than ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes; the whole answer was dropped.`,
+        reason: `resposta acima de ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes`,
+        ms,
+      };
+    }
+    if (error.code === "APP_SCRIPT_OUTPUT_INVALID") {
+      return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: message, reason: "resposta inválida", ms };
+    }
+    return {
+      ok: false,
+      code: "APP_HOOK_FAILED",
+      cause: `the script hook failed (${error.code}): ${message}`,
+      reason: "o gancho falhou",
+      ms,
+    };
+  }
+  return {
+    ok: false,
+    code: "APP_HOOK_SPAWN_FAILED",
+    cause: `the sandbox could not run the script hook: ${error instanceof Error ? error.message : String(error)}`,
+    reason: "o gancho não pôde ser iniciado",
+    ms,
+  };
 }
