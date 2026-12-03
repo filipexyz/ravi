@@ -15,10 +15,14 @@ import {
   APP_HOOK_PROMPT_RESPONSE_SCHEMA,
   APP_HOOK_STDERR_TAIL_BYTES,
   APP_PROMPT_HOOK_BLOCK_NAME_PATTERN,
+  APP_PROMPT_HOOK_CACHE_SCOPES,
+  APP_PROMPT_HOOK_MAX_CACHE_TTL_SEC,
   APP_PROMPT_HOOK_MAX_APP_BYTES,
   APP_PROMPT_HOOK_MAX_BLOCK_BYTES,
   APP_PROMPT_HOOK_MAX_BLOCKS,
   type AppPromptHookBlock,
+  type AppPromptHookCache,
+  type AppPromptHookCacheScope,
   type AppPromptHookDeclaration,
   type AppPromptHookOutcome,
   type AppPromptHookRequest,
@@ -196,7 +200,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 export function parsePromptHookResponse(
   stdout: string,
 ):
-  | { ok: true; blocks: AppPromptHookBlock[] }
+  | { ok: true; blocks: AppPromptHookBlock[]; cache?: AppPromptHookCache }
   | { ok: false; code: "APP_HOOK_OUTPUT_INVALID" | "APP_HOOK_OUTPUT_TOO_LARGE"; cause: string } {
   const trimmed = stdout.trim();
   if (!trimmed)
@@ -255,7 +259,28 @@ export function parsePromptHookResponse(
     names.add(block.name);
     blocks.push({ name: block.name, text: block.text });
   }
-  return { ok: true, blocks };
+  const cache = parseCacheRequest(parsed.cache);
+  if (!cache.ok) return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: cache.cause };
+  return { ok: true, blocks, ...(cache.cache ? { cache: cache.cache } : {}) };
+}
+
+/** The `cache` of a response: absent or scope `turn` means no cache; anything else is checked, never guessed. */
+function parseCacheRequest(value: unknown): { ok: true; cache?: AppPromptHookCache } | { ok: false; cause: string } {
+  if (value === undefined) return { ok: true };
+  if (!isObject(value)) return { ok: false, cause: "cache must be an object with scope and ttlSec." };
+  for (const key of Object.keys(value)) {
+    if (key !== "scope" && key !== "ttlSec") return { ok: false, cause: `cache.${key} is not a known field.` };
+  }
+  const scope = value.scope === undefined ? "turn" : value.scope;
+  if (typeof scope !== "string" || !(APP_PROMPT_HOOK_CACHE_SCOPES as readonly string[]).includes(scope)) {
+    return { ok: false, cause: `cache.scope must be one of ${APP_PROMPT_HOOK_CACHE_SCOPES.join(", ")}.` };
+  }
+  if (scope === "turn") return { ok: true };
+  const ttl = value.ttlSec;
+  if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 1 || ttl > APP_PROMPT_HOOK_MAX_CACHE_TTL_SEC) {
+    return { ok: false, cause: `cache.ttlSec must be an integer from 1 to ${APP_PROMPT_HOOK_MAX_CACHE_TTL_SEC}.` };
+  }
+  return { ok: true, cache: { ttlSec: ttl, scope: scope as AppPromptHookCacheScope } };
 }
 
 /** Runs the prompt hook of `app` for one turn. Never throws. */
@@ -360,5 +385,5 @@ export async function runAppPromptHook(
       ms,
     };
   }
-  return { ok: true, blocks: parsed.blocks, ms };
+  return { ok: true, blocks: parsed.blocks, ms, ...(parsed.cache ? { cache: parsed.cache } : {}) };
 }

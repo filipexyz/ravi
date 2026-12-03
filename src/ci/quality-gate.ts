@@ -324,6 +324,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    // A live runtime counts its compactions so an app's prompt-hook block goes whole again after one.
+    "src/runtime/compaction-epoch.test.ts",
     // What a failed turn says: the person's sentence and reason, the operator's note, the provider vs internal split.
     "src/runtime/public-failure.test.ts",
     "src/runtime/person-failure-sentence.test.ts",
@@ -558,6 +560,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/delivery-queue-pending-approval.test.ts",
   ],
   "src/apps/": [
+    // Prompt hooks of apps: the cache, the one-line form of an unchanged block and the response parser.
+    "src/apps/hooks/hook-cache.test.ts",
+    "src/apps/hooks/prompt-preamble.test.ts",
     "src/apps/permissions.test.ts",
     "src/apps/restricted-turn.test.ts",
     "src/permissions/grant-requests/app-requests.test.ts",
