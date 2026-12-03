@@ -21876,6 +21876,7 @@ export type SessionsCreateThreadInput = {
   provider?: string;
   session?: string;
   thinking?: string;
+  workspaceFrom?: string;
 };
 
 /** Return shape for `sessions.create-thread`. */
@@ -21888,6 +21889,7 @@ export type SessionsCreateThreadReturn = {
     providerOverride: string | null;
     status: "pending_root_delivery";
     thinkingLevel: string | null;
+    workspaceAgentId: string | null;
   };
   executionMode: "durable";
   idempotencyKey: string;

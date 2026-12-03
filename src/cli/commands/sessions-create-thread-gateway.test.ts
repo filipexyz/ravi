@@ -45,6 +45,8 @@ const context = {
     { permission: "modify", objectType: "session", objectId: "main-slack", source: "test" },
     { permission: "access", objectType: "session", objectId: "main-renamed", source: "test" },
     { permission: "modify", objectType: "session", objectId: "main-renamed", source: "test" },
+    // `--workspace-from` needs to see the agent: this caller sees `reviewer`, not `hidden`.
+    { permission: "view", objectType: "agent", objectId: "reviewer", source: "test" },
   ],
   metadata: { authorityMode: "delegated" },
   createdAt: Date.now(),
@@ -291,5 +293,38 @@ describe("the thread commands that follow create-thread", () => {
 
     expect(sessionThreadConfigureReturnSchema.safeParse(result).error?.issues ?? []).toEqual([]);
     expect(result).toMatchObject({ status: "configured", changed: true, thread: { requestId, status: "open" } });
+  });
+});
+
+describe("create-thread --workspace-from", () => {
+  it("runs the child in the chosen agent's workspace, as the parent's agent", async () => {
+    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
+    const created = await createThread({ message: "Review the PR", workspaceFrom: "reviewer" });
+    expect(created.status).toBe(200);
+    expect(sessionCreateThreadReturnSchema.safeParse(created.body).error?.issues ?? []).toEqual([]);
+    expect(created.body.child).toMatchObject({ workspaceAgentId: "reviewer", cleanContext: false });
+    const requestId = created.body.requestId as string;
+    markSlackThreadRootDelivered({ requestId, providerThreadId: "1713000000.000200" });
+    await finalizeSlackThreadCreation(requestId, {
+      publishPrompt: async () => {},
+      publishEvent: async () => {},
+      publishOutbound: async () => {},
+    });
+    const child = getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000200");
+    // The working directory is the reviewer's; the agent, and so its permissions, stay the parent's.
+    expect(child).toMatchObject({ agentId: "ravi", agentCwd: "/tmp/reviewer-workspace" });
+    // A thread in another workspace is another request, not a repeat of the same message.
+    const plain = await createThread({ message: "Review the PR" });
+    expect(plain.body.replayed).toBe(false);
+    expect(plain.body.child.workspaceAgentId).toBeNull();
+  });
+
+  it("refuses an agent that does not exist, or one the caller cannot see, and creates nothing", async () => {
+    dbCreateAgent({ id: "hidden", cwd: "/tmp/hidden" });
+    const missing = await createThread({ message: "Review the PR", workspaceFrom: "ghost" });
+    const hidden = await createThread({ message: "Review the PR", workspaceFrom: "hidden" });
+    expect(missing.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_FOUND" } });
+    expect(hidden.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_ALLOWED" } });
+    expect(count("slack_thread_lifecycle")).toBe(0);
   });
 });

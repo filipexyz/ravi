@@ -3786,6 +3786,8 @@ describe("SessionCommands attach hints", () => {
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesAtGuards);
 
       const lifecyclesBefore = createdSlackThreadLifecycles.length;
+      // The reviewer agent exists: the reviewer's thread runs in its minimal workspace.
+      routerConfig.agents.reviewer = { id: "reviewer", cwd: "/tmp/reviewer" } as never;
       const green = (await new SessionCommands().report(
         "PR 2 pronta",
         undefined,
@@ -3811,9 +3813,10 @@ describe("SessionCommands attach hints", () => {
         initialPrompt: expect.stringContaining(`SHA a revisar: ${sha}`),
         providerOverride: "claude",
         effortOverride: "high",
-        // The reviewer starts clean: it does not inherit the parent agent's orchestration instructions.
-        workspaceInstructions: "skip",
+        // The reviewer runs in the reviewer agent's workspace, not the parent's orchestration one.
+        workspaceAgentId: "reviewer",
       });
+      expect(createdSlackThreadLifecycles.at(-1)?.workspaceInstructions).toBeUndefined();
       expect(reportedSlackThreads.at(-1)?.message).toContain("Revisão despachada pelo runtime:");
       expect(listOpenHandoffs(parentKey)).toHaveLength(0);
 

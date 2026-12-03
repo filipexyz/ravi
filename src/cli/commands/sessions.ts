@@ -270,6 +270,7 @@ import {
   isScopeEnforced,
   canAccessSession,
   canModifySession,
+  canViewAgent,
   canAccessResource,
   filterAccessibleSessions,
   type ScopeContext,
@@ -302,6 +303,7 @@ import {
   isFullSha,
   parsePullRequestRef,
   pickReviewerRuntime,
+  pickReviewerWorkspace,
   pullRequestFollowedHere,
   readPullClosure,
   readReviewEvidence,
@@ -590,6 +592,34 @@ export const sessionCloneReturnSchema = z
   .strict();
 
 /**
+ * Validates `--workspace-from`: the agent must exist and the caller must be able to see it. Only the
+ * child's working directory comes from that agent; its permissions never do, so seeing it is enough.
+ */
+function resolveThreadWorkspaceAgent(
+  workspaceFrom: string | undefined,
+  scopeCtx: ReturnType<typeof getScopeContext>,
+): string | undefined {
+  const agentId = workspaceFrom?.trim();
+  if (!agentId) return undefined;
+  const agent = getAgent(agentId) ?? loadRouterConfig().agents[agentId] ?? null;
+  if (!agent?.cwd) {
+    throw slackThreadError(
+      "THREAD_WORKSPACE_AGENT_NOT_FOUND",
+      `--workspace-from: agent not found: ${agentId}`,
+      "List the agents with: ravi agents list",
+    );
+  }
+  if (isScopeEnforced(scopeCtx) && !canViewAgent(scopeCtx, agentId)) {
+    throw slackThreadError(
+      "THREAD_WORKSPACE_AGENT_NOT_ALLOWED",
+      `--workspace-from: this session cannot use the workspace of agent ${agentId}`,
+      "Ask the owner for view access to that agent, or pick an agent this session can see: ravi agents list",
+    );
+  }
+  return agent.id ?? agentId;
+}
+
+/**
  * The text receipt of create-thread: what was accepted, the id to follow it by, and when repeating is safe.
  * `callerKey` is the `--idempotency-key` the caller passed, if any. It is the only key printed: the key in the
  * payload names the outbox job, and passed back as `--idempotency-key` it would create a second thread.
@@ -665,6 +695,8 @@ export const sessionCreateThreadReturnSchema = z
       thinkingLevel: z.string().nullable(),
       /** The child starts without the workspace's instruction files (`--clean-context`). */
       cleanContext: z.boolean(),
+      /** Agent whose workspace the child runs in (`--workspace-from`), or null for the parent's. */
+      workspaceAgentId: z.string().nullable(),
     }),
   })
   .strict();
@@ -8172,6 +8204,12 @@ export class SessionCommands {
         "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) or the agent's own instructions: only the first message and the runtime's minimal contract. For reviewers and executors that must not inherit the parent's role",
     })
     cleanContext?: boolean,
+    @Option({
+      flags: "--workspace-from <agent>",
+      description:
+        "Run the child in this agent's workspace: its working directory, AGENTS.md, CLAUDE.md and .ravi/rules load instead of the parent's. The child stays the parent's agent, with the parent's permissions; you must be able to see the agent",
+    })
+    workspaceFrom?: string,
   ) {
     const queued = await this.queueThread({
       message,
@@ -8183,6 +8221,7 @@ export class SessionCommands {
       idempotencyKey,
       from,
       cleanContext: cleanContext === true,
+      workspaceFrom,
     });
     if (!queued) return;
     const { payload } = queued;
@@ -8211,6 +8250,7 @@ export class SessionCommands {
     idempotencyKey,
     from,
     cleanContext,
+    workspaceFrom,
   }: {
     message: string;
     model?: string;
@@ -8223,6 +8263,8 @@ export class SessionCommands {
     from?: string;
     /** The child starts without the workspace's instruction files (`--clean-context`). */
     cleanContext?: boolean;
+    /** Agent whose workspace the child runs in (`--workspace-from`); the child keeps the parent's agent. */
+    workspaceFrom?: string;
   }) {
     let initialMessage = decodeLiteralLineBreaks(message).trim();
     if (!initialMessage) {
@@ -8301,6 +8343,7 @@ export class SessionCommands {
     const inheritedProvider = creationTarget.parentSession.runtimeProviderOverride?.trim() || undefined;
     const resolvedProvider = normalizedProvider ?? inheritedProvider;
     const requestedBy = resolveSlackThreadRequester();
+    const workspaceAgentId = resolveThreadWorkspaceAgent(workspaceFrom, scopeCtx);
 
     // A call whose outcome the caller lost (a timeout, an interrupted turn, a retry after an error) repeats
     // itself. The same request must then come back, not a second thread: with a key it is the request that key
@@ -8312,6 +8355,7 @@ export class SessionCommands {
       ...(normalizedEffort ? { effortOverride: normalizedEffort } : {}),
       ...(normalizedThinking ? { thinkingLevel: normalizedThinking } : {}),
       ...(cleanContext ? { workspaceInstructions: "skip" as const } : {}),
+      ...(workspaceAgentId ? { workspaceAgentId } : {}),
     };
     const keyReused = () =>
       slackThreadError(
@@ -8386,6 +8430,7 @@ export class SessionCommands {
       effortOverride: normalizedEffort,
       thinkingLevel: normalizedThinking,
       ...(cleanContext ? { workspaceInstructions: "skip" as const } : {}),
+      ...(workspaceAgentId ? { workspaceAgentId } : {}),
     });
     // Two first calls with one key can both find no row: the insert keeps the first and answers with it. When that
     // row is another message or runtime, this call asked for what the key already refused, so it gets the same
@@ -8462,6 +8507,7 @@ export class SessionCommands {
         effortOverride: lifecycle.effortOverride ?? null,
         thinkingLevel: lifecycle.thinkingLevel ?? null,
         cleanContext: lifecycle.workspaceInstructions === "skip",
+        workspaceAgentId: lifecycle.workspaceAgentId ?? null,
       },
     } satisfies z.input<typeof sessionCreateThreadReturnSchema>;
     return { payload, status: lifecycle.status, chatId: creationTarget.platformChatId };
@@ -9080,6 +9126,11 @@ export class SessionCommands {
       const reviewer = pickReviewerRuntime({ provider: author.provider.value, model: authorModel });
       if (!reviewer)
         return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
+      const reviewerWorkspace = pickReviewerWorkspace((agentId) => {
+        if (!(getAgent(agentId) ?? loadRouterConfig().agents[agentId])) return false;
+        const scope = getScopeContext();
+        return !isScopeEnforced(scope) || canViewAgent(scope, agentId);
+      });
       const queued = await this.queueThread({
         message: buildReviewerBrief({
           target,
@@ -9094,9 +9145,12 @@ export class SessionCommands {
         // From the author's session, whatever session runs this command (`report --session`).
         sessionOverride: session.sessionKey,
         idempotencyKey: key,
-        // The reviewer starts clean: without the parent agent's workspace instructions it cannot
-        // read itself as the orchestrator and stop instead of reviewing (#1205, #1209).
-        cleanContext: true,
+        // The reviewer never starts with the parent agent's workspace instructions, where it read
+        // itself as the orchestrator and stopped (#1205, #1209): it runs in the reviewer agent's
+        // minimal workspace, or with a clean context when that agent is not available.
+        ...("workspaceAgentId" in reviewerWorkspace
+          ? { workspaceFrom: reviewerWorkspace.workspaceAgentId }
+          : { cleanContext: true }),
       });
       if (!queued) return { status: "skipped", reason: "the review thread could not be queued" };
       return {

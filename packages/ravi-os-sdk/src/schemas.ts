@@ -113207,6 +113207,10 @@ export const SessionsCreateThreadInputSchema = {
     "thinking": {
       "description": "Thinking level for the child session: off|normal|verbose (claude and pi runtimes)",
       "type": "string"
+    },
+    "workspaceFrom": {
+      "description": "Run the child in this agent's workspace: its working directory, AGENTS.md, CLAUDE.md and .ravi/rules load instead of the parent's. The child stays the parent's agent, with the parent's permissions; you must be able to see the agent",
+      "type": "string"
     }
   },
   "required": [
@@ -113272,6 +113276,16 @@ export const SessionsCreateThreadReturnSchema = {
               "type": "null"
             }
           ]
+        },
+        "workspaceAgentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -113280,7 +113294,8 @@ export const SessionsCreateThreadReturnSchema = {
         "providerOverride",
         "effortOverride",
         "thinkingLevel",
-        "cleanContext"
+        "cleanContext",
+        "workspaceAgentId"
       ],
       "type": "object"
     },

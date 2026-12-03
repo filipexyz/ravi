@@ -40,6 +40,7 @@ import {
   createSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "../channels/slack/thread-lifecycle-store.js";
+import { resolveSlackThreadChildCwd } from "../channels/slack/thread-lifecycle.js";
 import {
   bindRuntimeCredentialAttemptTurn,
   createRuntimeCredential,
@@ -93,7 +94,7 @@ import {
   resolveRuntimePromptSource,
 } from "./runtime-request-builder.js";
 import { registerRuntimeProvider, unregisterRuntimeProvider } from "./provider-registry.js";
-import { resolveRuntimeSession } from "./session-resolver.js";
+import { resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import { resolveSessionOutputTarget } from "./session-output-target.js";
 import { loadedSkillMatchesGate } from "./skill-gate.js";
@@ -1203,6 +1204,76 @@ describe("runtime session trace instrumentation", () => {
       });
     });
   }
+
+  it("a thread asked for with --workspace-from runs in that agent's workspace and loads its instructions", async () => {
+    const parentCwd = stateDir ?? "/tmp";
+    writeFileSync(
+      join(parentCwd, "AGENTS.md"),
+      "# Orchestration\n\nYou orchestrate: open threads, never do the work.\n",
+    );
+    const reviewerCwd = join(parentCwd, "reviewer-workspace");
+    mkdirSync(reviewerCwd, { recursive: true });
+    writeFileSync(join(reviewerCwd, "AGENTS.md"), "# Reviewer\n\nYou are an independent reviewer: follow the brief.\n");
+    dbCreateAgent({ id: "reviewer", cwd: reviewerCwd });
+
+    // The child is materialized as the thread lifecycle does it: the parent's agent, the reviewer's directory.
+    const threadKey = `${SESSION_KEY}:thread:1796297000.000300`;
+    const childName = `${SESSION_NAME}-review`;
+    const childCwd = resolveSlackThreadChildCwd(
+      { requestId: "slack-thread:wf", workspaceAgentId: "reviewer" },
+      parentCwd,
+    );
+    getOrCreateSession(threadKey, AGENT_ID, childCwd, { name: childName });
+    const identity = resolveRuntimeSessionIdentity({ sessionName: childName, prompt: { prompt: "review", source } });
+    expect(identity).toMatchObject({ agentId: AGENT_ID, sessionCwd: reviewerCwd, dbSessionKey: threadKey });
+
+    const streaming = makeStreamingSession({
+      sessionKey: threadKey,
+      pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "review", source })],
+    });
+    const provider: SessionRuntimeProvider = {
+      id: PROVIDER,
+      getCapabilities: () => capabilities,
+      startSession: () => makeRuntimeSession([]),
+    };
+    const { runtimeRequest } = await buildRuntimeStartRequest({
+      runId: "run-workspace-from",
+      sessionName: childName,
+      prompt: { prompt: "review", source },
+      session: identity!.session,
+      agent: makeAgent(),
+      runtimeProviderId: PROVIDER,
+      runtimeProvider: provider,
+      runtimeCapabilities: capabilities,
+      sessionCwd: identity!.sessionCwd,
+      dbSessionKey: threadKey,
+      model: MODEL,
+      configModel: MODEL,
+      runtimeResolution: {
+        options: { model: MODEL },
+        sources: { model: "agent_default" },
+        hasTaskRuntimeContext: false,
+      },
+      storedRuntimeSessionParams: undefined,
+      canResumeStoredSession: false,
+      resolvedSource: source,
+      streamingSession: streaming,
+      stashedMessages: new Map(),
+      defaultRuntimeProviderId: "claude",
+      crashRecovery,
+    });
+
+    // Every provider is started in the reviewer's directory, where its own discovery finds the reviewer's files.
+    expect(runtimeRequest.cwd).toBe(reviewerCwd);
+    expect(runtimeRequest.systemPromptAppend).toContain("You are an independent reviewer");
+    expect(runtimeRequest.systemPromptAppend).not.toContain("You orchestrate");
+    await runtimeRequest.prompt.next();
+    const turn = getSessionTurn(streaming.currentTraceTurnId ?? "");
+    const systemPrompt = getSessionTraceBlob(turn?.systemPromptSha256 ?? "")?.contentText ?? "";
+    expect(systemPrompt).toContain("You are an independent reviewer");
+    expect(systemPrompt).not.toContain("You orchestrate");
+    expect(getSessionTraceBlob(turn?.requestBlobSha256 ?? "")?.contentJson).toMatchObject({ cwd: reviewerCwd });
+  });
 
   it("records adapter.request with prompt blobs when the runtime prompt generator yields", async () => {
     const rulesDir = join(stateDir ?? "/tmp", ".ravi", "rules");

@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "e9da0f8538b90974"
+    "version": "bb1b995e79c59270"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -129190,6 +129190,10 @@
                   "thinking": {
                     "description": "Thinking level for the child session: off|normal|verbose (claude and pi runtimes)",
                     "type": "string"
+                  },
+                  "workspaceFrom": {
+                    "description": "Run the child in this agent's workspace: its working directory, AGENTS.md, CLAUDE.md and .ravi/rules load instead of the parent's. The child stays the parent's agent, with the parent's permissions; you must be able to see the agent",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -129261,6 +129265,16 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "workspaceAgentId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -129269,7 +129283,8 @@
                         "providerOverride",
                         "effortOverride",
                         "thinkingLevel",
-                        "cleanContext"
+                        "cleanContext",
+                        "workspaceAgentId"
                       ],
                       "type": "object"
                     },

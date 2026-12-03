@@ -8179,6 +8179,7 @@ export class RaviClient {
       provider?: string;
       session?: string;
       thinking?: string;
+      workspaceFrom?: string;
     }): Promise<SessionsCreateThreadReturn> => {
       return this.transport.call({
         groupSegments: ["sessions"],
