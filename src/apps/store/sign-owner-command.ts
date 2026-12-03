@@ -35,11 +35,7 @@ function sha256(data: Uint8Array): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
-/** Tests replace the reader to swap the file right after it is read. */
-let readBytes: (path: string) => Uint8Array = (path) => readFileSync(path);
-export function setSignFileReaderForTest(reader?: (path: string) => Uint8Array): void {
-  readBytes = reader ?? ((path) => readFileSync(path));
-}
+const readBytes = (path: string): Uint8Array => readFileSync(path);
 
 function insideKeysDir(keyPath: string): boolean {
   const dir = appSigningKeysDir();
@@ -66,7 +62,10 @@ function publicKeyOf(keyPath: string): string {
 }
 
 /** What the signature would vouch for, as one plain summary line per kind of file. */
-function summarize(kind: string, data: Uint8Array): { serial: number; count: number; entries: string } {
+function summarize(
+  kind: string,
+  data: Uint8Array,
+): { serial: number; count: number; entries: string; contentsDigest: string } {
   let document: unknown;
   try {
     document = JSON.parse(Buffer.from(data).toString("utf8"));
@@ -87,7 +86,10 @@ function summarize(kind: string, data: Uint8Array): { serial: number; count: num
     const apps = Object.entries(parsed.data.apps).map(
       ([id, entry]) => `${id}@${entry.versions.map((version) => version.version).join("/")}`,
     );
-    return { serial: parsed.data.serial, count: apps.length, entries: listed(apps) };
+    const trees = Object.entries(parsed.data.apps).flatMap(([id, entry]) =>
+      entry.versions.map((version) => `${id}@${version.version}:${version.treeHash}`),
+    );
+    return { serial: parsed.data.serial, count: apps.length, entries: listed(apps), contentsDigest: digestOf(trees) };
   }
   const parsed = appBlocklistFileSchema.safeParse(document);
   if (!parsed.success) {
@@ -100,7 +102,23 @@ function summarize(kind: string, data: Uint8Array): { serial: number; count: num
   const blocked = parsed.data.blocked
     .filter((entry) => entry.id !== "")
     .map((entry) => `${entry.id}${entry.version ? `@${entry.version}` : " (all versions)"}`);
-  return { serial: parsed.data.serial, count: blocked.length, entries: listed(blocked) };
+  const canonical = parsed.data.blocked
+    .filter((entry) => entry.id !== "")
+    .map((entry) => `${entry.id}@${entry.version ?? "*"}:${entry.treeHash ?? "*"}`);
+  return {
+    serial: parsed.data.serial,
+    count: blocked.length,
+    entries: listed(blocked),
+    contentsDigest: digestOf(canonical),
+  };
+}
+
+/**
+ * A short digest of what the signature covers, entry by entry (`id@version:tree`,
+ * sorted): two files with the same names but other trees read differently.
+ */
+function digestOf(entries: readonly string[]): string {
+  return sha256(Buffer.from([...entries].sort().join("\n"))).slice(0, 16);
 }
 
 function listed(items: readonly string[]): string {
@@ -152,6 +170,7 @@ export function buildAppsIndexSignPlan(file: string, keyPath: string): OwnerComm
       serial: summary.serial,
       count: summary.count,
       entries: summary.entries,
+      contentsDigest: summary.contentsDigest,
       keyPath: realpathSync(keyPath),
       publicKey: publicKeyOf(keyPath),
     },
@@ -173,6 +192,7 @@ registerOwnerCommand({
     const count = Number(plan.pins.count);
     const entries = shown(text(plan, "entries"), 600);
     const index = plan.pins.kind === "index.json";
+    const digest = text(plan, "contentsDigest");
     return pt
       ? {
           title: index ? "Pedido para assinar o índice de apps" : "Pedido para assinar o blocklist de apps",
@@ -181,6 +201,9 @@ registerOwnerCommand({
             index
               ? `Conteúdo, do arquivo informado pelo agente: índice serial ${serial} com ${count} app(s): ${entries || "nenhum"}.`
               : `Conteúdo, do arquivo informado pelo agente: blocklist serial ${serial} com ${count} bloqueio(s): ${entries || "nenhum"}.`,
+            ...(digest
+              ? [`Resumo das entradas (sha256 de id@versão:árvore, 16 hex): ${digest}; muda se qualquer árvore mudar.`]
+              : []),
             `Chave (na pasta de chaves do Ravi): ${key}, pública ${publicKey}.`,
             index
               ? "Quem confia nessa chave passa a aceitar esses apps e versões como publicados. Se o arquivo ou a chave mudarem antes da aprovação, nada é assinado."
@@ -196,6 +219,9 @@ registerOwnerCommand({
             index
               ? `Contents, from the file the agent gave: index serial ${serial} with ${count} app(s): ${entries || "none"}.`
               : `Contents, from the file the agent gave: blocklist serial ${serial} with ${count} block(s): ${entries || "none"}.`,
+            ...(digest
+              ? [`Entries digest (sha256 of id@version:tree, 16 hex): ${digest}; it changes if any tree changes.`]
+              : []),
             `Key (in the Ravi signing-key folder): ${key}, public ${publicKey}.`,
             index
               ? "Whoever trusts that key then accepts these apps and versions as published. If the file or the key changes before you approve, nothing is signed."
@@ -213,33 +239,43 @@ registerOwnerCommand({
     if (sha256(data) !== plan.pins.sha256) return false;
     return verifyDetachedSignature(data, readFileSync(sig, "utf8").trim(), [text(plan, "publicKey")]);
   },
-  apply(plan) {
-    const file = text(plan, "file");
-    if (!existsSync(file) || !statSync(file).isFile()) {
-      throw new AppStoreError("APP_SIGN_FILE_CHANGED", `${file} is gone; nothing was signed. Ask again.`, 1);
-    }
-    // One read: the bytes whose sha256 the owner approved are the bytes that get signed.
-    const data = readBytes(file);
-    if (sha256(data) !== plan.pins.sha256) {
-      throw new AppStoreError(
-        "APP_SIGN_FILE_CHANGED",
-        `${file} changed after the request; nothing was signed. Ask again.`,
-        1,
-      );
-    }
-    const pem = readFileSync(text(plan, "keyPath"), "utf8");
-    if (ed25519PublicKeyFromPrivatePem(pem) !== plan.pins.publicKey) {
-      throw new AppStoreError(
-        "APP_SIGN_KEY_CHANGED",
-        "The signing key changed after the request; nothing was signed. Ask again.",
-        1,
-      );
-    }
-    const signature = signDetached(data, pem);
-    if (!verifyDetachedSignature(data, signature, [text(plan, "publicKey")])) {
-      throw new AppStoreError("APP_SIGNATURE_FAILED", "The signature does not verify with its own key.");
-    }
-    writeFileAtomic(join(dirname(file), `${basename(file)}.sig`), `${signature}\n`);
-    return { changed: true };
-  },
+  apply: (plan) => applyAppsIndexSign(plan),
 });
+
+/**
+ * Sign the approved file. `read` is the one read of the file (tests pass one
+ * that swaps the file right after reading it); the bytes it returns are the
+ * bytes checked and signed.
+ */
+export function applyAppsIndexSign(
+  plan: OwnerCommandGrantPlan,
+  read: (path: string) => Uint8Array = readBytes,
+): { readonly changed: boolean } {
+  const file = text(plan, "file");
+  if (!existsSync(file) || !statSync(file).isFile()) {
+    throw new AppStoreError("APP_SIGN_FILE_CHANGED", `${file} is gone; nothing was signed. Ask again.`, 1);
+  }
+  // One read: the bytes whose sha256 the owner approved are the bytes that get signed.
+  const data = read(file);
+  if (sha256(data) !== plan.pins.sha256) {
+    throw new AppStoreError(
+      "APP_SIGN_FILE_CHANGED",
+      `${file} changed after the request; nothing was signed. Ask again.`,
+      1,
+    );
+  }
+  const pem = readFileSync(text(plan, "keyPath"), "utf8");
+  if (ed25519PublicKeyFromPrivatePem(pem) !== plan.pins.publicKey) {
+    throw new AppStoreError(
+      "APP_SIGN_KEY_CHANGED",
+      "The signing key changed after the request; nothing was signed. Ask again.",
+      1,
+    );
+  }
+  const signature = signDetached(data, pem);
+  if (!verifyDetachedSignature(data, signature, [text(plan, "publicKey")])) {
+    throw new AppStoreError("APP_SIGNATURE_FAILED", "The signature does not verify with its own key.");
+  }
+  writeFileAtomic(join(dirname(file), `${basename(file)}.sig`), `${signature}\n`);
+  return { changed: true };
+}

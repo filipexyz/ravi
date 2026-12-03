@@ -42,9 +42,14 @@ owners:
   enroll plan pins the file's sha256, enrollment id, organization, issuer, key
   id, epoch and the epoch it replaces; the revoke plan pins the current epoch.
   The approval re-runs every enrollment check and applies nothing if a pin
-  moved. The card shows the authority key's id and fingerprint (sha256 of the
-  public key) and the installation id, marked as from the file the agent gave,
-  so the owner can compare them with the Console. From a turn, `bridge init`
+  moved. The card shows the authority key's id (the id the Console gives the
+  key, the value to compare with the Console), a fingerprint computed by Ravi
+  (sha256 of the public key text, first 32 hex; the Console is not required
+  to show it, and the card MUST NOT claim it does) and the installation id,
+  all marked as from the file the agent gave. The installation id is only
+  shown: the runtime does not hold its own installation id to check it. The
+  exact enrollment already in place answers "already in place"; the same
+  epoch with any other field is refused with the next step. From a turn, `bridge init`
   asks the owner only to create the identity (`bridge.init`); an existing
   identity is read, never replaced.
 - Conversations are NEW private `agent:<agent>:console:<uuid>` sessions. Existing

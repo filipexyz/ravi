@@ -90,7 +90,10 @@ can do without the operator's explicit, per-agent decision.
   the Ravi signing-key folder (`RAVI_APP_SIGNING_KEYS_DIR`, default
   `~/.ravi-keys`). The card shows the resolved path, size, full sha256 and
   what the signature vouches for (serial and the apps and versions, or the
-  blocked entries), marked as from the file the agent gave. The approval
+  blocked entries), marked as from the file the agent gave, plus a digest
+  of every entry with its tree (`sha256` of the sorted `id@version:tree`,
+  16 hex), so two files with the same names and other trees read
+  differently. The approval
   reads the file once, checks the sha256 of those bytes and signs those same
   bytes (no second read), and writes the `.sig` atomically; a changed key
   signs nothing. The private key never leaves the host. The other `apps index *`

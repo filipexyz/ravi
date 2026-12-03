@@ -8,7 +8,7 @@ import {
   seedApprovalContact,
 } from "../../approval/test-support.js";
 import { addBlock } from "../../apps/store/index-build.js";
-import { buildAppsIndexSignPlan, setSignFileReaderForTest } from "../../apps/store/sign-owner-command.js";
+import { applyAppsIndexSign, buildAppsIndexSignPlan } from "../../apps/store/sign-owner-command.js";
 import { ed25519PublicKeyFromPrivatePem, verifyDetachedSignature } from "../../apps/store/trust.js";
 import { runtimeIdentity } from "../../bridge/auth.js";
 import {
@@ -148,7 +148,7 @@ describe("operator commands a turn asks the owner to run", () => {
     it("review B3: the card shows the authority key's id and fingerprint and the installation; another key shows another fingerprint", () => {
       const real = describeOwnerPlan(buildBridgeEnrollPlan(file), requester, "pt").lines.join("\n");
       const fingerprint = keyFingerprint(String(enrollment.issuerPublicKey));
-      expect(real).toContain(`impressão digital ${fingerprint}`);
+      expect(real).toContain(`32 hex): ${fingerprint}`);
       expect(real).toContain("id test");
       expect(real).toContain(`Instalação ${enrollment.installationId}`);
       // A forged file with the same issuer and organization but the attacker's key.
@@ -156,7 +156,28 @@ describe("operator commands a turn asks the owner to run", () => {
       writeFileSync(file, JSON.stringify({ ...enrollment, issuerPublicKey: attacker }));
       const forged = describeOwnerPlan(buildBridgeEnrollPlan(file), requester, "pt").lines.join("\n");
       expect(forged).not.toContain(fingerprint);
-      expect(forged).toContain(`impressão digital ${keyFingerprint(attacker)}`);
+      expect(forged).toContain(`32 hex): ${keyFingerprint(attacker)}`);
+    });
+
+    it("review N4 of #1250: the card says the fingerprint is computed by Ravi and may not be on the Console", () => {
+      const card = describeOwnerPlan(buildBridgeEnrollPlan(file), requester, "pt").lines.join("\n");
+      expect(card).toContain("Impressão digital calculada pelo Ravi");
+      expect(card).toContain("O Console pode não mostrar esse valor");
+      expect(card).not.toContain("Confira com a impressão que o Console mostra");
+      expect(card).toContain("só exibida");
+    });
+
+    it("review N5 of #1250: the exact enrollment already in place answers already_held, from a plan built again", async () => {
+      approve((await requestGrant({ plan: buildBridgeEnrollPlan(file), requester }, deps([adapter]))).request.id);
+      // A plan built again from the same file, not the one reused.
+      await expect(
+        requestGrant({ plan: buildBridgeEnrollPlan(file), requester }, deps([adapter])),
+      ).rejects.toMatchObject({
+        code: "already_held",
+      });
+      // Same epoch with another field is still refused, with the next step.
+      writeFileSync(file, JSON.stringify({ ...enrollment, issuer: "https://other.test" }));
+      expect(() => buildBridgeEnrollPlan(file)).toThrow(/higher epoch/);
     });
 
     it("review N3: an enrollment with the same id and epoch but another key or organization is not 'already in place'", async () => {
@@ -247,7 +268,6 @@ describe("operator commands a turn asks the owner to run", () => {
     });
 
     afterEach(() => {
-      setSignFileReaderForTest();
       if (oldKeysDir === undefined) delete process.env.RAVI_APP_SIGNING_KEYS_DIR;
       else process.env.RAVI_APP_SIGNING_KEYS_DIR = oldKeysDir;
     });
@@ -270,19 +290,43 @@ describe("operator commands a turn asks the owner to run", () => {
       });
     });
 
-    it("review B2: a file swapped right after the approved bytes were read is not what gets signed", async () => {
-      const approvedBytes = readFileSync(blocklistFile);
-      const { request } = await requestGrant(
-        { plan: buildAppsIndexSignPlan(blocklistFile, keyPath), requester },
-        deps([adapter]),
+    it("review N6 of #1250: the card carries a digest of the entries, which changes when only a tree changes", () => {
+      const tree = (c: string) => c.repeat(64);
+      const first = join(stateDir, "digest-a");
+      const second = join(stateDir, "digest-b");
+      for (const [dir, hash] of [
+        [first, tree("a")],
+        [second, tree("b")],
+      ] as const) {
+        mkdirSync(dir, { recursive: true });
+        addBlock({
+          repoDir: dir,
+          id: "x",
+          version: "1.0.0",
+          treeHash: hash,
+          reason: "",
+          now: new Date("2026-12-01T00:00:00Z"),
+        });
+      }
+      const a = buildAppsIndexSignPlan(join(first, "blocklist.json"), keyPath);
+      const b = buildAppsIndexSignPlan(join(second, "blocklist.json"), keyPath);
+      expect(a.pins.entries).toBe(b.pins.entries);
+      expect(a.pins.contentsDigest).not.toBe(b.pins.contentsDigest);
+      expect(describeOwnerPlan(a, requester, "pt").lines.join("\n")).toContain(
+        `Resumo das entradas (sha256 de id@versão:árvore, 16 hex): ${a.pins.contentsDigest}`,
       );
-      setSignFileReaderForTest((path) => {
+    });
+
+    it("review B2: a file swapped right after the approved bytes were read is not what gets signed", () => {
+      const approvedBytes = readFileSync(blocklistFile);
+      const plan = buildAppsIndexSignPlan(blocklistFile, keyPath);
+      // The reader is the apply's one read; this one lets the agent swap the file right after it.
+      const swapping = (path: string) => {
         const data = readFileSync(path);
-        // The agent swaps the file between the check and the signature.
         writeFileSync(path, '{"forged":true}\n');
         return data;
-      });
-      expect(approve(request.id).outcome).toBe("applied");
+      };
+      expect(applyAppsIndexSign(plan, swapping).changed).toBe(true);
       const signature = readFileSync(`${blocklistFile}.sig`, "utf8").trim();
       const publicKey = ed25519PublicKeyFromPrivatePem(pem);
       expect(verifyDetachedSignature(approvedBytes, signature, [publicKey])).toBe(true);

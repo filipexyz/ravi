@@ -60,7 +60,10 @@ export function checkEnrollment(enrollment: Enrollment): { readonly previousEpoc
   const store = getBridgeStore();
   const previous = store.enrollment(enrollment.id);
   if (previous && enrollment.epoch <= previous.epoch) {
-    throw new BridgeEnrollError("EPOCH_REQUIRED", "Replacement enrollment must increase its epoch");
+    throw new BridgeEnrollError(
+      "EPOCH_REQUIRED",
+      `Replacement enrollment must increase its epoch (stored ${previous.epoch}, file ${enrollment.epoch}). Ask the Console for a new enrollment file with a higher epoch; the exact file already in place answers "already in place" instead.`,
+    );
   }
   const active = store.db
     .query<{ document: string }, []>("SELECT document FROM enrollments")
