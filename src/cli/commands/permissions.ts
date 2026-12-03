@@ -467,6 +467,8 @@ const permissionsReplayRowShape = {
   agentId: z.string(),
   contactId: z.string(),
   chatId: z.string(),
+  channel: z.string().nullable(),
+  accountId: z.string().nullable(),
   turnId: z.string().nullable(),
   recordedHash: z.string(),
   recordedAt: z.number(),
@@ -489,6 +491,8 @@ const permissionsDiffReturnSchema = z.object({
     }),
   ),
   recordingStartedAt: z.number().nullable(),
+  coveredDays: z.number(),
+  windowCovered: z.boolean(),
   truncated: z.boolean(),
 });
 
@@ -3381,7 +3385,7 @@ function buildPermissionDiff(input: { replay: boolean; days?: string; asJson?: b
   return replayPermissionDecisions({ source: getLocalPermissionSource(), days });
 }
 
-function printPermissionDiff(report: ReplayReport): void {
+export function printPermissionDiff(report: ReplayReport): void {
   console.log(
     `replay of ${report.days} day(s): ${report.compared} person turn(s) compared, ${report.same} same, ` +
       `${report.different.length} different, ${report.unavailable.length} unavailable, ${report.missingDecision.length} with no decision recorded${report.truncated ? " (window truncated: more events than the scan reads)" : ""}`,
@@ -3401,12 +3405,17 @@ function printPermissionDiff(report: ReplayReport): void {
   }
   if (report.recordingStartedAt === null) {
     console.log("  nothing is recorded in this window yet: no turn left a decision, so there is nothing to compare.");
+  } else if (!report.windowCovered) {
+    console.log(
+      `  the recording covers ${report.coveredDays} of ${report.days} day(s): too short to move an area; run it again when it covers the window.`,
+    );
   }
   if (
     report.different.length === 0 &&
     report.unavailable.length === 0 &&
     report.missingDecision.length === 0 &&
     report.recordingStartedAt !== null &&
+    report.windowCovered &&
     !report.truncated
   ) {
     console.log("  zero difference: the source decides what these turns ran with.");
