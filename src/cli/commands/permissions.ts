@@ -84,12 +84,16 @@ import {
 import { safeLabel } from "../../permissions/grant-requests/labels.js";
 import type { GrantRequestPlan } from "../../permissions/grant-requests/types.js";
 import {
+  isAppAllowGrantPlan,
   isAppGrantPlan,
   isAppInstallGrantPlan,
+  isOwnerCommandGrantPlan,
+  isOwnerDescribedPlan,
   isAppTrustGrantPlan,
   isContactChatGrantPlan,
 } from "../../permissions/grant-requests/types.js";
-import { appInstallHeld, appTrustHeld } from "../../permissions/grant-requests/apply-app.js";
+import { appAllowHeld, appInstallHeld, appTrustHeld } from "../../permissions/grant-requests/apply-app.js";
+import { ownerCommandDefinition } from "../../permissions/grant-requests/owner-commands.js";
 import { grantRequester } from "../grant-requester.js";
 import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
@@ -307,12 +311,23 @@ const permissionsRequestReturnSchema = z.object({
 const permissionsRequestStatusReturnSchema = z.object({
   requestId: z.string(),
   status: z.enum(["pending", "approved", "rejected", "expired", "failed"]),
-  profile: z.enum(["full-access", "agent-full-access", "agent-contact-sandbox", "app-trust", "app-install"]),
+  profile: z.enum([
+    "full-access",
+    "agent-full-access",
+    "agent-contact-sandbox",
+    "app-trust",
+    "app-install",
+    "app-allow",
+    "owner-command",
+  ]),
   contactId: z.string().optional(),
   chatId: z.string().optional(),
   /** The agent the plan is about; for an app plan, the agent that asked (or "unknown"). */
   agent: z.string(),
   app: z.string().optional(),
+  /** For an operator command: which one, and what it is about. */
+  command: z.string().optional(),
+  target: z.string().optional(),
   raiseExecutorCeiling: z.boolean().optional(),
   expiresAt: z.number(),
   /** Why the request failed, when it did (for example: what changed after the request). */
@@ -660,10 +675,11 @@ export class PermissionsCommands {
       ...(isContactChatGrantPlan(plan) ? { contactId: plan.contactId, chatId: plan.chatId } : {}),
       agent: isContactChatGrantPlan(plan)
         ? plan.executorAgentId
-        : isAppGrantPlan(plan)
+        : isOwnerDescribedPlan(plan)
           ? (request.requester.agentId ?? "unknown")
           : plan.agentId,
       ...(isAppGrantPlan(plan) ? { app: plan.appId } : {}),
+      ...(isOwnerCommandGrantPlan(plan) ? { command: plan.command, target: plan.target } : {}),
       ...(isContactChatGrantPlan(plan) && plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
       expiresAt: request.expiresAt,
       decidedByContactId: request.decidedByContactId,
@@ -672,28 +688,32 @@ export class PermissionsCommands {
       // The grant is read back instead of trusting the status alone.
       applied:
         approvedAndApplied &&
-        (isAppTrustGrantPlan(plan)
-          ? appTrustHeld(plan)
-          : isAppInstallGrantPlan(plan)
-            ? appInstallHeld(plan)
-            : isContactChatGrantPlan(plan)
-              ? dbGetContactChatGrant({
-                  contactId: plan.contactId,
-                  profileSlug: FULL_ACCESS_PROFILE,
-                  scopeType: "chat",
-                  scopeId: plan.chatId,
-                }) !== null &&
-                // A plan that raised the executor is applied only if its ceiling holds admin too.
-                (plan.raiseExecutorCeiling !== true ||
-                  canWithCapabilities(
-                    materializeSubjectCapabilities("agent", plan.executorAgentId),
-                    "admin",
-                    "system",
-                    "*",
-                  ))
-              : plan.profile === "agent-contact-sandbox"
-                ? agentContactSandboxOf(plan.agentId) === "agent"
-                : agentRuntimeProfileOf(plan.agentId) === "full-access"),
+        (isOwnerCommandGrantPlan(plan)
+          ? ownerCommandDefinition(plan.command).held(plan)
+          : isAppTrustGrantPlan(plan)
+            ? appTrustHeld(plan)
+            : isAppInstallGrantPlan(plan)
+              ? appInstallHeld(plan)
+              : isAppAllowGrantPlan(plan)
+                ? appAllowHeld(plan)
+                : isContactChatGrantPlan(plan)
+                  ? dbGetContactChatGrant({
+                      contactId: plan.contactId,
+                      profileSlug: FULL_ACCESS_PROFILE,
+                      scopeType: "chat",
+                      scopeId: plan.chatId,
+                    }) !== null &&
+                    // A plan that raised the executor is applied only if its ceiling holds admin too.
+                    (plan.raiseExecutorCeiling !== true ||
+                      canWithCapabilities(
+                        materializeSubjectCapabilities("agent", plan.executorAgentId),
+                        "admin",
+                        "system",
+                        "*",
+                      ))
+                  : plan.profile === "agent-contact-sandbox"
+                    ? agentContactSandboxOf(plan.agentId) === "agent"
+                    : agentRuntimeProfileOf(plan.agentId) === "full-access"),
       deliveries: deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     };
     if (asJson) {
@@ -701,13 +721,15 @@ export class PermissionsCommands {
       return payload;
     }
     console.log(
-      isAppGrantPlan(plan)
-        ? `${payload.status}: ${plan.profile} for app:${plan.appId}`
-        : isContactChatGrantPlan(plan)
-          ? `${payload.status}: full access for contact:${plan.contactId} in chat:${plan.chatId}`
-          : plan.profile === "agent-contact-sandbox"
-            ? `${payload.status}: contact sandbox for agent:${plan.agentId}`
-            : `${payload.status}: full-access profile for agent:${plan.agentId}`,
+      isOwnerCommandGrantPlan(plan)
+        ? `${payload.status}: ${plan.command} for ${plan.target}`
+        : isAppGrantPlan(plan)
+          ? `${payload.status}: ${plan.profile} for app:${plan.appId}${isAppAllowGrantPlan(plan) ? ` to agent:${plan.agentId}` : ""}`
+          : isContactChatGrantPlan(plan)
+            ? `${payload.status}: full access for contact:${plan.contactId} in chat:${plan.chatId}`
+            : plan.profile === "agent-contact-sandbox"
+              ? `${payload.status}: contact sandbox for agent:${plan.agentId}`
+              : `${payload.status}: full-access profile for agent:${plan.agentId}`,
     );
     if (payload.decidedByContactId)
       console.log(`decided by contact:${payload.decidedByContactId} via ${payload.decidedVia}`);

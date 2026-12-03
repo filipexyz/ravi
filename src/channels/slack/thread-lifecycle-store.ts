@@ -500,6 +500,54 @@ export function completeSlackThreadCreation(input: {
   return requireSlackThreadLifecycle(input.requestId);
 }
 
+/** Prompts of the threads the runtime itself opens to review a PR or to prove a reviewer runtime answers. */
+export const REVIEW_THREAD_PROMPT_PREFIXES = ["Revisão independente: ", "Smoke de revisão: "] as const;
+
+/**
+ * Threads of a review or a smoke that are not finished: the ones the review liveness rule watches. A thread in
+ * `queued`, `root_delivered` or `starting` has no turn yet, and that is exactly what a dead provider looks like.
+ */
+export function listLiveReviewThreadLifecycles(input: { limit?: number } = {}): SlackThreadLifecycleRecord[] {
+  const limit = Math.max(1, Math.min(input.limit ?? 200, 500));
+  const rows = getDb()
+    .prepare(
+      `
+      SELECT *
+      FROM slack_thread_lifecycle
+      WHERE status IN ('queued', 'root_delivered', 'starting', 'open')
+        AND (initial_prompt LIKE ? OR initial_prompt LIKE ?)
+      ORDER BY created_at ASC
+      LIMIT ?
+    `,
+    )
+    .all(
+      `${REVIEW_THREAD_PROMPT_PREFIXES[0]}%`,
+      `${REVIEW_THREAD_PROMPT_PREFIXES[1]}%`,
+      limit,
+    ) as SlackThreadLifecycleRow[];
+  return rows.map(rowToSlackThreadLifecycle);
+}
+
+/** A thread that never started and will not: the runtime gave up on it, with the reason on the record. */
+export function failSlackThreadLifecycle(input: { requestId: string; reason: string; now?: number }): boolean {
+  const now = input.now ?? Date.now();
+  // The schema fence wraps every write of this table: a thread that is being migrated is not written under it.
+  const result = executeWrite(getDb(), (database) =>
+    runThreadMutation(
+      database,
+      `
+        UPDATE slack_thread_lifecycle
+        SET status = 'failed', failure_reason = ?, updated_at = ?
+        WHERE request_id = ? AND status IN ('queued', 'root_delivered', 'starting')
+      `,
+      input.reason.slice(0, 500),
+      now,
+      input.requestId,
+    ),
+  );
+  return result.changes > 0;
+}
+
 export function listPendingSlackThreadCreations(
   input: { now?: number; limit?: number } = {},
 ): SlackThreadLifecycleRecord[] {

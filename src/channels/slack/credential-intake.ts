@@ -13,6 +13,7 @@ import {
   type IntakeRequest,
   type IntakeReceipt,
 } from "../../credentials/intake.js";
+import { logger } from "../../utils/logger.js";
 import type { SlackWebApiClient } from "./client.js";
 import type { SlackSocketEnvelope } from "./types.js";
 
@@ -23,6 +24,65 @@ export const CREDENTIAL_INTAKE_SECRET_BLOCK = `${CREDENTIAL_INTAKE_PREFIX}:secre
 export const CREDENTIAL_INTAKE_SECRET_ACTION = `${CREDENTIAL_INTAKE_PREFIX}:value`;
 export const CREDENTIAL_INTAKE_APP_BLOCK = `${CREDENTIAL_INTAKE_PREFIX}:app_token`;
 export const CREDENTIAL_INTAKE_BOT_BLOCK = `${CREDENTIAL_INTAKE_PREFIX}:bot_token`;
+
+const log = logger.child("channels:slack:credential-intake");
+
+/**
+ * Why an intake interaction was refused. The person always reads the same generic outcome; the operator
+ * reads this, so a refusal is never silent (error inventory E7). No request field, token or secret goes in.
+ */
+export type CredentialIntakeRefusalReason =
+  | "not_direct_socket_mode"
+  | "missing_interaction_fields"
+  | "request_unknown"
+  | "request_account_mismatch"
+  | "request_team_or_user_mismatch"
+  | "actor_not_authorized"
+  | "view_mismatch"
+  | "missing_trigger"
+  | "wrong_channel"
+  | "already_opened"
+  | "request_not_open"
+  | "request_expired"
+  | "modal_not_opened"
+  | "unexpected_interaction"
+  | "slack_tokens_invalid"
+  | "secret_invalid";
+
+export interface CredentialIntakeRefusal {
+  readonly reason: CredentialIntakeRefusalReason;
+  readonly accountId: string;
+  /** Slack's interaction type when it is one the intake handles, "other" otherwise. */
+  readonly interaction: "block_actions" | "view_submission" | "view_closed" | "other";
+  /**
+   * Whether the request id named an intake request that exists (a forged or stale id does not); absent when
+   * the refusal came before the lookup. The report is for diagnosis, not correlation: it carries no request id.
+   */
+  readonly requestFound?: boolean;
+}
+
+/**
+ * Refusals a person causes in normal use (a second click, an invitation that expired or closed, an empty or
+ * oversized field) log at info; the rest at warn, since they point at a forged or broken interaction.
+ */
+const ROUTINE_REFUSALS: ReadonlySet<CredentialIntakeRefusalReason> = new Set<CredentialIntakeRefusalReason>([
+  "already_opened",
+  "request_expired",
+  "request_not_open",
+  "secret_invalid",
+  "slack_tokens_invalid",
+]);
+
+export function credentialIntakeRefusalLevel(reason: CredentialIntakeRefusalReason): "info" | "warn" {
+  return ROUTINE_REFUSALS.has(reason) ? "info" : "warn";
+}
+
+class IntakeDenied extends Error {
+  constructor(readonly reason: CredentialIntakeRefusalReason) {
+    super("INTAKE_DENIED");
+    this.name = "IntakeDenied";
+  }
+}
 
 type Ack = (envelopeId: string, payload?: Record<string, unknown>) => Promise<void> | void;
 type Client = Pick<SlackWebApiClient, "viewsOpen" | "viewsUpdate"> & Partial<Pick<SlackWebApiClient, "postEphemeral">>;
@@ -35,6 +95,8 @@ export interface CredentialIntakeDependencies {
   complete: typeof completeIntakeRequest;
   store: typeof storeIntakeSecret;
   authorize: (request: IntakeRequest, userId: string, instanceId: string) => string | null;
+  /** Receives every refusal; by default the daemon log (operator only). */
+  refused: (refusal: CredentialIntakeRefusal) => void;
 }
 
 const defaultDependencies: CredentialIntakeDependencies = {
@@ -44,6 +106,8 @@ const defaultDependencies: CredentialIntakeDependencies = {
   cancel: cancelIntakeRequest,
   complete: completeIntakeRequest,
   store: storeIntakeSecret,
+  refused: (refusal) =>
+    log[credentialIntakeRefusalLevel(refusal.reason)]("Slack credential intake refused", { ...refusal }),
   authorize: (request, userId, instanceId) => {
     // The human handoff outlives its issuing turn; recheck the agent's current
     // authority, not the expired turn context or a client-supplied capability.
@@ -291,25 +355,23 @@ export async function handleCredentialIntakeEnvelope(input: {
   let openedViewId: string | undefined;
   let feedbackRequest: IntakeRequest | undefined;
   let replayView: Record<string, unknown> | undefined;
+  let requestFound: boolean | undefined;
   const ack = async (response?: Record<string, unknown>) => {
     if (acknowledged) return;
     acknowledged = true;
     if (envelopeId) await input.ack(envelopeId, response);
   };
   try {
-    if (!input.directSocketMode || !requestId || !teamId || !userId) throw new Error("INTAKE_DENIED");
+    if (!input.directSocketMode) throw new IntakeDenied("not_direct_socket_mode");
+    if (!requestId || !teamId || !userId) throw new IntakeDenied("missing_interaction_fields");
     const authorizeRequest = (request: IntakeRequest | null): string => {
-      if (
-        !request ||
-        request.id !== requestId ||
-        request.accountId !== input.accountId ||
-        request.teamId !== teamId ||
-        request.userId !== userId
-      )
-        throw new Error("INTAKE_DENIED");
+      if (!request || request.id !== requestId) throw new IntakeDenied("request_unknown");
+      if (request.accountId !== input.accountId) throw new IntakeDenied("request_account_mismatch");
+      if (request.teamId !== teamId || request.userId !== userId)
+        throw new IntakeDenied("request_team_or_user_mismatch");
       const actorContactId = deps.authorize(request, userId, input.instanceId);
       if (!actorContactId || (request.actorContactId && request.actorContactId !== actorContactId))
-        throw new Error("INTAKE_DENIED");
+        throw new IntakeDenied("actor_not_authorized");
       return actorContactId;
     };
     const existingSubmissionView = (
@@ -319,7 +381,7 @@ export async function handleCredentialIntakeEnvelope(input: {
       // Replays are status reads, not new claims. Validate the persisted human
       // and exact modal before inspecting status, fingerprint or error code.
       if (!viewId || request.viewId !== viewId || request.actorContactId !== actorContactId)
-        throw new Error("INTAKE_DENIED");
+        throw new IntakeDenied("view_mismatch");
       if (request.status === "open") return undefined;
       if (request.status === "stored") {
         return request.fingerprint && /^[a-f0-9]{64}$/.test(request.fingerprint)
@@ -341,8 +403,9 @@ export async function handleCredentialIntakeEnvelope(input: {
       );
     };
     const request = deps.getRequest(requestId);
+    requestFound = request !== null;
     const actorContactId = authorizeRequest(request);
-    if (!request) throw new Error("INTAKE_DENIED");
+    if (!request) throw new IntakeDenied("request_unknown");
     feedbackRequest = request;
     const binding = { accountId: input.accountId, teamId, userId, actorContactId, ...(viewId ? { viewId } : {}) };
     if (kind === "view_closed") {
@@ -351,23 +414,20 @@ export async function handleCredentialIntakeEnvelope(input: {
       return true;
     }
     if (kind === "block_actions" && actionId === CREDENTIAL_INTAKE_OPEN && !viewId) {
-      if (
-        !triggerId ||
-        channelId !== request.channelId ||
-        request.viewId ||
-        request.status !== "open" ||
-        request.expiresAt <= Date.now()
-      )
-        throw new Error("INTAKE_DENIED");
+      if (!triggerId) throw new IntakeDenied("missing_trigger");
+      if (channelId !== request.channelId) throw new IntakeDenied("wrong_channel");
+      if (request.viewId) throw new IntakeDenied("already_opened");
+      if (request.status !== "open") throw new IntakeDenied("request_not_open");
+      if (request.expiresAt <= Date.now()) throw new IntakeDenied("request_expired");
       await ack();
       const result = await input.client.viewsOpen({ triggerId, view: buildCredentialIntakeModal(request) });
       openedViewId = string(result.view?.id);
-      if (!result.ok || !openedViewId) throw new Error("INTAKE_DENIED");
+      if (!result.ok || !openedViewId) throw new IntakeDenied("modal_not_opened");
       deps.bindView(requestId, binding, openedViewId);
       return true;
     }
     if (kind !== "view_submission" || callbackId !== CREDENTIAL_INTAKE_SUBMIT || !viewId)
-      throw new Error("INTAKE_DENIED");
+      throw new IntakeDenied("unexpected_interaction");
     replayView = existingSubmissionView(request, actorContactId);
     if (replayView) {
       secret = undefined;
@@ -378,12 +438,13 @@ export async function handleCredentialIntakeEnvelope(input: {
     }
     const target = normalizeIntakeTarget(request.target);
     if (target.kind === "connection" && target.provider === "slack") {
-      if (!appToken || !botToken || appToken.length > 3000 || botToken.length > 3000) throw new Error("INTAKE_DENIED");
+      if (!appToken || !botToken || appToken.length > 3000 || botToken.length > 3000)
+        throw new IntakeDenied("slack_tokens_invalid");
       secret = JSON.stringify({ appToken, botToken });
       appToken = undefined;
       botToken = undefined;
     }
-    if (!secret || secret.length > 8192) throw new Error("INTAKE_DENIED");
+    if (!secret || secret.length > 8192) throw new IntakeDenied("secret_invalid");
     let claimed: IntakeRequest;
     try {
       claimed = deps.claim(requestId, binding);
@@ -428,6 +489,19 @@ export async function handleCredentialIntakeEnvelope(input: {
     secret = undefined;
     appToken = undefined;
     botToken = undefined;
+    if (error instanceof IntakeDenied) {
+      try {
+        deps.refused({
+          reason: error.reason,
+          accountId: input.accountId,
+          interaction:
+            kind === "block_actions" || kind === "view_submission" || kind === "view_closed" ? kind : "other",
+          ...(requestFound === undefined ? {} : { requestFound }),
+        });
+      } catch {
+        // no-cause: reporting a refusal to the operator never changes what the person reads.
+      }
+    }
     const failureState =
       (error instanceof IntakeError && error.code === "INTAKE_RECONCILIATION_REQUIRED") ||
       (storeStarted && !(error instanceof IntakeError))

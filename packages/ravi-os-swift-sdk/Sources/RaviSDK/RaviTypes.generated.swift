@@ -1600,6 +1600,32 @@ public struct AgentsUpdateReturn: Codable, Sendable {
   }
 }
 
+public struct AppsAllowOptions: Codable, Sendable {
+  public var agent: String?
+  public var execute: Bool?
+
+  public init(agent: String? = nil, execute: Bool? = nil) {
+    self.agent = agent
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsAllowReturn = RaviJSON
+
 public struct AppsCheckReturn: Codable, Sendable {
   public var checked: Double
   public var ok: Bool
@@ -1689,6 +1715,134 @@ public struct AppsGuideReturn: Codable, Sendable {
     case skillGate = "skillGate"
   }
 }
+
+public struct AppsHooksListOptions: Codable, Sendable {
+  public var agent: String?
+  public var limit: String?
+  public var offset: String?
+
+  public init(agent: String? = nil, limit: String? = nil, offset: String? = nil) {
+    self.agent = agent
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AppsHooksListReturn: Codable, Sendable {
+  public var bindings: [RaviJSON]
+  public var declared: [RaviJSON]
+  public var pagination: RaviJSON
+  public var total: Double
+
+  public init(bindings: [RaviJSON], declared: [RaviJSON], pagination: RaviJSON, total: Double) {
+    self.bindings = bindings
+    self.declared = declared
+    self.pagination = pagination
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case bindings = "bindings"
+    case declared = "declared"
+    case pagination = "pagination"
+    case total = "total"
+  }
+}
+
+public struct AppsHooksOffOptions: Codable, Sendable {
+  public var agent: String?
+  public var hook: String?
+
+  public init(agent: String? = nil, hook: String? = nil) {
+    self.agent = agent
+    self.hook = hook
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case hook = "hook"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.hook {
+      body["hook"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AppsHooksOffReturn: Codable, Sendable {
+  public var agent: RaviJSON
+  public var app: String
+  public var hook: RaviJSON
+  public var removed: Double
+
+  public init(agent: RaviJSON, app: String, hook: RaviJSON, removed: Double) {
+    self.agent = agent
+    self.app = app
+    self.hook = hook
+    self.removed = removed
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case app = "app"
+    case hook = "hook"
+    case removed = "removed"
+  }
+}
+
+public struct AppsHooksOnOptions: Codable, Sendable {
+  public var agent: String?
+  public var execute: Bool?
+  public var hook: String?
+
+  public init(agent: String? = nil, execute: Bool? = nil, hook: String? = nil) {
+    self.agent = agent
+    self.execute = execute
+    self.hook = hook
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case execute = "execute"
+    case hook = "hook"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.hook {
+      body["hook"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsHooksOnReturn = RaviJSON
 
 public struct AppsImportCliOptions: Codable, Sendable {
   public var description: String?
@@ -1830,6 +1984,32 @@ public struct AppsImportCliReturn: Codable, Sendable {
     case warnings = "warnings"
   }
 }
+
+public struct AppsIndexSignOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var key: String?
+
+  public init(execute: Bool? = nil, key: String? = nil) {
+    self.execute = execute
+    self.key = key
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case key = "key"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.key {
+      body["key"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsIndexSignReturn = RaviJSON
 
 public struct AppsInstallOptions: Codable, Sendable {
   public var allow: String?
@@ -2013,10 +2193,10 @@ public struct AppsRevokeOptions: Codable, Sendable {
 public struct AppsRevokeReturn: Codable, Sendable {
   public var agent: String
   public var changed: Bool
-  public var exposedTo: [String]
+  public var exposedTo: [String]?
   public var id: String
 
-  public init(agent: String, changed: Bool, exposedTo: [String], id: String) {
+  public init(agent: String, changed: Bool, exposedTo: [String]? = nil, id: String) {
     self.agent = agent
     self.changed = changed
     self.exposedTo = exposedTo
@@ -2030,6 +2210,26 @@ public struct AppsRevokeReturn: Codable, Sendable {
     case id = "id"
   }
 }
+
+public struct AppsRollbackOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsRollbackReturn = RaviJSON
 
 public struct AppsRunOptions: Codable, Sendable {
   public var execute: Bool?
@@ -2347,6 +2547,38 @@ public struct AppsUntrustReturn: Codable, Sendable {
     case trusted = "trusted"
   }
 }
+
+public struct AppsUpdateOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var now: Bool?
+  public var version: String?
+
+  public init(execute: Bool? = nil, now: Bool? = nil, version: String? = nil) {
+    self.execute = execute
+    self.now = now
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case now = "now"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.now {
+      body["now"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsUpdateReturn = RaviJSON
 
 public struct AppsVerifyReturn: Codable, Sendable {
   public var apps: [RaviJSON]
@@ -7213,6 +7445,66 @@ public struct BasesViewsUpdateReturn: Codable, Sendable {
     case view = "view"
   }
 }
+
+public struct BridgeEnrollOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias BridgeEnrollReturn = RaviJSON
+
+public struct BridgeInitOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias BridgeInitReturn = RaviJSON
+
+public struct BridgeRevokeOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias BridgeRevokeReturn = RaviJSON
 
 public struct BridgesCreateOptions: Codable, Sendable {
   public var allow: String?
@@ -16776,6 +17068,44 @@ public struct DaemonUpdateReturn: Codable, Sendable {
   }
 }
 
+public struct DbPruneOptions: Codable, Sendable {
+  public var checkpoint: Bool?
+  public var dryRun: Bool?
+  public var execute: Bool?
+  public var vacuum: Bool?
+
+  public init(checkpoint: Bool? = nil, dryRun: Bool? = nil, execute: Bool? = nil, vacuum: Bool? = nil) {
+    self.checkpoint = checkpoint
+    self.dryRun = dryRun
+    self.execute = execute
+    self.vacuum = vacuum
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case checkpoint = "checkpoint"
+    case dryRun = "dryRun"
+    case execute = "execute"
+    case vacuum = "vacuum"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.checkpoint {
+      body["checkpoint"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.vacuum {
+      body["vacuum"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias DbPruneReturn = RaviJSON
+
 public struct DecisionsAnswerOptions: Codable, Sendable {
   public var by: String?
   public var execute: Bool?
@@ -26317,6 +26647,7 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
   public var app: String?
   public var applied: Bool
   public var chatId: String?
+  public var command: String?
   public var contactId: String?
   public var decidedByContactId: RaviJSON
   public var decidedVia: RaviJSON
@@ -26327,12 +26658,14 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
   public var reason: RaviJSON?
   public var requestId: String
   public var status: String
+  public var target: String?
 
-  public init(agent: String, app: String? = nil, applied: Bool, chatId: String? = nil, contactId: String? = nil, decidedByContactId: RaviJSON, decidedVia: RaviJSON, deliveries: [RaviJSON], expiresAt: Double, profile: String, raiseExecutorCeiling: Bool? = nil, reason: RaviJSON? = nil, requestId: String, status: String) {
+  public init(agent: String, app: String? = nil, applied: Bool, chatId: String? = nil, command: String? = nil, contactId: String? = nil, decidedByContactId: RaviJSON, decidedVia: RaviJSON, deliveries: [RaviJSON], expiresAt: Double, profile: String, raiseExecutorCeiling: Bool? = nil, reason: RaviJSON? = nil, requestId: String, status: String, target: String? = nil) {
     self.agent = agent
     self.app = app
     self.applied = applied
     self.chatId = chatId
+    self.command = command
     self.contactId = contactId
     self.decidedByContactId = decidedByContactId
     self.decidedVia = decidedVia
@@ -26343,6 +26676,7 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
     self.reason = reason
     self.requestId = requestId
     self.status = status
+    self.target = target
   }
 
   enum CodingKeys: String, CodingKey {
@@ -26350,6 +26684,7 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
     case app = "app"
     case applied = "applied"
     case chatId = "chatId"
+    case command = "command"
     case contactId = "contactId"
     case decidedByContactId = "decidedByContactId"
     case decidedVia = "decidedVia"
@@ -26360,6 +26695,7 @@ public struct PermissionsRequestStatusReturn: Codable, Sendable {
     case reason = "reason"
     case requestId = "requestId"
     case status = "status"
+    case target = "target"
   }
 }
 

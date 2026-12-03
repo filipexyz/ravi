@@ -7,7 +7,12 @@
 import { z } from "zod";
 import { AppRequestPlanError } from "../apps/owner-request.js";
 import { GrantRequestError, previewGrantRequest, requestGrant } from "../permissions/grant-requests/service.js";
-import type { AppInstallGrantPlan, AppTrustGrantPlan } from "../permissions/grant-requests/types.js";
+import type {
+  AppAllowGrantPlan,
+  AppInstallGrantPlan,
+  AppTrustGrantPlan,
+  OwnerCommandGrantPlan,
+} from "../permissions/grant-requests/types.js";
 import {
   CONTRACT_EXIT_POLICY,
   CONTRACT_EXIT_USAGE,
@@ -26,8 +31,21 @@ export const appsOwnerRequestReturnSchema = z.object({
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
-  profile: z.enum(["app-trust", "app-install"]),
+  profile: z.enum(["app-trust", "app-install", "app-allow"]),
   app: z.string(),
+  deliveries: z.array(z.object({ contactId: z.string(), channel: z.string() })),
+  hints: z.array(z.string()),
+});
+
+/** A pending owner request for an operator command (`bridge enroll`, `apps index sign`, ...). */
+export const ownerCommandRequestReturnSchema = z.object({
+  status: z.literal("pending"),
+  requestId: z.string(),
+  reused: z.boolean(),
+  expiresAt: z.number(),
+  profile: z.literal("owner-command"),
+  command: z.string(),
+  target: z.string(),
   deliveries: z.array(z.object({ contactId: z.string(), channel: z.string() })),
   hints: z.array(z.string()),
 });
@@ -50,25 +68,39 @@ const APP_REQUEST_ERROR_CODES: Record<GrantRequestError["code"], string> = {
 };
 
 const APP_REQUEST_NEXT_STEP: Record<GrantRequestError["code"], string> = {
-  already_held: "Nothing was requested: it is already in place. Use the app.",
+  already_held: "Nothing was requested: it is already in place.",
   recently_rejected:
     "Nothing was requested. The owner said no; do not ask again until the window ends or something changed, and tell the person who asked.",
   no_adapter:
-    "Nothing was requested. No channel that reaches the owner is connected to this runtime; the operator can still run `ravi apps trust|install` from a terminal.",
+    "Nothing was requested. No channel that reaches the owner is connected to this runtime; the operator can still run the command from a terminal.",
   no_eligible_grantor:
-    "Nothing was requested. The installation needs an owner (a contact tagged permission-owner that holds admin) reachable on a connected channel; the operator can still run `ravi apps trust|install` from a terminal.",
+    "Nothing was requested. The installation needs an owner (a contact tagged permission-owner that holds admin) reachable on a connected channel; the operator can still run the command from a terminal.",
   undeliverable: "Nothing was requested. The owner exists but the message did not go out; retry in a minute.",
 };
 
 /** Offer an app plan to the owner (or show the plan without --execute). */
 export async function sendAppOwnerRequest(
   op: string,
-  plan: AppTrustGrantPlan | AppInstallGrantPlan,
+  plan: AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan,
   options: { asJson?: boolean; execute: boolean },
 ) {
+  return sendOwnerRequest(op, plan, options);
+}
+
+/**
+ * Offer any owner-described plan to the installation owner (or show the plan
+ * without --execute). The command neither runs nor is refused from a turn.
+ */
+export async function sendOwnerRequest(
+  op: string,
+  plan: AppTrustGrantPlan | AppInstallGrantPlan | AppAllowGrantPlan | OwnerCommandGrantPlan,
+  options: { asJson?: boolean; execute: boolean },
+) {
+  const isCommand = plan.profile === "owner-command";
   const mapError = (error: unknown): never => {
     if (!(error instanceof GrantRequestError)) throw error;
-    return contractFail(op, APP_REQUEST_ERROR_CODES[error.code], error.message, {
+    const code = APP_REQUEST_ERROR_CODES[error.code];
+    return contractFail(op, isCommand ? code.replace(/^APP_/, "OWNER_") : code, error.message, {
       asJson: options.asJson,
       exitCode: error.code === "undeliverable" ? 1 : CONTRACT_EXIT_POLICY,
       diagnostic: errorDiagnostic(error, { operation: op }),
@@ -110,7 +142,7 @@ export async function sendAppOwnerRequest(
     reused: result.reused,
     expiresAt: result.request.expiresAt,
     profile: plan.profile,
-    app: plan.appId,
+    ...(plan.profile === "owner-command" ? { command: plan.command, target: plan.target } : { app: plan.appId }),
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
       `Asked the owner on ${[...new Set(result.deliveries.map((delivery) => delivery.channel))].join(", ")}. Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
@@ -119,7 +151,7 @@ export async function sendAppOwnerRequest(
   if (options.asJson) printJson(payload);
   else {
     console.log(
-      `${payload.reused ? "already pending" : "requested"}: ${plan.profile} for app:${plan.appId}, request ${payload.requestId}`,
+      `${payload.reused ? "already pending" : "requested"}: ${plan.profile === "owner-command" ? `${plan.command} for ${plan.target}` : `${plan.profile} for app:${plan.appId}`}, request ${payload.requestId}`,
     );
     for (const hint of payload.hints) console.log(hint);
   }

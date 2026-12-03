@@ -1,18 +1,9 @@
 import { afterAll, describe, expect, it, mock } from "bun:test";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => mock.restore());
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Entrypoint: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../../nats.js", () => ({
   connectNats: mock(async () => {}),

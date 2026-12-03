@@ -1,3 +1,4 @@
+import { type AddressInfo, createServer } from "node:net";
 import { describe, expect, it, mock } from "bun:test";
 import { mapExecutionErrorToContractError } from "../../cli/agent-contract.js";
 import { SlackApiError, SlackTransportError, SlackWebApiClient, slackApiErrorCode } from "./client.js";
@@ -58,19 +59,106 @@ describe("Slack Web API client", () => {
       expect(await client.authTest().catch((caught: unknown) => caught)).toBe(original);
     });
 
-    it("reads Bun's own refusal on a real connection to a closed port", async () => {
+    it("reads Bun's own refusal on a real connection to a port that was just closed", async () => {
+      // A port this test opened and closed itself: the refusal does not depend on what the machine filters.
+      const server = createServer();
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
       const client = new SlackWebApiClient({
         appToken: "app-credential",
         botToken: "bot-credential",
-        apiBaseUrl: "http://127.0.0.1:1/api",
+        apiBaseUrl: `http://127.0.0.1:${port}/api`,
       });
 
-      const error = await client.authTest().catch((caught: unknown) => caught);
+      const error = await client.authTest({ signal: AbortSignal.timeout(3_000) }).catch((caught: unknown) => caught);
 
       expect(error).toBeInstanceOf(SlackTransportError);
       expect((error as Error).message).toMatch(
-        /^Slack auth\.test: no connection to 127\.0\.0\.1:1 \((?:ConnectionRefused|FailedToOpenSocket|ECONNREFUSED)\); nothing was sent\.$/,
+        new RegExp(
+          `^Slack auth\\.test: no connection to 127\\.0\\.0\\.1:${port} \\((?:ConnectionRefused|FailedToOpenSocket|ECONNREFUSED)\\); nothing was sent\\.$`,
+        ),
       );
+    }, 5_000);
+
+    it("reaches a command as SLACK_UNREACHABLE, retryable and never run", async () => {
+      const client = new SlackWebApiClient({
+        appToken: "app-credential",
+        botToken: "bot-credential",
+        fetchImpl: failingFetch(refused()),
+      });
+
+      const error = await client.postMessage({ channel: "C1", text: "hello" }).catch((caught: unknown) => caught);
+      const contract = mapExecutionErrorToContractError("slack send", error);
+
+      expect(contract.code).toBe("SLACK_UNREACHABLE");
+      expect(contract.envelope().error).toMatchObject({ retryable: true, transient: true, mayHaveRun: false });
+    });
+
+    it("says the upload went up but was not shared when the last step never reached Slack", async () => {
+      const fetchImpl = mock(async (url: string | URL | Request) => {
+        const target = String(url);
+        if (target.endsWith("/files.getUploadURLExternal")) {
+          return jsonResponse({ ok: true, upload_url: "https://files.slack.com/upload/v1/ABC", file_id: "F1" });
+        }
+        if (target.startsWith("https://files.slack.com/upload/")) return new Response("OK");
+        throw refused();
+      }) as unknown as typeof fetch;
+      const client = new SlackWebApiClient({ appToken: "app-credential", botToken: "bot-credential", fetchImpl });
+
+      const error = await client
+        .uploadTextFile({ channel: "C1", filename: "a.txt", content: "a" })
+        .catch((caught: unknown) => caught);
+
+      expect((error as Error).message).toBe(
+        "Slack files.completeUploadExternal: no connection to slack.com (ConnectionRefused); the file content was uploaded but not shared, and a retry uploads it again.",
+      );
+      const contract = mapExecutionErrorToContractError("slack upload", error);
+      expect(contract.envelope().error).toMatchObject({ retryable: true, mayHaveRun: true });
+    });
+
+    it("names the Hub's host when the download goes through its proxy", async () => {
+      const client = new SlackWebApiClient({
+        appToken: "app-credential",
+        botToken: "bot-credential",
+        fileProxyUrl: "https://hub.test/api/runtime/v1/slack/files",
+        fetchImpl: failingFetch(refused()),
+      });
+
+      const error = await client
+        .downloadFile({ url: "https://files.slack.com/files-pri/T1-F1/a.png", maxBytes: 10 })
+        .catch((caught: unknown) => caught);
+
+      expect((error as Error).message).toBe(
+        "Slack files.download: no connection to hub.test (ConnectionRefused); nothing was sent.",
+      );
+    });
+
+    it("names a file upload and a file download that never reached their host", async () => {
+      const calls: string[] = [];
+      const fetchImpl = mock(async (url: string | URL | Request) => {
+        calls.push(String(url));
+        if (String(url).endsWith("/files.getUploadURLExternal")) {
+          return jsonResponse({ ok: true, upload_url: "https://files.slack.com/upload/v1/ABC?token=x", file_id: "F1" });
+        }
+        throw refused();
+      }) as unknown as typeof fetch;
+      const client = new SlackWebApiClient({ appToken: "app-credential", botToken: "bot-credential", fetchImpl });
+
+      const download = await client
+        .downloadFile({ url: "https://files.slack.com/files-pri/T1-F1/a.png", maxBytes: 10 })
+        .catch((caught: unknown) => caught);
+      expect((download as Error).message).toBe(
+        "Slack files.download: no connection to files.slack.com (ConnectionRefused); nothing was sent.",
+      );
+
+      const upload = await client
+        .uploadTextFile({ channel: "C1", filename: "a.txt", content: "a" })
+        .catch((caught: unknown) => caught);
+      expect((upload as Error).message).toBe(
+        "Slack files.upload: no connection to files.slack.com (ConnectionRefused); nothing was sent.",
+      );
+      expect(JSON.stringify(calls)).toContain("files.getUploadURLExternal");
     });
   });
 

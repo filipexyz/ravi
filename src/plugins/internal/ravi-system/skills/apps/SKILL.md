@@ -65,20 +65,31 @@ testando o router.
 
 Apps de terceiros chegam pela loja oficial (indice assinado em
 `filipexyz/ravi-apps`). Instalar e confiar sao decisoes do dono, mas ninguem
-precisa de terminal: de um turno, `ravi apps install --from <pasta absoluta>
-[--allow <agente>] [--trust] --execute` e `ravi apps trust <id> --execute`
-pedem ao dono no canal dele (cartao no Slack, "aprovo" no WhatsApp) e devolvem
-`pending` com o id do pedido; acompanhe com `ravi permissions request-status
-<id>`. `uninstall`, `revoke` e `untrust` so tiram poder e rodam direto do
-turno. `update`, `rollback` e `allow` ainda saem `APP_STORE_OPERATOR_ONLY`
-(exit 3) ate ganharem o mesmo pedido ao dono. O agente pode procurar e conferir:
+precisa de terminal. De um turno, estes comandos pedem ao dono no canal dele
+(cartao no Slack, "aprovo" no WhatsApp) e devolvem `pending` com o id do
+pedido; acompanhe com `ravi permissions request-status <id>`:
+
+- `ravi apps install <id> [--allow <agente>] --execute` (indice oficial: a
+  versao e baixada e conferida no pedido, e a aprovacao aplica exatamente ela)
+- `ravi apps install --from <pasta absoluta> [--allow <agente>] [--trust] --execute`
+- `ravi apps update <id> [--version <v>] [--now] --execute` (`--now` pula a
+  espera de 24 h e aparece no cartao do dono)
+- `ravi apps rollback <id> --execute` (volta para a versao anterior guardada)
+- `ravi apps trust <id> --execute`
+- `ravi apps allow <id> --agent <agente> --execute` (o agente tem que existir)
+
+Sem `--execute` voce ve o plano e quem seria perguntado, e ninguem e
+perguntado. `uninstall`, `revoke` e `untrust` so tiram poder e rodam direto do
+turno; atencao: `uninstall` tira o app de todos os agentes (vai para a lixeira
+da loja, so o operador restaura) e deixa um evento de auditoria com quem fez,
+sem avisar ninguem; avise o dono voce mesmo. O agente pode procurar e conferir:
 
 ```bash
 ravi apps search [texto] --json
 ravi apps verify [app-id] --json
 ```
 
-O operador instala e escolhe quem ve:
+Do terminal do operador os mesmos comandos aplicam direto:
 
 ```bash
 ravi apps install <app-id>                 # plano, exit 3
@@ -87,8 +98,9 @@ ravi apps allow <app-id> --agent <agent> --execute
 ```
 
 - App instalado pela loja fica invisivel para todo agente ate `apps allow`,
-  mesmo com `full-access` ou `use:app:*`. Se um app da loja "sumiu", peca ao
-  operador para rodar `ravi apps verify` e `ravi apps allow`.
+  mesmo com `full-access` ou `use:app:*`. Se um app da loja "sumiu", rode
+  `ravi apps verify <id>` e peca com `ravi apps allow <id> --agent <agente>
+  --execute` (o dono aprova no canal).
 - O indice so aceita apps `compose`: todo comando e o proprio `ravi`, e o
   codigo do app roda como operacao `script` no sandbox (QuickJS em
   WebAssembly, sem disco, rede, ambiente ou processos). O app nunca faz mais
@@ -280,6 +292,38 @@ Ao importar um grupo `ravi <group>`, o importer pode inferir
 `execute:group:<group>`, mas essa lista continua sendo um teto solicitado e
 deve ser revisada.
 
+## Gancho De Prompt (`hooks.prompt`)
+
+Um app pode colocar blocos nomeados em todo turno de um agente: regras do
+cliente, estado de um pedido, contexto do CRM. Declare no manifesto uma operação
+`cli` (não mutating) e aponte o gancho para ela:
+
+```json
+"operations": { "crm.hooks.prompt": { "interface": "cli", "command": "bun ./hook.ts" } },
+"hooks": { "prompt": { "operation": "crm.hooks.prompt", "timeoutMs": 1500, "order": 100 } }
+```
+
+O comando lê no stdin um JSON `ravi.app.hook.prompt.request/v1` (texto do turno,
+agente, sessão, chat e ator) e escreve no stdout
+`{"schema":"ravi.app.hook.prompt.response/v1","blocks":[{"name":"regras","text":"..."}]}`.
+Roda sem shell, na pasta do app, com ambiente mínimo (sem `RAVI_*` e sem
+credencial) e HOME na própria pasta. Tempo máximo 5000 ms; falha nunca derruba o
+turno: o modelo lê `[app <id> indisponível neste turno: <motivo>]`.
+
+- Ligar: `ravi apps hooks on <app> --agent <id> --execute`. Do terminal do
+  operador aplica na hora; de um turno vira pedido ao dono da instalação, que
+  aprova no canal. Agente nunca liga sozinho.
+- A aprovação fica presa ao sha256 do manifesto e ao comando: editou o app, o
+  gancho para (`APP_HOOK_MANIFEST_CHANGED`) até ligar de novo.
+- Desligar: `ravi apps hooks off <app> [--agent <id>]` vale na hora.
+- Ver: `ravi apps hooks list --json` e, por sessão,
+  `ravi sessions trace <sessão> --only apps` (o que cada app injetou, tempo e erro).
+- A operação do gancho é reservada: `ravi apps run` recusa
+  (`APP_OPERATION_RESERVED`).
+
+O texto do bloco entra com peso de instrução do operador, em todo turno, inclusive
+de contato externo: o app vê a conversa inteira. Ligue só app em que confia.
+
 ## Composicao De Apps
 
 Um app pode oferecer um servico a outros apps (`provides`) e declarar os
@@ -376,6 +420,7 @@ e chamado por outros, avise-os antes: passam a ser recusados ate declarar
 ```bash
 ravi specs get apps/manifest --mode rules --json
 ravi specs get apps/router --mode rules --json
+ravi specs get apps/hooks --mode rules --json
 ravi specs get apps/cli --mode rules --json
 ravi specs get apps/ui --mode rules --json
 ravi specs get apps/scaffold --mode rules --json

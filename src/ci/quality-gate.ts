@@ -23,7 +23,11 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
   "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
   // The full loop of a native WhatsApp line (real components, fake WhatsApp server): its harness changes with it.
-  "src/whatsapp-native-loop/": ["src/whatsapp-native-loop/full-loop.test.ts"],
+  "src/whatsapp-native-loop/": [
+    "src/whatsapp-native-loop/full-loop.test.ts",
+    // An app is told about a finished tool call through the real host loop (tool-after hook).
+    "src/whatsapp-native-loop/app-tool-after.test.ts",
+  ],
   "src/channels/": [
     // The full loop of a native WhatsApp line, end to end with the real components and a fake WhatsApp server.
     "src/whatsapp-native-loop/full-loop.test.ts",
@@ -100,6 +104,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/backend.test.ts",
     "src/channels/health.test.ts",
     "src/channels/outbound-consumer.test.ts",
+    // CHANNEL_OUTBOUND deleted under a live process: the ready cache is invalidated and the stream recreated (real nats-server).
+    "src/channels/outbound-stream-recovery.test.ts",
     // Durable outbound publish outbox: retry/backoff, retention and burst coalescing.
     "src/channels/outbound-publish-outbox.test.ts",
     // The router of the three outbound media producers: who sends the file, what is refused, what the sender is told.
@@ -276,6 +282,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/backend.test.ts",
     "src/channels/runtime-events.test.ts",
     "src/router/router.test.ts",
+    // TTL prune: batches, yield, and the row budget an approved prune passes (maxRows).
+    "src/router/ttl-prune.test.ts",
     // Ravi's send record: the provider ids its own accounts sent, read to tell an agent account from a person.
     "src/router/channel-sent-messages.test.ts",
     "src/router/chat-schema.test.ts",
@@ -322,6 +330,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    // The host loop fires the tool-after app hook after tool.end, never awaited (real loop, deterministic agent).
+    "src/whatsapp-native-loop/app-tool-after.test.ts",
+    // A live runtime counts its compactions so an app's prompt-hook block goes whole again after one.
+    "src/runtime/compaction-epoch.test.ts",
     // What a failed turn says: the person's sentence and reason, the operator's note, the provider vs internal split.
     "src/runtime/public-failure.test.ts",
     "src/runtime/person-failure-sentence.test.ts",
@@ -545,6 +557,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/permissions/grant-requests/service.test.ts",
     // App install and trust approved by the owner in the channel, never a terminal.
     "src/permissions/grant-requests/app-requests.test.ts",
+    // Operator commands (bridge, index signing) approved by the owner in the channel.
+    "src/permissions/grant-requests/owner-command-requests.test.ts",
     "src/approval/service.test.ts",
     "src/approval/grantor.test.ts",
     "src/approval/decision.test.ts",
@@ -554,10 +568,18 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/delivery-queue-pending-approval.test.ts",
   ],
   "src/apps/": [
+    // App hooks: the manifest, the runner and the tool-after request/trace contract.
+    "src/apps/hooks/tool-after.test.ts",
+    "src/apps/hooks/tool-after-owner-command.test.ts",
+    // Prompt hooks of apps: the cache, the one-line form of an unchanged block and the response parser.
+    "src/apps/hooks/hook-cache.test.ts",
+    "src/apps/hooks/prompt-preamble.test.ts",
     "src/apps/permissions.test.ts",
     "src/apps/restricted-turn.test.ts",
     "src/permissions/grant-requests/app-requests.test.ts",
     "src/cli/commands/apps-owner-request.test.ts",
+    "src/permissions/grant-requests/owner-command-requests.test.ts",
+    "src/cli/commands/owner-command-cli.test.ts",
     "src/apps/router.test.ts",
     "src/apps/youtube/client.test.ts",
     "src/apps/youtube/credential-authority.test.ts",

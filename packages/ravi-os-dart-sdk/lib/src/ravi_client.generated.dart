@@ -20,6 +20,7 @@ class RaviClient {
   AudioNamespace get audio => AudioNamespace(_transport);
   AuthorityNamespace get authority => AuthorityNamespace(_transport);
   BasesNamespace get bases => BasesNamespace(_transport);
+  BridgeNamespace get bridge => BridgeNamespace(_transport);
   BridgesNamespace get bridges => BridgesNamespace(_transport);
   BugNamespace get bug => BugNamespace(_transport);
   CalendarsNamespace get calendars => CalendarsNamespace(_transport);
@@ -35,6 +36,7 @@ class RaviClient {
   CrmNamespace get crm => CrmNamespace(_transport);
   CronNamespace get cron => CronNamespace(_transport);
   DaemonNamespace get daemon => DaemonNamespace(_transport);
+  DbNamespace get db => DbNamespace(_transport);
   DecisionsNamespace get decisions => DecisionsNamespace(_transport);
   DevinNamespace get devin => DevinNamespace(_transport);
   EvalNamespace get eval => EvalNamespace(_transport);
@@ -566,6 +568,22 @@ class AppsNamespace {
 
   final RaviTransport _transport;
 
+  AppsHooksNamespace get hooks => AppsHooksNamespace(_transport);
+
+  AppsIndexNamespace get index => AppsIndexNamespace(_transport);
+
+  Future<AppsAllowReturn> allow(String id, AppsAllowOptions options) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "allow",
+      body: requestBody,
+      decode: appsAllowReturnFromJson,
+    );
+  }
+
   Future<AppsCheckReturn> check([String? id]) async {
     final requestBody = <String, RaviJson>{};
     if (id != null) {
@@ -664,7 +682,7 @@ class AppsNamespace {
     );
   }
 
-  Future<AppsRevokeReturn> revoke(String id, [AppsRevokeOptions options = const AppsRevokeOptions()]) async {
+  Future<AppsRevokeReturn> revoke(String id, AppsRevokeOptions options) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);
     options.encodeBody(requestBody);
@@ -673,6 +691,18 @@ class AppsNamespace {
       command: "revoke",
       body: requestBody,
       decode: appsRevokeReturnFromJson,
+    );
+  }
+
+  Future<AppsRollbackReturn> rollback(String id, [AppsRollbackOptions options = const AppsRollbackOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "rollback",
+      body: requestBody,
+      decode: appsRollbackReturnFromJson,
     );
   }
 
@@ -765,6 +795,18 @@ class AppsNamespace {
     );
   }
 
+  Future<AppsUpdateReturn> update(String id, [AppsUpdateOptions options = const AppsUpdateOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps"],
+      command: "update",
+      body: requestBody,
+      decode: appsUpdateReturnFromJson,
+    );
+  }
+
   Future<AppsVerifyReturn> verify([String? id]) async {
     final requestBody = <String, RaviJson>{};
     if (id != null) {
@@ -775,6 +817,65 @@ class AppsNamespace {
       command: "verify",
       body: requestBody,
       decode: appsVerifyReturnFromJson,
+    );
+  }
+}
+
+class AppsHooksNamespace {
+  const AppsHooksNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<AppsHooksListReturn> list([AppsHooksListOptions options = const AppsHooksListOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps", "hooks"],
+      command: "list",
+      body: requestBody,
+      decode: appsHooksListReturnFromJson,
+    );
+  }
+
+  Future<AppsHooksOffReturn> off(String app, [AppsHooksOffOptions options = const AppsHooksOffOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["app"] = RaviJson.from(app);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps", "hooks"],
+      command: "off",
+      body: requestBody,
+      decode: appsHooksOffReturnFromJson,
+    );
+  }
+
+  Future<AppsHooksOnReturn> on(String app, [AppsHooksOnOptions options = const AppsHooksOnOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["app"] = RaviJson.from(app);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps", "hooks"],
+      command: "on",
+      body: requestBody,
+      decode: appsHooksOnReturnFromJson,
+    );
+  }
+}
+
+class AppsIndexNamespace {
+  const AppsIndexNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<AppsIndexSignReturn> sign(String file, [AppsIndexSignOptions options = const AppsIndexSignOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["file"] = RaviJson.from(file);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["apps", "index"],
+      command: "sign",
+      body: requestBody,
+      decode: appsIndexSignReturnFromJson,
     );
   }
 }
@@ -1653,6 +1754,47 @@ class BasesViewsNamespace {
       command: "update",
       body: requestBody,
       decode: basesViewsUpdateReturnFromJson,
+    );
+  }
+}
+
+class BridgeNamespace {
+  const BridgeNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<BridgeEnrollReturn> enroll(String file, [BridgeEnrollOptions options = const BridgeEnrollOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["file"] = RaviJson.from(file);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["bridge"],
+      command: "enroll",
+      body: requestBody,
+      decode: bridgeEnrollReturnFromJson,
+    );
+  }
+
+  Future<BridgeInitReturn> init([BridgeInitOptions options = const BridgeInitOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["bridge"],
+      command: "init",
+      body: requestBody,
+      decode: bridgeInitReturnFromJson,
+    );
+  }
+
+  Future<BridgeRevokeReturn> revoke(String id, [BridgeRevokeOptions options = const BridgeRevokeOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["bridge"],
+      command: "revoke",
+      body: requestBody,
+      decode: bridgeRevokeReturnFromJson,
     );
   }
 }
@@ -4643,6 +4785,23 @@ class DaemonNamespace {
       command: "update",
       body: requestBody,
       decode: daemonUpdateReturnFromJson,
+    );
+  }
+}
+
+class DbNamespace {
+  const DbNamespace(this._transport);
+
+  final RaviTransport _transport;
+
+  Future<DbPruneReturn> prune([DbPruneOptions options = const DbPruneOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["db"],
+      command: "prune",
+      body: requestBody,
+      decode: dbPruneReturnFromJson,
     );
   }
 }

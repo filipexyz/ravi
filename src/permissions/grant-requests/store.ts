@@ -143,6 +143,15 @@ export function findRecentlyRejectedGrantRequest(plan: GrantRequestPlan, since: 
  * An identical ask that is still open: same contact, chat and profile. Asking
  * twice must not send the approver two prompts.
  */
+/** Every request still waiting for a decision. */
+export function listOpenGrantRequests(now: number): GrantRequestRecord[] {
+  ensureTables();
+  const rows = getDb()
+    .prepare("SELECT * FROM permission_grant_requests WHERE status = 'pending' AND expires_at > ? ORDER BY created_at")
+    .all(now) as GrantRequestRow[];
+  return rows.map(rowToRecord);
+}
+
 export function findOpenGrantRequest(plan: GrantRequestPlan, now: number): GrantRequestRecord | null {
   ensureTables();
   const rows = getDb()
@@ -206,6 +215,99 @@ export function recordGrantRequestOutcome(
     )
     .run(outcome, status ?? null, reason ?? null, id);
   return result.changes === 1 ? getGrantRequest(id) : null;
+}
+
+const RUNNING_PREFIX = "running in process ";
+
+/**
+ * Mark an approved request whose work runs in the background: which process
+ * runs it and since when. The mark is the reason until the outcome is written.
+ */
+export function markGrantRequestRunning(
+  id: string,
+  pid: number,
+  now: number,
+  processStartedAt: number,
+): GrantRequestRecord | null {
+  ensureTables();
+  const result = getDb()
+    .prepare(
+      `UPDATE permission_grant_requests SET reason = ?
+        WHERE id = ? AND status = 'approved' AND outcome IS NULL`,
+    )
+    .run(
+      `${RUNNING_PREFIX}${pid} (started ${new Date(processStartedAt).toISOString()}) since ${new Date(now).toISOString()}`,
+      id,
+    );
+  return result.changes === 1 ? getGrantRequest(id) : null;
+}
+
+/**
+ * The process a still-running request belongs to (its pid, and when that
+ * process started, so a reused pid is not taken for it), or null when it is not
+ * running in the background.
+ */
+export function runningProcessOf(request: GrantRequestRecord): { pid: number; startedAt: number | null } | null {
+  if (request.status !== "approved" || request.outcome !== null || !request.reason) return null;
+  const match = /^running in process (\d+)(?: \(started ([^)]+)\))? since /.exec(request.reason);
+  if (!match) return null;
+  const startedAt = match[2] ? Date.parse(match[2]) : Number.NaN;
+  return { pid: Number(match[1]), startedAt: Number.isFinite(startedAt) ? startedAt : null };
+}
+
+/**
+ * Write the outcome of background work, replacing the running mark. `reason` is
+ * why it failed, or a note about a success (for example what is left to do);
+ * a success without a note leaves no reason.
+ */
+export function settleBackgroundGrantRequest(
+  id: string,
+  outcome: GrantRequestOutcome,
+  reason?: string,
+): GrantRequestRecord | null {
+  ensureTables();
+  const result = getDb()
+    .prepare(
+      `UPDATE permission_grant_requests
+        SET outcome = ?, status = ?, reason = ?
+        WHERE id = ? AND status = 'approved' AND outcome IS NULL`,
+    )
+    .run(outcome, outcome === "failed" ? "failed" : "approved", reason ?? null, id);
+  return result.changes === 1 ? getGrantRequest(id) : null;
+}
+
+/** Approved requests whose background work has no outcome yet. */
+export function listRunningGrantRequests(): GrantRequestRecord[] {
+  ensureTables();
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM permission_grant_requests
+        WHERE status = 'approved' AND outcome IS NULL AND reason LIKE 'running in process %'`,
+    )
+    .all() as GrantRequestRow[];
+  return rows.map(rowToRecord);
+}
+
+/**
+ * Background work whose process is gone (a restart, a crash) never writes its
+ * outcome. Mark those requests failed so nobody waits on them forever.
+ */
+export function failInterruptedGrantRequests(
+  isAlive: (pid: number, startedAt: number | null) => boolean,
+): GrantRequestRecord[] {
+  const failed: GrantRequestRecord[] = [];
+  for (const request of listRunningGrantRequests()) {
+    const running = runningProcessOf(request);
+    if (running === null || isAlive(running.pid, running.startedAt)) continue;
+    const pid = running.pid;
+    const settled = settleBackgroundGrantRequest(
+      request.id,
+      "failed",
+      `Interrupted: the process that ran it (pid ${pid}) stopped before it finished, for example on a restart. Part of the work may be done; run it again.`,
+    );
+    if (settled) failed.push(settled);
+  }
+  return failed;
 }
 
 export function failGrantRequest(id: string, reason: string, now: number): GrantRequestRecord | null {

@@ -29,7 +29,8 @@ const workflow = YAML.parse(readFileSync(resolve(root, ".github/workflows/ci.yml
 // (they need macOS runners or a Node container, and were never required).
 // Naming them here makes a new or renamed job fail this test until someone
 // decides whether it gates.
-const NOT_GATED = ["managed-runtime-launcher", "retained-preload", "sdk-node18-platform"];
+// `changes` only decides which of those three a pull request runs (it never turns off a gated job).
+const NOT_GATED = ["changes", "managed-runtime-launcher", "retained-preload", "sdk-node18-platform"];
 
 const shardScripts = Object.keys(pkg.scripts)
   .filter((name) => /^test:shard-\d+$/.test(name))

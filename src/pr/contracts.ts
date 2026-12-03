@@ -98,30 +98,141 @@ export function prError(
   });
 }
 
+/** Next step per failed-publication code; a code without one gets the generic step. */
+const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
+  ["GIT_OBJECT_MISMATCH", "Compare local and remote object hashes; never accept a replacement SHA or move the ref."],
+  [
+    "NON_FAST_FORWARD",
+    "Integrate the remote work explicitly or choose another work branch; publication never forces a ref.",
+  ],
+  [
+    "REMOTE_REF_CHANGED",
+    "Integrate the remote work explicitly or choose another work branch; publication never forces a ref.",
+  ],
+  [
+    "FOLLOW_RUNTIME_UNAVAILABLE",
+    "Update/start the normal Ravi runtime, then rerun publication with the same expected SHA.",
+  ],
+  [
+    "PUBLICATION_TIMEOUT",
+    "Rerun the same command with the same --expect-sha: objects GitHub already holds are skipped. A larger budget is " +
+      "RAVI_PR_PUBLISH_TIMEOUT_MS in the environment of the process that publishes, which for a session turn is the " +
+      "daemon; a variable in the caller's own shell does not cross the gateway.",
+  ],
+  [
+    "PR_PUBLICATION_INCOMPLETE",
+    "Inspect partial publication state and rerun the same publication with --expect-sha to reconcile.",
+  ],
+  [
+    "PUBLICATION_REQUEST_TIMEOUT",
+    "Inspect partial publication state and rerun the same publication with --expect-sha to reconcile.",
+  ],
+  [
+    "PUBLICATION_AUDIT_FAILED",
+    "Inspect partial publication state and rerun the same publication with --expect-sha to reconcile.",
+  ],
+  [
+    "CONTEXT_EXPIRED",
+    "The turn's runtime context expired before the command ran, so this is not a missing grant: rerun the same command with the same --expect-sha from a new turn and keep that turn open until it exits.",
+  ],
+  [
+    "GITHUB_SECRET_DETECTED",
+    "Remove the secret from the commit. For a test fixture, build the token-shaped string at runtime (for example by concatenation) so it no longer matches a real token pattern, commit, and rerun ravi pr publish.",
+  ],
+  [
+    "LOCAL_HEAD_CHANGED",
+    "Check which commit you mean to publish, then rerun with --expect-sha set to that local HEAD.",
+  ],
+  ["PUBLICATION_LIMIT", "Split the branch into smaller publications under the limits in ravi pr publish --help."],
+  [
+    "GIT_FORMAT_UNSUPPORTED",
+    "Publish a branch without the unsupported git feature (signed or nonstandard commits, new submodules, LFS, SHA-256).",
+  ],
+  [
+    "PUBLICATION_BUSY",
+    "Wait for the other publication of this branch to finish, then rerun with the same --expect-sha.",
+  ],
+  [
+    "RUNTIME_CONTEXT_INACTIVE",
+    "The context that started publication is no longer live, so this is not a missing grant: rerun the same command with the same --expect-sha from a live turn and keep it open until it exits; uploaded objects are skipped.",
+  ],
+  [
+    "PUBLICATION_RESPONSE_TOO_LARGE",
+    "Inspect the oversized git or GitHub response; a rerun alone hits the same output limit.",
+  ],
+  ["WORKTREE_DIRTY", "Commit the intended changes before publishing the branch."],
+  ["PR_CONFLICT", "Resolve the existing PR explicitly or choose another branch; no automatic retarget or reopen."],
+]);
+
+/** Every code with its own next step; each also has its own headline (`publicationFailureHeadline`). */
+export const PUBLICATION_RECOVERY_CODES: readonly string[] = [...PUBLICATION_RECOVERY_ACTIONS.keys()];
+
 export function publicationRecoveryAction(code: string): string {
+  return (
+    PUBLICATION_RECOVERY_ACTIONS.get(code) ??
+    "Inspect ravi pr publish --help and correct the reported condition before retrying."
+  );
+}
+
+const mib = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+
+/**
+ * The headline a remote caller reads for a failed publication, built from the code and the typed fields
+ * `projectPublicationDetails` allows. The daemon's own text never crosses (no payload passthrough), so a code
+ * without an entry keeps the generic headline.
+ */
+export function publicationFailureHeadline(code: string, details: Record<string, unknown> = {}): string | undefined {
   switch (code) {
-    case "GIT_OBJECT_MISMATCH":
-      return "Compare local and remote object hashes; never accept a replacement SHA or move the ref.";
-    case "NON_FAST_FORWARD":
-    case "REMOTE_REF_CHANGED":
-      return "Integrate the remote work explicitly or choose another work branch; publication never forces a ref.";
-    case "FOLLOW_RUNTIME_UNAVAILABLE":
-      return "Update/start the normal Ravi runtime, then rerun publication with the same expected SHA.";
-    case "PR_PUBLICATION_INCOMPLETE":
-    case "PUBLICATION_TIMEOUT":
+    case "PUBLICATION_TIMEOUT": {
+      const timeout = timeoutSchema.safeParse(details.timeout);
+      if (!timeout.success) return "pr publish ran out of its time budget before it finished.";
+      const { budgetMs, phase, objectsUploaded, objectCount, bytesUploaded, uploadBytes } = timeout.data;
+      const progress =
+        objectCount === null || uploadBytes === null
+          ? "before the upload size was measured"
+          : `after GitHub confirmed ${objectsUploaded} of ${objectCount} objects (${mib(bytesUploaded)} of ${mib(uploadBytes)})`;
+      return `pr publish ran out of its ${Math.round(budgetMs / 1000)}s budget in phase ${phase}, ${progress}.`;
+    }
     case "PUBLICATION_REQUEST_TIMEOUT":
-    case "PUBLICATION_AUDIT_FAILED":
-      return "Inspect partial publication state and rerun the same publication with --expect-sha to reconcile.";
+      return "One git or GitHub request of pr publish passed its own time limit while the publication still had budget left.";
+    case "PR_PUBLICATION_INCOMPLETE": {
+      const partial = partialSchema.safeParse(details.partial);
+      if (!partial.success) return "pr publish stopped before it finished; part of it may already be on GitHub.";
+      const { phase, refPublished, prNumber } = partial.data;
+      return `pr publish stopped in phase ${phase}${refPublished ? ", after the branch reached GitHub" : ""}${prNumber ? ` (PR #${prNumber})` : ""}.`;
+    }
     case "RUNTIME_CONTEXT_INACTIVE":
-      return "The context that started publication is no longer live, so this is not a missing grant: rerun the same command with the same --expect-sha from a live turn and keep it open until it exits; uploaded objects are skipped.";
-    case "PUBLICATION_RESPONSE_TOO_LARGE":
-      return "Inspect the oversized git or GitHub response; a rerun alone hits the same output limit.";
+      return "The turn that started pr publish is no longer live, so the publication stopped; part of it may already be on GitHub.";
+    case "CONTEXT_EXPIRED":
+      return "The turn's runtime context expired, so pr publish did not run.";
+    case "GITHUB_SECRET_DETECTED":
+      return "GitHub push protection refused the upload: a secret was detected.";
+    case "NON_FAST_FORWARD":
+      return "The remote branch has commits the local head does not contain; pr publish never forces a ref.";
+    case "REMOTE_REF_CHANGED":
+      return "The remote branch changed during publication; no ref update was attempted.";
+    case "LOCAL_HEAD_CHANGED":
+      return "The local branch or HEAD is not the expected commit (--expect-sha).";
     case "WORKTREE_DIRTY":
-      return "Commit the intended changes before publishing the branch.";
+      return "The worktree has uncommitted changes, so pr publish did not start.";
+    case "PUBLICATION_LIMIT":
+      return "The branch exceeds a publication limit (commits, objects or bytes).";
+    case "GIT_FORMAT_UNSUPPORTED":
+      return "The branch uses a git format pr publish does not support.";
     case "PR_CONFLICT":
-      return "Resolve the existing PR explicitly or choose another branch; no automatic retarget or reopen.";
+      return "An existing PR for this branch does not fit this publication; there is no automatic retarget or reopen.";
+    case "PUBLICATION_BUSY":
+      return "Another publication is active for this repository and branch.";
+    case "FOLLOW_RUNTIME_UNAVAILABLE":
+      return "The PR's CI follow could not be set up because the Ravi runtime is not available.";
+    case "GIT_OBJECT_MISMATCH":
+      return "A local git object does not match its identity, so pr publish stopped before moving the ref.";
+    case "PUBLICATION_AUDIT_FAILED":
+      return "pr publish could not write its publication record in the Ravi database; check the remote state before retrying.";
+    case "PUBLICATION_RESPONSE_TOO_LARGE":
+      return "A git or GitHub response of pr publish exceeded the output limit; a rerun hits the same limit.";
     default:
-      return "Inspect ravi pr publish --help and correct the reported condition before retrying.";
+      return undefined;
   }
 }
 

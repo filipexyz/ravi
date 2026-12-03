@@ -1397,6 +1397,26 @@ class AgentsUpdateReturn {
 
 AgentsUpdateReturn agentsUpdateReturnFromJson(Object? json) => AgentsUpdateReturn.fromJsonValue(json);
 
+class AppsAllowOptions {
+  const AppsAllowOptions({this.agent, this.execute});
+
+  final String? agent;
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef AppsAllowReturn = RaviJson;
+
+AppsAllowReturn appsAllowReturnFromJson(Object? json) => RaviJson.from(json);
+
 class AppsCheckReturn {
   const AppsCheckReturn({required this.checked, required this.ok, required this.results});
 
@@ -1486,6 +1506,114 @@ class AppsGuideReturn {
 }
 
 AppsGuideReturn appsGuideReturnFromJson(Object? json) => AppsGuideReturn.fromJsonValue(json);
+
+class AppsHooksListOptions {
+  const AppsHooksListOptions({this.agent, this.limit, this.offset});
+
+  final String? agent;
+  final String? limit;
+  final String? offset;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+    if (offset != null) {
+      into["offset"] = RaviJson.from(offset);
+    }
+  }
+}
+
+class AppsHooksListReturn {
+  const AppsHooksListReturn({required this.bindings, required this.declared, required this.pagination, required this.total});
+
+  final List<RaviJson> bindings;
+  final List<RaviJson> declared;
+  final RaviJson pagination;
+  final double total;
+
+  factory AppsHooksListReturn.fromJson(Map<String, Object?> json) {
+    return AppsHooksListReturn(
+      bindings: raviJsonAsList(json["bindings"], RaviJson.from),
+      declared: raviJsonAsList(json["declared"], RaviJson.from),
+      pagination: RaviJson.from(json["pagination"]),
+      total: raviJsonAsDouble(json["total"]),
+    );
+  }
+
+  static AppsHooksListReturn fromJsonValue(Object? json) {
+    return AppsHooksListReturn.fromJson(raviJsonObject(json, "AppsHooksListReturn"));
+  }
+}
+
+AppsHooksListReturn appsHooksListReturnFromJson(Object? json) => AppsHooksListReturn.fromJsonValue(json);
+
+class AppsHooksOffOptions {
+  const AppsHooksOffOptions({this.agent, this.hook});
+
+  final String? agent;
+  final String? hook;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (hook != null) {
+      into["hook"] = RaviJson.from(hook);
+    }
+  }
+}
+
+class AppsHooksOffReturn {
+  const AppsHooksOffReturn({required this.agent, required this.app, required this.hook, required this.removed});
+
+  final RaviJson agent;
+  final String app;
+  final RaviJson hook;
+  final double removed;
+
+  factory AppsHooksOffReturn.fromJson(Map<String, Object?> json) {
+    return AppsHooksOffReturn(
+      agent: RaviJson.from(json["agent"]),
+      app: raviJsonAsString(json["app"]),
+      hook: RaviJson.from(json["hook"]),
+      removed: raviJsonAsDouble(json["removed"]),
+    );
+  }
+
+  static AppsHooksOffReturn fromJsonValue(Object? json) {
+    return AppsHooksOffReturn.fromJson(raviJsonObject(json, "AppsHooksOffReturn"));
+  }
+}
+
+AppsHooksOffReturn appsHooksOffReturnFromJson(Object? json) => AppsHooksOffReturn.fromJsonValue(json);
+
+class AppsHooksOnOptions {
+  const AppsHooksOnOptions({this.agent, this.execute, this.hook});
+
+  final String? agent;
+  final bool? execute;
+  final String? hook;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (hook != null) {
+      into["hook"] = RaviJson.from(hook);
+    }
+  }
+}
+
+typedef AppsHooksOnReturn = RaviJson;
+
+AppsHooksOnReturn appsHooksOnReturnFromJson(Object? json) => RaviJson.from(json);
 
 class AppsImportCliOptions {
   const AppsImportCliOptions({this.description, this.dryRun, this.force, this.id, this.name, this.skipSkill, this.skipSpec, this.skipUi, this.source});
@@ -1590,6 +1718,26 @@ class AppsImportCliReturn {
 }
 
 AppsImportCliReturn appsImportCliReturnFromJson(Object? json) => AppsImportCliReturn.fromJsonValue(json);
+
+class AppsIndexSignOptions {
+  const AppsIndexSignOptions({this.execute, this.key});
+
+  final bool? execute;
+  final String? key;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (key != null) {
+      into["key"] = RaviJson.from(key);
+    }
+  }
+}
+
+typedef AppsIndexSignReturn = RaviJson;
+
+AppsIndexSignReturn appsIndexSignReturnFromJson(Object? json) => RaviJson.from(json);
 
 class AppsInstallOptions {
   const AppsInstallOptions({this.allow, this.allowCode, this.execute, this.from, this.trust, this.version});
@@ -1744,18 +1892,18 @@ class AppsRevokeOptions {
 }
 
 class AppsRevokeReturn {
-  const AppsRevokeReturn({required this.agent, required this.changed, required this.exposedTo, required this.id});
+  const AppsRevokeReturn({required this.agent, required this.changed, this.exposedTo, required this.id});
 
   final String agent;
   final bool changed;
-  final List<String> exposedTo;
+  final List<String>? exposedTo;
   final String id;
 
   factory AppsRevokeReturn.fromJson(Map<String, Object?> json) {
     return AppsRevokeReturn(
       agent: raviJsonAsString(json["agent"]),
       changed: raviJsonAsBool(json["changed"]),
-      exposedTo: raviJsonAsList(json["exposedTo"], raviJsonAsString),
+      exposedTo: json["exposedTo"] == null ? null : raviJsonAsList(json["exposedTo"], raviJsonAsString),
       id: raviJsonAsString(json["id"]),
     );
   }
@@ -1766,6 +1914,22 @@ class AppsRevokeReturn {
 }
 
 AppsRevokeReturn appsRevokeReturnFromJson(Object? json) => AppsRevokeReturn.fromJsonValue(json);
+
+class AppsRollbackOptions {
+  const AppsRollbackOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef AppsRollbackReturn = RaviJson;
+
+AppsRollbackReturn appsRollbackReturnFromJson(Object? json) => RaviJson.from(json);
 
 class AppsRunOptions {
   const AppsRunOptions({this.execute});
@@ -2040,6 +2204,30 @@ class AppsUntrustReturn {
 }
 
 AppsUntrustReturn appsUntrustReturnFromJson(Object? json) => AppsUntrustReturn.fromJsonValue(json);
+
+class AppsUpdateOptions {
+  const AppsUpdateOptions({this.execute, this.now, this.version});
+
+  final bool? execute;
+  final bool? now;
+  final String? version;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (now != null) {
+      into["now"] = RaviJson.from(now);
+    }
+    if (version != null) {
+      into["version"] = RaviJson.from(version);
+    }
+  }
+}
+
+typedef AppsUpdateReturn = RaviJson;
+
+AppsUpdateReturn appsUpdateReturnFromJson(Object? json) => RaviJson.from(json);
 
 class AppsVerifyReturn {
   const AppsVerifyReturn({required this.apps, required this.ok});
@@ -5936,6 +6124,54 @@ class BasesViewsUpdateReturn {
 }
 
 BasesViewsUpdateReturn basesViewsUpdateReturnFromJson(Object? json) => BasesViewsUpdateReturn.fromJsonValue(json);
+
+class BridgeEnrollOptions {
+  const BridgeEnrollOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef BridgeEnrollReturn = RaviJson;
+
+BridgeEnrollReturn bridgeEnrollReturnFromJson(Object? json) => RaviJson.from(json);
+
+class BridgeInitOptions {
+  const BridgeInitOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef BridgeInitReturn = RaviJson;
+
+BridgeInitReturn bridgeInitReturnFromJson(Object? json) => RaviJson.from(json);
+
+class BridgeRevokeOptions {
+  const BridgeRevokeOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+typedef BridgeRevokeReturn = RaviJson;
+
+BridgeRevokeReturn bridgeRevokeReturnFromJson(Object? json) => RaviJson.from(json);
 
 class BridgesCreateOptions {
   const BridgesCreateOptions({this.allow, this.console, this.description, this.name, this.project, this.session});
@@ -14293,6 +14529,34 @@ class DaemonUpdateReturn {
 
 DaemonUpdateReturn daemonUpdateReturnFromJson(Object? json) => DaemonUpdateReturn.fromJsonValue(json);
 
+class DbPruneOptions {
+  const DbPruneOptions({this.checkpoint, this.dryRun, this.execute, this.vacuum});
+
+  final bool? checkpoint;
+  final bool? dryRun;
+  final bool? execute;
+  final bool? vacuum;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (checkpoint != null) {
+      into["checkpoint"] = RaviJson.from(checkpoint);
+    }
+    if (dryRun != null) {
+      into["dryRun"] = RaviJson.from(dryRun);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (vacuum != null) {
+      into["vacuum"] = RaviJson.from(vacuum);
+    }
+  }
+}
+
+typedef DbPruneReturn = RaviJson;
+
+DbPruneReturn dbPruneReturnFromJson(Object? json) => RaviJson.from(json);
+
 class DecisionsAnswerOptions {
   const DecisionsAnswerOptions({this.by, this.execute, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
 
@@ -22376,12 +22640,13 @@ class PermissionsRequestReturn {
 PermissionsRequestReturn permissionsRequestReturnFromJson(Object? json) => PermissionsRequestReturn.fromJsonValue(json);
 
 class PermissionsRequestStatusReturn {
-  const PermissionsRequestStatusReturn({required this.agent, this.app, required this.applied, this.chatId, this.contactId, required this.decidedByContactId, required this.decidedVia, required this.deliveries, required this.expiresAt, required this.profile, this.raiseExecutorCeiling, this.reason, required this.requestId, required this.status});
+  const PermissionsRequestStatusReturn({required this.agent, this.app, required this.applied, this.chatId, this.command, this.contactId, required this.decidedByContactId, required this.decidedVia, required this.deliveries, required this.expiresAt, required this.profile, this.raiseExecutorCeiling, this.reason, required this.requestId, required this.status, this.target});
 
   final String agent;
   final String? app;
   final bool applied;
   final String? chatId;
+  final String? command;
   final String? contactId;
   final RaviJson decidedByContactId;
   final RaviJson decidedVia;
@@ -22392,6 +22657,7 @@ class PermissionsRequestStatusReturn {
   final RaviJson? reason;
   final String requestId;
   final String status;
+  final String? target;
 
   factory PermissionsRequestStatusReturn.fromJson(Map<String, Object?> json) {
     return PermissionsRequestStatusReturn(
@@ -22399,6 +22665,7 @@ class PermissionsRequestStatusReturn {
       app: json["app"] == null ? null : raviJsonAsString(json["app"]),
       applied: raviJsonAsBool(json["applied"]),
       chatId: json["chatId"] == null ? null : raviJsonAsString(json["chatId"]),
+      command: json["command"] == null ? null : raviJsonAsString(json["command"]),
       contactId: json["contactId"] == null ? null : raviJsonAsString(json["contactId"]),
       decidedByContactId: RaviJson.from(json["decidedByContactId"]),
       decidedVia: RaviJson.from(json["decidedVia"]),
@@ -22409,6 +22676,7 @@ class PermissionsRequestStatusReturn {
       reason: json["reason"] == null ? null : RaviJson.from(json["reason"]),
       requestId: raviJsonAsString(json["requestId"]),
       status: raviJsonAsString(json["status"]),
+      target: json["target"] == null ? null : raviJsonAsString(json["target"]),
     );
   }
 

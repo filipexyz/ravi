@@ -280,6 +280,38 @@ and agents may run, so it follows the same owner request as raising an agent:
 - Request identity is a key per profile and every pinned field
   (`planExactKey`); the cooldown after a "no" is per app (`planTargetKey`), so a
   refused trust cannot be asked again through `install --trust`.
-- Not covered here (follow-ups, design in the PR): official-index install,
-  `apps allow`, `update`, `rollback` through the same owner request; ending
-  `CLI_ONLY_COMMAND` for every other command.
+- `apps allow` (`app-allow`), official-index install and `update`
+  (`app-install`, `origin: official`) and `rollback` (`app-install`, `origin:
+  rollback`) go through the same owner request (spec apps/store).
+- Operator commands a turn asks to run use one generic plan, `owner-command`
+  (`command`, `target`, `pins`). The core does not know the command: the
+  module that owns it registers a definition (`owner-commands.ts`) that
+  describes it to the owner, says whether it is already in place, and applies
+  it after re-checking every pin. A plan for a command with no definition in
+  the runtime fails closed. The cooldown after a "no" is per command and
+  target. Registered: `bridge.init`, `bridge.enroll`, `bridge.revoke` (spec
+  runtime/human-bridge), `apps.index.sign` (spec apps/store) and `db.prune`.
+- A definition whose work is asynchronous returns a promise from `apply`. The
+  approval is recorded at once with no outcome; the adapters say the work
+  started (the definition's `running` text), and the outcome (`applied`, or
+  `failed` with its cause) is recorded when the promise settles.
+- The request's `reason` is also a state field for background work: while it
+  runs it reads `running in process <pid> (started <iso>) since <iso>`; when it
+  settles it becomes the failure cause, a note about a success (for example
+  rows left for another prune), or empty. Every sweep and status read marks
+  `failed` ("interrupted; run it again") an approved request whose process is
+  gone, or whose pid now belongs to a process that started at another time (a
+  reused pid), so a restart never leaves it waiting forever. Readers MUST NOT
+  treat a `running in process …` reason as a failure.
+- `db prune` from a turn is an owner request: the card shows the rows a dry
+  run counts per table when asked, and that it cannot be undone; the approval
+  deletes what is past retention at that moment, in batches that yield to the
+  daemon, then runs the WAL checkpoint and VACUUM the request named. The plan
+  pins a ceiling (twice the rows shown plus 1000): if more rows are past
+  retention at approval, nothing is deleted and the request must be asked
+  again. The deletes themselves stop at the ceiling (rows that expire while it
+  runs); the outcome then says how many rows remain for another prune. One prune runs at a time per process; a second approval while one runs
+  is recorded `failed` with the reason. `db prune
+  --dry-run` from a turn only counts and asks nobody.
+- Not covered here (follow-ups, design in the PR): ending `CLI_ONLY_COMMAND`
+  for every other command.

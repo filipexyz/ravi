@@ -9292,6 +9292,152 @@ class RaviSchemas {
 }
 ''';
 
+  static const appsAllowInputSchema = r'''
+{
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "Agent id",
+          "type": "string"
+        },
+        "execute": {
+          "description": "Allow; default is a dry-run that shows the plan (exit 3)",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Installed app id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "id"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "agent": {
+      "description": "Agent id",
+      "type": "string"
+    },
+    "execute": {
+      "description": "Allow; default is a dry-run that shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsAllowReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "exposedTo": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "agent",
+        "changed"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install",
+            "app-allow"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+}
+''';
+
   static const appsCheckInputSchema = r'''
 {
   "additionalProperties": false,
@@ -9885,6 +10031,360 @@ class RaviSchemas {
 }
 ''';
 
+  static const appsHooksListInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Only this agent",
+      "type": "string"
+    },
+    "limit": {
+      "description": "Page size of the switched-on hooks (default: 50, max: 500)",
+      "type": "string"
+    },
+    "offset": {
+      "description": "Number of switched-on hooks to skip (default: 0)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const appsHooksListReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "bindings": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "app": {
+            "type": "string"
+          },
+          "enabledAt": {
+            "type": "number"
+          },
+          "enabledBy": {
+            "type": "string"
+          },
+          "hook": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "agent",
+          "hook",
+          "enabledAt",
+          "enabledBy"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "declared": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "hooks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "promptOperation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "toolAfterOperation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "app",
+          "hooks",
+          "promptOperation",
+          "toolAfterOperation",
+          "valid"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "pagination": {
+      "additionalProperties": false,
+      "properties": {
+        "hasMore": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "nextCommand": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextOffset": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "type": "number"
+        },
+        "returned": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "limit",
+        "offset",
+        "returned",
+        "total"
+      ],
+      "type": "object"
+    },
+    "total": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "total",
+    "pagination",
+    "bindings",
+    "declared"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsHooksOffInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "Only this agent (default: every agent)",
+      "type": "string"
+    },
+    "app": {
+      "description": "App id",
+      "type": "string"
+    },
+    "hook": {
+      "description": "Only this hook: prompt or tool-after (default: every hook)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsHooksOffReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "app": {
+      "type": "string"
+    },
+    "hook": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "removed": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "app",
+    "agent",
+    "hook",
+    "removed"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsHooksOnInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "description": "The agent whose turns run the hook (required)",
+      "type": "string"
+    },
+    "app": {
+      "description": "App id",
+      "type": "string"
+    },
+    "execute": {
+      "description": "Switch it on (terminal), or send the request to the owner (turn). Without it, prints the plan and exits 3",
+      "type": "boolean"
+    },
+    "hook": {
+      "description": "Hook to switch on: prompt (default) or tool-after",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsHooksOnReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "hook": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "agent",
+        "hook",
+        "changed"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "const": "owner-command",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "command",
+        "target",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+}
+''';
+
   static const appsImportCliInputSchema = r'''
 {
   "additionalProperties": false,
@@ -10312,6 +10812,122 @@ class RaviSchemas {
 }
 ''';
 
+  static const appsIndexSignInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "From a turn: send the request to the owner (default shows the plan)",
+      "type": "boolean"
+    },
+    "file": {
+      "description": "File to sign; writes <file>.sig (absolute from a turn)",
+      "type": "string"
+    },
+    "key": {
+      "description": "Ed25519 private key (PKCS#8 PEM; absolute from a turn)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "file"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsIndexSignReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "publicKey": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "signature",
+        "publicKey"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "const": "owner-command",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "command",
+        "target",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+}
+''';
+
   static const appsInstallInputSchema = r'''
 {
   "additionalProperties": false,
@@ -10425,7 +11041,8 @@ class RaviSchemas {
         "profile": {
           "enum": [
             "app-trust",
-            "app-install"
+            "app-install",
+            "app-allow"
           ],
           "type": "string"
         },
@@ -11611,6 +12228,26 @@ class RaviSchemas {
   static const appsRevokeInputSchema = r'''
 {
   "additionalProperties": false,
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "Agent id",
+          "type": "string"
+        },
+        "id": {
+          "description": "Installed app id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "id"
+      ],
+      "type": "object"
+    }
+  ],
   "properties": {
     "agent": {
       "description": "Agent id",
@@ -11651,10 +12288,524 @@ class RaviSchemas {
   "required": [
     "id",
     "agent",
-    "changed",
-    "exposedTo"
+    "changed"
   ],
   "type": "object"
+}
+''';
+
+  static const appsRollbackInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Roll back (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsRollbackReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "plan": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "install",
+                "update",
+                "rollback"
+              ],
+              "type": "string"
+            },
+            "class": {
+              "enum": [
+                "compose",
+                "connector",
+                "code"
+              ],
+              "type": "string"
+            },
+            "exposedTo": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "treeHash": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "treeHash"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "grants": {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "contextAllow": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "hosts": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "operations": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "mutating": {
+                        "type": "boolean"
+                      },
+                      "runs": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "runs",
+                      "mutating"
+                    ],
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "contextAllow",
+                "operations",
+                "hosts",
+                "connections"
+              ],
+              "type": "object"
+            },
+            "grantsDiff": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "contextAllow": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed"
+                      ],
+                      "type": "object"
+                    },
+                    "operations": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "changed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed",
+                        "changed"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "contextAllow",
+                    "operations"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "notes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "packagePath": {
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "official",
+                "local"
+              ],
+              "type": "string"
+            },
+            "treeHash": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "source",
+            "version",
+            "class",
+            "treeHash",
+            "grants",
+            "from",
+            "grantsDiff",
+            "exposedTo",
+            "notes",
+            "packagePath"
+          ],
+          "type": "object"
+        },
+        "receipt": {
+          "additionalProperties": false,
+          "properties": {
+            "class": {
+              "enum": [
+                "compose",
+                "connector",
+                "code"
+              ],
+              "type": "string"
+            },
+            "exposedTo": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "grants": {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "contextAllow": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "hosts": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "operations": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "mutating": {
+                        "type": "boolean"
+                      },
+                      "runs": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "runs",
+                      "mutating"
+                    ],
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "contextAllow",
+                "operations",
+                "hosts",
+                "connections"
+              ],
+              "type": "object"
+            },
+            "id": {
+              "type": "string"
+            },
+            "installedAt": {
+              "type": "string"
+            },
+            "packagePath": {
+              "type": "string"
+            },
+            "previous": {
+              "default": [],
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "class": {
+                    "enum": [
+                      "compose",
+                      "connector",
+                      "code"
+                    ],
+                    "type": "string"
+                  },
+                  "packagePath": {
+                    "type": "string"
+                  },
+                  "treeHash": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "treeHash",
+                  "packagePath",
+                  "class"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "quarantine": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "schema": {
+              "const": "ravi.app-receipt/v1",
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "official",
+                "local"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "active",
+                "quarantined"
+              ],
+              "type": "string"
+            },
+            "treeHash": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "id",
+            "source",
+            "version",
+            "class",
+            "treeHash",
+            "grants",
+            "packagePath",
+            "installedAt",
+            "state",
+            "quarantine",
+            "exposedTo",
+            "previous"
+          ],
+          "type": "object"
+        },
+        "rolledBack": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rolledBack",
+        "plan",
+        "receipt"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install",
+            "app-allow"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
 }
 ''';
 
@@ -12765,7 +13916,8 @@ class RaviSchemas {
         "profile": {
           "enum": [
             "app-trust",
-            "app-install"
+            "app-install",
+            "app-allow"
           ],
           "type": "string"
         },
@@ -12876,6 +14028,546 @@ class RaviSchemas {
     "changed"
   ],
   "type": "object"
+}
+''';
+
+  static const appsUpdateInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Update (terminal), or send the request to the owner (turn); default is a dry-run that shows the plan (exit 3)",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Installed app id",
+      "type": "string"
+    },
+    "now": {
+      "description": "Skip the 24-hour wait after a version is published",
+      "type": "boolean"
+    },
+    "version": {
+      "description": "Exact version (default: newest installable)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+''';
+
+  static const appsUpdateReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "updated": {
+          "const": false,
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "updated",
+        "id",
+        "version"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "plan": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "install",
+                "update",
+                "rollback"
+              ],
+              "type": "string"
+            },
+            "class": {
+              "enum": [
+                "compose",
+                "connector",
+                "code"
+              ],
+              "type": "string"
+            },
+            "exposedTo": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "treeHash": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "treeHash"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "grants": {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "contextAllow": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "hosts": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "operations": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "mutating": {
+                        "type": "boolean"
+                      },
+                      "runs": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "runs",
+                      "mutating"
+                    ],
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "contextAllow",
+                "operations",
+                "hosts",
+                "connections"
+              ],
+              "type": "object"
+            },
+            "grantsDiff": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "contextAllow": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed"
+                      ],
+                      "type": "object"
+                    },
+                    "operations": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "changed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed",
+                        "changed"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "contextAllow",
+                    "operations"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "notes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source": {
+              "enum": [
+                "official",
+                "local"
+              ],
+              "type": "string"
+            },
+            "treeHash": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "source",
+            "version",
+            "class",
+            "treeHash",
+            "grants",
+            "from",
+            "grantsDiff",
+            "exposedTo",
+            "notes"
+          ],
+          "type": "object"
+        },
+        "receipt": {
+          "additionalProperties": false,
+          "properties": {
+            "class": {
+              "enum": [
+                "compose",
+                "connector",
+                "code"
+              ],
+              "type": "string"
+            },
+            "exposedTo": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "grants": {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "contextAllow": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "hosts": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "operations": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "mutating": {
+                        "type": "boolean"
+                      },
+                      "runs": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "runs",
+                      "mutating"
+                    ],
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "contextAllow",
+                "operations",
+                "hosts",
+                "connections"
+              ],
+              "type": "object"
+            },
+            "id": {
+              "type": "string"
+            },
+            "installedAt": {
+              "type": "string"
+            },
+            "packagePath": {
+              "type": "string"
+            },
+            "previous": {
+              "default": [],
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "class": {
+                    "enum": [
+                      "compose",
+                      "connector",
+                      "code"
+                    ],
+                    "type": "string"
+                  },
+                  "packagePath": {
+                    "type": "string"
+                  },
+                  "treeHash": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "treeHash",
+                  "packagePath",
+                  "class"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "quarantine": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "schema": {
+              "const": "ravi.app-receipt/v1",
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "official",
+                "local"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "active",
+                "quarantined"
+              ],
+              "type": "string"
+            },
+            "treeHash": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "id",
+            "source",
+            "version",
+            "class",
+            "treeHash",
+            "grants",
+            "packagePath",
+            "installedAt",
+            "state",
+            "quarantine",
+            "exposedTo",
+            "previous"
+          ],
+          "type": "object"
+        },
+        "updated": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "updated",
+        "plan",
+        "receipt"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "enum": [
+            "app-trust",
+            "app-install",
+            "app-allow"
+          ],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "app",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
 }
 ''';
 
@@ -28920,6 +30612,343 @@ class RaviSchemas {
     "view"
   ],
   "type": "object"
+}
+''';
+
+  static const bridgeEnrollInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Apply the reviewed local enrollment (terminal), or send the request to the owner (turn)",
+      "type": "boolean"
+    },
+    "file": {
+      "description": "Enrollment JSON path (absolute from a turn)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "file"
+  ],
+  "type": "object"
+}
+''';
+
+  static const bridgeEnrollReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "enrollmentId": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "number"
+        },
+        "success": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "enrollmentId",
+        "epoch",
+        "active"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "const": "owner-command",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "command",
+        "target",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+}
+''';
+
+  static const bridgeInitInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "From a turn: send the request to the owner (default shows the plan)",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const bridgeInitReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "publicKey": {
+          "type": "string"
+        },
+        "runtimeId": {
+          "type": "string"
+        },
+        "success": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "runtimeId",
+        "publicKey"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "const": "owner-command",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "command",
+        "target",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+}
+''';
+
+  static const bridgeRevokeInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "From a turn: send the request to the owner (default shows the plan)",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Enrollment UUID",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
+''';
+
+  static const bridgeRevokeReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "const": false,
+          "type": "boolean"
+        },
+        "enrollmentId": {
+          "type": "string"
+        },
+        "success": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success",
+        "enrollmentId",
+        "active"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "const": "owner-command",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "command",
+        "target",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
 }
 ''';
 
@@ -70668,6 +72697,149 @@ class RaviSchemas {
 }
 ''';
 
+  static const dbPruneInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "Run PRAGMA wal_checkpoint(PASSIVE) after pruning",
+      "type": "boolean"
+    },
+    "dryRun": {
+      "description": "Report row counts that WOULD be pruned, without writing",
+      "type": "boolean"
+    },
+    "execute": {
+      "description": "From a turn: send the request to the owner (default shows the plan and who would be asked)",
+      "type": "boolean"
+    },
+    "vacuum": {
+      "description": "Run VACUUM after pruning to reclaim file space (slow)",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const dbPruneReturnSchema = r'''
+{
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "auditLog": {
+          "type": "number"
+        },
+        "costEvents": {
+          "type": "number"
+        },
+        "expiredSessions": {
+          "type": "number"
+        },
+        "limitReached": {
+          "type": "boolean"
+        },
+        "messageMetadata": {
+          "type": "number"
+        },
+        "sessionEvents": {
+          "type": "number"
+        },
+        "sessionTraceBlobs": {
+          "type": "number"
+        },
+        "vacuumed": {
+          "type": "boolean"
+        },
+        "vacuumedBytesReclaimed": {
+          "type": "number"
+        },
+        "walCheckpointed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "messageMetadata",
+        "sessionEvents",
+        "sessionTraceBlobs",
+        "auditLog",
+        "costEvents",
+        "expiredSessions",
+        "vacuumed",
+        "walCheckpointed"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "const": "owner-command",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "command",
+        "target",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+}
+''';
+
   static const decisionsAnswerInputSchema = r'''
 {
   "additionalProperties": false,
@@ -102614,6 +104786,9 @@ class RaviSchemas {
     "chatId": {
       "type": "string"
     },
+    "command": {
+      "type": "string"
+    },
     "contactId": {
       "type": "string"
     },
@@ -102665,7 +104840,9 @@ class RaviSchemas {
         "agent-full-access",
         "agent-contact-sandbox",
         "app-trust",
-        "app-install"
+        "app-install",
+        "app-allow",
+        "owner-command"
       ],
       "type": "string"
     },
@@ -102693,6 +104870,9 @@ class RaviSchemas {
         "expired",
         "failed"
       ],
+      "type": "string"
+    },
+    "target": {
       "type": "string"
     }
   },
@@ -115354,6 +117534,45 @@ class RaviSchemas {
                   ],
                   "type": "object"
                 },
+                "lenses": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lens": {
+                        "enum": [
+                          "security",
+                          "correctness"
+                        ],
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "publishPending": {
+                        "type": "boolean"
+                      },
+                      "replayed": {
+                        "type": "boolean"
+                      },
+                      "requestId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "lens",
+                      "requestId",
+                      "replayed",
+                      "provider",
+                      "model",
+                      "publishPending"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "model": {
                   "type": "string"
                 },
@@ -115367,6 +117586,15 @@ class RaviSchemas {
                   "type": "boolean"
                 },
                 "requestId": {
+                  "type": "string"
+                },
+                "riskReasons": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "runtimeNote": {
                   "type": "string"
                 },
                 "status": {

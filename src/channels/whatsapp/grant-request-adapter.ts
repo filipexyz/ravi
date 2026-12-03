@@ -26,8 +26,8 @@ import type {
   GrantRequestRecord,
   ReachableContact,
 } from "../../permissions/grant-requests/types.js";
-import { describeAppPlan } from "../../permissions/grant-requests/describe-app.js";
-import { isAppGrantPlan, isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
+import { describeOwnerPlan, ownerOutcomeText } from "../../permissions/grant-requests/describe-app.js";
+import { isContactChatGrantPlan, isOwnerDescribedPlan } from "../../permissions/grant-requests/types.js";
 import { dbListInstances, getDb } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
 import { requestReply as runtimeRequestReply } from "../../utils/request-reply.js";
@@ -114,8 +114,8 @@ function buildRequestText(request: GrantRequestRecord): string {
   const minutes = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
   const asker = request.requester.agentId ? `O agente ${request.requester.agentId}` : "Um agente";
   const plan = request.plan;
-  if (isAppGrantPlan(plan)) {
-    const described = describeAppPlan(plan, request.requester.agentId, "pt");
+  if (isOwnerDescribedPlan(plan)) {
+    const described = describeOwnerPlan(plan, request.requester, "pt");
     return [
       `*${described.title}*`,
       ...described.lines,
@@ -259,8 +259,8 @@ export async function handleWhatsAppGrantRequestReply(
   await say(
     request.outcome === "failed"
       ? "Aprovado, mas o acesso não pôde ser aplicado. Nada foi concedido."
-      : isAppGrantPlan(request.plan)
-        ? `Aprovado. ${describeAppPlan(request.plan, request.requester.agentId, "pt").applied}`
+      : isOwnerDescribedPlan(request.plan)
+        ? `Aprovado. ${ownerOutcomeText(describeOwnerPlan(request.plan, request.requester, "pt"), request.outcome)}`
         : isContactChatGrantPlan(request.plan)
           ? `Aprovado. ${request.plan.contactLabel} agora tem acesso total em ${request.plan.chatLabel}.`
           : request.plan.profile === "agent-contact-sandbox"
