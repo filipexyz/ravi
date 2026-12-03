@@ -18,6 +18,7 @@
  * the same tools it would need to touch them directly.
  */
 
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
@@ -141,4 +142,49 @@ function authenticatedSessionWorkspace(context: { sessionKey?: string }): string
   const { expandHome } = require("../router/resolver.js") as typeof import("../router/resolver.js");
   const agentCwd = getSession(context.sessionKey)?.agentCwd;
   return agentCwd ? expandHome(agentCwd) : null;
+}
+
+export interface CallerFileReadHooks {
+  /** Test seam: runs between the open and the read, where a swap of the path would land. */
+  readonly afterOpen?: () => void;
+}
+
+/**
+ * Read a file the caller's file authority covers, in ONE pass, so a path swapped between the check and the read
+ * cannot make the daemon read another file: the path is resolved through links, the REAL path is checked, the file is
+ * opened once without following a final link, and the bytes come from that open descriptor (never from the path
+ * again). A file with more than one hard link, one that is not a regular file and one whose path changed meaning
+ * while it was open are refused. The directories above the file can still be swapped inside the window between the
+ * resolution and the open; the check after the open narrows it, it does not close it (the spec says so).
+ */
+export function readCallerFileOnce(path: string, hooks: CallerFileReadHooks = {}): Buffer {
+  const real = realpathSync(path);
+  assertCallerFileAccess(real, "read");
+  const fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    hooks.afterOpen?.();
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) {
+      throw new CliExpectedError(`Permission denied: ${real} is not a regular file`, "PERMISSION_DENIED", 1);
+    }
+    if (opened.nlink > 1) {
+      throw new CliExpectedError(
+        `Permission denied: ${real} has more than one hard link, so it may be another person's file`,
+        "PERMISSION_DENIED",
+        1,
+      );
+    }
+    const now = lstatSync(real);
+    if (realpathSync(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) {
+      throw new CliExpectedError(
+        `Permission denied: ${path} changed while it was being read`,
+        "PERMISSION_DENIED",
+        1,
+        "Write the file again and retry",
+      );
+    }
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }

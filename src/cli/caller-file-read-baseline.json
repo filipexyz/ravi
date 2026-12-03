@@ -2,6 +2,10 @@
   "version": 1,
   "method": "AST flow scan of src/cli and src/sdk: per read of a caller-derived path, not per file; covered only when the same value passed through resolveCallerPath (or assertCallerFileAccess on the same name) before the read; see caller-file-read-scan.ts",
   "reads": {
+    "cli/caller-cwd.ts::readCallerFileOnce": {
+      "count": 5,
+      "reason": "The primitive itself: it resolves the path, checks the REAL path with assertCallerFileAccess, opens it once without following a final link and reads from the descriptor, so the scanner cannot tell the check from the open."
+    },
     "cli/commands/agents.ts::debug": {
       "count": 1,
       "reason": "the provider transcript path from the session store; not a caller path argument"
@@ -113,6 +117,10 @@
     "cli/commands/slack.ts::hashFileContent": {
       "count": 1,
       "reason": "the path comes from the artifact ledger (blob or file path stored by Ravi), not from the caller; the caller-named paths are covered above"
+    },
+    "cli/commands/slack.ts::readFileOnce": {
+      "count": 1,
+      "reason": "Branch of a turn NOT held below the agent (it may read any file already, assertCallerFileAccess ran on the artifact path); the held branch goes through readCallerFileOnce."
     },
     "cli/commands/slack.ts::readMarkdownFromArtifact": {
       "count": 1,

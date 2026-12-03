@@ -6,7 +6,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createArtifact } from "../artifacts/store.js";
@@ -17,6 +17,7 @@ import { AgendaCommands } from "./commands/agenda.js";
 import { ArtifactsCommands } from "./commands/artifacts.js";
 import { DevinSessionCommands } from "./commands/devin.js";
 import { SlackCommands } from "./commands/slack.js";
+import { readCallerFileOnce } from "./caller-cwd.js";
 import { runWithContext, type ToolContext } from "./context.js";
 
 const SESSION = "agent:support:behavior";
@@ -182,5 +183,75 @@ describe("commands that read a caller-named file refuse before they read it (tur
       ),
     );
     expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED|workspace|Read/i);
+  });
+
+  // A held turn that HAS Read: the file authority covers its workspace and its session's temp, and nothing else.
+  const reader = (): ToolContext => {
+    const base = held();
+    return {
+      ...base,
+      context: {
+        ...(base.context as NonNullable<ToolContext["context"]>),
+        capabilities: [
+          { permission: "mutate", objectType: "media", objectId: "send" },
+          { permission: "use", objectType: "tool", objectId: "Read" },
+          { permission: "deny_execute", objectType: "executable", objectId: "*" },
+        ],
+      },
+    };
+  };
+
+  it("readCallerFileOnce reads the bytes of the file it checked, from the descriptor it opened", () => {
+    const file = join(workspace, "once.md");
+    writeFileSync(file, "# mine\n");
+    const text = runWithContext(reader(), () => readCallerFileOnce(file).toString("utf8"));
+    expect(text).toBe("# mine\n");
+  });
+
+  it("readCallerFileOnce refuses a path swapped to another file between the open and the read", async () => {
+    const file = join(workspace, "raced.md");
+    writeFileSync(file, "# mine\n");
+    const error = await failure(() =>
+      runWithContext(reader(), () =>
+        readCallerFileOnce(file, {
+          afterOpen: () => {
+            // The race: a link (or another file) takes the checked path after the check and before the read.
+            const evil = join(workspace, "raced-evil.md");
+            symlinkSync(operatorFile, evil);
+            renameSync(evil, file);
+          },
+        }),
+      ),
+    );
+    expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED.*changed while/);
+  });
+
+  it("readCallerFileOnce refuses a path that is a link to an operator file, a directory and a hard-linked file", async () => {
+    const link = join(workspace, "once-link.md");
+    symlinkSync(operatorFile, link);
+    const viaLink = await failure(() => runWithContext(reader(), () => readCallerFileOnce(link)));
+    expect(`${viaLink.code ?? ""} ${viaLink.message}`).toMatch(/PERMISSION_DENIED|workspace|Read/i);
+
+    const dir = join(workspace, "once-dir");
+    mkdirSync(dir, { recursive: true });
+    const viaDir = await failure(() => runWithContext(reader(), () => readCallerFileOnce(dir)));
+    expect(`${viaDir.code ?? ""} ${viaDir.message}`).toMatch(/PERMISSION_DENIED/);
+
+    const original = join(workspace, "once-hard.md");
+    writeFileSync(original, "# hard\n");
+    linkSync(original, join(workspace, "once-hard-2.md"));
+    const viaHard = await failure(() => runWithContext(reader(), () => readCallerFileOnce(original)));
+    expect(`${viaHard.code ?? ""} ${viaHard.message}`).toMatch(/PERMISSION_DENIED/);
+  });
+
+  it("readCallerFileOnce refuses a file that gets a second hard link between the check and the read", async () => {
+    const file = join(workspace, "linked-late.md");
+    writeFileSync(file, "# mine\n");
+    const error = await failure(() =>
+      runWithContext(reader(), () =>
+        readCallerFileOnce(file, { afterOpen: () => linkSync(file, join(workspace, "linked-late-2.md")) }),
+      ),
+    );
+    expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED.*hard link/);
   });
 });

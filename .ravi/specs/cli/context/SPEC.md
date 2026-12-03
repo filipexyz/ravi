@@ -206,6 +206,14 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   context, or a session without a cwd) nothing is a workspace: only the session temp
   directory is reachable (none without a session), and the refusal says the workspace is unknown. The
   caller's declared cwd never stands in for it (fail closed).
+- Check then read is one pass for a held turn (`readCallerFileOnce`): the path is resolved
+  through links, the REAL path is checked, the file is opened once with `O_NOFOLLOW`, and the
+  bytes come from that open descriptor; a non-regular file, a file with more than one hard
+  link and a path whose inode or real path changed while it was open are refused. The
+  residual window is a swap of a directory ABOVE the file between the resolution and the
+  open; the check after the open narrows it, it does not close it. The Slack canvas
+  publisher (`canvas-artifact-publish`) reads the hash and the markdown of the artifact's
+  `filePath` this way, and a held turn does not refresh the artifact by path (a second read).
 - What the ratchet does NOT see, on purpose: the flow is inside ONE function. A value that
   crosses a function or a module is not followed, so a read in a helper that every caller
   guards (`readDestinationSshConfig`, `checkLocalPath`) is frozen in the baseline with that
