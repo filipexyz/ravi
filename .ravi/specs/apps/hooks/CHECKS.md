@@ -28,8 +28,10 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
   Knowledge lines with the nonce, order, the unavailable line,
   an untouched turn with no hook on, no second run, the 96 KiB per-turn limit (mutant without it fails), a missing app.
 - `hook-cache.test.ts`: each scope serves the cached answer until the time runs out and never to another chat, person or
-  session; `turn`, no `cache` and a scope the turn cannot name are never cached; an app update and `hooks on/off` drop the
-  cache; the `cache` field is refused when it is unreadable; a block goes as one line only in the same live runtime with no
+  session, and never one agent's answer to another agent in any scope (mutant without the agent in the key fails);
+  `turn`, no `cache` and a scope the turn cannot name are never cached; an app update and `hooks on/off` drop the cache,
+  also when they ran in another process (a new switch-on time in the binding; mutants without it in the key and in the
+  ledger fail); the live runtime is read after the apps answered (mutant reading it before fails); the `cache` field is refused when it is unreadable; a block goes as one line only in the same live runtime with no
   compaction (mutants without the compaction check, the runtime check, the scope in the key, the invalidation, the manifest
   fingerprint, the expiry and the content comparison each fail a test); ten identical turns spend a small fraction of the
   bytes of ten whole ones.

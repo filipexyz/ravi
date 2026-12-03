@@ -93,19 +93,25 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 - Cache: the app MAY add `cache: { scope, ttlSec }` to its response. `scope` is `turn` (the default: no cache), `session`,
   `chat`, `actor` or `agent`; `ttlSec` is an integer from 1 to 3600 and is required for every scope but `turn`. Anything
   else (another field, another scope, a time out of range) MUST make the response `APP_HOOK_OUTPUT_INVALID`. The core
-  MUST keep the answer in memory only, under a key made of the app, a fingerprint of its manifest and version, the
-  scope's value (the session name, the chat's canonical id, the actor's contact or agent id, or the agent id) and whether
-  the actor is the operator, and MUST serve it without calling the app until the time runs out. When the turn cannot
-  name the scope's value (no chat, no actor) the core MUST NOT cache. An app update, `hooks on` and `hooks off` MUST
-  drop every cached answer of that app; a daemon restart drops them all. The last `cache` an app declared is what the
-  next lookup uses; an answer without one removes it. The core separates its own cache by scope; the app's own memory
+  MUST keep the answer in memory only, under a key made of the app, the agent, when the hook was switched on (the
+  binding row's `enabledAt`), a fingerprint of its manifest and version, the scope's value (the session name, the chat's
+  canonical id, the actor's contact or agent id, or the agent id) and whether the actor is the operator, and MUST serve
+  it without calling the app until the time runs out. The agent is in the key for every scope: the request carries the
+  agent, so an app may answer each one differently, and an answer built for one agent MUST NOT serve another. When the
+  turn cannot name the scope's value (no chat, no actor) the core MUST NOT cache. An app update, `hooks on` and
+  `hooks off` MUST drop every cached answer of that app, from whichever process they run: a terminal runs them outside
+  the daemon that holds the cache, so the switch-on time read from the database is what makes the daemon stop serving
+  the old answers, not the memory of the process that changed the binding. A daemon restart drops them all. The last
+  `cache` an app declared to an agent is what that agent's next lookup uses; an answer without one removes it. The core separates its own cache by scope; the app's own memory
   is the app's to separate.
 - Same block as last turn: a block whose sha256 equals the one delivered on the previous turn of the same session, in
   the same live runtime (`traceRunId`) and with no compaction since (`compactionEpoch`), MUST go as one line
   `[app <app>/<block> <nonce>] (igual ao turno anterior)`. With no live runtime on the turn (it starts, resumes cold or
   was replaced) nothing collapses and nothing is remembered, so the first turn that reaches a live runtime sends the
   block whole and only the next one may collapse. A new runtime, a compaction, an app update and `hooks on/off` MUST make
-  the block go whole again. If the delivery ledger fails, every block MUST go whole. Known limit: the ledger records what
+  the block go whole again, a `hooks off` and `hooks on` from another process included (the ledger keeps the same
+  switch-on time). The live runtime is read after the apps answered, not before, so a runtime replaced while they ran is
+  not taken for the one that read the block. If the delivery ledger fails, every block MUST go whole. Known limit: the ledger records what
   a turn was built with; a built turn that never reaches the model (interrupted before delivery) can leave the next turn
   with the one-line form for a block the model did not read.
 - Every app run on a turn MUST be recorded in the session trace as `apps.prompt_hook` (group `apps`, `--only apps`):

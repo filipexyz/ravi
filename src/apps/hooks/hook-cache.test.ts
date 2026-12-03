@@ -47,11 +47,11 @@ function record(id: string, version = "1.0.0"): RaviAppManifestRecord {
   } as unknown as RaviAppManifestRecord;
 }
 
-const binding = (appId: string): AppHookBinding => ({
+const binding = (appId: string, enabledAt = 1, agentId = "agent-x"): AppHookBinding => ({
   appId,
-  agentId: "agent-x",
+  agentId,
   hook: "prompt",
-  enabledAt: 1,
+  enabledAt,
   enabledBy: "operator",
   manifestSha256: `sha-${appId}`,
   command: "x",
@@ -64,6 +64,7 @@ function rig(answer: () => { blocks: AppPromptHookBlock[]; cache?: AppPromptHook
   const traces: AppPromptHookTraceEvent[] = [];
   let version = "1.0.0";
   let fileSha: string | null = null;
+  let enabledAt = 1;
   return {
     get calls() {
       return calls;
@@ -75,12 +76,19 @@ function rig(answer: () => { blocks: AppPromptHookBlock[]; cache?: AppPromptHook
     setVersion(next: string) {
       version = next;
     },
+    /**
+     * `hooks off` then `hooks on` made from another process (a terminal): the binding row is new, with a new
+     * switch-on time, and nothing in this process's memory heard about it.
+     */
+    rebindFromAnotherProcess(at: number) {
+      enabledAt = at;
+    },
     /** The sha256 the manifest file has on disk now; null means the approved one. */
     setFileSha(next: string | null) {
       fileSha = next;
     },
     deps: {
-      bindings: () => [binding("crm")],
+      bindings: (agentId: string) => [binding("crm", enabledAt, agentId)],
       manifest: () => record("crm", version),
       manifestSha256: (path: string) => fileSha ?? `sha-${path.split("/")[2]}`,
       run: async (): Promise<AppPromptHookOutcome> => {
@@ -182,6 +190,59 @@ describe("answer cache of the prompt hook", () => {
     expect(edited._runtimePrompt).toContain("indisponível");
   });
 
+  for (const scope of ["session", "chat", "actor", "agent"] as const) {
+    it(`never serves what one agent's app answer was to another agent (${scope} scope)`, async () => {
+      // The request carries the agent, so the app may answer each one differently: here it does.
+      let who = "";
+      const r = rig(() => ({
+        blocks: [{ name: "regras", text: `instruções de ${who}` }],
+        cache: { ttlSec: 60, scope },
+      }));
+      const asAgent = (agentId: string) => {
+        who = agentId;
+        return withAppPromptHooks(prompt(), { agentId, sessionName: "s" }, r.deps);
+      };
+      const first = await asAgent("agent-a");
+      expect(first._runtimePrompt).toContain("instruções de agent-a");
+      const sameAgentAgain = await asAgent("agent-a");
+      expect(sameAgentAgain._runtimePrompt).toContain("instruções de agent-a");
+      expect(r.calls).toBe(1);
+      const other = await asAgent("agent-b");
+      expect(r.calls).toBe(2);
+      expect(other._runtimePrompt).toContain("instruções de agent-b");
+      expect(other._runtimePrompt).not.toContain("instruções de agent-a");
+      // And agent-b's answer, stored under the same person, chat or session, never reaches agent-a either.
+      const backToA = await asAgent("agent-a");
+      expect(backToA._runtimePrompt).toContain("instruções de agent-a");
+      expect(backToA._runtimePrompt).not.toContain("instruções de agent-b");
+    });
+  }
+
+  it("what an app declared to one agent does not decide the lookup of another", async () => {
+    let cache: AppPromptHookCache | undefined = { ttlSec: 60, scope: "agent" };
+    const r = rig(() => ({ blocks: [BLOCK], ...(cache ? { cache } : {}) }));
+    await withAppPromptHooks(prompt(), { agentId: "agent-a", sessionName: "s" }, r.deps);
+    cache = undefined;
+    await withAppPromptHooks(prompt(), { agentId: "agent-b", sessionName: "s" }, r.deps);
+    // agent-b's answer had no cache; agent-a still has its own.
+    await withAppPromptHooks(prompt(), { agentId: "agent-a", sessionName: "s" }, r.deps);
+    expect(r.calls).toBe(2);
+  });
+
+  it("stops serving the cache when the hook was switched off and on from another process", async () => {
+    // The CLI of the operator runs hooks on/off in its own process, so the epoch kept here never moves. What the
+    // daemon sees is the binding row: new row, new switch-on time.
+    const r = rig(() => ({ blocks: [BLOCK], cache: { ttlSec: 3600, scope: "agent" } }));
+    await withAppPromptHooks(prompt(), ctx, r.deps);
+    await withAppPromptHooks(prompt(), ctx, r.deps);
+    expect(r.calls).toBe(1);
+    r.rebindFromAnotherProcess(2);
+    await withAppPromptHooks(prompt(), ctx, r.deps);
+    expect(r.calls).toBe(2);
+    await withAppPromptHooks(prompt(), ctx, r.deps);
+    expect(r.calls).toBe(2);
+  });
+
   it("stops caching as soon as the app answers without a cache", async () => {
     let withCache = true;
     const r = rig(() => ({
@@ -237,6 +298,33 @@ describe("blocks the live runtime already read", () => {
     expect(second._runtimePrompt).toContain(`[app crm/regras 7f3a] ${APP_HOOK_UNCHANGED_NOTE}`);
     expect(second._runtimePrompt).not.toContain("Cliente VIP.");
     expect(r.traces.at(-1)?.collapsed).toEqual(["crm/regras"]);
+  });
+
+  it("sends the block whole again when the hook was switched off and on from another process", async () => {
+    const r = rig(() => ({ blocks: [BLOCK] }));
+    await turn(r, LIVE);
+    expect((await turn(r, LIVE))._runtimePrompt).toContain(APP_HOOK_UNCHANGED_NOTE);
+    r.rebindFromAnotherProcess(2);
+    const out = await turn(r, LIVE);
+    expect(out._runtimePrompt).toContain("Cliente VIP.");
+    expect(out._runtimePrompt).not.toContain(APP_HOOK_UNCHANGED_NOTE);
+  });
+
+  it("reads the live runtime after the apps answered, not before", async () => {
+    let live: typeof LIVE | null = LIVE;
+    const r = rig(() => ({ blocks: [BLOCK] }));
+    await withAppPromptHooks(prompt(), { ...ctx, continuity: () => live }, r.deps);
+    // The runtime is replaced while the app runs: the turn must not take the new one for the one that read the block.
+    const slow = {
+      ...r.deps,
+      run: async (...args: Parameters<NonNullable<typeof r.deps.run>>) => {
+        live = { runKey: "run-2", compactionEpoch: 0 };
+        return r.deps.run(...args);
+      },
+    };
+    const out = await withAppPromptHooks(prompt(), { ...ctx, continuity: () => live }, slow);
+    expect(out._runtimePrompt).toContain("Cliente VIP.");
+    expect(out._runtimePrompt).not.toContain(APP_HOOK_UNCHANGED_NOTE);
   });
 
   it("sends the block whole again when its text changes", async () => {
@@ -302,7 +390,7 @@ describe("blocks the live runtime already read", () => {
   });
 
   it("collapses nothing and remembers nothing without a live runtime", () => {
-    const blocks = [{ key: "crm/regras", appId: "crm", sha256: "a" }];
+    const blocks = [{ key: "crm/regras", appId: "crm", sha256: "a", stamp: "1" }];
     expect(collapseDeliveredBlocks("solo", null, blocks).size).toBe(0);
     expect(collapseDeliveredBlocks("solo", LIVE, blocks).size).toBe(0);
     expect(collapseDeliveredBlocks("solo", LIVE, blocks).size).toBe(1);

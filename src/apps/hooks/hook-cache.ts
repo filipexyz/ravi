@@ -7,7 +7,8 @@
  * - the ledger of what the live runtime already read: a block equal to the one delivered last turn, in the same live
  *   runtime and with no compaction since, goes as one line instead of the whole text.
  *
- * Both fall on an app update (the key carries the manifest hash), on `hooks on/off` (an epoch per app) and on a daemon
+ * Both fall on an app update (the key carries the manifest hash), on `hooks on/off` (an epoch per app in this process and
+ * the binding's switch-on time, read from the database, for the on/off made from another process) and on a daemon
  * restart. A turn never waits for any of this and never fails because of it.
  */
 import { createHash } from "node:crypto";
@@ -34,7 +35,9 @@ export function invalidateAppHookCache(appId: string): void {
   for (const key of [...answers.keys()]) {
     if (answers.get(key)?.appId === appId) answers.delete(key);
   }
-  declarations.delete(appId);
+  for (const key of [...declarations.keys()]) {
+    if (key.startsWith(`${appId}\u0000`)) declarations.delete(key);
+  }
 }
 
 /**
@@ -45,13 +48,16 @@ export function invalidateAppHookCache(appId: string): void {
  */
 const declarations = new Map<string, AppPromptHookCache>();
 
-export function rememberCacheDeclaration(appId: string, cache: AppPromptHookCache | undefined): void {
-  if (cache) declarations.set(appId, cache);
-  else declarations.delete(appId);
+/** One declaration per app and agent: what an app says to one agent never decides the lookup of another. */
+const declarationKey = (appId: string, agentId: string): string => `${appId}\u0000${agentId}`;
+
+export function rememberCacheDeclaration(appId: string, agentId: string, cache: AppPromptHookCache | undefined): void {
+  if (cache) declarations.set(declarationKey(appId, agentId), cache);
+  else declarations.delete(declarationKey(appId, agentId));
 }
 
-export function cacheDeclarationOf(appId: string): AppPromptHookCache | undefined {
-  return declarations.get(appId);
+export function cacheDeclarationOf(appId: string, agentId: string): AppPromptHookCache | undefined {
+  return declarations.get(declarationKey(appId, agentId));
 }
 
 /** What identifies the app as it is now: an update changes the manifest, so the answers of the old one never serve. */
@@ -89,8 +95,18 @@ export function cacheScopeValue(
   }
 }
 
+/**
+ * The key of a cached answer. Two things in it do not depend on this process's memory:
+ * - the agent: the request carries the agent's id, so an app may answer each agent differently; whatever the scope,
+ *   an answer built for one agent never serves another;
+ * - the binding stamp (when the hook was switched on, from the database): a `hooks off` and `hooks on` made from a
+ *   terminal runs in another process than the daemon that holds this cache, so the memory epoch alone would not see
+ *   it. A new stamp is a new key.
+ */
 export function answerCacheKey(input: {
   appId: string;
+  agentId: string;
+  bindingStamp: string;
   fingerprint: string;
   scope: AppPromptHookCacheScope;
   scopeValue: string;
@@ -98,6 +114,8 @@ export function answerCacheKey(input: {
 }): string {
   return [
     input.appId,
+    input.agentId,
+    input.bindingStamp,
     input.fingerprint,
     appHookEpoch(input.appId),
     "prompt",
@@ -151,7 +169,7 @@ interface LedgerEntry {
   readonly runKey: string;
   readonly compactionEpoch: number;
   /** `<app>/<block>` -> sha256 and the app epoch it was delivered under. */
-  readonly blocks: ReadonlyMap<string, { sha256: string; epoch: number }>;
+  readonly blocks: ReadonlyMap<string, { sha256: string; epoch: number; stamp: string }>;
 }
 
 const ledger = new Map<string, LedgerEntry>();
@@ -160,6 +178,8 @@ export interface LedgerBlock {
   readonly key: string;
   readonly appId: string;
   readonly sha256: string;
+  /** When the hook was switched on (from the database): a hook switched off and on again starts from nothing. */
+  readonly stamp: string;
 }
 
 /**
@@ -183,12 +203,14 @@ export function collapseDeliveredBlocks(
     previous !== undefined &&
     previous.runKey === continuity.runKey &&
     previous.compactionEpoch === continuity.compactionEpoch;
-  const next = new Map<string, { sha256: string; epoch: number }>();
+  const next = new Map<string, { sha256: string; epoch: number; stamp: string }>();
   for (const block of blocks) {
     const epoch = appHookEpoch(block.appId);
     const seen = sameRuntime ? previous.blocks.get(block.key) : undefined;
-    if (seen && seen.sha256 === block.sha256 && seen.epoch === epoch) collapsed.add(block.key);
-    next.set(block.key, { sha256: block.sha256, epoch });
+    if (seen && seen.sha256 === block.sha256 && seen.epoch === epoch && seen.stamp === block.stamp) {
+      collapsed.add(block.key);
+    }
+    next.set(block.key, { sha256: block.sha256, epoch, stamp: block.stamp });
   }
   ledger.delete(sessionName);
   ledger.set(sessionName, { runKey: continuity.runKey, compactionEpoch: continuity.compactionEpoch, blocks: next });

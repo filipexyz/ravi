@@ -1317,8 +1317,9 @@ export class RuntimeSessionDispatcher {
       prompt = await withAppPromptHooks(prompt, {
         agentId: agent.id,
         sessionName,
-        // Only a live runtime has read the earlier blocks; a start or a cold resume sends them whole.
-        continuity: appHookContinuityOf(existing),
+        // Only a live runtime has read the earlier blocks; a start or a cold resume sends them whole. Read after the
+        // apps answered, so a runtime replaced while they ran is the one that counts.
+        continuity: () => appHookContinuityOf(this.streamingSessions.get(sessionName)),
       });
       existing = this.streamingSessions.get(sessionName);
     }

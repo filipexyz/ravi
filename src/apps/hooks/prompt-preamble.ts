@@ -346,7 +346,12 @@ export function appPromptHooksOn(agentId: string): boolean {
  */
 export async function withAppPromptHooks(
   prompt: RuntimeLaunchPrompt,
-  ctx: { agentId: string; sessionName: string; continuity?: AppHookContinuity | null },
+  ctx: {
+    agentId: string;
+    sessionName: string;
+    /** The live runtime the turn reaches; a function is read after the apps answered. */
+    continuity?: AppHookContinuity | null | (() => AppHookContinuity | null);
+  },
   deps: AppPromptHookDeps = {},
 ): Promise<RuntimeLaunchPrompt> {
   if (prompt._appHookPreamble || prompt._resumeStashedMessages) return prompt;
@@ -429,10 +434,19 @@ export async function withAppPromptHooks(
         at: startedAt,
       });
       const fingerprint = appManifestFingerprint(app);
-      const declared = cacheDeclarationOf(appId);
+      const bindingStamp = String(binding.enabledAt);
+      const declared = cacheDeclarationOf(appId, ctx.agentId);
       const declaredScope = declared ? cacheScopeValue(declared.scope, request, ctx.sessionName) : null;
       if (declared && declaredScope) {
-        const key = answerCacheKey({ appId, fingerprint, scope: declared.scope, scopeValue: declaredScope, operator });
+        const key = answerCacheKey({
+          appId,
+          agentId: ctx.agentId,
+          bindingStamp,
+          fingerprint,
+          scope: declared.scope,
+          scopeValue: declaredScope,
+          operator,
+        });
         const cached = readCachedAnswer(key, now());
         if (cached) {
           return {
@@ -446,11 +460,19 @@ export async function withAppPromptHooks(
       const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, { env: deps.env, now });
       if (outcome.ok) {
         // What the app asked for now replaces what it asked for before; an answer without a cache clears it.
-        rememberCacheDeclaration(appId, outcome.cache);
+        rememberCacheDeclaration(appId, ctx.agentId, outcome.cache);
         const scopeValue = outcome.cache ? cacheScopeValue(outcome.cache.scope, request, ctx.sessionName) : null;
         if (outcome.cache && scopeValue) {
           storeCachedAnswer(
-            answerCacheKey({ appId, fingerprint, scope: outcome.cache.scope, scopeValue, operator }),
+            answerCacheKey({
+              appId,
+              agentId: ctx.agentId,
+              bindingStamp,
+              fingerprint,
+              scope: outcome.cache.scope,
+              scopeValue,
+              operator,
+            }),
             appId,
             outcome.blocks,
             outcome.cache.ttlSec,
@@ -474,12 +496,15 @@ export async function withAppPromptHooks(
           key: `${run.appId}/${block.name}`,
           appId: run.appId,
           sha256: sha256(block.text),
+          stamp: String(byApp.get(run.appId)?.enabledAt ?? ""),
         }))
       : [],
   );
   let collapsed: Set<string> = new Set();
   try {
-    collapsed = collapseDeliveredBlocks(ctx.sessionName, ctx.continuity ?? null, deliveredBlocks);
+    // Read now, after the apps answered: a runtime replaced meanwhile must not be taken for the one the turn started on.
+    const continuity = typeof ctx.continuity === "function" ? ctx.continuity() : (ctx.continuity ?? null);
+    collapsed = collapseDeliveredBlocks(ctx.sessionName, continuity, deliveredBlocks);
   } catch {
     // no-cause: the ledger only saves tokens; if it fails every block goes whole, which is always correct.
     collapsed = new Set();
