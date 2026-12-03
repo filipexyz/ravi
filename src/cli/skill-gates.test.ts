@@ -25,6 +25,15 @@ describe("default skill gate rules for slack, observers, meetings, knowledge, th
     { group: "knowledge", skill: "ravi-system-knowledge", command: 'ravi knowledge search "prazo" --json' },
     { group: "themes", skill: "ravi-system-pages", command: "ravi themes check ./acme --json" },
     { group: "widgets", skill: "ravi-system-pages", command: "ravi widgets catalog --json" },
+    {
+      group: "pr",
+      skill: "ravi-system-pr-workflow",
+      command: "ravi pr publish --dry-run --json --repo a/b --base dev",
+    },
+    { group: "jobs", skill: "ravi-system-pr-workflow", command: "ravi jobs tail job_1" },
+    { group: "channels", skill: "ravi-system-channels-manager", command: "ravi channels list --json" },
+    { group: "connectors", skill: "ravi-system-connectors", command: "ravi connectors list --json" },
+    { group: "agenda", skill: "ravi-system-agenda", command: "ravi agenda list --json" },
   ] as const;
 
   it("names a system skill that ships in the catalog", () => {

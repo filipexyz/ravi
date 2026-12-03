@@ -723,7 +723,7 @@ export class SlackWebApiClient {
     if (!uploadUrl || !fileId) {
       throw new Error("Slack files.getUploadURLExternal did not return upload_url and file_id");
     }
-    const upload = await this.fetchImpl(uploadUrl, {
+    const upload = await this.fetchSlack("files.upload", uploadUrl, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: bytes,
@@ -732,15 +732,28 @@ export class SlackWebApiClient {
     if (!upload.ok) {
       throw new Error(`Slack file content upload failed: ${upload.status} ${upload.statusText}`.trim());
     }
-    const raw = await this.apiRequest<SlackApiResponse>(
-      "files.completeUploadExternal",
-      this.botToken,
-      compactBody({
-        files: JSON.stringify([{ id: fileId, title: input.title ?? input.filename }]),
-        channel_id: input.channel,
-        thread_ts: input.threadTs,
-      }),
-    );
+    let raw: SlackApiResponse;
+    try {
+      raw = await this.apiRequest<SlackApiResponse>(
+        "files.completeUploadExternal",
+        this.botToken,
+        compactBody({
+          files: JSON.stringify([{ id: fileId, title: input.title ?? input.filename }]),
+          channel_id: input.channel,
+          thread_ts: input.threadTs,
+        }),
+      );
+    } catch (error) {
+      // The bytes are already on Slack: what failed is the step that shares them (review N1 of #1242).
+      if (!(error instanceof SlackTransportError)) throw error;
+      throw new SlackTransportError(
+        error.method,
+        error.host,
+        error.connectionCode,
+        error.cause,
+        "the file content was uploaded but not shared, and a retry uploads it again",
+      );
+    }
     return { fileId, raw };
   }
 
@@ -825,7 +838,7 @@ export class SlackWebApiClient {
   }
 
   async downloadFile(input: SlackDownloadFileInput): Promise<SlackDownloadFileResult> {
-    const res = await this.fetchImpl(this.fileProxyUrl ?? input.url, {
+    const res = await this.fetchSlack("files.download", this.fileProxyUrl ?? input.url, {
       method: this.fileProxyUrl ? "POST" : "GET",
       headers: {
         ...this.defaultHeaders,
@@ -858,6 +871,20 @@ export class SlackWebApiClient {
     };
   }
 
+  /** One request to Slack. A connection that never opened names what was being done and the host it tried. */
+  private async fetchSlack(operation: string, url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.fetchImpl(url, init);
+    } catch (error) {
+      throw slackTransportError(operation, url, error) ?? error;
+    }
+  }
+
+  /** One Web API call, named by its method. */
+  private fetchApi(method: string, init: RequestInit): Promise<Response> {
+    return this.fetchSlack(method, `${this.apiBaseUrl}/${method}`, init);
+  }
+
   private async apiRequest<T extends SlackApiResponse>(
     method: string,
     token: string,
@@ -874,7 +901,7 @@ export class SlackWebApiClient {
     body: Record<string, unknown>,
     options: { okErrors?: readonly string[]; signal?: AbortSignal } = {},
   ): Promise<T> {
-    const res = await this.fetchImpl(`${this.apiBaseUrl}/${method}`, {
+    const res = await this.fetchApi(method, {
       method: "POST",
       headers: {
         ...this.defaultHeaders,
@@ -902,7 +929,7 @@ export class SlackWebApiClient {
     body: Record<string, unknown>,
     options: { okErrors?: readonly string[]; signal?: AbortSignal } = {},
   ): Promise<{ payload: T; headers: Headers }> {
-    const res = await this.fetchImpl(`${this.apiBaseUrl}/${method}`, {
+    const res = await this.fetchApi(method, {
       method: "POST",
       headers: {
         ...this.defaultHeaders,
@@ -938,6 +965,59 @@ const SLACK_BLOCKS_VALIDATION_ERRORS = [
   "invalid_message",
   "invalid_view",
 ] as const;
+
+/**
+ * Codes on a fetch that never reached its host: Bun's `ConnectionRefused` (also for a host name that
+ * does not resolve) and `FailedToOpenSocket`, and Node's equivalents. Bun's own sentence ("Unable to
+ * connect. Is the computer able to access the url?") names neither the host nor the request.
+ */
+const SLACK_CONNECTION_FAILURE_CODES = new Set([
+  "ConnectionRefused",
+  "FailedToOpenSocket",
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+]);
+
+/**
+ * A request to Slack (a Web API call, a file upload or a file download) that never reached its host. It
+ * names what was being done and the host it tried (never the path, the query or the token), says nothing
+ * was sent, and is retryable. A command's envelope carries `SLACK_UNREACHABLE` with `retryable`,
+ * `transient` and `mayHaveRun: false`; the original error is the cause.
+ */
+export class SlackTransportError extends CliExpectedError {
+  readonly retryable = true;
+
+  constructor(
+    readonly method: string,
+    readonly host: string,
+    readonly connectionCode: string,
+    cause: unknown,
+    /** What an earlier step of the same operation already did; "nothing was sent" when there is none. */
+    readonly earlierEffect?: string,
+  ) {
+    const effect = earlierEffect ?? "nothing was sent";
+    super(
+      `Slack ${method}: no connection to ${host} (${connectionCode}); ${effect}.`,
+      "SLACK_UNREACHABLE",
+      1,
+      `Check that this machine reaches ${host}, then retry; ${effect}.`,
+      { retryable: true, transient: true, mayHaveRun: earlierEffect !== undefined },
+    );
+    this.name = "SlackTransportError";
+    this.cause = cause;
+  }
+}
+
+/** The typed error for a connection that never opened, or undefined for any other failure. */
+export function slackTransportError(method: string, url: string, error: unknown): SlackTransportError | undefined {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (typeof code !== "string" || !SLACK_CONNECTION_FAILURE_CODES.has(code)) return undefined;
+  const host = URL.canParse(url) ? new URL(url).host : "the Slack API";
+  return new SlackTransportError(method, host, code, error);
+}
 
 export class SlackApiError extends CliExpectedError {
   readonly method: string;

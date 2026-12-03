@@ -10,7 +10,8 @@
  *
  * Determinism: commands are sorted by `fullName`, object keys are sorted
  * recursively at serialize time, and `info.version` is a SHA-256 hash of the
- * spec body. Same registry → byte-identical JSON.
+ * spec body (or `options.fixedVersion` for a committed snapshot). Same
+ * registry → byte-identical JSON.
  */
 
 import { createHash } from "node:crypto";
@@ -41,7 +42,18 @@ export interface EmitOptions {
   description?: string;
   /** `servers` block. Defaults to a single localhost gateway hint. */
   servers?: { url: string; description?: string }[];
+  /**
+   * Fixed `info.version` for a committed snapshot. Without it, `info.version`
+   * is the hash of the spec body, which is right for the live gateway
+   * endpoint. A committed snapshot must not carry it: every pull request that
+   * adds a command rewrites that one line, so two such pull requests always
+   * conflict there even when they touch different commands.
+   */
+  fixedVersion?: string;
 }
+
+/** `info.version` written into the committed snapshots (`docs/openapi.json`, `openapi.json`). */
+export const SNAPSHOT_INFO_VERSION = "snapshot";
 
 const DEFAULT_TITLE = "Ravi API";
 const DEFAULT_DESCRIPTION =
@@ -305,7 +317,7 @@ export function emit(registry: RegistrySnapshot, options: EmitOptions = {}): Ope
     },
   };
 
-  spec.info.version = computeSpecHash(spec);
+  spec.info.version = options.fixedVersion ?? computeSpecHash(spec);
   return spec;
 }
 

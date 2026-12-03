@@ -1494,6 +1494,8 @@ export const skillInspectReturnSchema = z
         baseline: z.array(z.string()),
         fromCapabilities: z.array(z.string()),
         fromGrants: z.array(z.string()),
+        // Skills pinned on the agent; the resolver always returns the list (empty when none).
+        fromPins: z.array(z.string()),
       })
       .strict(),
   })

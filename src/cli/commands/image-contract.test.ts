@@ -13,6 +13,7 @@ import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => mock.restore());
 
@@ -26,16 +27,7 @@ let artifactSequence = 0;
 let forbidImageDryRunStateReads = false;
 const imageStateReads: string[] = [];
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("node:child_process", () => ({
   spawn: mock((command: string, args: string[], options: Record<string, unknown>) => {

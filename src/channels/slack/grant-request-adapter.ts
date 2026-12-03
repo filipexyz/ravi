@@ -33,7 +33,12 @@ import type {
   GrantRequestRecord,
   ReachableContact,
 } from "../../permissions/grant-requests/types.js";
-import { isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
+import {
+  describeOwnerPlan,
+  ownerOutcomeText,
+  ownerPlanCapability,
+} from "../../permissions/grant-requests/describe-app.js";
+import { isContactChatGrantPlan, isOwnerDescribedPlan } from "../../permissions/grant-requests/types.js";
 import { listGrantRequestDeliveries } from "../../permissions/grant-requests/store.js";
 import { dbListInstances } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
@@ -144,24 +149,31 @@ function buildGrantRequestCard(request: GrantRequestRecord, userId: string) {
     adminUserIds: [userId],
     allowed: ["full-access"],
     scopes: ["chat"],
-    explicit: isContactChatGrantPlan(plan)
+    explicit: isOwnerDescribedPlan(plan)
       ? {
-          contactLabel: plan.contactLabel,
-          chatLabel: plan.chatLabel,
-          contactId: plan.contactId,
-          chatId: plan.chatId,
-          executorAgentId: plan.executorAgentId,
-          ...(plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
-          ...(plan.executorBeforeProfile ? { executorBeforeProfile: plan.executorBeforeProfile } : {}),
+          described: {
+            ...describeOwnerPlan(plan, request.requester, "en"),
+            capabilityText: ownerPlanCapability(plan),
+          },
         }
-      : plan.profile === "agent-contact-sandbox"
+      : isContactChatGrantPlan(plan)
         ? {
-            agentId: plan.agentId,
-            agentLabel: plan.agentLabel,
-            beforeProfile: plan.beforeContactSandbox,
-            contactSandbox: true as const,
+            contactLabel: plan.contactLabel,
+            chatLabel: plan.chatLabel,
+            contactId: plan.contactId,
+            chatId: plan.chatId,
+            executorAgentId: plan.executorAgentId,
+            ...(plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
+            ...(plan.executorBeforeProfile ? { executorBeforeProfile: plan.executorBeforeProfile } : {}),
           }
-        : { agentId: plan.agentId, agentLabel: plan.agentLabel, beforeProfile: plan.beforeProfile },
+        : plan.profile === "agent-contact-sandbox"
+          ? {
+              agentId: plan.agentId,
+              agentLabel: plan.agentLabel,
+              beforeProfile: plan.beforeContactSandbox,
+              contactSandbox: true as const,
+            }
+          : { agentId: plan.agentId, agentLabel: plan.agentLabel, beforeProfile: plan.beforeProfile },
   });
 }
 
@@ -241,11 +253,13 @@ export async function handleSlackGrantRequestInteraction(
   const detail =
     request.outcome === "failed"
       ? "grant failed"
-      : isContactChatGrantPlan(request.plan)
-        ? `Full access for ${request.plan.contactLabel} in ${request.plan.chatLabel}`
-        : request.plan.profile === "agent-contact-sandbox"
-          ? `Agent ${request.plan.agentLabel} now runs its contacts in its own sandbox`
-          : `Agent ${request.plan.agentLabel} is now full-access`;
+      : isOwnerDescribedPlan(request.plan)
+        ? ownerOutcomeText(describeOwnerPlan(request.plan, request.requester, "en"), request.outcome)
+        : isContactChatGrantPlan(request.plan)
+          ? `Full access for ${request.plan.contactLabel} in ${request.plan.chatLabel}`
+          : request.plan.profile === "agent-contact-sandbox"
+            ? `Agent ${request.plan.agentLabel} now runs its contacts in its own sandbox`
+            : `Agent ${request.plan.agentLabel} is now full-access`;
   const final = buildSlackApprovalFinalMessage({
     type: "permission",
     outcome: approved ? "approved" : "rejected",

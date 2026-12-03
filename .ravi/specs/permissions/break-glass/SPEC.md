@@ -196,7 +196,7 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
   `approvalMode` (flat, typed keys the remote relay keeps): `owner-request`
   when the owner can approve it in their own channel (raising an agent:
   `ravi permissions request full-access --to agent:<id>`; turning on an
-  agent's `contactSandbox agent`: `ravi permissions request contact-sandbox
+  agent's explicit `contactSandbox restricted`: `ravi permissions request contact-sandbox
   --to agent:<id>`), `operator-terminal` when only the host terminal applies it
   today (a break-glass contact merge). The message and `suggestedAction` say who applies
   it and how, not "re-run with --execute". Today: `agents permissions`
@@ -230,9 +230,16 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
 
 ## The owner approves an agent's contact sandbox (02/12/2026)
 
-`contactSandbox: "agent"` gives the people who talk to an agent that agent's
-disk. It is turned on by the operator terminal, or by the owner's approval of
-that exact change in their own channel:
+The contact sandbox is off by default since 02/12/2026 (Luís: "temos que
+desativar o sandbox. ele não funciona."): the people who talk to an agent run in
+the agent's own sandbox, with its disk, and `contactSandbox: "agent"` is no
+longer break-glass of its own (`agentConfigBreakGlassReasons` does not count
+it). Only an explicit `contactSandbox: "restricted"` turns the contact sandbox
+on, and anyone may set it, since it only narrows. Lifting it gives the contacts
+the agent's disk again, so it is turned off by the operator terminal, or by the
+owner's approval of that exact change in their own channel. Asking for an agent
+whose contacts already run in its own sandbox is refused with
+`CONTACT_SANDBOX_ALREADY_HELD` and asks nobody.
 
 - `ravi permissions request contact-sandbox --to agent:<id> --execute` records a plan
   (without `--execute` it only shows the plan and notifies no one)
@@ -248,3 +255,63 @@ that exact change in their own channel:
   ask the owner.
 - If the agent's sandbox mode changed between the request and the approval,
   nothing is applied; if it is already on, nothing is written.
+
+## The owner approves app install and trust (02/12/2026)
+
+`apps trust` and `apps install` are `@CliOnly`: a turn could only be sent to the
+operator's terminal, so an owner on WhatsApp was told to SSH into the server
+(NBA, 02/12 18:11Z). Installing or trusting an app widens what restricted turns
+and agents may run, so it follows the same owner request as raising an agent:
+
+- `apps trust` and `apps install` are no longer `@CliOnly` (direction of
+  02/12 18:19Z: nothing in the CLI is refused for being CLI-only). From a turn,
+  `ravi apps trust <id>` and `ravi apps install --from <absolute folder>
+  [--allow <agents>] [--trust]` build plans `app-trust` and `app-install` in
+  the grant-request core and return `pending`; from the operator's terminal
+  they apply directly. Both need the owner
+  (`planNeedsOwner`). The plan pins what the owner reads: manifest path and
+  SHA-256 (and what was trusted before); folder tree hash, version, the version
+  it replaces, the grants added and dropped, the agents that will see it, and
+  whether it is trusted.
+- Both adapters render the plan from one core description (`describe-app.ts`):
+  the core does not know the channel.
+- Applying re-reads the disk; any difference from the plan applies nothing and
+  records the reason on the request (`request-status` shows it).
+- Request identity is a key per profile and every pinned field
+  (`planExactKey`); the cooldown after a "no" is per app (`planTargetKey`), so a
+  refused trust cannot be asked again through `install --trust`.
+- `apps allow` (`app-allow`), official-index install and `update`
+  (`app-install`, `origin: official`) and `rollback` (`app-install`, `origin:
+  rollback`) go through the same owner request (spec apps/store).
+- Operator commands a turn asks to run use one generic plan, `owner-command`
+  (`command`, `target`, `pins`). The core does not know the command: the
+  module that owns it registers a definition (`owner-commands.ts`) that
+  describes it to the owner, says whether it is already in place, and applies
+  it after re-checking every pin. A plan for a command with no definition in
+  the runtime fails closed. The cooldown after a "no" is per command and
+  target. Registered: `bridge.init`, `bridge.enroll`, `bridge.revoke` (spec
+  runtime/human-bridge), `apps.index.sign` (spec apps/store) and `db.prune`.
+- A definition whose work is asynchronous returns a promise from `apply`. The
+  approval is recorded at once with no outcome; the adapters say the work
+  started (the definition's `running` text), and the outcome (`applied`, or
+  `failed` with its cause) is recorded when the promise settles.
+- The request's `reason` is also a state field for background work: while it
+  runs it reads `running in process <pid> (started <iso>) since <iso>`; when it
+  settles it becomes the failure cause, a note about a success (for example
+  rows left for another prune), or empty. Every sweep and status read marks
+  `failed` ("interrupted; run it again") an approved request whose process is
+  gone, or whose pid now belongs to a process that started at another time (a
+  reused pid), so a restart never leaves it waiting forever. Readers MUST NOT
+  treat a `running in process …` reason as a failure.
+- `db prune` from a turn is an owner request: the card shows the rows a dry
+  run counts per table when asked, and that it cannot be undone; the approval
+  deletes what is past retention at that moment, in batches that yield to the
+  daemon, then runs the WAL checkpoint and VACUUM the request named. The plan
+  pins a ceiling (twice the rows shown plus 1000): if more rows are past
+  retention at approval, nothing is deleted and the request must be asked
+  again. The deletes themselves stop at the ceiling (rows that expire while it
+  runs); the outcome then says how many rows remain for another prune. One prune runs at a time per process; a second approval while one runs
+  is recorded `failed` with the reason. `db prune
+  --dry-run` from a turn only counts and asks nobody.
+- Not covered here (follow-ups, design in the PR): ending `CLI_ONLY_COMMAND`
+  for every other command.

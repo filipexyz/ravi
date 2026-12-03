@@ -2895,3 +2895,10 @@ describe("pi provider with a missing binary", () => {
     expect(failed.map((event) => event.code)).toEqual([undefined, "RUNTIME_PROVIDER_UNAVAILABLE"]);
   }, 20_000);
 });
+
+describe("pi clean-context sessions", () => {
+  it("passes --no-context-files only when the workspace instructions are skipped", () => {
+    expect(buildPiRpcProcessArgs({ cwd: "/tmp", env: {}, disableContextFiles: true })).toContain("--no-context-files");
+    expect(buildPiRpcProcessArgs({ cwd: "/tmp", env: {} })).not.toContain("--no-context-files");
+  });
+});

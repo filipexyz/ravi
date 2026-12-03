@@ -27,3 +27,4 @@ On the production host, obtain the coordinated test slot before focused checks.
 Leave the full build, root typecheck, and full suite to CI.
 
 - `bun test src/sdk/client-codegen/codegen.test.ts` verifies normalized optional arguments before a required options bag and preserves their raw wire keys at invocation.
+- `bun test src/sdk/client-codegen/committed-artifacts-merge.test.ts` proves that two pull requests adding commands that are not neighbours in the sorted order merge without conflict in every committed generated file (OpenAPI snapshots, TypeScript, Swift and Dart), with synthetic registries and with the real registry, and that the merged file equals the one generated with both commands. Mutants that must fail it: a real registry hash or git SHA in a committed version file, the spec hash in the OpenAPI snapshot, the client's return types imported on one line, and a drift check that accepts any content.

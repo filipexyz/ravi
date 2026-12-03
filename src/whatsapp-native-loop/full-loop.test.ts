@@ -3,11 +3,12 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendMediaWithOmniCli, sendStickerThroughNativeChannel } from "../cli/media-send.js";
-import { upsertAgentPlatformIdentity, upsertContactFromPlatformIdentity } from "../contacts.js";
+import { getContactById, upsertAgentPlatformIdentity, upsertContactFromPlatformIdentity } from "../contacts.js";
+import { currentOwnerContactIds, issueOwnerClaimCode } from "../permissions/owner-claim/service.js";
 import { dbCreateRoute, dbDeleteInstance, dbRecordChannelSentMessage, dbUpsertInstance } from "../router/router-db.js";
 import { listSessions } from "../router/sessions.js";
 import { tinyWebp } from "../test/webp.js";
-import { FullLoop, startTestNats, type LineConfig, type TestNats } from "./harness.js";
+import { DEFAULT_LINE, FullLoop, startTestNats, type LineConfig, type TestNats } from "./harness.js";
 
 /**
  * The full loop of a native WhatsApp line, end to end, with every Ravi component real and only the WhatsApp server
@@ -829,6 +830,76 @@ describe("line states seen by the operator", () => {
         expect(JSON.stringify(adapter)).toMatch(/logged_out|pair/i);
       } finally {
         await loop.stop();
+      }
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
+});
+
+/**
+ * The owner claim on a real native line (spec permissions/owner-claim): an installation with no owner, a line with the
+ * default DM policy of a new installation (`open`), the operator issues a code, a person who never wrote to this bot
+ * sends it in a DM, and becomes the owner. Every number here is fake. On a line with DMs closed, a sender with no route
+ * is held for review before the session dispatcher and the claim is not read: known limit, written in the spec. It
+ * lives in this file because the loop shares one NATS server per process: module-level stream caches outlive a second
+ * server started by another file.
+ */
+describe("owner claim on a native line of an installation with no owner", () => {
+  it("a person who never wrote before sends the code in a DM and becomes the owner; the agent never sees it", async () => {
+    const newPerson = "5500000000303@s.whatsapp.net";
+    const loop = new FullLoop(nats, DEFAULT_LINE);
+    try {
+      await loop.start();
+      expect(currentOwnerContactIds()).toEqual([]);
+      const issued = issueOwnerClaimCode({ kind: "operator-terminal" });
+
+      const messageId = nextId("claim");
+      const eventId = loop.server.emitMessage({
+        instance: DEFAULT_LINE.instance,
+        chat: newPerson,
+        sender: { jid: newPerson, pn: newPerson },
+        messageId,
+        pushName: "New owner",
+        addressingMode: "pn",
+        body: { type: "text", text: issued.code },
+      });
+      await loop.server.waitFor(`the ack of ${messageId}`, () => loop.server.acksFor(eventId).length > 0);
+      expect(loop.server.acksFor(eventId)[0]?.status).toBe("accepted");
+      await loop.server.waitFor("the claimed owner", () => currentOwnerContactIds().length > 0, 60_000);
+
+      const owners = currentOwnerContactIds();
+      expect(owners).toHaveLength(1);
+      const owner = getContactById(owners[0]!);
+      expect(owner?.status).toBe("allowed");
+      expect(owner?.tags).toContain("permission-owner");
+      // No model handled the code, and nothing sent back carries it.
+      expect(loop.agent.seen.filter((prompt) => prompt.content.includes(issued.code))).toHaveLength(0);
+      expect(JSON.stringify(loop.server.sentTo(newPerson))).not.toContain(issued.code);
+    } finally {
+      await loop.stop();
+    }
+  }, 120_000);
+});
+
+describe("a loop on another NATS server in the same process", () => {
+  // Two test files run in one process, each with its own NATS server. The process remembers CHANNEL_OUTBOUND as
+  // created, so the second loop must create it again on its own server, or no answer leaves (CI on e90be767).
+  it(
+    "creates the outbound stream again: the agent's answer reaches sendText",
+    async () => {
+      const otherNats = await startTestNats();
+      const loop = new FullLoop(otherNats, OWNER_LINE);
+      try {
+        await loop.start(() => ownerRoutesAndContact());
+        await sendDm(loop, "texto m-other-nats");
+        await waitForPrompt(loop, "m-other-nats");
+        await loop.server.waitFor("the answer to m-other-nats", () =>
+          loop.server.sent.some((message) => String(message.args.text ?? "").includes("m-other-nats")),
+        );
+        await quietFor(1_000);
+      } finally {
+        await loop.stop();
+        await otherNats.stop();
       }
     },
     LOOP_TEST_TIMEOUT_MS,

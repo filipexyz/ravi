@@ -13,6 +13,7 @@ import {
   type BackgroundWakePublisher,
 } from "./background-work.js";
 import { configStore } from "../config-store.js";
+import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isThreadAttentionPrompt, assertThreadAttentionSession } from "./message-types.js";
 import { projectChannelRuntimeEvent } from "../channels/runtime-events.js";
@@ -27,7 +28,14 @@ import {
 import { randomUUID } from "node:crypto";
 import { nats } from "../nats.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
+import { withOperatorPrivateReader } from "../knowledge/turn/audience.js";
 import { withKnowledgePreamble } from "../knowledge/turn/preamble.js";
+import {
+  appPromptHooksOn,
+  fenceRestoredTurnText,
+  newAppTurnNonce,
+  withAppPromptHooks,
+} from "../apps/hooks/prompt-preamble.js";
 import {
   dbGetDaemonRestartPendingMessages,
   dbGetSetting,
@@ -44,6 +52,7 @@ import {
   dbHasServingTaskForSession,
 } from "../tasks/task-db.js";
 import { logger } from "../utils/logger.js";
+import { appHookContinuityOf } from "./compaction-epoch.js";
 import { resolveRuntimeContext, revokeAgentRuntimeContextsForSession } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { selectRuntimeCredential } from "./credential-pool.js";
@@ -1060,6 +1069,9 @@ export class RuntimeSessionDispatcher {
   }
 
   async handlePrompt(sessionName: string, prompt: RuntimeLaunchPrompt): Promise<void> {
+    // An owner claim code a person sends in a direct message is read here, before any agent
+    // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
+    if (this.takeOwnerClaim(sessionName, prompt)) return;
     const routerConfig = configStore.getConfig();
     const sessionEntry = getSessionByName(sessionName);
     assertThreadAttentionSession(prompt, sessionEntry);
@@ -1127,6 +1139,27 @@ export class RuntimeSessionDispatcher {
     }
 
     await this.handlePromptImmediate(sessionName, prompt);
+  }
+
+  private takeOwnerClaim(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
+    const intake = interceptOwnerClaimPrompt(prompt, {
+      now: Date.now,
+      emit: (topic, data) => this.options.safeEmit(topic, data),
+    });
+    if (!intake.handled) return false;
+    this.options
+      .safeEmit(`ravi.session.${sessionName}.response`, {
+        response: intake.reply,
+        target: intake.target,
+        _emitId: Math.random().toString(36).slice(2, 8),
+        _instanceId: this.options.instanceId,
+        _pid: process.pid,
+        _v: 2,
+      })
+      .catch((error) => {
+        log.warn("Failed to answer an owner claim", { sessionName, error });
+      });
+    return true;
   }
 
   handlePromptWithDebounce(sessionName: string, prompt: RuntimeLaunchPrompt, debounceMs: number): void {
@@ -1273,6 +1306,23 @@ export class RuntimeSessionDispatcher {
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
     prompt = withKnowledgePreamble(prompt, { agentId: agent.id, sessionName });
+    // Who reads the answer is decided here, never by a producer: the operator alone, in their own
+    // direct chat or the terminal, sees a failed turn's cause (spec quality/error-contract).
+    prompt = withOperatorPrivateReader(prompt, { agentId: agent.id, sessionName });
+    // The apps whose prompt hook is on for this agent put their blocks under the Knowledge line (spec apps/hooks).
+    // It never throws. Only a turn with a hook on yields here, and then the live runtime is read again: it may have
+    // changed while the apps answered. A restart replay does not run the apps again: its restored texts were fenced
+    // in prepareDaemonRestartResumePrompt.
+    if (!prompt._daemonRestartResume && appPromptHooksOn(agent.id)) {
+      prompt = await withAppPromptHooks(prompt, {
+        agentId: agent.id,
+        sessionName,
+        // Only a live runtime has read the earlier blocks; a start or a cold resume sends them whole. Read after the
+        // apps answered, so a runtime replaced while they ran is the one that counts.
+        continuity: () => appHookContinuityOf(this.streamingSessions.get(sessionName)),
+      });
+      existing = this.streamingSessions.get(sessionName);
+    }
     const sessionRuntimeProviderOverride =
       prompt._observation && prompt._runtimeProviderId ? undefined : sessionEntry?.runtimeProviderOverride;
     let modelBrokerPlan: RuntimeModelBrokerPlan | undefined;
@@ -2004,9 +2054,14 @@ export class RuntimeSessionDispatcher {
       return null;
     }
 
-    const combined = restartResume.pendingOnly
+    const restored = restartResume.pendingOnly
       ? pendingMessages
       : [...pendingMessages, createQueuedRuntimeUserMessage(prompt)];
+    // The restored texts were saved before (debounce, pending start) or after the app prompt hooks ran; the replay does
+    // not run the apps again, but on an agent with a hook on every restored text goes under Ravi's header with a fresh
+    // nonce and with its app fences neutralized (spec apps/hooks): no restored text passes for an app block.
+    const agentId = prompt._agentId ?? sessionEntry?.agentId ?? configStore.getConfig().defaultAgent;
+    const combined = agentId && appPromptHooksOn(agentId) ? fenceRestoredMessages(restored) : restored;
     const restartPrompt = buildStashedRestartPrompt(combined);
     if (!restartPrompt) {
       return null;
@@ -3920,6 +3975,15 @@ export const RUNTIME_INTERRUPT_NOTICE =
 export function withRuntimeInterruptNotice(prompt: RuntimeLaunchPrompt): RuntimeLaunchPrompt {
   if (prompt.prompt.startsWith(RUNTIME_INTERRUPT_NOTICE)) return prompt;
   return { ...prompt, prompt: `${RUNTIME_INTERRUPT_NOTICE}\n\n${prompt.prompt}` };
+}
+
+/** The restored messages of a restart replay, each under Ravi's app header with one fresh nonce for the turn. */
+export function fenceRestoredMessages(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
+  const nonce = newAppTurnNonce();
+  return messages.map((message) => ({
+    ...message,
+    message: { ...message.message, content: fenceRestoredTurnText(message.message.content, nonce) },
+  }));
 }
 
 export function buildStashedRestartPrompt(messages: RuntimeUserMessage[]): RuntimeLaunchPrompt | null {

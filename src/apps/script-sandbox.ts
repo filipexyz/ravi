@@ -35,7 +35,7 @@ export const APP_SCRIPT_LIMITS = Object.freeze({
   logLineChars: 500,
 });
 
-export type AppScriptLimits = typeof APP_SCRIPT_LIMITS;
+export type AppScriptLimits = { -readonly [K in keyof typeof APP_SCRIPT_LIMITS]: number };
 
 export interface AppScriptInput {
   args: string[];

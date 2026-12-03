@@ -137,6 +137,58 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   a path there can read another session's temp files through a command that
   reads files (`pages ship --html`). This is an accepted limit until the OS
   sandbox; a per-session temp directory is the follow-up.
+- Every command whose handler reads a caller-named file in the daemon MUST pass
+  the path through `resolveCallerPath(path, "read")` before any existence probe
+  or read: `media send`, `transcribe file`, `stickers add`, `tag-rules
+  --file`, `workflows --file`, `devin --prompt-file`, `bug --dossier-file` and
+  `--evidence-file`, `prox calls` prompt, schema and tool-input files, plus the
+  commands that already did (`pages ship`, `artifacts`, `slack` uploads,
+  `image`, `audio`, `voice`, `bases`, `widgets`). A Codex turn held below the
+  agent can take a literal `ravi <group> ...` call out of its sandbox
+  (`restrictedRaviCliArgv`); the daemon then runs the handler as that person,
+  so this check, not the provider sandbox, is what keeps a person without
+  `use:tool:Read` from sending an operator file (`ravi media send
+  /Users/<operator>/... --to <group>`). The refusal is `PERMISSION_DENIED` and
+  comes before the existence probe, so a refused path never reveals whether it
+  exists. Turns with Read keep sending files of their own workspace.
+- "Held" for these reads is the same predicate that lets a Codex turn escape
+  its sandbox (`isTurnHeldBelowAgent`): a person held below the agent's
+  break-glass OR a held relay (`relayNarrowing` without
+  `relayCallerUnrestricted`). A held relay carries no `deny_*` marks, so a
+  check on break-glass limits alone let it read outside the session workspace.
+  Both stay in the session workspace and temp. The ratchet counts per READ, not per
+  file or command: `src/cli/caller-file-read-scan.ts` is an AST scan of
+  `src/cli/commands/*.ts` and a read is covered only when a function that encloses it
+  (the handler or the helper it sits in) calls `resolveCallerPath` or
+  `assertCallerFileAccess`. Every uncovered read is frozen in
+  `src/cli/caller-file-read-baseline.json`, per `<file>::<function>`, with the reason no
+  turn reaches it, in `src/cli/caller-file-read-ratchet.test.ts`; a new uncovered read, a
+  higher count, a stale entry (zero slack) or an entry without a reason fails, and the
+  baseline only goes down (`UPDATE_CALLER_READ_BASELINE=1` refuses to raise a number).
+  `agenda --file` (also refused over the gateway), `audio --text-file` (confined to the
+  caller's cwd, not the daemon's), `apps install --from`, `apps index sign` (file and
+  `--key`), `bridge enroll`, `slack canvas-create --markdown-file`, `slack canvas-artifact-publish
+  <file>`, `sandbox run --task-file`, `artifacts publish <path>` (the daemon uploads the
+  bytes), `sdk ... check --against|--out` and `credentials destinations --config`
+  (default `~/.ssh/config` included) go through the check too, ALSO in their turn branch:
+  the plan that shows the owner what they approve reads the file in the daemon, so the
+  asking person's file authority comes first, before the owner's card.
+- When the session workspace of a held turn is unknown (no session in the
+  context, or a session without a cwd) nothing is a workspace: only the temp
+  directory is reachable, and the refusal says the workspace is unknown. The
+  caller's declared cwd never stands in for it (fail closed).
+- What the ratchet does NOT see, on purpose: the scan is intraprocedural, so a read in a helper
+  that every caller guards (`readDestinationSshConfig`, `checkLocalPath`) is frozen in the
+  baseline with that reason rather than proved; `require("node:fs")` and a read done in an
+  auxiliary module (`src/pages/ship.ts`, the bridge and app plan builders) are not scanned; a call
+  that only appears in a comment or a string does not count, and a check imported under an alias
+  does. The behavior tests in `daemon-file-read-access.test.ts` (media, audio, apps install and
+  sign, bridge enroll, slack canvas, sdk check, credential destinations) are what pin each
+  command. Reads by reference that only the operator's terminal reaches
+  (`runtime credentials add --auth-profile`, `import --from-codex-home`,
+  `cron|triggers --env-file`, `jobs --log/--cwd`, `sessions runtime fork
+  --path/--cwd`) are operator-level: a turn is refused by the command access
+  before they run.
 - A Codex turn of a person held below the agent (no grant in an ungoverned
   chat, a held relay, or a contact narrowed to a governed chat's grants that do
   not run every executable) runs in Codex's `read-only` sandbox, sent on every

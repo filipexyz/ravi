@@ -16,6 +16,7 @@ const COMMAND_ACCESS_KEY = Symbol("cli:commandAccess");
 const RETURNS_KEY = Symbol("cli:returns");
 const RETURNS_BINARY_KEY = Symbol("cli:returns:binary");
 const CLI_ONLY_KEY = Symbol("cli:cliOnly");
+const ENTRYPOINT_KEY = Symbol("cli:entrypoint");
 
 // Types
 
@@ -237,6 +238,33 @@ export function CliOnly() {
   };
 }
 
+export interface EntrypointOptions {
+  /**
+   * The command a turn, the gateway or the SDK uses to control this process,
+   * for example `ravi daemon restart`. It is named in place of a refusal.
+   */
+  readonly control: string;
+}
+
+/**
+ * @Entrypoint decorator - the command IS a process (daemon, runner, TUI) or
+ * needs the operator's own screen (a QR code), so a remote call has nothing to
+ * return. It is not a gateway route; what a remote caller needs is the control
+ * operation it names, which is. Every other command is a gateway and SDK
+ * command: nothing is "CLI-only" (decision of 02/12/2026).
+ */
+export function Entrypoint(options: EntrypointOptions) {
+  return (target: object, propertyKey: string, _descriptor: PropertyDescriptor) => {
+    const set: Set<string> = Reflect.getMetadata(CLI_ONLY_KEY, target.constructor) || new Set();
+    set.add(propertyKey);
+    Reflect.defineMetadata(CLI_ONLY_KEY, set, target.constructor);
+    const controls: Map<string, EntrypointOptions> =
+      Reflect.getMetadata(ENTRYPOINT_KEY, target.constructor) || new Map();
+    controls.set(propertyKey, options);
+    Reflect.defineMetadata(ENTRYPOINT_KEY, controls, target.constructor);
+  };
+}
+
 // Metadata getters
 export function getGroupMetadata(target: Function): GroupOptions | undefined {
   return Reflect.getMetadata(GROUP_KEY, target);
@@ -274,4 +302,9 @@ export function getReturnsBinaryMetadata(target: Function): Set<string> {
 
 export function getCliOnlyMetadata(target: Function): Set<string> {
   return Reflect.getMetadata(CLI_ONLY_KEY, target) || new Set();
+}
+
+/** `@Entrypoint` commands of a class and the control operation each names. */
+export function getEntrypointMetadata(target: Function): Map<string, EntrypointOptions> {
+  return Reflect.getMetadata(ENTRYPOINT_KEY, target) || new Map();
 }

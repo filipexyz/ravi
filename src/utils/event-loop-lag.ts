@@ -6,7 +6,9 @@
  * message the event loop must read; a loop that runs seconds late turns every round trip into a TIMEOUT.
  * Nothing recorded what kept the loop busy, so the cause could not be proved afterwards. A timer that should
  * fire every `intervalMs` measures the drift; when the drift passes `thresholdMs` it logs the lag, the
- * process CPU share in the window and the oldest work still in flight (gateway commands register here).
+ * process CPU share in the window and the oldest work still in flight (gateway commands register here). The
+ * in-flight list says what was running, not what blocked: a long command that waits on I/O appears in it too, so
+ * read it together with the CPU share (high CPU plus a command that keeps showing up is the lead to profile).
  * The log is rate-limited: one line per `reportEveryMs`, carrying the count and the worst lag since the last.
  */
 

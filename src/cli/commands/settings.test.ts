@@ -110,6 +110,19 @@ describe("SettingsCommands", () => {
     expect(settingsStore["permissions.provider_ids"]).toBe("external-authority");
   });
 
+  it("refuses the permissions.source.<area> flags to a scoped caller, for set and delete, and leaves them on legacy", () => {
+    scopeEnforced = true;
+    settingsStore = {};
+    const commands = new SettingsCommands();
+
+    for (const area of ["turn", "gateway", "credentials", "automation", "owner", "writes"]) {
+      const key = `permissions.source.${area}`;
+      expect(() => commands.set(key, "source")).toThrow(/superadmin/);
+      expect(() => commands.delete(key, false, true)).toThrow(/superadmin/);
+      expect(settingsStore[key]).toBeUndefined();
+    }
+  });
+
   it("rejects unknown permission provider ids", () => {
     expect(() => new SettingsCommands().set("permissions.provider_ids", "operator-control,nao-existe")).toThrow(
       /nao-existe/,
@@ -140,7 +153,7 @@ describe("SettingsCommands", () => {
       new SettingsCommands().list(true);
     });
 
-    expect(output).toContain("Settings (29 returned of 29, limit 50, offset 0):");
+    expect(output).toContain("Settings (31 returned of 31, limit 50, offset 0):");
     expect(output).toContain("account.main.dmPolicy: pairing");
     expect(output).toContain("section: legacy");
   });
@@ -175,6 +188,16 @@ describe("SettingsCommands", () => {
       commands.get("runtime.defaultModel");
     });
     expect(output).toContain("runtime.defaultModel: opus");
+  });
+
+  it("registers the disk bands and refuses a value that is not a positive number of GiB", () => {
+    const output = captureLogs(() => {
+      new SettingsCommands().list(true);
+    });
+    expect(output).toContain("disk.warn_free_gib");
+    expect(output).toContain("disk.critical_free_gib");
+    expect(() => new SettingsCommands().set("disk.warn_free_gib", "abc")).toThrow("positive number of GiB");
+    expect(() => new SettingsCommands().set("disk.critical_free_gib", "0")).toThrow("positive number of GiB");
   });
 
   it("registers a strict global model-broker-required switch", () => {

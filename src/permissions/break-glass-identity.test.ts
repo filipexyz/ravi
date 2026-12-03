@@ -291,34 +291,40 @@ describe("an agent never raises another agent to break-glass", () => {
     expect(JSON.stringify(dbGetAgent("victim")?.defaults ?? {})).not.toContain("full-access");
   });
 
-  it("refuses contactSandbox agent for another agent; the operator terminal sets and clears it", () => {
+  it("lets an agent restrict another agent's contacts, refuses lifting it; the operator terminal sets and lifts it", () => {
     dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
     dbCreateAgent({ id: "cassia-like", cwd: "/tmp" });
     const commands = new AgentsCommands();
+    // The contact sandbox is off by default: "agent" stores nothing.
+    commands.permissions("cassia-like", "full-access", undefined, true, undefined, "agent", true);
+    expect(dbGetAgent("cassia-like")?.defaults?.runtimePermissions).toEqual({ profile: "full-access" });
+    // Turning the contact sandbox on is narrowing: an agent may do it for another.
+    runWithContext(ADMIN_AGENT, () =>
+      commands.permissions("cassia-like", undefined, undefined, true, undefined, "restricted", true),
+    );
+    expect(dbGetAgent("cassia-like")?.defaults?.runtimePermissions).toEqual({
+      profile: "full-access",
+      contactSandbox: "restricted",
+    });
+    // Lifting it hands the agent's disk to its contacts: refused from an agent turn.
     runWithContext(ADMIN_AGENT, () => {
       expectBreakGlassDenied(() =>
         commands.permissions("cassia-like", undefined, undefined, true, undefined, "agent", true),
       );
     });
-    expect(JSON.stringify(dbGetAgent("cassia-like")?.defaults ?? {})).not.toContain("contactSandbox");
-    commands.permissions("cassia-like", "full-access", undefined, true, undefined, "agent", true);
-    expect(dbGetAgent("cassia-like")?.defaults?.runtimePermissions).toEqual({
-      profile: "full-access",
-      contactSandbox: "agent",
-    });
-    // Back to restricted is narrowing: an agent may do it for another.
-    runWithContext(ADMIN_AGENT, () =>
-      commands.permissions("cassia-like", undefined, undefined, true, undefined, "restricted", true),
-    );
+    expect(JSON.stringify(dbGetAgent("cassia-like")?.defaults ?? {})).toContain('"contactSandbox":"restricted"');
+    // The operator terminal lifts it.
+    commands.permissions("cassia-like", undefined, undefined, true, undefined, "agent", true);
     expect(JSON.stringify(dbGetAgent("cassia-like")?.defaults ?? {})).not.toContain("contactSandbox");
   });
 
-  it("refuses contactSandbox agent from any agent turn: full-access target, the agent itself, and the sink", () => {
+  it("refuses lifting contactSandbox restricted from any agent turn: full-access target, the agent itself, and the sink", () => {
     dbCreateAgent({ id: "xone-like", cwd: "/tmp" });
     dbCreateAgent({ id: "full-target", cwd: "/tmp" });
     const commands = new AgentsCommands();
-    // The operator terminal makes the target full-access first: holding break-glass is no exit.
-    commands.permissions("full-target", "full-access", undefined, true, undefined, undefined, true);
+    // The operator terminal makes the target full-access with restricted contacts: holding break-glass is no exit.
+    commands.permissions("full-target", "full-access", undefined, true, undefined, "restricted", true);
+    commands.permissions("xone-like", undefined, undefined, true, undefined, "restricted", true);
     runWithContext(ADMIN_AGENT, () => {
       expectBreakGlassDenied(() =>
         commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true),
@@ -327,15 +333,15 @@ describe("an agent never raises another agent to break-glass", () => {
       expectBreakGlassDenied(() =>
         commands.permissions("xone-like", undefined, undefined, true, undefined, "agent", true),
       );
-      // The storage sink refuses a direct write as well.
+      // The storage sink refuses a direct write that drops the restriction as well.
       expectBreakGlassDenied(() =>
         dbUpdateAgent("full-target", {
-          defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } },
+          defaults: { runtimePermissions: { profile: "full-access" } },
         }),
       );
     });
-    expect(JSON.stringify(dbGetAgent("full-target")?.defaults ?? {})).not.toContain("contactSandbox");
-    expect(JSON.stringify(dbGetAgent("xone-like")?.defaults ?? {})).not.toContain("contactSandbox");
+    expect(JSON.stringify(dbGetAgent("full-target")?.defaults ?? {})).toContain('"contactSandbox":"restricted"');
+    expect(JSON.stringify(dbGetAgent("xone-like")?.defaults ?? {})).toContain('"contactSandbox":"restricted"');
     // Not even an approval opens it from an agent turn.
     runWithContext(ADMIN_AGENT, () =>
       expectBreakGlassDenied(() =>
@@ -344,13 +350,45 @@ describe("an agent never raises another agent to break-glass", () => {
         ),
       ),
     );
-    expect(JSON.stringify(dbGetAgent("full-target")?.defaults ?? {})).not.toContain("contactSandbox");
-    // The operator terminal, outside any agent turn, turns it on.
+    expect(JSON.stringify(dbGetAgent("full-target")?.defaults ?? {})).toContain('"contactSandbox":"restricted"');
+    // The operator terminal, outside any agent turn, lifts it.
     commands.permissions("full-target", undefined, undefined, true, undefined, "agent", true);
-    expect(dbGetAgent("full-target")?.defaults?.runtimePermissions).toEqual({
-      profile: "full-access",
-      contactSandbox: "agent",
+    expect(dbGetAgent("full-target")?.defaults?.runtimePermissions).toEqual({ profile: "full-access" });
+  });
+
+  it("treats an unknown stored contactSandbox like the runtime does: dropping it from an agent turn is refused", () => {
+    dbCreateAgent({ id: "typo-agent", cwd: "/tmp" });
+    dbCreateAgent({ id: "bool-agent", cwd: "/tmp" });
+    // The operator terminal (no context) stores values the runtime reads as restricted (fail closed).
+    dbUpdateAgent("typo-agent", {
+      defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "yes" } },
     });
+    dbUpdateAgent("bool-agent", { defaults: { runtimePermissions: { profile: "full-access", contactSandbox: true } } });
+    const commands = new AgentsCommands();
+    runWithContext(ADMIN_AGENT, () => {
+      // Through the sink: removing the unknown value would turn the sandbox off.
+      expectBreakGlassDenied(() =>
+        dbUpdateAgent("typo-agent", { defaults: { runtimePermissions: { profile: "full-access" } } }),
+      );
+      expectBreakGlassDenied(() =>
+        dbUpdateAgent("bool-agent", {
+          defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } },
+        }),
+      );
+      // Through the command.
+      expectBreakGlassDenied(() =>
+        commands.permissions("typo-agent", undefined, undefined, true, undefined, "agent", true),
+      );
+    });
+    expect(JSON.stringify(dbGetAgent("typo-agent")?.defaults ?? {})).toContain('"contactSandbox":"yes"');
+    expect(JSON.stringify(dbGetAgent("bool-agent")?.defaults ?? {})).toContain('"contactSandbox":true');
+    // Narrowing an unknown value to an explicit restricted stays allowed from an agent turn.
+    runWithContext(ADMIN_AGENT, () =>
+      dbUpdateAgent("typo-agent", {
+        defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "restricted" } },
+      }),
+    );
+    expect(JSON.stringify(dbGetAgent("typo-agent")?.defaults ?? {})).toContain('"contactSandbox":"restricted"');
   });
 
   it("lets the operator terminal raise an agent and an agent narrow another", () => {

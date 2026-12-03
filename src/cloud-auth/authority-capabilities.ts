@@ -185,7 +185,8 @@ export const RAVI_ACTION_GROUPS: Readonly<Record<Exclude<RaviAction, "ravi.admin
     "whatsapp_group",
   ],
   "ravi.apps.use": ["apps"],
-  "ravi.apps.manage": ["apps_index"],
+  // `apps hooks on` from a turn still asks the installation owner on their channel; the group only lets the command run.
+  "ravi.apps.manage": ["apps_index", "apps_hooks"],
 };
 
 /**
@@ -228,6 +229,8 @@ export const ADMIN_ONLY_GROUPS: readonly string[] = [
   "mcp_calls",
   "mcp_skills",
   "metrics",
+  // The owner claim: makes a person the owner of the installation (spec permissions/owner-claim).
+  "owner",
   "pages_assertion_audiences",
   "permissions",
   "runtime_credentials",

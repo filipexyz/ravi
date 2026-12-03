@@ -20,7 +20,12 @@ import { createSlackOmieConversationAuthority } from "../channels/slack/omie-con
 import { registerOmieConversationAuthority } from "./omie-orders/conversation-authority.js";
 import { enforceRaviAppRunResult, raviAppErrorToContractError } from "./error-contract.js";
 import { maskedSecretForms, projectAppCliFailure } from "./failure.js";
-import { maybeRunAppAliasRoute, resolveAppAliasInvocation, runAppOperation } from "./router.js";
+import {
+  APPS_RUN_REMOTE_TIMEOUT_MS,
+  maybeRunAppAliasRoute,
+  resolveAppAliasInvocation,
+  runAppOperation,
+} from "./router.js";
 import { discoverAppManifests } from "./service.js";
 import { commitChange, prepareLocalInstall, setExposure } from "./store/install.js";
 import { RaviAppError, type RaviAppRunResult } from "./types.js";
@@ -1765,6 +1770,31 @@ process.exit(3);`,
     expect(raised.stdout.join("\n")).not.toContain("leaky-operator");
   });
 
+  it("does not run nor list the prompt hook operation as a direct app operation", async () => {
+    const root = makeRepo();
+    const base = manifest("khal-tasks");
+    writeManifest(root, "khal-tasks", {
+      ...base,
+      operations: {
+        ...(base.operations as Record<string, unknown>),
+        "khal-tasks.hooks.prompt": { interface: "cli", command: "bun hook.ts" },
+      },
+      hooks: { prompt: { operation: "khal-tasks.hooks.prompt" } },
+    });
+
+    const direct = await runWithContext(appToolContext([appCapability("use")]), () =>
+      runAppOperation({ appId: "khal-tasks", operation: "hooks.prompt", json: true }),
+    );
+    expect(direct).toMatchObject({ ok: false, errorCode: "APP_OPERATION_RESERVED" });
+    expect(String((direct as { error?: string }).error)).toContain("reserved for the app's turn hook");
+
+    const help = await runWithContext(appToolContext([appCapability("use")]), () =>
+      runAppOperation({ appId: "khal-tasks", operation: "help", json: true }),
+    );
+    expect(help.ok).toBe(true);
+    expect((help.result as { operations: string[] }).operations).not.toContain("khal-tasks.hooks.prompt");
+  });
+
   it("does not expose the provider operation as a direct app operation", async () => {
     const root = makeRepo();
     writeManifest(root, "khal-tasks", providerManifest(root, "khal-tasks"));
@@ -3203,5 +3233,14 @@ describe("app run spawns only what the turn may execute", () => {
     expect(() => runWithContext(limited, () => resolveRaviAppCommand("sh ./op.sh", ["--json"]))).toThrow(
       expect.objectContaining({ code: "PERMISSION_DENIED" }),
     );
+  });
+});
+
+describe("apps run gateway wait", () => {
+  // 02/12: blog publish ran 80-110 s; the CLI gave up at the gateway client's 30 s default and the failure was lost.
+  // App CLI operations have no time bound of their own, so the wait covers the slowest known operation with margin.
+  it("waits long enough for slow app operations", () => {
+    expect(APPS_RUN_REMOTE_TIMEOUT_MS).toBe(600_000);
+    expect(APPS_RUN_REMOTE_TIMEOUT_MS).toBeGreaterThan(110_000);
   });
 });

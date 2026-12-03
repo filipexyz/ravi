@@ -58,6 +58,8 @@ import {
   parseSlackThreadOrigin,
 } from "./thread-lifecycle-store.js";
 import { decodeLiteralLineBreaks } from "./thread-text.js";
+import { reviewThreadKey } from "../../handoffs/review-dispatch.js";
+import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
 
 let stateDir: string | null = null;
 
@@ -225,6 +227,109 @@ describe("Slack thread lifecycle", () => {
     await tick();
     expect(sent).toHaveLength(2);
     expect(handle).toHaveBeenCalledTimes(1);
+  });
+
+  it("a review thread that never answers is retired, its parent told the real cause, and codex marked unhealthy", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const sha = "a".repeat(40);
+    // The runtime's own review: its request id is the one derived from the PR, SHA and lens in the brief.
+    const fixture = seedPendingCreation({
+      requestId: slackThreadRequestIdForKey("ravi-parent", reviewThreadKey({ repo: "filipexyz/ravi", pr: 1262, sha })),
+      initialPrompt: `Revisão independente: filipexyz/ravi #1262 @ aaaaaaa\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+    });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const sent: Array<Record<string, unknown>> = [];
+    const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+      sent.push(payload);
+    });
+    const created = getSlackThreadLifecycle(fixture.requestId)!;
+    // Inside the limit nothing happens: the reviewer is only slow.
+    const early = await reconcileSlackThreadLifecycle({
+      ...deps,
+      publishPrompt,
+      now: () => created.createdAt + 3 * 60_000,
+    });
+    expect(early.failures).toBe(0);
+    expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("open");
+    expect(sent.filter((p) => String(p.prompt).includes("revisão substituída"))).toHaveLength(0);
+
+    const late = created.createdAt + 9 * 60_000;
+    await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => late });
+    const retired = getSlackThreadLifecycle(fixture.requestId)!;
+    expect(retired.status).toBe("closed");
+    expect(retired.closeResult).toContain("revisor substituído");
+    expect(retired.closeResult).toContain("no sign of work in 8 min");
+    const notice = sent.find((p) => String(p.prompt).includes("revisão substituída"));
+    expect(String(notice?.prompt)).toContain("[System] Inform");
+    expect(String(notice?.prompt)).toContain("no sign of work in 8 min");
+    // The author's model is unknown here, so the runtime says it chose nothing alone.
+    expect(String(notice?.prompt)).toContain("modelo do autor");
+    const { readReviewHealth } = await import("../../handoffs/review-runtime.js");
+    expect(readReviewHealth("codex")).toMatchObject({ ok: false });
+
+    // Once retired it is not judged again: no second notice on the next tick.
+    const before = sent.length;
+    await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => late + 30_000 });
+    expect(sent.filter((p) => String(p.prompt).includes("revisão substituída"))).toHaveLength(1);
+    expect(sent.length).toBeGreaterThanOrEqual(before);
+  });
+
+  it("a thread a person titled like a review is not watched, replaced or closed by the liveness rule", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const sha = "a".repeat(40);
+    // The request id is random: nothing the runtime derived from the brief.
+    const fixture = seedPendingCreation({
+      initialPrompt: `Revisão independente: filipexyz/ravi #1262 @ aaaaaaa\nrevisão manual por lentes\n- SHA a revisar: ${sha}`,
+    });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const sent: Array<Record<string, unknown>> = [];
+    const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+      sent.push(payload);
+    });
+    const created = getSlackThreadLifecycle(fixture.requestId)!;
+    await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => created.createdAt + 30 * 60_000 });
+    expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("open");
+    expect(sent.filter((p) => String(p.prompt).includes("revisão substituída"))).toHaveLength(0);
+  });
+
+  it("a review thread whose reviewer keeps working through tool calls is not replaced", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const sha = "a".repeat(40);
+    const fixture = seedPendingCreation({
+      requestId: slackThreadRequestIdForKey("ravi-parent", reviewThreadKey({ repo: "filipexyz/ravi", pr: 1262, sha })),
+      initialPrompt: `Revisão independente: filipexyz/ravi #1262 @ aaaaaaa\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}`,
+    });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const now = record.createdAt + 12 * 60_000;
+    // No text at all, only a tool call and its result a minute ago: the reviewer is reading code.
+    upsertSessionTurn({
+      turnId: "review-turn",
+      sessionKey: record.childSessionKey!,
+      startedAt: record.createdAt + 60_000,
+      updatedAt: now,
+      status: "running",
+    });
+    for (const eventType of ["tool.start", "tool.end"]) {
+      recordSessionEvent({
+        sessionKey: record.childSessionKey!,
+        turnId: "review-turn",
+        eventType,
+        eventGroup: "runtime",
+        timestamp: now - 60_000,
+        payloadJson: { toolId: "t1", toolName: "Read" },
+      });
+    }
+    const sent: Array<Record<string, unknown>> = [];
+    const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+      sent.push(payload);
+    });
+    await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => now });
+    expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("open");
+    expect(sent.filter((p) => String(p.prompt).includes("revisão substituída"))).toHaveLength(0);
   });
 
   it.each(["name", "key", "pruned"])(
@@ -1475,6 +1580,38 @@ describe("Slack thread orchestration", () => {
     ).rejects.toThrow("Slack thread not found for this session: unknown-thread");
   });
 
+  it("hands the publish its deadline and reports a send confirmed only after a timed-out attempt", async () => {
+    const fixture = seedPendingCreation();
+    const { prompts, dependencies } = capture();
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    const parent = getSession("ravi-parent")!;
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    prompts.length = 0;
+    const seen: Array<PublishSessionPromptOptions | undefined> = [];
+    const lostAckDependencies = {
+      ...dependencies,
+      publishPrompt: mock(
+        async (_sessionName: string, _payload: Record<string, unknown>, options?: PublishSessionPromptOptions) => {
+          seen.push(options);
+          // What the stream retry reports when its own first attempt timed out and the retry found the copy.
+          options?.onAck?.({ duplicate: false, confirmedAfterTimeout: true });
+        },
+      ),
+    };
+    const sent = await sendSlackThreadMessage(
+      { parentSession: parent, ref: child.name!, message: "Rebase the stack", deadlineAt: 123_456 },
+      lostAckDependencies,
+    );
+    expect(seen[0]?.deadlineAt).toBe(123_456);
+    // The id is derived from the content: a timeout may tell the caller that repeating the command is safe.
+    expect(seen[0]?.repeatable).toBe(true);
+    expect(sent).toMatchObject({ duplicate: false, confirmedAfterTimeout: true });
+
+    // Without a deadline the publish keeps its fixed attempts.
+    await sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message: "Another" }, lostAckDependencies);
+    expect(seen[1]?.deadlineAt).toBeUndefined();
+  });
+
   it("makes a repeated thread-send safe: the same key or the same content collapses to one queued instruction", async () => {
     const fixture = seedPendingCreation();
     const { prompts, dependencies } = capture();
@@ -1816,6 +1953,8 @@ function seedPendingCreation(
     teamId?: string;
     requestedBy?: string;
     initiatorContextId?: string;
+    initialPrompt?: string;
+    requestId?: string;
     origin?: Parameters<typeof createSlackThreadLifecycle>[0]["origin"];
   } = {},
 ): {
@@ -1836,7 +1975,7 @@ function seedPendingCreation(
     title: channelId,
     ...(input.teamId ? { rawProvenance: { source: "slack.socket_mode", teamId: input.teamId } } : {}),
   });
-  const requestId = "slack-thread:req-1";
+  const requestId = input.requestId ?? "slack-thread:req-1";
   const threadTs = "1713000000.000100";
   createSlackThreadLifecycle({
     requestId,
@@ -1848,7 +1987,7 @@ function seedPendingCreation(
     instanceId: "slack-instance-1",
     platformChatId: channelId,
     rootCanonicalChatId: rootChat.id,
-    initialPrompt: "Investigate the branch",
+    initialPrompt: input.initialPrompt ?? "Investigate the branch",
     initiatorContextId: input.initiatorContextId,
     ...(input.origin ? { origin: input.origin } : {}),
     ...(input.requestedBy ? { requestedBy: input.requestedBy } : {}),

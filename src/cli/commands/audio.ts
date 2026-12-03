@@ -6,7 +6,7 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { readFileSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, normalize, relative, resolve } from "node:path";
-import { resolveCallerPath } from "../caller-cwd.js";
+import { getCallerCwd, resolveCallerPath } from "../caller-cwd.js";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { fail, getContext } from "../context.js";
 import { CONTRACT_EXIT_USAGE, contractDryRun, contractFail, pickFields } from "../agent-contract.js";
@@ -83,12 +83,16 @@ function readTextFileOption(path: string | undefined): string | undefined {
     fail("--text-file must point to a .md or .txt file.");
   }
 
-  const cwd = resolve(process.cwd());
+  // The caller's cwd (`x-ravi-cwd` over the gateway), not the daemon's: the file is the caller's.
+  const cwd = resolve(getCallerCwd());
   const absolutePath = resolve(cwd, normalizedPath);
   const cwdRelativePath = relative(cwd, absolutePath);
   if (!cwdRelativePath || cwdRelativePath.startsWith("..") || isAbsolute(cwdRelativePath)) {
     fail("--text-file must be inside the current working directory.");
   }
+
+  // The daemon reads it with its own authority: the caller must be able to read it.
+  resolveCallerPath(absolutePath, "read");
 
   let text: string;
   try {

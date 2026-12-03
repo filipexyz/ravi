@@ -120,6 +120,12 @@ Canonical manifest schema: `ravi.app/v1`.
   discovery and operation execution.
 - CLI command declarations MUST be tokenizable into executable plus argv and
   MUST NOT require shell evaluation.
+- A manifest MAY declare `hooks` (today only `hooks.prompt`): a CLI operation of
+  the same manifest that Ravi runs on every turn of an agent the hook was
+  switched on for, putting named blocks in the turn. The hook operation is
+  reserved (it never runs as `ravi <app> <op>`), is validated by `apps check`
+  without running, and runs only after `ravi apps hooks on` (terminal or the
+  owner's approval), pinned to the manifest's sha256. Rules in `apps/hooks`.
 
 ## Manifest Shape
 
@@ -593,7 +599,8 @@ the router, with its own child context (spec `apps/router`, "Composition").
 ## Restricted Turn Calls
 
 - `sandbox` MAY contain only `callableFromRestrictedTurns`, a boolean. Unknown keys or invalid types MUST fail validation. It is a request, never a grant.
-- Only the local operator terminal may run `ravi apps trust <id> --execute` or `untrust`. Gateway, tool and agent invocations MUST be refused even with broad grants. `trust` previews without `--execute`; `untrust` revokes immediately without a confirmation brake.
+- Only the local operator terminal writes trust directly (`ravi apps trust <id> --execute`). `trust` previews without `--execute`. `untrust` revokes immediately without a confirmation brake; it only takes power away, so it is a gateway and SDK command and a turn runs it directly.
+- `trust` is a gateway and SDK command. From a turn (gateway, tool, agent) it never writes trust and is never sent to a terminal: `ravi apps trust <id> --execute` records a plan pinned to the manifest path, its SHA-256 and the SHA-256 trusted before (if any), and offers it to the owner on whatever channel reaches them. Only the owner (a `permission-owner` contact with admin) approves, once, within 10 minutes; an agent never does. If the manifest moved or changed before the approval, nothing is trusted and the request reads `failed` with the reason. The turn gets `pending` with the request id.
 - Trust pins the manifest path and SHA-256 bytes in private host state. Missing, invalid, changed or removed manifests MUST NOT be callable through this exception. Untrust and uninstall revoke the record. IDs use the same normalization as manifest lookup. Mutations for one app MUST NOT rewrite or restore another app's trust; a concurrent trust operation cannot undo revocation of a different app.
 - A held turn may take only one literal `ravi apps run|show <id>` app command outside the sandbox, with the host's exact Ravi executable (the other exception, a literal non-`apps` Ravi CLI call, is defined in `runtime/providers/codex`). Assignment prefixes, operators, redirects, expansions, subshells, alternate executables and dynamic aliases MUST NOT qualify. Quoted literal arguments remain data.
 - The matcher MUST require the live turn's `use app:<id>` and store exposure, and recheck trust for every approval. Trust never grants app access, child capabilities or executable power. Human-bridge turns keep their own protocol.

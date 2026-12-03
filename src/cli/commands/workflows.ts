@@ -4,6 +4,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import {
   WorkflowSpecDefinitionSchema,
@@ -46,7 +47,11 @@ function parseWorkflowDefinition(definition?: string, filePath?: string) {
   if (definition?.trim() && filePath?.trim()) {
     fail("Use either --definition or --file, not both.");
   }
-  const raw = definition?.trim() ? definition : filePath?.trim() ? readFileSync(filePath.trim(), "utf-8") : null;
+  const raw = definition?.trim()
+    ? definition
+    : filePath?.trim()
+      ? readFileSync(resolveCallerPath(filePath, "read"), "utf-8")
+      : null;
   if (!raw) {
     fail("Provide --definition '<json>' or --file <path>.");
   }

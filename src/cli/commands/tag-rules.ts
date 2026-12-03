@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import { Arg, Command, CommandAccess, Group, Option } from "../decorators.js";
 import { ContractError, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import {
   declareCommandReturns,
   tagRuleShowReturnSchema,
@@ -342,6 +343,7 @@ export class TagRulesCommands {
 
     let rule: TagRule | null = null;
     if (file) {
+      file = resolveCallerPath(file, "read");
       try {
         const stat = statSync(file);
         if (!stat.isFile()) fail(`Rule file is not a regular file: ${file}`);

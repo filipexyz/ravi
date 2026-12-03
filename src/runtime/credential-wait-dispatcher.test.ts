@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
 import { configStore } from "../config-store.js";
+import { createContact } from "../contacts.js";
 import { nats } from "../nats.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -296,6 +298,111 @@ describe("startRuntimeSession with an empty credential pool", () => {
     );
     expect(held).toEqual(["launch", "arrived during start"]);
     expect(String(responses.at(-1)?.response)).toContain("Sua mensagem fica guardada por até 4 horas");
+  });
+
+  // The operator reading alone (their own direct chat) also reads why the start failed.
+  it.each([true, false])(
+    "adds the cause of a failed start only for the operator reading alone (%p)",
+    async (operator) => {
+      const cause = "No managed runtime credential could be resolved for provider claude model sonnet.";
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+        throw new RuntimeCredentialUnavailableError({
+          message: cause,
+          selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+          outage: { kind: "usage_limit" },
+          now: Date.now(),
+        });
+      });
+      await startRuntimeSession({
+        sessionName: "main",
+        prompt: { prompt: "launch", source: SOURCE, ...(operator ? { _operatorPrivateReader: true } : {}) },
+        configModel: "sonnet",
+        instanceId: "test",
+        streamingSessions: new Map(),
+        stashedMessages: new Map(),
+        safeEmit: async () => {},
+        drainPendingStarts: () => {},
+        holdForRuntimeCredential: () => true,
+        crashRecovery: crashRecoveryStub,
+      });
+      const notice = String(responses.at(-1)?.response);
+      // What the person reads comes first, the wait notice included; the cause sits under it.
+      const person =
+        "⚠️ Atingi o limite de uso do serviço de IA. Tente de novo mais tarde. Sua mensagem fica guardada por até 4 horas e roda sozinha assim que o acesso voltar.";
+      expect(notice).toBe(operator ? `${person}\nCausa: ${cause}` : person);
+    },
+  );
+});
+
+// The whole path, with the real dispatcher deciding who reads: the operator's own direct chat gets
+// the cause of a failed start; a group the owner writes in and a client's direct chat get the
+// sentence only (review N3 of #1225).
+describe("who reads a failed start's cause, through the real dispatcher", () => {
+  it.each([
+    { name: "the operator's own direct chat", who: "owner", group: false, cause: true },
+    { name: "a group the owner writes in", who: "owner", group: true, cause: false },
+    { name: "a client's direct chat", who: "client", group: false, cause: false },
+  ])("$name", async ({ who, group, cause }) => {
+    exhaustedClaudeCredential();
+    const owner = createContact({
+      phone: "5511900000201",
+      name: "Owner",
+      tags: ["permission-owner"],
+      status: "allowed",
+    });
+    const client = createContact({ phone: "5511900000202", name: "Client", status: "allowed" });
+    // The owner is linked to the active login, as the Knowledge classifier requires.
+    writeCachedActorBinding({
+      contactId: owner.id,
+      actorPrincipal: `contact:${owner.id}`,
+      consoleUserId: "user_owner",
+      orgId: "org_owner",
+      installationId: "ins_owner",
+    });
+    const contactId = who === "owner" ? owner.id : client.id;
+    const chatId = group ? "C0GROUPCHAT" : `D0${who.toUpperCase()}DM`;
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+
+    await dispatcher.handlePromptImmediate("main", {
+      prompt: "continua",
+      source: { ...SOURCE, chatId, contactId },
+      context: {
+        channelId: "slack",
+        channelName: "Slack",
+        accountId: "ravi-slack",
+        chatId,
+        messageId: "1",
+        senderId: contactId,
+        isGroup: group,
+        timestamp: 0,
+        contactId,
+      },
+    });
+
+    expect(responses).toHaveLength(1);
+    const notice = String(responses[0]!.response);
+    const [personLine, ...operatorLines] = notice.split("\n");
+    expect(personLine).toContain("Atingi o limite de uso do serviço de IA.");
+    expect(personLine).toContain("Sua mensagem fica guardada por até 4 horas");
+    if (cause) {
+      expect(operatorLines).toHaveLength(1);
+      expect(operatorLines[0]).toStartWith("Causa: No managed runtime credential could be resolved");
+      // The operator reads which credential; nobody else does.
+      expect(operatorLines[0]).toContain("claude-oauth-internal-label");
+    } else {
+      expect(operatorLines).toEqual([]);
+      expect(notice).not.toContain("claude-oauth-internal-label");
+    }
+    dispatcher.stopPoolReclaimer();
   });
 });
 

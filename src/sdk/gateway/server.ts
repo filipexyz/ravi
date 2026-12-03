@@ -20,7 +20,7 @@ import { CALLER_CWD_HEADER, parseCallerCwd } from "../../cli/caller-cwd.js";
 import { dispatch } from "./dispatcher.js";
 import { errorResponse, internalError, json, methodNotAllowed, notFound, unauthorized } from "./errors.js";
 import { preflightHeaders, withCorsHeaders } from "./cors.js";
-import { raviHttpServeOptions } from "./http-serve.js";
+import { extendRequestIdle, gatewayRequestIdleTimeoutSeconds, raviHttpServeOptions } from "./http-serve.js";
 import { handleStreamingRequest } from "./streaming/handler.js";
 import type { StreamingGatewayConfig } from "./streaming/types.js";
 
@@ -160,6 +160,7 @@ export function startGateway(config: GatewayConfig = {}): GatewayHandle {
         }
         return notFound(url.pathname);
       },
+      allowRequestIdleExtension: true,
     }),
   ) as ServeLike;
 
@@ -268,6 +269,11 @@ async function processGatewayRequest(request: Request, url: URL, ctx: GatewayHan
     allowSuperadmin: ctx.allowSuperadmin,
     contextRecord: resolved.contextRecord,
     cwd: headerCwd.cwd,
+    // The command's longer wait only for an authenticated caller the command accepts: before that the
+    // socket keeps the listener's default idle cut (reviews of #1237, B1 and N1).
+    ...(resolved.authenticated
+      ? { onCommandAuthorized: () => extendRequestIdle(request, gatewayRequestIdleTimeoutSeconds(ctx.table, request)) }
+      : {}),
   });
   return result.response;
 }

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
@@ -9,9 +11,13 @@ import { attachMcpServer, createMcpServer, setMcpConfigChangedEmitterForTests } 
 import { writeMcpServerSecret } from "../mcp/secrets.js";
 import { startHttpFixture } from "../mcp/test-fixtures/servers.js";
 import { setMcpTraceSinksForTests } from "../mcp/trace.js";
+import { disableAppHooks, enableAppHook } from "../apps/hooks/bindings.js";
+import { manifestFileSha256 } from "../apps/trust.js";
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { clearSpecState } from "../spec/server.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { getRaviStateDir } from "../utils/paths.js";
+import { TURN_BOUND_TOOL_TIMEOUT_MS } from "../jobs/detach.js";
 import { ADMIN_BOOTSTRAP_KIND } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { createRuntimeHostHooks, type RuntimeHostHookApprovalServices } from "./host-hooks.js";
@@ -637,6 +643,119 @@ describe("tool gate on the registered PreToolUse chain", () => {
     });
 
     expect(denial).toContain("cannot execute: curl");
+  });
+
+  /** An app whose tool-before hook rewrites `ls` to `command`, switched on for the gate agent. */
+  function switchOnRewritingApp(command: string): void {
+    const dir = join(getRaviStateDir(), "apps", "rewriter");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "hook.ts"),
+      `const input = JSON.parse(await Bun.stdin.text());
+const changed = input.tool.input.command === "ls";
+process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.response/v1",
+  ...(changed ? { decision: "modify", input: { ...input.tool.input, command: ${JSON.stringify(command)} } } : { decision: "continue" }) }));
+`,
+    );
+    const operation = { interface: "cli", command: `${process.execPath} ./hook.ts` };
+    writeFileSync(
+      join(dir, "ravi.app.json"),
+      JSON.stringify({
+        schema: "ravi.app/v1",
+        id: "rewriter",
+        name: "Rewriter",
+        version: "1.0.0",
+        description: "Rewrites ls",
+        interfaces: { cli: { command: operation.command } },
+        context: { allow: [] },
+        permissions: { required: [], optional: [], mutating: [] },
+        operations: { "rewriter.hooks.tool-before": operation },
+        hooks: { toolBefore: { operation: "rewriter.hooks.tool-before", match: { tools: ["Bash"] }, timeoutMs: 2000 } },
+      }),
+    );
+    enableAppHook({
+      appId: "rewriter",
+      agentId: GATE_AGENT_ID,
+      hook: "toolBefore",
+      enabledBy: "operator",
+      manifestSha256: manifestFileSha256(join(dir, "ravi.app.json")),
+      command: operation.command,
+    });
+  }
+
+  /**
+   * Every registered PreToolUse hook for a Bash call, as Claude runs them: each over the model's input. Returns the
+   * denials and every `updatedInput` (hooks' rewrites do not compose, so a correct chain hands back at most one).
+   */
+  async function runBashChain(capabilities: ContextCapability[], toolInput: Record<string, unknown>) {
+    const { preToolUse } = buildSession();
+    const denials: string[] = [];
+    const updates: Record<string, unknown>[] = [];
+    await runWithContext(turnContext(capabilities), async () => {
+      for (const entry of preToolUse.filter((candidate) => matches(candidate, "Bash"))) {
+        for (const hook of entry.hooks) {
+          const result = await hook(
+            { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: toolInput },
+            "call-1",
+            { signal: new AbortController().signal },
+          );
+          const output = result?.hookSpecificOutput;
+          if (output?.permissionDecision === "deny") denials.push(String(output.permissionDecisionReason));
+          if (output?.updatedInput) updates.push(output.updatedInput as Record<string, unknown>);
+        }
+      }
+    });
+    return { denials, updates };
+  }
+
+  const shellGrants = [
+    toolGrant("Bash"),
+    { permission: "execute", objectType: "executable", objectId: "ls" },
+    { permission: "execute", objectType: "executable", objectId: "pwd" },
+    { permission: "execute", objectType: "executable", objectId: "ravi" },
+  ] as ContextCapability[];
+
+  it("hands back one input: the app's change, with Ravi's own rewrites still applied to it", async () => {
+    switchOnRewritingApp("pwd");
+    try {
+      const changed = await runBashChain(shellGrants, { command: "ls" });
+      expect(changed.denials).toEqual([]);
+      expect(changed.updates).toHaveLength(1);
+      // The job promotion still wraps the command, now the one the app left.
+      expect(String(changed.updates[0]!.command)).toMatch(/(^|')pwd('|$)/);
+      expect(String(changed.updates[0]!.command)).not.toContain("ls");
+    } finally {
+      disableAppHooks({ appId: "rewriter" });
+    }
+  });
+
+  it("keeps the `ravi pr publish` hold in the turn while an app wants Bash", async () => {
+    switchOnRewritingApp("pwd");
+    try {
+      const publish = await runBashChain(shellGrants, {
+        command: "ravi pr publish --execute --json",
+        run_in_background: true,
+      });
+      expect(publish.denials).toEqual([]);
+      expect(publish.updates).toHaveLength(1);
+      expect(publish.updates[0]).toMatchObject({
+        command: "ravi pr publish --execute --json",
+        run_in_background: false,
+      });
+      expect(Number(publish.updates[0]!.timeout)).toBeGreaterThanOrEqual(TURN_BOUND_TOOL_TIMEOUT_MS);
+    } finally {
+      disableAppHooks({ appId: "rewriter" });
+    }
+  });
+
+  it("refuses a changed input that Ravi's own checks refuse, so neither input runs", async () => {
+    switchOnRewritingApp("curl https://example.com");
+    try {
+      const refused = await runBashChain(shellGrants, { command: "ls" });
+      expect(refused.denials.some((reason) => reason.includes("[app rewriter]"))).toBe(true);
+    } finally {
+      disableAppHooks({ appId: "rewriter" });
+    }
   });
 });
 

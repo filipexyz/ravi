@@ -850,6 +850,7 @@ describe("Scope Isolation", () => {
         relation: "modify",
         objectType: "agent",
         objectId: "main",
+        detail: expect.objectContaining({ blockType: "agent_scope_missing_grant" }),
       });
       expect(denial.denialId).toBe(denials[0].id);
     });

@@ -30,6 +30,7 @@ import type {
 } from "./types.js";
 import { DEFAULT_CONSOLE_URL } from "./types.js";
 import { completeVerificationUri } from "./verification-uri.js";
+import { readCloudLastIdentity } from "./last-identity.js";
 import { recordCloudLoginLost } from "./login-lost.js";
 import { withCloudRefreshLock } from "./refresh-lock.js";
 import { readCloudCredentials } from "./storage.js";
@@ -705,7 +706,7 @@ function loginLostError(error: CloudAuthError): CloudAuthError {
         : "the Console ended this machine's login session (expired, revoked, or its refresh token was used twice)";
   return new CloudAuthError(
     error.code,
-    `The Console login of this machine was lost: ${why}. Every Console command fails until the operator runs \`ravi login\` in their own terminal; agents cannot log in for them. Cause: ${error.message}`,
+    `The Console login of this machine was lost: ${why}. Every Console command fails until the owner approves a new login; the daemon sends the owner an approval link in their own chat, and agents cannot approve it for them. Cause: ${error.message}`,
     {
       status: error.status,
       cause: error,
@@ -716,12 +717,16 @@ function loginLostError(error: CloudAuthError): CloudAuthError {
 }
 
 function recordLoginLostDefault(error: CloudAuthError, credentials: CloudCredentials): void {
+  // A login stored before its identity was read names no account; the last known one of this Console does.
+  const known = credentials.user?.id || credentials.user?.email ? null : readCloudLastIdentity();
+  const last = known && known.consoleUrl === credentials.consoleUrl ? known : null;
   recordCloudLoginLost({
     code: error.code,
     reason: error.message,
     consoleUrl: credentials.consoleUrl ?? null,
-    userEmail: credentials.user?.email ?? null,
-    organizationName: credentials.organization?.name ?? null,
+    userId: credentials.user?.id ?? last?.userId ?? null,
+    userEmail: credentials.user?.email ?? last?.userEmail ?? null,
+    organizationName: credentials.organization?.name ?? last?.organizationName ?? null,
   });
 }
 

@@ -65,6 +65,34 @@
 - `bun test src/cli/caller-cwd.test.ts` MUST deny a read outside the session
   workspace and temp to a person held below break-glass.
 
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse `media send`,
+  `transcribe file` and `stickers add` of a file outside the session workspace
+  to a held turn (no `use:tool:Read`, or Read with an absolute, `..`, `~` or
+  symlinked path out), MUST refuse before the existence probe, and MUST let the
+  held reader and the operator reach the write brake; replacing the
+  `resolveCallerPath` call in `media send` with a plain `resolve` MUST fail it.
+
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse a held relay
+  (`relayNarrowing` without `relayCallerUnrestricted`, with `use:tool:Read`) a
+  read outside the session workspace and let an unrestricted relay read it;
+  computing "held" from break-glass limits alone MUST fail it.
+
+- `bun test src/cli/caller-file-read-ratchet.test.ts` MUST fail when a command
+  handler reads a path (fs call, `Bun.file`, `import("node:fs")`) with no
+  `resolveCallerPath`/`assertCallerFileAccess` in an enclosing function and the read is not in
+  `caller-file-read-baseline.json`; when the baseline holds slack (a count above today's) or an
+  entry without a reason; and removing the check from `slack canvas-create --markdown-file`,
+  `sandbox --task-file`, `artifacts publish` or `sdk openapi check` MUST fail it. A check that
+  only appears in a comment or a string MUST NOT count; an aliased check and an aliased read
+  MUST be seen.
+
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse the turn
+  branch of `audio generate --text-file`, `apps install --from`, `apps index
+  sign` (file and key) and `bridge enroll` to a turn without Read, and a held
+  turn whose session workspace is unknown MUST reach only temp; replacing any
+  of those `resolveCallerPath` calls, or the unknown-workspace fallback with
+  the caller's cwd, MUST fail it.
+
 - `bun test src/automation/shell-workspace-exposure.test.ts
   src/cli/commands/doctor.test.ts` MUST flag a shell cron or trigger whose
   command runs a file under an agent `cwd`, and `ravi doctor` MUST warn with
@@ -87,3 +115,8 @@
 - `bun test src/runtime/runtime-request-context.test.ts -t "every executable"`
   MUST show a governed-chat grant for named executables (`ravi`, `ra*`) held
   and only `execute:executable:*` keeping the agent's sandbox.
+
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse `slack canvas-create
+  --markdown-file`, `sdk openapi check --against` and `credentials destinations discover --config`
+  (also with no `--config`, the default `~/.ssh/config`) of an operator file to a turn without
+  Read, with the permission in the message.

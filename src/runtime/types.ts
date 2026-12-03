@@ -93,11 +93,18 @@ export interface RuntimeToolPermissionResult {
   behavior: "allow" | "deny";
   updatedInput?: Record<string, unknown>;
   reason?: string;
+  /**
+   * The refusal is an app's decision on this call (tool-before block, respond, or a change that cannot run or that
+   * the guards refused). It holds for the call under every name: a caller that tries other names for the same tool
+   * (Grok's aliases) MUST stop here.
+   */
+  appHookDecision?: true;
 }
 
 export type RuntimeToolPermissionHandler = (
   toolName: string,
   input: Record<string, unknown>,
+  options?: RuntimeAppHookCallOptions,
 ) => Promise<RuntimeToolPermissionResult>;
 
 export type RuntimeApprovalKind = "command_execution" | "file_change" | "permission" | "user_input";
@@ -122,11 +129,15 @@ export interface RuntimeApprovalRequest {
   input?: Record<string, unknown>;
   rawRequest?: Record<string, unknown>;
   metadata?: RuntimeEventMetadata;
+  /** Run the app tool-before chain on this approval (see RuntimeAppHookCallOptions). */
+  runAppHooks?: boolean;
 }
 
 export interface RuntimeApprovalResult {
   approved: boolean;
   reason?: string;
+  /** See `RuntimeToolPermissionResult.appHookDecision`. */
+  appHookDecision?: true;
   updatedInput?: Record<string, unknown>;
   answers?: Record<string, string>;
   permissions?: unknown;
@@ -161,14 +172,35 @@ export interface RuntimeCapabilityAuthorizationResult {
   reason?: string;
 }
 
-export interface RuntimeCommandAuthorizationRequest {
+/**
+ * App tool-before hooks on one authorization (spec apps/hooks). The chain runs only where a provider authorizes a
+ * call the model really made (`runAppHooks`), never on a capability probe (Grok asks `canUseTool(name, {})` to build
+ * its rules) nor on the second check of the same shell call. A hook may change the input; the change only counts if
+ * the caller actually runs the changed input (`inputRewritable`); otherwise a change is refused instead of letting
+ * the input the app did not want run.
+ */
+export interface RuntimeAppHookCallOptions {
+  /** This authorization is for a call the model made: run the app tool-before chain on it. */
+  runAppHooks?: boolean;
+  /** The caller runs `updatedInput` (Claude `canUseTool`, Pi's shell rewrite). */
+  inputRewritable?: boolean;
+  /** The provider's id for the call, repeated to the hook and kept in the trace. */
+  callId?: string;
+  /**
+   * Other names the provider gives the same tool (Grok's aliases). An app whose `match.tools` names any of them sees
+   * the call, so an app cannot miss a call because the provider asked under another name.
+   */
+  toolAliases?: readonly string[];
+}
+
+export interface RuntimeCommandAuthorizationRequest extends RuntimeAppHookCallOptions {
   command: string;
   input?: Record<string, unknown>;
   eventData?: Record<string, unknown>;
   beforeExternalApproval?: RuntimeBeforeExternalApproval;
 }
 
-export interface RuntimeToolUseAuthorizationRequest {
+export interface RuntimeToolUseAuthorizationRequest extends RuntimeAppHookCallOptions {
   toolName: string;
   input?: Record<string, unknown>;
   eventData?: Record<string, unknown>;
@@ -526,6 +558,13 @@ export interface RuntimeStartRequest {
   systemPromptAppend: string;
   env?: Record<string, string>;
   settingSources?: ("user" | "project")[];
+  /**
+   * `skip`: the session was opened with a clean context (`create-thread --clean-context`).
+   * The provider must not load the workspace's own instruction files (AGENTS.md,
+   * CLAUDE.md, project settings) natively; Ravi already left them out of
+   * `systemPromptAppend`. Absent means the normal behavior: load them.
+   */
+  workspaceInstructions?: "load" | "skip";
   permissionOptions?: Record<string, unknown>;
   canUseTool?: RuntimeToolPermissionHandler;
   approveRuntimeRequest?: RuntimeApprovalHandler;

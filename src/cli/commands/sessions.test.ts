@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import type { ZodTypeAny } from "zod";
 import { SLACK_THREAD_REPLAY_WINDOW_MS } from "../../channels/slack/thread-request-identity.js";
 import { CliExpectedError } from "../expected-error.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => mock.restore());
 
@@ -87,9 +88,10 @@ let closeThreadError: unknown = null;
 let alreadyClosedThread: { closeResult?: string } | null = null;
 let reportSlackThreadError: unknown = null;
 let sendSlackThreadError: unknown = null;
+let sentSlackThreadDeadlines: Array<number | undefined> = [];
 const closedSlackThreads: Array<{ session: Record<string, unknown>; returnResult?: string }> = [];
 const reportedSlackThreads: Array<{ session: Record<string, unknown>; message: string }> = [];
-let childThreadLifecycle: { parentSessionKey: string } | null = null;
+let childThreadLifecycle: { parentSessionKey: string; initialPrompt?: string; requestId?: string } | null = null;
 const sentSlackThreadMessages: Array<{
   parentSession: Record<string, unknown>;
   ref: string;
@@ -189,11 +191,13 @@ function makeSubscription<T extends Record<string, unknown>>(events: T[]) {
 const registeredReturns = new Map<string, unknown>();
 
 mock.module("../decorators.js", () => ({
+  ...noopDecorators,
   Group: () => () => {},
   Command: () => () => {},
   CommandAccess: () => () => {},
   Scope: () => () => {},
   CliOnly: () => () => {},
+  Entrypoint: () => () => {},
   Returns: Object.assign(
     (schema: unknown) => (_target: object, method: string) => {
       registeredReturns.set(method, schema);
@@ -375,7 +379,10 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
     idempotencyKey?: string;
   }) => {
     const repeated = input.idempotencyKey === "repeat-me" && sentSlackThreadMessages.length > 0;
-    sentSlackThreadMessages.push(input);
+    // The budget is a time stamp; kept apart so the recorded sends stay comparable.
+    const { deadlineAt, ...recorded } = input as typeof input & { deadlineAt?: number };
+    sentSlackThreadDeadlines.push(deadlineAt);
+    sentSlackThreadMessages.push(recorded);
     if (sendSlackThreadError !== null) throw sendSlackThreadError;
     if (input.ref === "missing") {
       throw new CliExpectedError("Slack thread not found for this session: missing", "THREAD_NOT_FOUND", 1);
@@ -387,6 +394,7 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
       messageId: "slack-thread-send:slack-thread:req-1:m1",
       reopened: true,
       duplicate: repeated,
+      confirmedAfterTimeout: input.message === "lost ack",
       deduplicatedBy: input.idempotencyKey ? ("key" as const) : ("content" as const),
       record: {
         requestId: "slack-thread:req-1",
@@ -883,6 +891,7 @@ beforeEach(() => {
   alreadyClosedThread = null;
   reportSlackThreadError = null;
   sendSlackThreadError = null;
+  sentSlackThreadDeadlines = [];
   reportedSlackThreads.length = 0;
   childThreadLifecycle = null;
   sentSlackThreadMessages.length = 0;
@@ -3639,22 +3648,29 @@ describe("SessionCommands attach hints", () => {
     let followId: string | null = null;
     let gate: { status: string; conclusion: string | null } = { status: "in_progress", conclusion: null };
     let pull: Record<string, unknown> = { state: "open", head: { sha } };
-    setReviewGithubReadForTest(async (endpoint) =>
-      endpoint.endsWith("/pulls/938")
-        ? pull
-        : {
-            check_runs: [
-              {
-                id: 7,
-                name: "Quality Gate",
-                head_sha: sha,
-                status: gate.status,
-                conclusion: gate.conclusion,
-                completed_at: gate.conclusion ? "2026-11-23T23:33:30Z" : null,
-              },
-            ],
+    // The head the check-runs belong to follows the PR, and the changed files decide how many reviewers open.
+    let headSha = sha;
+    let changedFiles: unknown = [{ filename: "src/handoffs/service.ts", status: "modified", patch: "@@\n+x" }];
+    const readGithub = async (endpoint: string) => {
+      if (endpoint.endsWith("/pulls/938")) return pull;
+      if (endpoint.includes("/pulls/938/files")) {
+        if (changedFiles instanceof Error) throw changedFiles;
+        return changedFiles;
+      }
+      return {
+        check_runs: [
+          {
+            id: 7,
+            name: "Quality Gate",
+            head_sha: headSha,
+            status: gate.status,
+            conclusion: gate.conclusion,
+            completed_at: gate.conclusion ? "2026-11-23T23:33:30Z" : null,
           },
-    );
+        ],
+      };
+    };
+    setReviewGithubReadForTest(readGithub);
     try {
       // Only a PR this thread follows (the follow `pr publish` arms) can be reviewed by the runtime.
       const stranger = (await new SessionCommands().report(
@@ -3777,6 +3793,8 @@ describe("SessionCommands attach hints", () => {
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesAtGuards);
 
       const lifecyclesBefore = createdSlackThreadLifecycles.length;
+      // The reviewer agent exists: the reviewer's thread runs in its minimal workspace.
+      routerConfig.agents.reviewer = { id: "reviewer", cwd: "/tmp/reviewer" } as never;
       const green = (await new SessionCommands().report(
         "PR 2 pronta",
         undefined,
@@ -3797,12 +3815,17 @@ describe("SessionCommands attach hints", () => {
       // Nothing is left for the parent to dispatch: the wait closes, with the reviewer's request as the reason.
       expect(green.handoff).toMatchObject({ kind: "review", status: "acknowledged" });
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBefore + 1);
+      // Read before toMatchObject: its asymmetric matcher replaces the field it matches on the stored object.
+      const normalBrief = String(createdSlackThreadLifecycles.at(-1)?.initialPrompt);
       expect(createdSlackThreadLifecycles.at(-1)).toMatchObject({
         parentSessionKey: parentKey,
         initialPrompt: expect.stringContaining(`SHA a revisar: ${sha}`),
         providerOverride: "claude",
         effortOverride: "high",
+        // The reviewer runs in the reviewer agent's workspace, not the parent's orchestration one.
+        workspaceAgentId: "reviewer",
       });
+      expect(createdSlackThreadLifecycles.at(-1)?.workspaceInstructions).toBeUndefined();
       expect(reportedSlackThreads.at(-1)?.message).toContain("Revisão despachada pelo runtime:");
       expect(listOpenHandoffs(parentKey)).toHaveLength(0);
 
@@ -3822,6 +3845,178 @@ describe("SessionCommands attach hints", () => {
       // The repeat says it is the same review: no gate was read now, so none is printed (30/11: "null success").
       expect(reportedSlackThreads.at(-1)?.message).toContain("Revisão deste head já tinha sido aberta pelo runtime:");
       expect(reportedSlackThreads.at(-1)?.message).not.toContain("null");
+
+      // A normal PR opens one reviewer: the brief carries the common lenses and no lens of its own.
+      expect(normalBrief).toContain("L1. TRIAGEM");
+      expect(normalBrief).not.toContain("Risco ALTO");
+
+      // A high-risk PR (it touches the permission code) opens TWO reviewers on the same SHA, one per lens,
+      // with the runtime each lens asks for: security on Opus, correctness and spec on Sonnet (the author is Opus).
+      const highSha = "c".repeat(40);
+      headSha = highSha;
+      pull = { state: "open", head: { sha: highSha } };
+      changedFiles = [{ filename: "src/permissions/break-glass.ts", status: "modified", patch: "@@\n+x" }];
+      const lifecyclesBeforeHigh = createdSlackThreadLifecycles.length;
+      const high = (await new SessionCommands().report(
+        "PR de permissão pronta",
+        undefined,
+        true,
+        "review",
+        highSha,
+        "filipexyz/ravi#938",
+      )) as Record<string, any>;
+      expectReturnShape(sessionReportReturnSchema, high);
+      expect(high.reviewDispatch).toMatchObject({
+        status: "dispatched",
+        replayed: false,
+        riskReasons: [expect.stringContaining("src/permissions/break-glass.ts")],
+      });
+      expect(high.reviewDispatch.lenses.map((entry: any) => [entry.lens, entry.model])).toEqual([
+        ["security", "opus"],
+        ["correctness", "sonnet"],
+      ]);
+      expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeHigh + 2);
+      const [securityOpen, correctnessOpen] = createdSlackThreadLifecycles.slice(-2);
+      const securityPrompt = String(securityOpen?.initialPrompt);
+      const correctnessPrompt = String(correctnessOpen?.initialPrompt);
+      // Both lenses start in the reviewer workspace, never in the orchestrator's.
+      expect(securityOpen).toMatchObject({
+        modelOverride: "opus",
+        effortOverride: "high",
+        workspaceAgentId: "reviewer",
+      });
+      expect(correctnessOpen).toMatchObject({
+        modelOverride: "sonnet",
+        effortOverride: "high",
+        workspaceAgentId: "reviewer",
+      });
+      expect(securityPrompt).toContain("L2. ADVERSARIAL");
+      expect(securityPrompt).not.toContain("L4. DOIS EIXOS");
+      expect(correctnessPrompt).toContain("L4. DOIS EIXOS");
+      expect(correctnessPrompt).not.toContain("L2. ADVERSARIAL");
+      expect(reportedSlackThreads.at(-1)?.message).toContain("Risco ALTO");
+      expect(reportedSlackThreads.at(-1)?.message).toContain("duas revisões despachadas pelo runtime no mesmo SHA");
+
+      // The same report again opens nothing, and reads nothing from GitHub: both reviews of the head exist already.
+      setReviewGithubReadForTest(async () => {
+        throw new Error("a replay must not read GitHub");
+      });
+      const highAgain = (await new SessionCommands().report(
+        "PR de permissão pronta (de novo)",
+        undefined,
+        true,
+        "review",
+        highSha,
+        "filipexyz/ravi#938",
+      )) as Record<string, any>;
+      expect(highAgain.reviewDispatch).toMatchObject({ status: "dispatched", replayed: true });
+      expect(highAgain.reviewDispatch.lenses.every((entry: any) => entry.replayed)).toBe(true);
+      expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeHigh + 2);
+      setReviewGithubReadForTest(readGithub);
+
+      // A file list that cannot be read counts as high risk (one more review beats the riskiest change reviewed once).
+      const blindSha = "d".repeat(40);
+      headSha = blindSha;
+      pull = { state: "open", head: { sha: blindSha } };
+      changedFiles = new Error("gh api: 502");
+      const lifecyclesBeforeBlind = createdSlackThreadLifecycles.length;
+      const blind = (await new SessionCommands().report(
+        "PR pronta",
+        undefined,
+        true,
+        "review",
+        blindSha,
+        "filipexyz/ravi#938",
+      )) as Record<string, any>;
+      expect(blind.reviewDispatch.lenses).toHaveLength(2);
+      expect(blind.reviewDispatch.riskReasons[0]).toContain("file list not read");
+      expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeBlind + 2);
+
+      // The reviewer runtime is configurable and opt-in: codex is chosen only while its last smoke or review finished.
+      {
+        const { dbSetSetting, dbDeleteSetting } = await import("../../router/router-db.js");
+        const { recordReviewHealth } = await import("../../handoffs/review-runtime.js");
+        const { reviewFallbackKey } = await import("../../handoffs/review-liveness.js");
+        const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
+        const normalFiles = [{ filename: "src/handoffs/service.ts", status: "modified", patch: "@@\n+x" }];
+        const dispatchFor = async (shaForPr: string) => {
+          headSha = shaForPr;
+          pull = { state: "open", head: { sha: shaForPr } };
+          changedFiles = normalFiles;
+          return (await new SessionCommands().report(
+            "PR pronta",
+            undefined,
+            true,
+            "review",
+            shaForPr,
+            "filipexyz/ravi#938",
+          )) as Record<string, any>;
+        };
+        dbSetSetting("handoffs.review.provider", "codex");
+        dbSetSetting("handoffs.review.model", "gpt-6-astra");
+        try {
+          // No smoke or review of codex on record: the default stays Claude and the report says why.
+          const unproven = await dispatchFor("e".repeat(40));
+          expect(unproven.reviewDispatch).toMatchObject({ status: "dispatched", provider: "claude", model: "sonnet" });
+          expect(unproven.reviewDispatch.runtimeNote).toContain("no smoke or review on record");
+          expect(reportedSlackThreads.at(-1)?.message).toContain("Revisor no padrão Claude:");
+
+          // A healthy codex reviews, with the model the setting names.
+          recordReviewHealth("codex", true, "smoke", Date.now());
+          const healthy = await dispatchFor("f".repeat(40));
+          expect(healthy.reviewDispatch).toMatchObject({
+            status: "dispatched",
+            provider: "codex",
+            model: "gpt-6-astra",
+          });
+          expect(healthy.reviewDispatch.runtimeNote).toBeUndefined();
+          expect(createdSlackThreadLifecycles.at(-1)).toMatchObject({
+            providerOverride: "codex",
+            modelOverride: "gpt-6-astra",
+          });
+
+          // A codex that failed is not used again until a smoke or review of it finishes.
+          recordReviewHealth("codex", false, "review: stalled", Date.now());
+          const failed = await dispatchFor("1".repeat(40));
+          expect(failed.reviewDispatch).toMatchObject({ provider: "claude" });
+
+          // When the runtime reopened a dead review on the fallback runtime, the repeat report finds the fallback.
+          const original = storedSlackThreadRequests.get(healthy.reviewDispatch.requestId)!;
+          original.status = "failed";
+          const lostRepeat = await dispatchFor("f".repeat(40));
+          expect(lostRepeat.reviewDispatch).toMatchObject({
+            status: "skipped",
+            reason: expect.stringContaining("failed"),
+          });
+          storedSlackThreadRequests.set(
+            slackThreadRequestIdForKey(parentKey, reviewFallbackKey(String(original.requestId))),
+            {
+              ...original,
+              requestId: "slack-thread:fallback",
+              status: "open",
+              providerOverride: "claude",
+              modelOverride: "sonnet",
+            },
+          );
+          const found = await dispatchFor("f".repeat(40));
+          expect(found.reviewDispatch).toMatchObject({
+            status: "dispatched",
+            replayed: true,
+            requestId: "slack-thread:fallback",
+            provider: "claude",
+            model: "sonnet",
+          });
+        } finally {
+          dbDeleteSetting("handoffs.review.provider");
+          dbDeleteSetting("handoffs.review.model");
+          dbDeleteSetting("handoffs.review.health.codex");
+        }
+      }
+
+      // The first PR head keeps its single review: one is opened for a normal PR, never two.
+      headSha = sha;
+      pull = { state: "open", head: { sha } };
+      changedFiles = [{ filename: "src/handoffs/service.ts", status: "modified", patch: "@@\n+x" }];
 
       // A review whose thread closed is not "dispatched" any more: the wait goes back to the parent.
       storedSlackThreadRequests.get(green.reviewDispatch.requestId)!.status = "closed";
@@ -3921,6 +4116,82 @@ describe("SessionCommands attach hints", () => {
       if (followId) dbDeleteTrigger(followId);
       setReviewGithubReadForTest(null);
     }
+  });
+
+  it("a reviewer's merge wait needs the lens-format verdict and the record line for the SHA", async () => {
+    const { listOpenHandoffs, acknowledgeHandoffById } = await import("../../handoffs/service.js");
+    const { buildReviewerBrief } = await import("../../handoffs/review-dispatch.js");
+    const sha = "135fbbc78acc79545ca641d4ae21819c56d498e1";
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000300";
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000300",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000300" };
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    const gate = { name: "Quality Gate", checkRunId: 7, conclusion: "success", completedAt: "2026-12-03T03:00:00Z" };
+    const brief = (lens?: "security" | "correctness") =>
+      buildReviewerBrief({
+        target: { repo: "filipexyz/ravi", pr: 938, sha },
+        gate,
+        authorSessionName: "dev-slack-t-1",
+        authorModel: "opus",
+        note: null,
+        lens,
+      });
+    const merge = (message: string, ref = sha) =>
+      new SessionCommands().report(message, undefined, true, "merge", ref, "filipexyz/ravi#938");
+    const record = (lens: string, at = sha) =>
+      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=${lens} sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}.md`;
+
+    // A reviewer in the lens format: refused without the record line, with another lens or another SHA.
+    // The runtime's own review: its request id is the one derived from the brief's PR, SHA and lens.
+    const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
+    const { reviewThreadKey } = await import("../../handoffs/review-dispatch.js");
+    const own = (lens?: "security" | "correctness") => ({
+      parentSessionKey: parentKey,
+      initialPrompt: brief(lens),
+      requestId: slackThreadRequestIdForKey(parentKey, reviewThreadKey({ repo: "filipexyz/ravi", pr: 938, sha }, lens)),
+    });
+    childThreadLifecycle = own("security");
+    await expect(merge("MERGEÁVEL")).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    await expect(merge(record("correção e spec"))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    await expect(merge(record("segurança", "b".repeat(40)))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    expect(listOpenHandoffs(parentKey)).toHaveLength(0);
+    // With the record line for its lens and the SHA the wait names, the wait is delivered.
+    const delivered = (await merge(record("segurança"))) as Record<string, any>;
+    expect(delivered.handoff).toMatchObject({ kind: "merge", status: "open" });
+    await acknowledgeHandoffById(delivered.handoff.id, "test reset");
+
+    // The review opened in the old format (no lenses) does not count, even with a perfect record line.
+    childThreadLifecycle = { ...own(), initialPrompt: brief().replace("L1. TRIAGEM", "L1. triagem") };
+    await expect(merge(record("única"))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+
+    // A review a person opened by hand (the lens model, while the dispatch is still the old one) carries the title
+    // and a random request id: it is not the runtime's, so its merge wait is not refused.
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: brief(), requestId: "slack-thread:uuid-1" };
+    const manual = (await merge("MERGEÁVEL (revisão manual por lentes)")) as Record<string, any>;
+    expect(manual.handoff).toMatchObject({ kind: "merge", status: "open" });
+    await acknowledgeHandoffById(manual.handoff.id, "test reset");
+
+    // A thread that is not a reviewer is not touched: its merge wait needs no record line.
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
+    const plain = (await merge("PR pronta para merge")) as Record<string, any>;
+    expect(plain.handoff).toMatchObject({ kind: "merge", status: "open" });
+    await acknowledgeHandoffById(plain.handoff.id, "test reset");
+    // A reviewer that waits on instruction (NOT MERGEÁVEL) needs no record line either.
+    childThreadLifecycle = own();
+    const notMergeable = (await new SessionCommands().report(
+      "NÃO MERGEÁVEL: B1",
+      undefined,
+      true,
+      "instruction",
+      sha,
+    )) as Record<string, any>;
+    expect(notMergeable.handoff).toMatchObject({ kind: "instruction", status: "open" });
   });
 
   it("refuses report and close-thread with THREAD_IDENTITY_MISMATCH from a session that took an open thread's name", async () => {
@@ -4073,6 +4344,32 @@ describe("SessionCommands attach hints", () => {
     expect(sentSlackThreadMessages.at(-1)).toMatchObject({ message: "Same objective", continueRequested: true });
   });
 
+  it("gives the thread-send publish the remaining budget, and says when nothing was queued", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    const before = Date.now();
+    await new SessionCommands().threadSend("dev-slack-t-1713000000000100", "rebase", undefined, true);
+    const deadline = sentSlackThreadDeadlines.at(-1)!;
+    expect(deadline).toBeGreaterThanOrEqual(before + 25_000);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 25_000);
+
+    // Stopped before the publish: nothing was queued, and the answer says so.
+    sendSlackThreadError = Object.assign(new Error("Could not queue the session prompt: nothing was sent."), {
+      code: "PROMPT_PUBLISH_TIMEOUT",
+      phase: "infrastructure",
+      mayHaveRun: false,
+    });
+    const caught = await new SessionCommands()
+      .threadSend("dev-slack-t-1713000000000100", "rebase", undefined, true)
+      .catch((error: unknown) => error);
+    expect(caught).toMatchObject({
+      code: "THREAD_SEND_TIMEOUT",
+      details: { retryable: true, transient: true, mayHaveRun: false },
+    });
+    expect((caught as Error).message).toContain("Nothing was queued");
+  });
+
   it("answers a thread-send whose prompt never got its ack with a typed, retryable, may-have-run failure", async () => {
     const rootKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
@@ -4179,6 +4476,32 @@ describe("SessionCommands attach hints", () => {
       true,
     );
     expect(lines.some((l) => l.startsWith("Receipt: duplicate."))).toBe(true);
+    expect(lines.some((l) => l.startsWith("The first attempt timed out"))).toBe(false);
+
+    // The retry found it already queued: still one copy, and the text says it cannot tell which send it was.
+    const afterTimeout: string[] = [];
+    console.log = (...args: unknown[]) => void afterTimeout.push(args.join(" "));
+    try {
+      await new SessionCommands().threadSend(threadRef, "lost ack", undefined, false);
+    } finally {
+      console.log = original;
+    }
+    expect(afterTimeout.some((l) => l.startsWith("Receipt: queued."))).toBe(true);
+    expect(afterTimeout.some((l) => l.startsWith("The first attempt timed out and the retry found"))).toBe(true);
+
+    // The same caveat reaches a --json caller (an agent through the gateway), and the return schema accepts it.
+    console.log = () => {};
+    let lostAck: Awaited<ReturnType<InstanceType<typeof SessionCommands>["threadSend"]>>;
+    let plain: Awaited<ReturnType<InstanceType<typeof SessionCommands>["threadSend"]>>;
+    try {
+      lostAck = await new SessionCommands().threadSend(threadRef, "lost ack", undefined, true);
+      plain = await new SessionCommands().threadSend(threadRef, "plain", undefined, true);
+    } finally {
+      console.log = original;
+    }
+    expect(lostAck!.receipt).toMatchObject({ state: "queued", confirmedAfterTimeout: true });
+    expect(sessionThreadSendReturnSchema.safeParse(lostAck).success).toBe(true);
+    expect(plain!.receipt).not.toHaveProperty("confirmedAfterTimeout");
   });
 
   it("returns a result the thread-send return schema registered with the gateway accepts", async () => {

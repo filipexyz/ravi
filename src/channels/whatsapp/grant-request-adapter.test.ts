@@ -1,4 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildAppTrustPlan } from "../../apps/owner-request.js";
+import { addBlock } from "../../apps/store/index-build.js";
+import { buildDbPrunePlan, setDbPruneRunnerForTest } from "../../db/prune-owner-command.js";
+import { buildAppsIndexSignPlan } from "../../apps/store/sign-owner-command.js";
+import { getAppManifest } from "../../apps/service.js";
+import { isAppTrusted } from "../../apps/trust.js";
 import {
   APPROVAL_TEST_FAMILY_PHONE,
   APPROVAL_TEST_SLACK_OWNER_PHONE,
@@ -18,7 +27,13 @@ import { registerGrantorIdentityResolver, unregisterGrantorIdentityResolver } fr
 import { getGrantRequest, listGrantRequestDeliveries } from "../../permissions/grant-requests/store.js";
 import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { addContactTag } from "../../contacts.js";
-import { dbCreateAgent, dbUpsertChat, dbUpsertChatParticipant, dbUpsertInstance } from "../../router/router-db.js";
+import {
+  dbCreateAgent,
+  dbUpdateAgent,
+  dbUpsertChat,
+  dbUpsertChatParticipant,
+  dbUpsertInstance,
+} from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import {
   createWhatsAppGrantApprovalAdapter,
@@ -28,6 +43,27 @@ import {
 } from "./grant-request-adapter.js";
 
 let stateDir: string | null = null;
+
+function writeNbaApp(root: string): void {
+  const dir = join(root, "src/apps/nba");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "ravi.app.json"),
+    JSON.stringify({
+      schema: "ravi.app/v1",
+      id: "nba",
+      name: "NBA query",
+      version: "1.0.0",
+      description: "Fixture",
+      interfaces: { cli: { command: "ravi pages", json: true } },
+      context: { allow: [] },
+      operations: { "nba.read": { interface: "cli", command: "ravi pages published --json {args}", mutating: false } },
+      permissions: { required: [], optional: [], mutating: [] },
+      sandbox: { callableFromRestrictedTurns: true },
+    }),
+  );
+}
+
 let nowMs = 7_000_000;
 let sent: Array<{ topic: string; data: Record<string, unknown> }> = [];
 
@@ -189,7 +225,130 @@ describe("whatsapp grant request adapter", () => {
       expect(String(sent.at(-1)?.data.text)).toContain("agora é full-access");
     });
 
+    it("asks the owner to trust an app in plain Portuguese and trusts it on 'aprovo' (no terminal)", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const oldCwd = process.cwd();
+      process.chdir(stateDir!);
+      try {
+        writeNbaApp(stateDir!);
+        const asked = await requestGrant(
+          { plan: buildAppTrustPlan("nba"), requester: { agentId: "nba", channel: "whatsapp" } },
+          serviceDeps(),
+        );
+        const text = String(sent.at(-1)?.data.text);
+        expect(text).toContain("Pedido para confiar num app");
+        expect(text).toContain("app:nba");
+        expect(text).toContain("turnos restritos");
+        expect(text).toContain("aprovo");
+        expect(isAppTrusted(getAppManifest("nba"))).toBe(false);
+
+        const outcome = await handleWhatsAppGrantRequestReply(
+          reply("wamid-1", "aprovo", APPROVAL_TEST_SLACK_OWNER_PHONE),
+          deps,
+        );
+        expect(outcome).toEqual({ handled: true, result: "approved" });
+        expect(getGrantRequest(asked.request.id)).toMatchObject({ status: "approved", outcome: "applied" });
+        expect(isAppTrusted(getAppManifest("nba"))).toBe(true);
+        expect(String(sent.at(-1)?.data.text)).toContain("agora é confiável em turnos restritos");
+      } finally {
+        process.chdir(oldCwd);
+      }
+    });
+
+    it("a request with no agent behind it tells the owner the session, channel and contact it came from", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const oldCwd = process.cwd();
+      process.chdir(stateDir!);
+      try {
+        writeNbaApp(stateDir!);
+        await requestGrant(
+          {
+            plan: buildAppTrustPlan("nba"),
+            requester: { sessionName: "dm-cliente", channel: "whatsapp", contactId: "c0ffee" },
+          },
+          serviceDeps(),
+        );
+        const text = String(sent.at(-1)?.data.text);
+        expect(text).toContain("Um pedido sem agente (sessão dm-cliente, canal whatsapp, contato c0ffee)");
+        expect(text).not.toContain("Um agente pede");
+      } finally {
+        process.chdir(oldCwd);
+      }
+    });
+
+    it("asks the owner to run an operator command in Portuguese and runs it on 'aprovo' (no terminal)", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const repo = join(stateDir!, "index-repo");
+      mkdirSync(repo, { recursive: true });
+      addBlock({ repoDir: repo, id: "bad-app", reason: "pulled", now: new Date("2026-12-01T00:00:00Z") });
+      const file = join(repo, "blocklist.json");
+      const keysDir = join(stateDir!, "signing-keys");
+      mkdirSync(keysDir, { recursive: true });
+      process.env.RAVI_APP_SIGNING_KEYS_DIR = keysDir;
+      const key = join(keysDir, "block.pem");
+      writeFileSync(key, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+      const asked = await requestGrant(
+        { plan: buildAppsIndexSignPlan(file, key), requester: { agentId: "nba", channel: "whatsapp" } },
+        serviceDeps(),
+      );
+      const text = String(sent.at(-1)?.data.text);
+      expect(text).toContain("Pedido para assinar o blocklist de apps");
+      expect(text).toContain("bad-app (all versions)");
+      expect(text).toContain("O agente nba pede para assinar");
+      expect(text).toContain("aprovo");
+      expect(existsSync(`${file}.sig`)).toBe(false);
+
+      const outcome = await handleWhatsAppGrantRequestReply(
+        reply("wamid-1", "aprovo", APPROVAL_TEST_SLACK_OWNER_PHONE),
+        deps,
+      );
+      expect(outcome).toEqual({ handled: true, result: "approved" });
+      expect(getGrantRequest(asked.request.id)).toMatchObject({ status: "approved", outcome: "applied" });
+      expect(existsSync(`${file}.sig`)).toBe(true);
+      expect(String(sent.at(-1)?.data.text)).toContain("está assinado com a chave");
+      delete process.env.RAVI_APP_SIGNING_KEYS_DIR;
+    });
+
+    it("a command that runs in the background answers that it started, not that it is done", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      let finish: () => void = () => {};
+      const empty = {
+        messageMetadata: 2,
+        sessionEvents: 0,
+        sessionTraceBlobs: 0,
+        auditLog: 0,
+        costEvents: 0,
+        expiredSessions: 0,
+        vacuumed: false,
+        walCheckpointed: false,
+      };
+      setDbPruneRunnerForTest((options) =>
+        options.dryRun
+          ? Promise.resolve(empty)
+          : new Promise((resolve) => {
+              finish = () => resolve(empty);
+            }),
+      );
+      try {
+        await requestGrant(
+          { plan: await buildDbPrunePlan({ vacuum: false, checkpoint: false }), requester: { agentId: "ops" } },
+          serviceDeps(),
+        );
+        expect(String(sent.at(-1)?.data.text)).toContain("Pedido para limpar o banco do Ravi");
+        const outcome = await handleWhatsAppGrantRequestReply(
+          reply("wamid-1", "aprovo", APPROVAL_TEST_SLACK_OWNER_PHONE),
+          deps,
+        );
+        expect(outcome).toEqual({ handled: true, result: "approved" });
+        expect(String(sent.at(-1)?.data.text)).toContain("A limpeza do banco do Ravi começou");
+      } finally {
+        finish();
+        setDbPruneRunnerForTest();
+      }
+    });
+
     it("asks the owner for an agent's contact sandbox and turns it on on 'aprovo'", async () => {
+      dbUpdateAgent("xone", { defaults: { runtimePermissions: { contactSandbox: "restricted" } } });
       addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
       const asked = await requestGrant(
         {

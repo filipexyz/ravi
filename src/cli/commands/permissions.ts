@@ -7,7 +7,18 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 
 import "reflect-metadata";
 import { z } from "zod";
-import { getContact, removeContactTag, type Contact } from "../../contacts.js";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { getContact, getContactDetails, removeContactTag, type Contact } from "../../contacts.js";
+import { callerIsAgentOrRemote } from "../../permissions/break-glass.js";
+import { buildPermissionDataInventory } from "../../permissions/source/inventory-data.js";
+import { scanPermissionCode } from "../../permissions/source/inventory-code.js";
+import { getLocalPermissionSource } from "../../permissions/source/local-default.js";
+import { PermissionSourceError } from "../../permissions/source/types.js";
+import { replayPermissionDecisions, type ReplayReport } from "../../permissions/source/replay.js";
+import { describePermissionDecision, type PermissionShowResult } from "../../permissions/source/show.js";
+import type { PermissionDataInventory } from "../../permissions/source/inventory-data.js";
+import type { PermissionCodeInventory } from "../../permissions/source/inventory-code.js";
 import {
   dbDeleteContactChatGrant,
   dbGetContactChatGrant,
@@ -83,7 +94,18 @@ import {
 } from "../../permissions/grant-requests/service.js";
 import { safeLabel } from "../../permissions/grant-requests/labels.js";
 import type { GrantRequestPlan } from "../../permissions/grant-requests/types.js";
-import { isContactChatGrantPlan } from "../../permissions/grant-requests/types.js";
+import {
+  isAppAllowGrantPlan,
+  isAppGrantPlan,
+  isAppInstallGrantPlan,
+  isOwnerCommandGrantPlan,
+  isOwnerDescribedPlan,
+  isAppTrustGrantPlan,
+  isContactChatGrantPlan,
+} from "../../permissions/grant-requests/types.js";
+import { appAllowHeld, appInstallHeld, appTrustHeld } from "../../permissions/grant-requests/apply-app.js";
+import { ownerCommandDefinition } from "../../permissions/grant-requests/owner-commands.js";
+import { grantRequester } from "../grant-requester.js";
 import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/grant-requests/apply-agent.js";
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
@@ -300,12 +322,27 @@ const permissionsRequestReturnSchema = z.object({
 const permissionsRequestStatusReturnSchema = z.object({
   requestId: z.string(),
   status: z.enum(["pending", "approved", "rejected", "expired", "failed"]),
-  profile: z.enum(["full-access", "agent-full-access", "agent-contact-sandbox"]),
+  profile: z.enum([
+    "full-access",
+    "agent-full-access",
+    "agent-contact-sandbox",
+    "app-trust",
+    "app-install",
+    "app-allow",
+    "owner-command",
+  ]),
   contactId: z.string().optional(),
   chatId: z.string().optional(),
+  /** The agent the plan is about; for an app plan, the agent that asked (or "unknown"). */
   agent: z.string(),
+  app: z.string().optional(),
+  /** For an operator command: which one, and what it is about. */
+  command: z.string().optional(),
+  target: z.string().optional(),
   raiseExecutorCeiling: z.boolean().optional(),
   expiresAt: z.number(),
+  /** Why the request failed, when it did (for example: what changed after the request). */
+  reason: z.string().nullable().optional(),
   decidedByContactId: z.string().nullable(),
   decidedVia: z.string().nullable(),
   /** True only when the grant is read back in place. */
@@ -374,6 +411,85 @@ const permissionsListReturnSchema = z.object({
   confirmation: permissionConfirmationReturnSchema,
   everyScope: z.boolean().optional(),
   hints: z.array(z.string()),
+});
+
+const permissionsShowReturnSchema = z.object({
+  source: z.literal("local"),
+  contactId: z.string(),
+  contactName: z.string().nullable(),
+  chatId: z.string(),
+  chatLabel: z.string(),
+  agentId: z.string(),
+  capabilityCount: z.number(),
+  ceilingCount: z.number(),
+  hash: z.string(),
+  sources: z.array(z.string()),
+  breakGlass: z.enum(["held", "withheld", "none"]),
+  denied: z.array(z.string()),
+  sentence: z.string(),
+});
+
+const permissionsInventoryReturnSchema = z.object({
+  data: z.object({
+    owners: z.object({ withOwnerTag: z.number(), inertOwnerTag: z.number() }),
+    agents: z.object({
+      total: z.number(),
+      byProfile: z.array(z.object({ profile: z.string(), count: z.number() })),
+      withContactSandbox: z.number(),
+    }),
+    chatGrants: z.object({
+      total: z.number(),
+      byProfileAndScope: z.array(z.object({ profile: z.string(), scope: z.string(), count: z.number() })),
+      orphaned: z.number(),
+      onBlockedOrOptedOut: z.number(),
+    }),
+    contacts: z.object({ byStatus: z.array(z.object({ status: z.string(), count: z.number() })) }),
+  }),
+  code: z
+    .object({
+      root: z.string(),
+      method: z.string(),
+      scannedFiles: z.number(),
+      families: z.array(
+        z.object({
+          id: z.string(),
+          label: z.string(),
+          files: z.number(),
+          lines: z.number(),
+          byFile: z.array(z.object({ file: z.string(), lines: z.number() })),
+        }),
+      ),
+    })
+    .nullable(),
+});
+
+const permissionsReplayRowShape = {
+  agentId: z.string(),
+  contactId: z.string(),
+  chatId: z.string(),
+  turnId: z.string().nullable(),
+  recordedHash: z.string(),
+  recordedAt: z.number(),
+};
+
+const permissionsDiffReturnSchema = z.object({
+  days: z.number(),
+  sinceMs: z.number(),
+  compared: z.number(),
+  same: z.number(),
+  different: z.array(z.object({ ...permissionsReplayRowShape, currentHash: z.string() })),
+  unavailable: z.array(z.object({ ...permissionsReplayRowShape, code: z.string(), message: z.string() })),
+  missingDecision: z.array(
+    z.object({
+      agentId: z.string(),
+      contactId: z.string(),
+      chatId: z.string(),
+      turnId: z.string(),
+      startedAt: z.number(),
+    }),
+  ),
+  recordingStartedAt: z.number().nullable(),
+  truncated: z.boolean(),
 });
 
 const permissionsResolveReturnSchema = permissionsAllowReturnSchema.extend({
@@ -647,32 +763,47 @@ export class PermissionsCommands {
       status: request.status,
       profile: plan.profile,
       ...(isContactChatGrantPlan(plan) ? { contactId: plan.contactId, chatId: plan.chatId } : {}),
-      agent: isContactChatGrantPlan(plan) ? plan.executorAgentId : plan.agentId,
+      agent: isContactChatGrantPlan(plan)
+        ? plan.executorAgentId
+        : isOwnerDescribedPlan(plan)
+          ? (request.requester.agentId ?? "unknown")
+          : plan.agentId,
+      ...(isAppGrantPlan(plan) ? { app: plan.appId } : {}),
+      ...(isOwnerCommandGrantPlan(plan) ? { command: plan.command, target: plan.target } : {}),
       ...(isContactChatGrantPlan(plan) && plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
       expiresAt: request.expiresAt,
       decidedByContactId: request.decidedByContactId,
       decidedVia: request.decidedVia,
+      reason: request.reason,
       // The grant is read back instead of trusting the status alone.
       applied:
         approvedAndApplied &&
-        (isContactChatGrantPlan(plan)
-          ? dbGetContactChatGrant({
-              contactId: plan.contactId,
-              profileSlug: FULL_ACCESS_PROFILE,
-              scopeType: "chat",
-              scopeId: plan.chatId,
-            }) !== null &&
-            // A plan that raised the executor is applied only if its ceiling holds admin too.
-            (plan.raiseExecutorCeiling !== true ||
-              canWithCapabilities(
-                materializeSubjectCapabilities("agent", plan.executorAgentId),
-                "admin",
-                "system",
-                "*",
-              ))
-          : plan.profile === "agent-contact-sandbox"
-            ? agentContactSandboxOf(plan.agentId) === "agent"
-            : agentRuntimeProfileOf(plan.agentId) === "full-access"),
+        (isOwnerCommandGrantPlan(plan)
+          ? ownerCommandDefinition(plan.command).held(plan)
+          : isAppTrustGrantPlan(plan)
+            ? appTrustHeld(plan)
+            : isAppInstallGrantPlan(plan)
+              ? appInstallHeld(plan)
+              : isAppAllowGrantPlan(plan)
+                ? appAllowHeld(plan)
+                : isContactChatGrantPlan(plan)
+                  ? dbGetContactChatGrant({
+                      contactId: plan.contactId,
+                      profileSlug: FULL_ACCESS_PROFILE,
+                      scopeType: "chat",
+                      scopeId: plan.chatId,
+                    }) !== null &&
+                    // A plan that raised the executor is applied only if its ceiling holds admin too.
+                    (plan.raiseExecutorCeiling !== true ||
+                      canWithCapabilities(
+                        materializeSubjectCapabilities("agent", plan.executorAgentId),
+                        "admin",
+                        "system",
+                        "*",
+                      ))
+                  : plan.profile === "agent-contact-sandbox"
+                    ? agentContactSandboxOf(plan.agentId) === "agent"
+                    : agentRuntimeProfileOf(plan.agentId) === "full-access"),
       deliveries: deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     };
     if (asJson) {
@@ -680,16 +811,21 @@ export class PermissionsCommands {
       return payload;
     }
     console.log(
-      isContactChatGrantPlan(plan)
-        ? `${payload.status}: full access for contact:${plan.contactId} in chat:${plan.chatId}`
-        : plan.profile === "agent-contact-sandbox"
-          ? `${payload.status}: contact sandbox for agent:${plan.agentId}`
-          : `${payload.status}: full-access profile for agent:${plan.agentId}`,
+      isOwnerCommandGrantPlan(plan)
+        ? `${payload.status}: ${plan.command} for ${plan.target}`
+        : isAppGrantPlan(plan)
+          ? `${payload.status}: ${plan.profile} for app:${plan.appId}${isAppAllowGrantPlan(plan) ? ` to agent:${plan.agentId}` : ""}`
+          : isContactChatGrantPlan(plan)
+            ? `${payload.status}: full access for contact:${plan.contactId} in chat:${plan.chatId}`
+            : plan.profile === "agent-contact-sandbox"
+              ? `${payload.status}: contact sandbox for agent:${plan.agentId}`
+              : `${payload.status}: full-access profile for agent:${plan.agentId}`,
     );
     if (payload.decidedByContactId)
       console.log(`decided by contact:${payload.decidedByContactId} via ${payload.decidedVia}`);
     if (payload.status === "approved")
       console.log(payload.applied ? "grant is in place" : "approved, grant not in place");
+    if (request.reason) console.log(`reason: ${request.reason}`);
     return payload;
   }
 
@@ -762,6 +898,76 @@ export class PermissionsCommands {
     }
 
     printPermissionListResult(payload);
+    return payload;
+  }
+
+  @Command({
+    name: "show",
+    description: "Say what a person gets in a chat with an agent, in one sentence, with where it comes from",
+  })
+  @CommandAccess({ kind: "read", resource: "permissions", action: "show", risk: "low" })
+  @Returns(permissionsShowReturnSchema)
+  show(
+    @Arg("contact", { description: "Contact id, phone or platform identity" }) contactRef: string,
+    @Option({ flags: "--chat <chat>", description: CHAT_OPTION_DESCRIPTION }) chat?: string,
+    @Option({ flags: "--agent <agent>", description: "Agent that answers in that chat" }) agent?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const payload = buildPermissionShow({ contactRef, chat, agent, asJson });
+    if (asJson) {
+      printJson(payload);
+      return payload;
+    }
+    console.log(payload.sentence);
+    console.log(`  source: ${payload.source}  hash: ${payload.hash.slice(0, 12)}  chat: ${payload.chatId}`);
+    if (payload.denied.length > 0) console.log(`  withheld: ${payload.denied.join(", ")}`);
+    return payload;
+  }
+
+  @Command({
+    name: "inventory",
+    description: "Count what this installation holds in permissions (data) and where code still decides (--code)",
+  })
+  @CommandAccess({ kind: "read", resource: "permissions", action: "inventory", risk: "low" })
+  @Returns(permissionsInventoryReturnSchema)
+  inventory(
+    @Option({ flags: "--code", description: "Also scan the source tree for code that decides permission itself" })
+    code?: boolean,
+    @Option({ flags: "--root <dir>", description: "Source tree for --code (default: the current checkout)" })
+    root?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const payload = buildPermissionInventory({ code: code === true, root, asJson });
+    if (asJson) {
+      printJson(payload);
+      return payload;
+    }
+    printPermissionInventory(payload);
+    return payload;
+  }
+
+  @Command({
+    name: "diff",
+    description:
+      "Replay the permission source over recent person turns and list the ones whose permission would change",
+  })
+  @CommandAccess({ kind: "read", resource: "permissions", action: "diff", risk: "low" })
+  @Returns(permissionsDiffReturnSchema)
+  diff(
+    @Option({
+      flags: "--replay",
+      description: "Compare what recent person turns ran with (the trace) against what the source decides now",
+    })
+    replay?: boolean,
+    @Option({ flags: "--days <n>", description: "Window in days (default: 30, max: 90)" }) days?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const payload = buildPermissionDiff({ replay: replay === true, days, asJson });
+    if (asJson) {
+      printJson(payload);
+      return payload;
+    }
+    printPermissionDiff(payload);
     return payload;
   }
 
@@ -1371,22 +1577,6 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
   };
 }
 
-function grantRequester() {
-  const ctx = getContext();
-  const actorPrincipal = ctx?.context?.metadata?.actorPrincipal;
-  const requesterContactId =
-    typeof actorPrincipal === "string" && actorPrincipal.startsWith("contact:")
-      ? actorPrincipal.slice("contact:".length)
-      : undefined;
-  return {
-    ...(ctx?.agentId ? { agentId: ctx.agentId } : {}),
-    ...(ctx?.sessionName ? { sessionName: ctx.sessionName } : {}),
-    ...(requesterContactId ? { contactId: requesterContactId } : {}),
-    // Provenance only: the turn's channel decides nothing.
-    ...(ctx?.source?.channel ? { channel: ctx.source.channel } : {}),
-  };
-}
-
 /**
  * `permissions request full-access --to agent:<id>`: ask the installation owner,
  * in whatever channel reaches them, to raise one agent's own runtime profile to
@@ -1512,7 +1702,14 @@ async function requestAgentContactSandboxApproval(
   }
   const agent = dbGetAgent(agentId);
   if (!agent) fail.usage(`Agent not found: ${agentId}`, "List agents with `ravi agents list --json`.");
-  const beforeContactSandbox = agentContactSandboxOf(agentId) ?? "restricted";
+  const beforeContactSandbox = agentContactSandboxOf(agentId) ?? "agent";
+  if (beforeContactSandbox === "agent") {
+    fail.policy(
+      "CONTACT_SANDBOX_ALREADY_HELD",
+      `The people who talk to agent ${agentId} already run in its own sandbox: the contact sandbox is off unless the agent sets contactSandbox restricted.`,
+      "Nothing was requested. Nothing to ask the owner for.",
+    );
+  }
   const plan: GrantRequestPlan = {
     profile: "agent-contact-sandbox",
     agentId,
@@ -2997,4 +3194,221 @@ function requiredOption(value: string | undefined, name: string): string {
     throw new Error(`Missing required option ${name}`);
   }
   return normalized;
+}
+
+type PermissionInventoryResult = { data: PermissionDataInventory; code: PermissionCodeInventory | null };
+
+function buildPermissionShow(input: {
+  contactRef: string;
+  chat?: string;
+  agent?: string;
+  asJson?: boolean;
+}): PermissionShowResult {
+  const op = "permissions show";
+  const chatRef = cleanString(input.chat);
+  if (!chatRef) {
+    contractFail(op, "USAGE_ERROR", "--chat is required: a permission is always asked in one chat.", {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "Pass --chat <chat-id>, or 'current' inside a chat turn." },
+      diagnostic: errorDiagnostic("--chat is required.", { operation: op }),
+    });
+  }
+  const agentId = cleanString(input.agent);
+  if (!agentId) {
+    contractFail(op, "AGENT_REQUIRED", "--agent is required: the agent sets the ceiling of what a person gets.", {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "Pass --agent <agent-id>; list them with `ravi agents list`." },
+      diagnostic: errorDiagnostic("--agent is required.", { operation: op }),
+    });
+  }
+  if (!dbGetAgent(agentId!)) {
+    contractFail(op, "AGENT_NOT_FOUND", `Agent not found: ${agentId}`, {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "List agents with `ravi agents list`." },
+      diagnostic: errorDiagnostic(`Agent not found: ${agentId}`, { operation: op }),
+    });
+  }
+  const found = getContactDetails(input.contactRef);
+  // Only the canonical contact id: a phone or an identity ref would let this command confirm that a person exists.
+  const details = found && found.contact.id === input.contactRef.trim() ? found : null;
+  if (!details) {
+    contractFail(op, "CONTACT_NOT_FOUND", `Contact not found: ${input.contactRef} (pass the contact id)`, {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "Pass the contact id; find it with `ravi contacts find <text>`." },
+      diagnostic: errorDiagnostic(`Contact not found: ${input.contactRef}`, { operation: op }),
+    });
+  }
+  const scope = resolveChatScope(op, chatRef, { requireKnownChat: true, asJson: input.asJson });
+  if (scope.type !== "chat") {
+    contractFail(op, "USAGE_ERROR", "--chat must name one chat.", {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "Pass --chat <chat-id>." },
+      diagnostic: errorDiagnostic("--chat must name one chat.", { operation: op }),
+    });
+  }
+  const chatId = scope.chatId;
+  const chatLabel = scope.title ? `${scope.title} (${chatId})` : chatId;
+  try {
+    const decision = getLocalPermissionSource().decide({
+      kind: "person-turn",
+      agentId: agentId!,
+      contactId: details!.contact.id,
+      chatId,
+    });
+    return describePermissionDecision({
+      contactId: details!.contact.id,
+      contactName: details!.contact.displayName ?? null,
+      chatId,
+      chatLabel,
+      agentId: agentId!,
+      decision,
+    });
+  } catch (error) {
+    if (error instanceof PermissionSourceError) {
+      contractFail(op, error.code, error.message, {
+        asJson: input.asJson,
+        details: { suggestedAction: "Retry; if it repeats, run `ravi doctor`.", retryable: error.retryable },
+        diagnostic: errorDiagnostic(error, { operation: op }),
+      });
+    }
+    throw error;
+  }
+}
+
+function findSourceTreeRoot(start: string): string | null {
+  let dir = resolvePath(start);
+  for (;;) {
+    if (existsSync(join(dir, "src", "permissions", "source"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+function buildPermissionInventory(input: {
+  code: boolean;
+  root?: string;
+  asJson?: boolean;
+}): PermissionInventoryResult {
+  const op = "permissions inventory";
+  let root: string | null = null;
+  if (input.code) {
+    if (callerIsAgentOrRemote()) {
+      contractFail(
+        op,
+        "CODE_INVENTORY_OPERATOR_ONLY",
+        "--code reads the source tree of the machine it runs on; it is for the operator's terminal.",
+        {
+          asJson: input.asJson,
+          exitCode: CONTRACT_EXIT_POLICY,
+          details: {
+            suggestedAction:
+              "Run `ravi permissions inventory --code` from the operator terminal, inside the repository.",
+          },
+          diagnostic: errorDiagnostic("--code is operator-only.", { operation: op }),
+        },
+      );
+    }
+    root = input.root ? resolvePath(input.root) : findSourceTreeRoot(process.cwd());
+    if (!root || !existsSync(join(root, "src", "permissions", "source"))) {
+      contractFail(
+        op,
+        "SOURCE_TREE_REQUIRED",
+        "--code needs a source checkout of Ravi (a directory with src/permissions/source/).",
+        {
+          asJson: input.asJson,
+          exitCode: CONTRACT_EXIT_USAGE,
+          details: { suggestedAction: "Run it from the repository, or pass --root <repository-dir>." },
+          diagnostic: errorDiagnostic("--code needs a source checkout.", { operation: op }),
+        },
+      );
+    }
+  }
+  return {
+    data: buildPermissionDataInventory(),
+    code: input.code ? scanPermissionCode(root!) : null,
+  };
+}
+
+function printPermissionInventory(payload: PermissionInventoryResult): void {
+  const { data } = payload;
+  console.log("[owners]");
+  console.log(`  contacts with permission-owner: ${data.owners.withOwnerTag} (0 = a shared DM is open to everyone)`);
+  console.log(`  owner tag on a contact that is not allowed (does nothing): ${data.owners.inertOwnerTag}`);
+  console.log("[agents]");
+  console.log(`  total: ${data.agents.total}; with contactSandbox set: ${data.agents.withContactSandbox}`);
+  for (const row of data.agents.byProfile) console.log(`  ${row.profile}: ${row.count}`);
+  console.log("[chat grants]");
+  console.log(
+    `  total: ${data.chatGrants.total}; orphaned: ${data.chatGrants.orphaned}; blocked or opted out: ${data.chatGrants.onBlockedOrOptedOut}`,
+  );
+  for (const row of data.chatGrants.byProfileAndScope) console.log(`  ${row.profile} / ${row.scope}: ${row.count}`);
+  console.log("[contacts]");
+  for (const row of data.contacts.byStatus) console.log(`  ${row.status}: ${row.count}`);
+  if (!payload.code) return;
+  console.log(`[code] ${payload.code.scannedFiles} production files under ${payload.code.root}`);
+  console.log(`  counts: ${payload.code.method}`);
+  for (const family of payload.code.families) {
+    console.log(`  ${family.label}: ${family.files} files, ${family.lines} lines`);
+  }
+}
+
+function buildPermissionDiff(input: { replay: boolean; days?: string; asJson?: boolean }): ReplayReport {
+  const op = "permissions diff";
+  if (!input.replay) {
+    contractFail(op, "USAGE_ERROR", "Pass --replay: it is the only comparison this command makes today.", {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "Run `ravi permissions diff --replay [--days 30]`." },
+      diagnostic: errorDiagnostic("--replay is required.", { operation: op }),
+    });
+  }
+  const raw = cleanString(input.days);
+  const days = raw === null ? 30 : Number(raw);
+  if (!Number.isInteger(days) || days < 1 || days > 90) {
+    contractFail(op, "USAGE_ERROR", `--days must be a whole number from 1 to 90, got ${raw}.`, {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "Pass --days <1-90>." },
+      diagnostic: errorDiagnostic("--days out of range.", { operation: op }),
+    });
+  }
+  return replayPermissionDecisions({ source: getLocalPermissionSource(), days });
+}
+
+function printPermissionDiff(report: ReplayReport): void {
+  console.log(
+    `replay of ${report.days} day(s): ${report.compared} person turn(s) compared, ${report.same} same, ` +
+      `${report.different.length} different, ${report.unavailable.length} unavailable, ${report.missingDecision.length} with no decision recorded${report.truncated ? " (window truncated: more events than the scan reads)" : ""}`,
+  );
+  for (const row of report.different.slice(0, 20)) {
+    console.log(
+      `  DIFFERENT agent ${row.agentId} person ${row.contactId} chat ${row.chatId}: ${row.recordedHash.slice(0, 12)} -> ${row.currentHash.slice(0, 12)}`,
+    );
+  }
+  for (const row of report.unavailable.slice(0, 20)) {
+    console.log(`  UNAVAILABLE agent ${row.agentId} person ${row.contactId} chat ${row.chatId}: ${row.code}`);
+  }
+  for (const row of report.missingDecision.slice(0, 20)) {
+    console.log(
+      `  NO DECISION RECORDED turn ${row.turnId} agent ${row.agentId} person ${row.contactId} chat ${row.chatId}`,
+    );
+  }
+  if (report.recordingStartedAt === null) {
+    console.log("  nothing is recorded in this window yet: no turn left a decision, so there is nothing to compare.");
+  }
+  if (
+    report.different.length === 0 &&
+    report.unavailable.length === 0 &&
+    report.missingDecision.length === 0 &&
+    report.recordingStartedAt !== null &&
+    !report.truncated
+  ) {
+    console.log("  zero difference: the source decides what these turns ran with.");
+  }
 }

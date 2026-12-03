@@ -11,8 +11,48 @@ function executeOption(command: ReturnType<typeof getRegistry>["commands"][numbe
   return command.options.find((option) => option.name === "execute" || option.flags.includes("--execute"));
 }
 
+// A command whose name is a write verb changes state: it must be declared a mutation, so a result that
+// misses its declared shape after the effect is drift telemetry, never RETURN_SHAPE_ERROR that a caller
+// retries into a second effect (error inventory E3, 02/12/2026). These are reads despite the verb.
+// Verbs that change state. The second group comes from the first word of every mutation in the registry
+// on 02/12, minus nouns and words that also start reads ("list", "show", "status", "export", "resolve",
+// "preview", "test"); a closed list still misses a verb nobody uses yet.
+const WRITE_VERB = new RegExp(
+  `^(?:${[
+    "create|add|set|update|delete|remove|rm|send|publish|start|stop|restart|close|open|approve|deny|grant|revoke|reset",
+    "enable|disable|link|unlink|merge|move|rename|archive|ship|share|edit|post|reply|attach|detach|tag|untag|block",
+    "unblock|claim|request|answer|execute|run|kill|fire|import|install|uninstall|upgrade",
+    "ack|activate|allow|ask|assign|authorize|backfill|bind|cancel|cleanup|clear|clone|complete|configure|confirm",
+    "connect|decide|demote|deploy|disconnect|dispatch|emit|ensure|exec|extend|fail|finalize|finish|follow|forget",
+    "fork|generate|inform|init|interrupt|invoke|join|leave|login|logout|mark|mute|observe|pair|pause|pin|promote",
+    "propose|prune|pull|purge|push|raise|recompute|refresh|register|reject|remember|renew|replay|rerun|respond",
+    "restore|resume|retry|rollback|scaffold|silence|skip|snooze|steer|subscribe|supersede|sync|terminate|topup",
+    "trust|unarchive|unbind|undo|unmute|unobserve|unpin|unset|unshare|unsubscribe|untrust",
+  ].join("|")})\\b`,
+);
+// Keyed by `fullName`, not by the command's own name: the same name in another group is not exempt.
+const READS_NAMED_LIKE_WRITES = new Map<string, string>([
+  ["crm.pipeline.policy.send-window-check", "checks whether a send window is open; sends nothing"],
+  ["permissions.request-status", "reads the state of a pending request"],
+  ["commands.run", "renders a #command prompt as a preview; runs nothing"],
+  ["sessions.conversations.open", "reads one conversation of a session"],
+]);
+
 describe("global confirmation policy metadata", () => {
   const commands = getRegistry().commands;
+
+  it("declares every command named with a write verb as a mutation", () => {
+    const invalid = commands
+      .filter((command) => command.returns !== undefined && WRITE_VERB.test(command.command))
+      .filter((command) => command.access?.kind !== "mutate" && !READS_NAMED_LIKE_WRITES.has(command.fullName))
+      .map((command) => ({ command: command.fullName, kind: command.access?.kind ?? null }));
+    expect(invalid).toEqual([]);
+    // The reviewed reads still exist and are still reads; a stale entry would hide a new mutation.
+    for (const fullName of READS_NAMED_LIKE_WRITES.keys()) {
+      const command = commands.find((candidate) => candidate.fullName === fullName);
+      expect(command?.access?.kind).toBe("read");
+    }
+  });
 
   it("authorizes every command exposing --execute as a mutation", () => {
     const invalid = commands

@@ -1653,6 +1653,33 @@ export type AgentsUpdateReturn = {
   written: string[];
 };
 
+/** Input shape for `apps.allow`. */
+export type AppsAllowInput = {
+  agent: string;
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.allow`. */
+export type AppsAllowReturn = ({
+  agent: string;
+  changed: boolean;
+  exposedTo?: string[];
+  id: string;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
 /** Input shape for `apps.check`. */
 export type AppsCheckInput = {
   id?: string;
@@ -1762,6 +1789,103 @@ export type AppsGuideReturn = {
   };
 };
 
+/** Input shape for `apps.hooks.list`. */
+export type AppsHooksListInput = {
+  agent?: string;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `apps.hooks.list`. */
+export type AppsHooksListReturn = {
+  bindings: Array<{
+    agent: string;
+    app: string;
+    enabledAt: number;
+    enabledBy: string;
+    hook: string;
+    via: string;
+  }>;
+  declared: Array<{
+    app: string;
+    hooks: string[];
+    promptInterface: string | null;
+    promptOperation: string | null;
+    store: boolean;
+    toolAfterOperation: string | null;
+    toolBeforeOperation: string | null;
+    toolBeforeTools: string[] | null;
+    valid: boolean;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `apps.hooks.off`. */
+export type AppsHooksOffInput = {
+  agent?: string;
+  app: string;
+  hook?: string;
+};
+
+/** Return shape for `apps.hooks.off`. */
+export type AppsHooksOffReturn = ({
+  agent: string | null;
+  app: string;
+  hook: string | null;
+  removed: number;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
+/** Input shape for `apps.hooks.on`. */
+export type AppsHooksOnInput = {
+  agent?: string;
+  app: string;
+  execute?: boolean;
+  hook?: string;
+};
+
+/** Return shape for `apps.hooks.on`. */
+export type AppsHooksOnReturn = ({
+  agent: string;
+  app: string;
+  changed: boolean;
+  hook: string;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
 /** Input shape for `apps.import-cli`. */
 export type AppsImportCliInput = {
   command: string;
@@ -1834,6 +1958,66 @@ export type AppsImportCliReturn = {
   specPath: string | null;
   warnings: string[];
 };
+
+/** Input shape for `apps.index.sign`. */
+export type AppsIndexSignInput = {
+  execute?: boolean;
+  file: string;
+  key?: string;
+};
+
+/** Return shape for `apps.index.sign`. */
+export type AppsIndexSignReturn = ({
+  file: string;
+  publicKey: string;
+  signature: string;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
+/** Input shape for `apps.install`. */
+export type AppsInstallInput = {
+  allow?: string;
+  allowCode?: boolean;
+  execute?: boolean;
+  from?: string;
+  id?: string;
+  trust?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.install`. */
+export type AppsInstallReturn = ({
+  exposedTo: string[];
+  id: string;
+  installed: true;
+  treeHash: string;
+  trusted: boolean;
+  version: string;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
 
 /** Input shape for `apps.list`. */
 export type AppsListInput = {
@@ -2025,6 +2209,116 @@ export type AppsRefreshReturn = {
   source: string;
 };
 
+/** Input shape for `apps.revoke`. */
+export type AppsRevokeInput = {
+  agent: string;
+  id: string;
+};
+
+/** Return shape for `apps.revoke`. */
+export type AppsRevokeReturn = {
+  agent: string;
+  changed: boolean;
+  exposedTo?: string[];
+  id: string;
+};
+
+/** Input shape for `apps.rollback`. */
+export type AppsRollbackInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.rollback`. */
+export type AppsRollbackReturn = ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    from: ({
+      treeHash: string;
+      version: string;
+    }) | null;
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hooks: Record<string, string>;
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    grantsDiff: ({
+      contextAllow: {
+        added: string[];
+        removed: string[];
+      };
+      hooks: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+      operations: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+    }) | null;
+    id: string;
+    notes: string[];
+    packagePath: string;
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+  };
+  receipt: {
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hooks: Record<string, string>;
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    id: string;
+    installedAt: string;
+    packagePath: string;
+    previous: Array<{
+      class: "compose" | "connector" | "code";
+      packagePath: string;
+      treeHash: string;
+      version: string;
+    }>;
+    quarantine: ({
+      at: string;
+      reason: string;
+    }) | null;
+    schema: "ravi.app-receipt/v1";
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    treeHash: string;
+    version: string;
+  };
+  rolledBack: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -2213,6 +2507,157 @@ export type AppsShowReturn = {
     warnings: string[];
   };
 };
+
+/** Input shape for `apps.trust`. */
+export type AppsTrustInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.trust`. */
+export type AppsTrustReturn = ({
+  changed: boolean;
+  id: string;
+  trusted: boolean;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
+/** Input shape for `apps.uninstall`. */
+export type AppsUninstallInput = {
+  id: string;
+};
+
+/** Return shape for `apps.uninstall`. */
+export type AppsUninstallReturn = {
+  id: string;
+  trash: string;
+  uninstalled: true;
+  version: string;
+};
+
+/** Input shape for `apps.untrust`. */
+export type AppsUntrustInput = {
+  id: string;
+};
+
+/** Return shape for `apps.untrust`. */
+export type AppsUntrustReturn = {
+  changed: boolean;
+  id: string;
+  trusted: boolean;
+};
+
+/** Input shape for `apps.update`. */
+export type AppsUpdateInput = {
+  execute?: boolean;
+  id: string;
+  now?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.update`. */
+export type AppsUpdateReturn = ({
+  id: string;
+  updated: false;
+  version: string;
+}) | ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    from: ({
+      treeHash: string;
+      version: string;
+    }) | null;
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hooks: Record<string, string>;
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    grantsDiff: ({
+      contextAllow: {
+        added: string[];
+        removed: string[];
+      };
+      hooks: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+      operations: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+    }) | null;
+    id: string;
+    notes: string[];
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+  };
+  receipt: {
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hooks: Record<string, string>;
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    id: string;
+    installedAt: string;
+    packagePath: string;
+    previous: Array<{
+      class: "compose" | "connector" | "code";
+      packagePath: string;
+      treeHash: string;
+      version: string;
+    }>;
+    quarantine: ({
+      at: string;
+      reason: string;
+    }) | null;
+    schema: "ravi.app-receipt/v1";
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    treeHash: string;
+    version: string;
+  };
+  updated: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
 
 /** Input shape for `apps.verify`. */
 export type AppsVerifyInput = {
@@ -5440,6 +5885,84 @@ export type BasesViewsUpdateReturn = {
     version: number;
   };
 };
+
+/** Input shape for `bridge.enroll`. */
+export type BridgeEnrollInput = {
+  execute?: boolean;
+  file: string;
+};
+
+/** Return shape for `bridge.enroll`. */
+export type BridgeEnrollReturn = ({
+  active: boolean;
+  enrollmentId: string;
+  epoch: number;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
+/** Input shape for `bridge.init`. */
+export type BridgeInitInput = {
+  execute?: boolean;
+};
+
+/** Return shape for `bridge.init`. */
+export type BridgeInitReturn = ({
+  publicKey: string;
+  runtimeId: string;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
+
+/** Input shape for `bridge.revoke`. */
+export type BridgeRevokeInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `bridge.revoke`. */
+export type BridgeRevokeReturn = ({
+  active: false;
+  enrollmentId: string;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
 
 /** Input shape for `bridges.create`. */
 export type BridgesCreateInput = {
@@ -10692,6 +11215,7 @@ export type ContactsBackfillReturn = Record<string, unknown>;
 /** Input shape for `contacts.block`. */
 export type ContactsBlockInput = {
   contact: string;
+  dryRun?: boolean;
 };
 
 /** Return shape for `contacts.block`. */
@@ -13194,6 +13718,41 @@ export type DaemonUpdateReturn = {
   runId: string;
   success: true;
 };
+
+/** Input shape for `db.prune`. */
+export type DbPruneInput = {
+  checkpoint?: boolean;
+  dryRun?: boolean;
+  execute?: boolean;
+  vacuum?: boolean;
+};
+
+/** Return shape for `db.prune`. */
+export type DbPruneReturn = ({
+  auditLog: number;
+  costEvents: number;
+  expiredSessions: number;
+  limitReached?: boolean;
+  messageMetadata: number;
+  sessionEvents: number;
+  sessionTraceBlobs: number;
+  vacuumed: boolean;
+  vacuumedBytesReclaimed?: number;
+  walCheckpointed: boolean;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
 
 /** Input shape for `decisions.answer`. */
 export type DecisionsAnswerInput = {
@@ -18039,6 +18598,22 @@ export type ObserversShowReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `owner.claim`. */
+export type OwnerClaimInput = {
+  execute?: boolean;
+};
+
+/** Return shape for `owner.claim`. */
+export type OwnerClaimReturn = {
+  boundToContactId: string | null;
+  code: string;
+  codeId: string;
+  expiresAt: string;
+  hints: string[];
+  issuedBy: "operator-terminal" | "contact";
+  status: "issued";
+};
+
 /** Input shape for `pages.access`. */
 export type PagesAccessInput = {
   console?: string;
@@ -18930,6 +19505,103 @@ export type PermissionsDenyReturn = {
   }>;
 };
 
+/** Input shape for `permissions.diff`. */
+export type PermissionsDiffInput = {
+  days?: string;
+  replay?: boolean;
+};
+
+/** Return shape for `permissions.diff`. */
+export type PermissionsDiffReturn = {
+  compared: number;
+  days: number;
+  different: Array<{
+    agentId: string;
+    chatId: string;
+    contactId: string;
+    currentHash: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+  missingDecision: Array<{
+    agentId: string;
+    chatId: string;
+    contactId: string;
+    startedAt: number;
+    turnId: string;
+  }>;
+  recordingStartedAt: number | null;
+  same: number;
+  sinceMs: number;
+  truncated: boolean;
+  unavailable: Array<{
+    agentId: string;
+    chatId: string;
+    code: string;
+    contactId: string;
+    message: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+};
+
+/** Input shape for `permissions.inventory`. */
+export type PermissionsInventoryInput = {
+  code?: boolean;
+  root?: string;
+};
+
+/** Return shape for `permissions.inventory`. */
+export type PermissionsInventoryReturn = {
+  code: ({
+    families: Array<{
+      byFile: Array<{
+        file: string;
+        lines: number;
+      }>;
+      files: number;
+      id: string;
+      label: string;
+      lines: number;
+    }>;
+    method: string;
+    root: string;
+    scannedFiles: number;
+  }) | null;
+  data: {
+    agents: {
+      byProfile: Array<{
+        count: number;
+        profile: string;
+      }>;
+      total: number;
+      withContactSandbox: number;
+    };
+    chatGrants: {
+      byProfileAndScope: Array<{
+        count: number;
+        profile: string;
+        scope: string;
+      }>;
+      onBlockedOrOptedOut: number;
+      orphaned: number;
+      total: number;
+    };
+    contacts: {
+      byStatus: Array<{
+        count: number;
+        status: string;
+      }>;
+    };
+    owners: {
+      inertOwnerTag: number;
+      withOwnerTag: number;
+    };
+  };
+};
+
 /** Input shape for `permissions.list`. */
 export type PermissionsListInput = {
   chat?: string;
@@ -19083,8 +19755,10 @@ export type PermissionsRequestStatusInput = {
 /** Return shape for `permissions.request-status`. */
 export type PermissionsRequestStatusReturn = {
   agent: string;
+  app?: string;
   applied: boolean;
   chatId?: string;
+  command?: string;
   contactId?: string;
   decidedByContactId: string | null;
   decidedVia: string | null;
@@ -19093,10 +19767,12 @@ export type PermissionsRequestStatusReturn = {
     contactId: string;
   }>;
   expiresAt: number;
-  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox";
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox" | "app-trust" | "app-install" | "app-allow" | "owner-command";
   raiseExecutorCeiling?: boolean;
+  reason?: string | null;
   requestId: string;
   status: "pending" | "approved" | "rejected" | "expired" | "failed";
+  target?: string;
 };
 
 /** Input shape for `permissions.resolve`. */
@@ -19197,6 +19873,30 @@ export type PermissionsResolveReturn = {
     id: string;
     type: string;
   }>;
+};
+
+/** Input shape for `permissions.show`. */
+export type PermissionsShowInput = {
+  agent?: string;
+  chat?: string;
+  contact: string;
+};
+
+/** Return shape for `permissions.show`. */
+export type PermissionsShowReturn = {
+  agentId: string;
+  breakGlass: "held" | "withheld" | "none";
+  capabilityCount: number;
+  ceilingCount: number;
+  chatId: string;
+  chatLabel: string;
+  contactId: string;
+  contactName: string | null;
+  denied: string[];
+  hash: string;
+  sentence: string;
+  source: "local";
+  sources: string[];
 };
 
 /** Input shape for `permissions.status`. */
@@ -20634,6 +21334,7 @@ export type SdkClientCheckReturn = {
 /** Input shape for `sdk.client.generate`. */
 export type SdkClientGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -20668,6 +21369,7 @@ export type SdkDartCheckReturn = {
 /** Input shape for `sdk.dart.generate`. */
 export type SdkDartGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -20731,6 +21433,7 @@ export type SdkSwiftCheckReturn = {
 /** Input shape for `sdk.swift.generate`. */
 export type SdkSwiftGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -21401,6 +22104,7 @@ export type SessionsConversationsSendReturn = {
 
 /** Input shape for `sessions.create-thread`. */
 export type SessionsCreateThreadInput = {
+  cleanContext?: boolean;
   effort?: string;
   from?: string;
   idempotencyKey?: string;
@@ -21409,17 +22113,20 @@ export type SessionsCreateThreadInput = {
   provider?: string;
   session?: string;
   thinking?: string;
+  workspaceFrom?: string;
 };
 
 /** Return shape for `sessions.create-thread`. */
 export type SessionsCreateThreadReturn = {
   actionId: "thread.create";
   child: {
+    cleanContext: boolean;
     effortOverride: string | null;
     modelOverride: string | null;
     providerOverride: string | null;
     status: "pending_root_delivery";
     thinkingLevel: string | null;
+    workspaceAgentId: string | null;
   };
   executionMode: "durable";
   idempotencyKey: string;
@@ -22029,11 +22736,21 @@ export type SessionsReportReturn = ({
       completedAt: string | null;
       name: string;
     };
+    lenses?: Array<{
+      lens: "security" | "correctness";
+      model: string;
+      provider: string;
+      publishPending: boolean;
+      replayed: boolean;
+      requestId: string;
+    }>;
     model: string;
     provider: string;
     publishPending: boolean;
     replayed: boolean;
     requestId: string;
+    riskReasons?: string[];
+    runtimeNote?: string;
     status: "dispatched";
   }) | ({
     reason: string;
@@ -22732,6 +23449,7 @@ export type SessionsThreadSendReturn = {
     handoffId: string;
   }>;
   receipt?: {
+    confirmedAfterTimeout?: true;
     dedupeWindowSeconds: number;
     deduplicatedBy: "key" | "content";
     idempotencyKey: string | null;
@@ -24304,6 +25022,7 @@ export type SkillsInspectReturn = {
     baseline: string[];
     fromCapabilities: string[];
     fromGrants: string[];
+    fromPins: string[];
   };
 };
 
@@ -25622,6 +26341,12 @@ export type SlackTopologyReturn = {
   channels: unknown[];
   connection: string;
   ok: true;
+  pagination: {
+    cursor: string | null;
+    hasMore: boolean;
+    limit: number;
+    nextCursor: string | null;
+  };
   provider: "slack";
   source: string;
   ungroupedChannelIds: string[];

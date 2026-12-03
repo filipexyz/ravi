@@ -25,7 +25,12 @@ import {
   toSafeCloudAuthSession,
   writeCloudCredentials,
 } from "../../cloud-auth/storage.js";
-import type { CloudCredentials, ConsoleAuthConfig, ConsoleMeResponse } from "../../cloud-auth/types.js";
+import type {
+  CloudCredentials,
+  ConsoleAuthConfig,
+  ConsoleMeResponse,
+  DeviceAuthorizationResponse,
+} from "../../cloud-auth/types.js";
 import { DEFAULT_CONSOLE_URL } from "../../cloud-auth/types.js";
 import { completeVerificationUri } from "../../cloud-auth/verification-uri.js";
 import {
@@ -68,18 +73,120 @@ export interface CloudAuthCommandDeps {
   now?: () => string;
 }
 
-export async function runLogin(options: CloudLoginOptions = {}, deps: CloudAuthCommandDeps = {}) {
-  const consoleUrl = normalizeConsoleUrl(options.console ?? DEFAULT_CONSOLE_URL);
+/** A device login that was started and waits for the person to approve it in the browser. */
+export interface StartedCloudLogin {
+  consoleUrl: string;
+  authUrl?: string;
+  userCode?: string;
+  /** Seconds the Console gives to approve, when it says. */
+  expiresInSeconds: number | null;
+  /** Polls until the login is approved, then stores it. Resolves with the stored login. */
+  complete: () => Promise<{ credentials: CloudCredentials; auth: ReturnType<typeof safeAuthConfig> }>;
+  /**
+   * What another process needs to keep waiting on this same approval (the
+   * device code is a secret: keep it in a user-only file, never in chat or logs).
+   */
+  resume: CloudLoginResume;
+}
+
+/** A started device login, enough to keep polling it from another process. */
+export interface CloudLoginResume {
+  consoleUrl: string;
+  installationId: string;
+  deviceCode: string;
+  config: ConsoleAuthConfig;
+  intervalSeconds: number;
+}
+
+export interface StartCloudLoginDeps extends CloudAuthCommandDeps {
+  /**
+   * Checks the approved login before it is stored; throwing refuses it and
+   * nothing is written. The chat re-login uses it to accept only the person
+   * whose login was lost.
+   */
+  acceptCredentials?: (credentials: CloudCredentials) => void;
+  /** Keep waiting on a login another process started, instead of starting a new one. */
+  resume?: CloudLoginResume;
+}
+
+/**
+ * Start a Console device login without blocking on it: the approval link
+ * comes back at once and `complete()` waits for the approval. `ravi login`
+ * and the chat re-login of the daemon both use it.
+ */
+export async function startCloudLogin(
+  options: CloudLoginOptions = {},
+  deps: StartCloudLoginDeps = {},
+): Promise<StartedCloudLogin> {
+  const consoleUrl = normalizeConsoleUrl(deps.resume?.consoleUrl ?? options.console ?? DEFAULT_CONSOLE_URL);
   const client = deps.client ?? new ConsoleApiClient({ consoleUrl });
   const read = deps.readCredentials ?? readCloudCredentials;
   const write = deps.writeCredentials ?? writeCloudCredentials;
   const env = deps.env ?? process.env;
   const existing = read();
-  const installationId = existing?.consoleUrl === consoleUrl ? existing.installationId : crypto.randomUUID();
-  const config = await client.getAuthConfig();
-  const deviceAuth = await client.startDeviceAuthorization(config);
-  const userCode = deviceAuth.userCode;
-  const authUrl = resolveAuthorizeUrl(deviceAuth, config);
+  const installationId =
+    deps.resume?.installationId ??
+    (existing?.consoleUrl === consoleUrl ? existing.installationId : crypto.randomUUID());
+  const config = deps.resume?.config ?? (await client.getAuthConfig());
+  const deviceAuth: DeviceAuthorizationResponse = deps.resume
+    ? {
+        deviceCode: deps.resume.deviceCode,
+        userCode: "",
+        verificationUri: "",
+        verificationUriComplete: "",
+        expiresIn: null,
+        interval: deps.resume.intervalSeconds,
+      }
+    : await client.startDeviceAuthorization(config);
+  const authUrl = deps.resume ? undefined : resolveAuthorizeUrl(deviceAuth, config);
+  const intervalSeconds = parsePositiveNumber(
+    options.intervalSeconds,
+    deviceAuth.interval ?? numberFrom(config.interval) ?? 5,
+  );
+  const complete = async () => {
+    const credentials = await exchangeUntilComplete({
+      client,
+      installationId,
+      config,
+      deviceCode: deviceAuth.deviceCode,
+      existing,
+      poll: options.poll !== false,
+      timeoutSeconds: parsePositiveNumber(options.timeoutSeconds, 300),
+      intervalSeconds,
+      installation: localInstallationMetadata(env),
+      sleep: deps.sleep ?? sleep,
+      clock: deps.clock ?? Date.now,
+      random: deps.random ?? Math.random,
+    });
+    const hydrated = await hydrateLoginIdentity(client, credentials);
+    deps.acceptCredentials?.(hydrated);
+    write(hydrated);
+    await seedInstallConsoleScopeDefaultFromVisibleProjects(
+      { consoleUrl: hydrated.consoleUrl, credentials: hydrated },
+      {
+        client,
+        readCredentials: () => hydrated,
+        writeCredentials: write,
+        deleteCredentials: deps.deleteCredentials ?? deleteCloudCredentials,
+        listProjects: deps.listProjects,
+        env,
+      },
+    );
+    return { credentials: hydrated, auth: safeAuthConfig(config, deviceAuth) };
+  };
+  return {
+    consoleUrl,
+    ...(authUrl ? { authUrl } : {}),
+    ...(deviceAuth.userCode ? { userCode: deviceAuth.userCode } : {}),
+    expiresInSeconds: numberFrom(deviceAuth.expiresIn) ?? numberFrom(config.expiresIn) ?? null,
+    complete,
+    resume: { consoleUrl, installationId, deviceCode: deviceAuth.deviceCode, config, intervalSeconds },
+  };
+}
+
+export async function runLogin(options: CloudLoginOptions = {}, deps: CloudAuthCommandDeps = {}) {
+  const started = await startCloudLogin(options, deps);
+  const { consoleUrl, authUrl, userCode } = started;
   const openBrowser = options.open !== false;
 
   if (authUrl && openBrowser) {
@@ -94,41 +201,12 @@ export async function runLogin(options: CloudLoginOptions = {}, deps: CloudAuthC
     printLoginStart({ consoleUrl, authUrl, userCode, openBrowser });
   }
 
-  const credentials = await exchangeUntilComplete({
-    client,
-    installationId,
-    config,
-    deviceCode: deviceAuth.deviceCode,
-    existing,
-    poll: options.poll !== false,
-    timeoutSeconds: parsePositiveNumber(options.timeoutSeconds, 300),
-    intervalSeconds: parsePositiveNumber(
-      options.intervalSeconds,
-      deviceAuth.interval ?? numberFrom(config.interval) ?? 5,
-    ),
-    installation: localInstallationMetadata(env),
-    sleep: deps.sleep ?? sleep,
-    clock: deps.clock ?? Date.now,
-    random: deps.random ?? Math.random,
-  });
-  const hydrated = await hydrateLoginIdentity(client, credentials);
-  write(hydrated);
-  await seedInstallConsoleScopeDefaultFromVisibleProjects(
-    { consoleUrl: hydrated.consoleUrl, credentials: hydrated },
-    {
-      client,
-      readCredentials: () => hydrated,
-      writeCredentials: write,
-      deleteCredentials: deps.deleteCredentials ?? deleteCloudCredentials,
-      listProjects: deps.listProjects,
-      env,
-    },
-  );
+  const { credentials: hydrated, auth } = await started.complete();
 
   const payload = {
     success: true,
     session: toSafeCloudAuthSession(hydrated),
-    auth: safeAuthConfig(config, deviceAuth),
+    auth,
   };
   printPayload(payload, options.json, () => {
     const label = hydrated.user?.email ?? hydrated.user?.name ?? hydrated.user?.displayName ?? "Ravi Cloud";

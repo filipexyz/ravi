@@ -99,15 +99,44 @@ const ACCOUNT_ON_HOLD_TEXT = /\b(?:account[ _]on[ _]hold|on hold)\b/i;
 // RuntimeProviderUnavailableError (provider-unavailable.ts): the provider CLI is missing or not executable.
 const RUNTIME_MISSING_TEXT = /\bruntime (?:is not installed|cannot be executed) on this host\b/i;
 
+// Text that carries a model provider's signature: its name, its error envelope ("provider error (...)",
+// "API Error", one of the providers' own error types) or its API path. An unclassified failure carrying
+// it reads as the AI service's problem; anything else is Ravi's own (`internal`). Words and codes that
+// Ravi's own errors use too ("provider", "account", "organization", `usage_error`, `safe_error`) are
+// not a signature on their own.
+const PROVIDER_TEXT_SIGNAL =
+  /\b(?:anthropic|openai|claude|codex|gemini|deepseek|openrouter|xai|grok)\b|\bprovider error\b|\bAPI Error\b|\b(?:api|overloaded|rate_limit|authentication|invalid_request|permission|not_found|billing|server|timeout|api_connection)_error\b|\brequest_too_large\b|\/v1\//i;
+
+/** Whether a failure text carries a model provider's signature (see PROVIDER_TEXT_SIGNAL). */
+export function hasProviderTextSignature(text: string): boolean {
+  return PROVIDER_TEXT_SIGNAL.test(text);
+}
+
+// Whole reason phrases proxies and gateways write in lowercase after the status ("503 upstream connect
+// error", "502 bad gateway"); a capitalized phrase or a JSON body is read as a status on its own. A
+// single common word ("not found", "upstream") is not enough: "404 not found in registry" is text.
+const LOWERCASE_STATUS_PHRASE =
+  /(?:bad gateway|bad request|service unavailable|gateway time-?out|upstream connect error|upstream request timeout|too many requests|internal server error|request time-?out|unprocessable entity)\b/;
+// Ordinary words that are also reason phrases count only as the whole reason: at the end of the text or of
+// its line, or before a separator, a JSON body or " - " ("401 unauthorized", "403 forbidden: scope",
+// "401 unauthorized\n    at ...", "401 unauthorized {...}"), never inside a sentence ("403 forbidden words in
+// text") or a hyphenated word ("403 forbidden-by-policy").
+const LOWERCASE_STATUS_WORD =
+  /(?:unauthorized|forbidden|overloaded|payment required)(?=[ \t]*(?:$|[\r\n{:.,;!()[\]])|[ \t]+-\s)/;
+const LEADING_STATUS_REASON = new RegExp(
+  `^(?:[A-Z{]|status code\\b|${LOWERCASE_STATUS_PHRASE.source}|${LOWERCASE_STATUS_WORD.source})`,
+);
+
 /**
  * Provider SDKs put the HTTP status in the message: OpenAI-compatible clients (pi) as
- * "402 Insufficient Balance", claude-provider as "(http_402)".
+ * "402 Insufficient Balance" or "429 status code (no body)", Anthropic's as "529 {...}",
+ * claude-provider as "(http_402)", proxies as "503 upstream connect error". A leading number
+ * followed by ordinary text ("404 arquivos processados") is not a status.
  */
 export function providerFailureStatus(text: string): number | undefined {
-  const match =
-    /^(?:Error:\s*)?([45]\d\d)\s/.exec(text) ??
-    /\bhttp_([45]\d\d)\b/i.exec(text) ??
-    /\b(?:HTTP|status(?: code)?)[\s:=]+([45]\d\d)\b/i.exec(text);
+  const leading = /^(?:Error:\s*)?([45]\d\d)\s+(.*)$/s.exec(text);
+  if (leading && LEADING_STATUS_REASON.test(leading[2]!)) return Number(leading[1]);
+  const match = /\bhttp_([45]\d\d)\b/i.exec(text) ?? /\b(?:HTTP|status(?: code)?)[\s:=]+([45]\d\d)\b/i.exec(text);
   return match ? Number(match[1]) : undefined;
 }
 
@@ -165,8 +194,10 @@ export function classifyPersonFailureText(detail: string, now = Date.now()): Per
 
 /**
  * The pool's refusal written as text ("Rejected credentials: <id>: status:exhausted; ..."), for a
- * path that only has the text: every usable credential exhausted reads as a usage limit, a
- * cooldown as a rate limit, a refused sign-in as blocked access; anything else, no access.
+ * path that only has the text. A credential that comes back by itself is what the person waits for,
+ * so it decides even next to credentials that need a person: any cooldown reads as a rate limit
+ * (the soonest to free up), else any exhausted credential as a usage limit. Only refused sign-ins
+ * read as blocked access; anything else, no access.
  */
 export function classifyCredentialResolutionFailureText(detail: string): PersonFailure {
   const reasons = [...detail.matchAll(/:\s*((?:status:)?[a-z_]+(?::[A-Za-z0-9_.*[\]-]+)*)\s*(?=[;,.]|$)/g)].map(
@@ -174,10 +205,9 @@ export function classifyCredentialResolutionFailureText(detail: string): PersonF
   );
   const failed = reasons.filter((reason) => !/_not_allowed$|^model_denied$|^upstream_mismatch$|_lease$/.test(reason));
   const relevant = failed.length > 0 ? failed : reasons;
-  if (relevant.length > 0 && relevant.every((reason) => reason === "status:exhausted"))
-    return { reason: "usage_limit" };
-  if (relevant.length > 0 && relevant.every((reason) => reason === "status:cooldown" || reason === "cooldown"))
+  if (relevant.some((reason) => reason === "status:cooldown" || reason === "cooldown"))
     return { reason: "rate_limited" };
+  if (relevant.some((reason) => reason === "status:exhausted")) return { reason: "usage_limit" };
   if (
     relevant.length > 0 &&
     relevant.every((reason) => /^(?:status:(?:needs_reauth|invalid|disabled)|disabled)$/.test(reason))
@@ -244,8 +274,11 @@ export function publicRuntimeFailureDetail(error: unknown, now = Date.now()): st
   }
 
   // Anything else is the provider's or the runtime's own text: internal detail a person cannot
-  // act on. The agent and the operator read it in full (operatorRuntimeFailureDetail).
-  return PERSON_FAILURE_SENTENCES.unknown;
+  // act on. The agent and the operator read it in full (operatorRuntimeFailureDetail). Text that
+  // names a provider is the AI service's problem; the rest is Ravi's own error.
+  return providerFailureStatus(detail) !== undefined || hasProviderTextSignature(detail)
+    ? PERSON_FAILURE_SENTENCES.unknown
+    : INTERNAL_RUNTIME_FAILURE_MESSAGE;
 }
 
 const MAX_OPERATOR_FAILURE_DETAIL = 600;
@@ -271,8 +304,27 @@ export const PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE: string = PERSON_FAILURE_SE
 
 export const PROVIDER_ENDED_WITH_OPEN_TOOLS_USER_MESSAGE: string = PERSON_FAILURE_SENTENCES.endedWithOpenTools;
 
-export function formatUserFacingTurnFailure(error: unknown, now = Date.now()): string {
-  return `${PERSON_FAILURE_PREFIX}${publicRuntimeFailureDetail(error, now)}`;
+/**
+ * What the operator alone reads under the sentence, when the chat is their own direct chat or the
+ * terminal: the cause (operatorRuntimeFailureDetail) and where to find the turn. A person anywhere
+ * else, including the owner in a group, reads the sentence only (spec quality/error-contract).
+ */
+export interface OperatorFailureNote {
+  cause: string;
+  /** The trace turn id, for `ravi sessions trace`. */
+  reference?: string;
+}
+
+export function formatUserFacingTurnFailure(error: unknown, now = Date.now(), operator?: OperatorFailureNote): string {
+  return appendOperatorFailureNote(`${PERSON_FAILURE_PREFIX}${publicRuntimeFailureDetail(error, now)}`, operator);
+}
+
+/** A person-facing notice with the operator's note (cause, then turn) under it, when there is one. */
+export function appendOperatorFailureNote(notice: string, operator?: OperatorFailureNote): string {
+  if (!operator?.cause) return notice;
+  const lines = [notice, `Causa: ${operator.cause}`];
+  if (operator.reference) lines.push(`Turno: ${operator.reference}`);
+  return lines.join("\n");
 }
 
 /**

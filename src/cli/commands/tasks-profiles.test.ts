@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { noopDecorators } from "../../test/noop-decorators.js";
 const actualCliContextModule = await import("../context.js");
 
 let pluginDescriptors: Array<{ path: string }> = [];
@@ -10,16 +11,7 @@ mock.module("../../plugins/index.js", () => ({
   discoverPlugins: () => pluginDescriptors,
 }));
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   ...actualCliContextModule,

@@ -107,7 +107,7 @@ const slackMutationReturnSchema = z
   })
   .strict();
 
-const slackTopologyReturnSchema = z
+export const slackTopologyReturnSchema = z
   .object({
     ok: z.literal(true),
     provider: z.literal("slack"),
@@ -117,6 +117,8 @@ const slackTopologyReturnSchema = z
     channels: z.array(jsonValueSchema),
     ungroupedChannelIds: z.array(z.string()),
     capabilities: jsonObjectSchema,
+    // The Slack page the topology was built from; the next one starts at `nextCursor`.
+    pagination: slackPaginationReturnSchema,
   })
   .strict();
 
@@ -612,7 +614,7 @@ export function resolveSlackCanvasMarkdownInput(
     return source.markdown;
   }
   if (markdownFile !== undefined) {
-    return readFileSync(markdownFile, "utf8");
+    return readFileSync(resolveCallerPath(markdownFile, "read"), "utf8");
   }
   return markdown;
 }
@@ -979,8 +981,9 @@ function resolveSlackCanvasArtifactSource(input: {
   if (!value) fail("Missing artifact id or markdown file path.");
 
   if (!isSlackCanvasArtifactId(value)) {
-    const markdown = readFileSync(value, "utf8");
-    const artifact = input.execute ? createSlackCanvasMarkdownArtifact(value, input.title) : undefined;
+    const callerPath = resolveCallerPath(value, "read");
+    const markdown = readFileSync(callerPath, "utf8");
+    const artifact = input.execute ? createSlackCanvasMarkdownArtifact(callerPath, input.title) : undefined;
     const version = artifact ? getArtifactVersion(artifact.id) : null;
     return {
       ...(artifact ? { artifact } : {}),
@@ -1070,12 +1073,13 @@ function resolveSlackCanvasMarkdownSource(input: {
   }
 
   if (input.markdownFile !== undefined) {
-    const markdown = readFileSync(input.markdownFile, "utf8");
+    const markdownPath = resolveCallerPath(input.markdownFile, "read");
+    const markdown = readFileSync(markdownPath, "utf8");
     return {
       markdown,
       markdownSha256: hashSlackCanvasMarkdown(markdown),
       markdownChars: markdown.length,
-      sourcePath: input.markdownFile,
+      sourcePath: markdownPath,
       sourceKind: "file",
       refreshed: false,
       liveFileSha256: hashSlackCanvasMarkdown(markdown),

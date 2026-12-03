@@ -1493,7 +1493,7 @@ function buildGrokToolUse(update: Record<string, unknown>): RuntimeToolUse | nul
   };
 }
 
-function createGrokRuntimeStartRequest(
+export function createGrokRuntimeStartRequest(
   hostServices: RuntimeHostServices,
 ): NonNullable<RuntimePrepareSessionResult["startRequest"]> {
   return {
@@ -1515,6 +1515,7 @@ async function authorizeGrokHostApproval(
         command,
         input: request.input,
         eventData: buildGrokApprovalEventData(request),
+        ...(request.runAppHooks ? { runAppHooks: true } : {}),
       });
     }
     case "file_change":
@@ -1577,8 +1578,12 @@ async function decideGrokToolAuthorization(
     return false;
   }
 
-  const toolAllowed = await isGrokToolAllowedByHost(mapped === "tool" ? toolName : mapped, input, handlers);
   const command = firstString(input.command, input.cmd);
+  // A call the model made: the app tool-before chain runs once (spec apps/hooks). A shell call runs it on the command
+  // check below; any other tool on its first name here. Grok cannot run a changed input, so a change is refused.
+  const toolAllowed = await isGrokToolAllowedByHost(mapped === "tool" ? toolName : mapped, input, handlers, {
+    runAppHooks: !command,
+  });
   if (command) {
     if (!toolAllowed) {
       return false;
@@ -1592,6 +1597,7 @@ async function decideGrokToolAuthorization(
       toolName: "Bash",
       input: { ...input, command },
       rawRequest,
+      runAppHooks: true,
     });
     return result.approved;
   }
@@ -1650,15 +1656,26 @@ async function isGrokToolAllowedByHost(
   toolName: string,
   input: Record<string, unknown>,
   handlers: GrokPermissionAuthorizationHandlers,
+  options: { runAppHooks?: boolean } = {},
 ): Promise<boolean> {
   if (!handlers.canUseTool) {
     return false;
   }
   const names = uniqueStrings([toolName, ...aliasesForGrokTool(toolName)]);
-  for (const name of names) {
-    const result = await handlers.canUseTool(name, input);
+  for (const [index, name] of names.entries()) {
+    const result = await handlers.canUseTool(
+      name,
+      input,
+      // The chain runs once, on the first name, and an app that names any alias of the tool sees it (spec apps/hooks).
+      index === 0 && options.runAppHooks ? { runAppHooks: true, toolAliases: names.slice(1) } : {},
+    );
     if (result.behavior === "allow") {
       return true;
+    }
+    // An app decided on this call (block, respond, a change Grok cannot run): it holds for the tool under every
+    // name, so another alias of the same tool must not let the call through (spec apps/hooks).
+    if (result.appHookDecision) {
+      return false;
     }
   }
   return false;
@@ -1678,6 +1695,13 @@ function isKnownGrokAuthorizationTool(name: string): boolean {
     .replace(/[\s_-]+/g, "");
   return GROK_HOSTED_TOOLS.some((tool) =>
     GROK_TOOL_ALIASES[tool].some((alias) => alias.toLowerCase().replace(/[\s_-]+/g, "") === normalized),
+  );
+}
+
+/** Every (tool, alias) pair a Grok permission request may try, for the app-hook alias tests. */
+export function grokToolAliasPairs(): Array<[string, string]> {
+  return GROK_HOSTED_TOOLS.flatMap((tool) =>
+    GROK_TOOL_ALIASES[tool].filter((alias) => alias !== tool).map((alias) => [tool, alias] as [string, string]),
   );
 }
 

@@ -47,7 +47,11 @@ import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./tas
 import { updateRuntimeLiveState } from "./live-state.js";
 import { applyProviderModelRule } from "./model-catalog.js";
 import { ensureObserverBindingsForSession } from "./observation-plane.js";
-import { formatUserFacingTurnFailure, operatorRuntimeFailureDetail } from "./public-failure.js";
+import {
+  appendOperatorFailureNote,
+  formatUserFacingTurnFailure,
+  operatorRuntimeFailureDetail,
+} from "./public-failure.js";
 import {
   formatRuntimeCredentialWaitNotice,
   isRuntimeCredentialUnavailableError,
@@ -654,11 +658,17 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     });
 
     if (resolvedSource && agent.mode !== "sentinel" && credentialHold?.notify !== false) {
-      const failureText = formatUserFacingTurnFailure(err);
+      // What the person reads comes first (the sentence, and the wait notice when the message is
+      // held); the operator alone, in their own direct chat, also reads the cause under it.
+      const personNotice = formatUserFacingTurnFailure(err);
+      const failureText = appendOperatorFailureNote(
+        credentialHold?.held
+          ? `${personNotice} ${formatRuntimeCredentialWaitNotice(RETAINED_REQUEST_TTL_MS)}`
+          : personNotice,
+        prompt._operatorPrivateReader ? { cause: operatorRuntimeFailureDetail(err) } : undefined,
+      );
       await nats.emit(`ravi.session.${sessionName}.response`, {
-        response: credentialHold?.held
-          ? `${failureText} ${formatRuntimeCredentialWaitNotice(RETAINED_REQUEST_TTL_MS)}`
-          : failureText,
+        response: failureText,
         target: resolvedSource,
         _emitId: Math.random().toString(36).slice(2, 8),
         _instanceId: instanceId,

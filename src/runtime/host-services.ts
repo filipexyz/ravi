@@ -3,6 +3,14 @@ import { runWithContext } from "../cli/context.js";
 import { getAllCommandClasses, createSdkTools } from "../cli/tool-definitions.js";
 import { extractTools, type ExportedTool, type ToolResult } from "../cli/tools-export.js";
 import { logger } from "../utils/logger.js";
+import {
+  appBlockedReason,
+  appRespondedReason,
+  appToolBeforeHooksOn,
+  canonicalAppHookToolName,
+  runAppToolBeforeChain,
+} from "../apps/hooks/tool-before.js";
+import { evaluateHeavyDiskCommand } from "./disk-guard.js";
 
 const log = logger.child("runtime:host-services");
 import {
@@ -36,6 +44,7 @@ import type {
   RuntimeDynamicToolSpec,
   RuntimeHostServices,
   RuntimeToolAccessMode,
+  RuntimeToolPermissionResult,
   RuntimeToolUseAuthorizationRequest,
   RuntimeUserInputRequest,
   RuntimeCapabilities,
@@ -263,8 +272,8 @@ function recordRuntimeExecutablePolicyDenied(
 export function createRuntimeHostServices(options: RuntimeHostServicesOptions): RuntimeHostServices {
   return {
     authorizeCapability: (request) => authorizeRuntimeCapability(options.context, request),
-    authorizeCommandExecution: (request) => authorizeRuntimeCommandExecution(options, request),
-    authorizeToolUse: (request) => authorizeRuntimeToolUse(options, request),
+    authorizeCommandExecution: (request) => authorizeCommandExecutionWithAppHooks(options, request),
+    authorizeToolUse: (request) => authorizeToolUseWithAppHooks(options, request),
     requestUserInput: (request) => requestRuntimeUserInput(options, request),
     listDynamicTools: () => getRuntimeDynamicToolSpecsForContext(options.context),
     executeDynamicTool: (request, executionOptions) => executeRuntimeDynamicTool(options, request, executionOptions),
@@ -301,6 +310,39 @@ async function executeRuntimeDynamicTool(
     };
   }
 
+  // App tool-before hooks (spec apps/hooks) run before Ravi's guards. Here the host runs the tool itself, so a changed
+  // input is the one that runs and an app's answer reaches the model as the tool's own result.
+  let dynamicArguments = request.arguments;
+  if (appToolBeforeHooksOn(options.agentId)) {
+    const chain = await runAppToolBeforeChain(
+      { agentId: options.agentId, sessionName: options.sessionName },
+      {
+        name: tool.name,
+        canonical: canonicalAppHookToolName(tool.name, normalizeDynamicToolArguments(request.arguments)),
+        input: normalizeDynamicToolArguments(request.arguments),
+        callId: request.callId ?? null,
+      },
+    );
+    if (chain.kind === "block") {
+      const reason = appBlockedReason(chain.appId, chain.reason);
+      recordAppHookDenial(options, { toolName: tool.name, appId: chain.appId, reason, blockType: "app_hook_block" });
+      return { success: false, reason, contentItems: [{ type: "inputText", text: reason }] };
+    }
+    if (chain.kind === "respond") {
+      // The answer is the tool's result here, still marked with its origin so the model never takes it for the
+      // tool's own output, and recorded like every other app decision.
+      const text = appRespondedReason(chain.appId, chain.result);
+      recordAppHookDenial(options, {
+        toolName: tool.name,
+        appId: chain.appId,
+        reason: text,
+        blockType: "app_hook_respond",
+      });
+      return { success: true, contentItems: [{ type: "inputText", text }] };
+    }
+    if (chain.kind === "continue") dynamicArguments = chain.input;
+  }
+
   const authorization = await authorizeRuntimeDynamicToolCall(options, tool, executionOptions?.eventData);
   if (!authorization.allowed) {
     return {
@@ -333,7 +375,7 @@ async function executeRuntimeDynamicTool(
     };
   }
 
-  const args = normalizeDynamicToolArguments(request.arguments);
+  const args = normalizeDynamicToolArguments(dynamicArguments);
   const DYNAMIC_TOOL_TIMEOUT_MS = 60_000;
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   const timeoutError = new Promise<never>((_, reject) => {
@@ -493,6 +535,21 @@ async function authorizeRuntimeCommandExecution(
       blockType: "runtime_command_empty",
     });
     return { approved: false, reason: "Runtime command approval request did not include a command." };
+  }
+
+  // A critical disk refuses commands that write a lot, for every caller,
+  // bridge turns included: this only refuses, so it runs before any approval,
+  // before the bridge path and also under arbitrary shell.
+  const diskRefusal = evaluateHeavyDiskCommand(command);
+  if (diskRefusal) {
+    emitRuntimePolicyDenied(options, {
+      type: "shell_syntax",
+      denied: "command_policy:disk_critical",
+      reason: diskRefusal.reason,
+      command,
+      blockType: "runtime_disk_critical_heavy_command",
+    });
+    return { approved: false, reason: diskRefusal.reason };
   }
 
   if (options.context.metadata?.bridgeTurnId !== undefined)
@@ -737,6 +794,198 @@ async function authorizeRuntimeCommandExecution(
   // contrato de hook aceita `updatedInput` de verdade. Nos demais runtimes o agente
   // usa `ravi jobs run` explícito.
   return { approved: true, inherited, updatedInput: request.input };
+}
+
+type AppHookHostOptions = Pick<
+  RuntimeHostServicesOptions,
+  "context" | "agentId" | "sessionName" | "onSkillGatePersisted" | "cwd"
+>;
+
+function recordAppHookDenial(
+  options: Pick<RuntimeHostServicesOptions, "context" | "agentId" | "sessionName">,
+  input: { toolName: string; appId: string; reason: string; blockType: string; command?: string },
+): void {
+  emitRuntimePolicyDenied(options, {
+    type: "tool",
+    denied: `app_hook:${input.appId}:${input.toolName}`,
+    reason: input.reason,
+    ...(input.command ? { command: input.command } : {}),
+    blockType: input.blockType,
+    detail: { toolName: input.toolName, app: input.appId },
+  });
+}
+
+/** A change the caller cannot run: refused, so the input the app did not want never runs instead. */
+function appChangeNotApplicableReason(modifiedBy: readonly string[], toolName: string): string {
+  return `[app ${modifiedBy.join(", ")}] mudou a entrada de ${toolName}, mas este provider não roda entrada alterada nesta chamada; ela foi recusada para não rodar a entrada original. O app precisa decidir continue, block ou respond para este provider, ou o operador desliga o gancho (ravi apps hooks off).`;
+}
+
+/** Prefixes a guard's refusal of an app's changed input, so the model and the trace know where the input came from. */
+function appChangedInputRefusal(modifiedBy: readonly string[], reason: string | undefined, toolName: string): string {
+  return `[app ${modifiedBy.join(", ")}] mudou a entrada de ${toolName} e as guardas do Ravi recusaram a entrada nova: ${reason ?? "permission denied."}`;
+}
+
+/**
+ * The tool-permission answer a provider reads (`canUseTool`), from the host's authorization. Carries the mark of an
+ * app's decision, so a caller that tries other names for the same tool stops at it (spec apps/hooks).
+ */
+export function toolPermissionFromApproval(
+  result: RuntimeApprovalResult,
+  toolName: string,
+  input: Record<string, unknown>,
+): RuntimeToolPermissionResult {
+  if (!result.approved) {
+    return {
+      behavior: "deny",
+      reason: result.reason ?? `${toolName} permission denied.`,
+      ...(result.appHookDecision ? { appHookDecision: true as const } : {}),
+    };
+  }
+  return { behavior: "allow", updatedInput: result.updatedInput ?? input };
+}
+
+function commandOf(input: Record<string, unknown>): string | null {
+  const command = input.command ?? input.cmd;
+  return typeof command === "string" ? command : null;
+}
+
+/**
+ * The tool-before chain (spec apps/hooks) for a tool call, then Ravi's guards. The guards always decide over the
+ * input the chain left: an app never widens what the turn may do. A changed shell input also goes through the shell
+ * guard (Claude's own check of the shell ran on the input the model asked for, before this point).
+ */
+async function authorizeToolUseWithAppHooks(
+  options: AppHookHostOptions,
+  request: RuntimeToolUseAuthorizationRequest,
+): Promise<RuntimeApprovalResult> {
+  if (!request.runAppHooks || !appToolBeforeHooksOn(options.agentId)) {
+    return authorizeRuntimeToolUse(options, request);
+  }
+  const canonical = canonicalAppHookToolName(request.toolName, request.input ?? {});
+  const chain = await runAppToolBeforeChain(
+    { agentId: options.agentId, sessionName: options.sessionName },
+    {
+      name: request.toolName,
+      canonical,
+      input: request.input ?? {},
+      callId: request.callId ?? null,
+      aliases: request.toolAliases ?? [],
+    },
+  );
+  if (chain.kind === "block" || chain.kind === "respond") {
+    const reason =
+      chain.kind === "block"
+        ? appBlockedReason(chain.appId, chain.reason)
+        : appRespondedReason(chain.appId, chain.result);
+    recordAppHookDenial(options, {
+      toolName: request.toolName,
+      appId: chain.appId,
+      reason,
+      blockType: chain.kind === "block" ? "app_hook_block" : "app_hook_respond",
+    });
+    return { approved: false, reason, appHookDecision: true };
+  }
+  if (chain.kind === "none" || chain.modifiedBy.length === 0) {
+    return authorizeRuntimeToolUse(options, request);
+  }
+  if (!request.inputRewritable) {
+    const reason = appChangeNotApplicableReason(chain.modifiedBy, request.toolName);
+    recordAppHookDenial(options, {
+      toolName: request.toolName,
+      appId: chain.modifiedBy.at(-1) ?? "unknown",
+      reason,
+      blockType: "app_hook_change_not_applicable",
+    });
+    return { approved: false, reason, appHookDecision: true };
+  }
+  const changed = await authorizeRuntimeToolUse(options, { ...request, input: chain.input });
+  if (!changed.approved) {
+    return {
+      ...changed,
+      reason: appChangedInputRefusal(chain.modifiedBy, changed.reason, request.toolName),
+      appHookDecision: true,
+    };
+  }
+  if (canonical === "Bash") {
+    const command = commandOf(chain.input);
+    if (command === null) {
+      return {
+        approved: false,
+        reason: appChangedInputRefusal(chain.modifiedBy, "the new input has no command.", request.toolName),
+        appHookDecision: true,
+      };
+    }
+    const shell = await authorizeRuntimeCommandExecution(options, {
+      command,
+      input: chain.input,
+      eventData: request.eventData,
+      beforeExternalApproval: request.beforeExternalApproval,
+    });
+    if (!shell.approved) {
+      return {
+        ...shell,
+        reason: appChangedInputRefusal(chain.modifiedBy, shell.reason, request.toolName),
+        appHookDecision: true,
+      };
+    }
+  }
+  return { ...changed, updatedInput: chain.input };
+}
+
+/** The tool-before chain for a shell command (Codex, Pi, Grok), then the shell guard over the command it left. */
+async function authorizeCommandExecutionWithAppHooks(
+  options: AppHookHostOptions,
+  request: RuntimeCommandAuthorizationRequest,
+): Promise<RuntimeApprovalResult> {
+  if (!request.runAppHooks || !appToolBeforeHooksOn(options.agentId)) {
+    return authorizeRuntimeCommandExecution(options, request);
+  }
+  const input = { ...(request.input ?? {}), command: request.command };
+  const chain = await runAppToolBeforeChain(
+    { agentId: options.agentId, sessionName: options.sessionName },
+    { name: "Bash", canonical: "Bash", input, callId: request.callId ?? null },
+  );
+  if (chain.kind === "block" || chain.kind === "respond") {
+    const reason =
+      chain.kind === "block"
+        ? appBlockedReason(chain.appId, chain.reason)
+        : appRespondedReason(chain.appId, chain.result);
+    recordAppHookDenial(options, {
+      toolName: "Bash",
+      appId: chain.appId,
+      reason,
+      command: request.command,
+      blockType: chain.kind === "block" ? "app_hook_block" : "app_hook_respond",
+    });
+    return { approved: false, reason, appHookDecision: true };
+  }
+  if (chain.kind === "none" || chain.modifiedBy.length === 0) {
+    return authorizeRuntimeCommandExecution(options, request);
+  }
+  const command = commandOf(chain.input);
+  if (!request.inputRewritable || command === null) {
+    const reason =
+      command === null
+        ? appChangedInputRefusal(chain.modifiedBy, "the new input has no command.", "Bash")
+        : appChangeNotApplicableReason(chain.modifiedBy, "Bash");
+    recordAppHookDenial(options, {
+      toolName: "Bash",
+      appId: chain.modifiedBy.at(-1) ?? "unknown",
+      reason,
+      command: request.command,
+      blockType: "app_hook_change_not_applicable",
+    });
+    return { approved: false, reason, appHookDecision: true };
+  }
+  const changed = await authorizeRuntimeCommandExecution(options, { ...request, command, input: chain.input });
+  if (!changed.approved) {
+    return {
+      ...changed,
+      reason: appChangedInputRefusal(chain.modifiedBy, changed.reason, "Bash"),
+      appHookDecision: true,
+    };
+  }
+  return { ...changed, updatedInput: chain.input };
 }
 
 async function authorizeRuntimeToolUse(

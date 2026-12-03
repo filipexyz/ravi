@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { actorCanGrantRequestedPermission } from "../../approval/grantor.js";
 import { logger } from "../../utils/logger.js";
@@ -14,13 +15,27 @@ import {
   applyAgentFullAccessPlan,
 } from "./apply-agent.js";
 import {
+  appAllowHeld,
+  appInstallHeld,
+  applyAppAllowPlan,
+  applyAppInstallPlan,
+  applyAppTrustPlan,
+  appTrustHeld,
+} from "./apply-app.js";
+import { ownerPlanCapability } from "./describe-app.js";
+import { ownerCommandDefinition } from "./owner-commands.js";
+import "./owner-command-definitions.js";
+import {
   claimGrantRequest,
   createGrantRequest,
   expireGrantRequests,
   failGrantRequest,
   findOpenGrantRequest,
   findRecentlyRejectedGrantRequest,
+  failInterruptedGrantRequests,
   getGrantRequest,
+  markGrantRequestRunning,
+  settleBackgroundGrantRequest,
   listGrantRequestDeliveries,
   recordGrantRequestDelivery,
   recordGrantRequestOutcome,
@@ -36,7 +51,17 @@ import type {
   ReachableContact,
   VerifiedActor,
 } from "./types.js";
-import { isAgentContactSandboxGrantPlan, isContactChatGrantPlan, planNeedsOwner } from "./types.js";
+import {
+  isAgentContactSandboxGrantPlan,
+  isAppAllowGrantPlan,
+  isAppGrantPlan,
+  isAppInstallGrantPlan,
+  isOwnerCommandGrantPlan,
+  isOwnerDescribedPlan,
+  isAppTrustGrantPlan,
+  isContactChatGrantPlan,
+  planNeedsOwner,
+} from "./types.js";
 
 const log = logger.child("permissions:grant-requests");
 
@@ -181,6 +206,10 @@ function planAlreadyHeld(plan: GrantRequestPlan): boolean {
     return plan.raiseExecutorCeiling !== true;
   }
   if (isAgentContactSandboxGrantPlan(plan)) return agentContactSandboxOf(plan.agentId) === "agent";
+  if (isAppTrustGrantPlan(plan)) return appTrustHeld(plan);
+  if (isAppInstallGrantPlan(plan)) return appInstallHeld(plan);
+  if (isAppAllowGrantPlan(plan)) return appAllowHeld(plan);
+  if (isOwnerCommandGrantPlan(plan)) return ownerCommandDefinition(plan.command).held(plan);
   return agentRuntimeProfileOf(plan.agentId) === "full-access";
 }
 
@@ -238,6 +267,30 @@ export function previewGrantRequest(
 function alreadyHeldError(plan: GrantRequestPlan, closedOpenRequest = false): GrantRequestError {
   // Only a real request closes anything: the plan writes nothing, so it never says it closed a request.
   const closed = closedOpenRequest ? " An open identical request was closed." : "";
+  if (isOwnerCommandGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `${plan.command} for ${plan.target} is already in place: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
+  if (isAppTrustGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `App ${plan.appId} is already trusted for restricted turns with this exact manifest: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
+  if (isAppInstallGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `App ${plan.appId} ${plan.version} is already installed with this exact tree${plan.allowAgents.length ? `, visible to ${plan.allowAgents.join(", ")}` : ""}${plan.trust ? " and trusted" : ""}: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
+  if (isAppAllowGrantPlan(plan)) {
+    return new GrantRequestError(
+      "already_held",
+      `Agent ${plan.agentId} already sees app ${plan.appId} ${plan.version}: there is nothing to approve and nobody was asked.${closed}`,
+    );
+  }
   if (isAgentContactSandboxGrantPlan(plan)) {
     return new GrantRequestError(
       "already_held",
@@ -267,7 +320,11 @@ function noEligibleGrantorError(plan?: GrantRequestPlan): GrantRequestError {
   if (plan && planNeedsOwner(plan)) {
     return new GrantRequestError(
       "no_eligible_grantor",
-      "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
+      plan && isOwnerCommandGrantPlan(plan)
+        ? `Running ${plan.command} from a turn is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked.`
+        : plan && isAppGrantPlan(plan)
+          ? "Installing, updating, rolling back, trusting or showing an app to an agent is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
+          : "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
     );
   }
   return new GrantRequestError(
@@ -299,7 +356,7 @@ export async function requestGrant(
     // An open identical request asks for access the contact now holds: close it, so its prompts
     // can no longer write a grant (approving it would turn the chat governed for nothing).
     const open = findOpenGrantRequest(input.plan, now);
-    if (open) failGrantRequest(open.id, "the contact already holds full access in that chat", now);
+    if (open) failGrantRequest(open.id, "what the plan asks for is already in place", now);
     throw alreadyHeldError(input.plan, open !== null);
   }
 
@@ -486,6 +543,7 @@ function applyApproved(
   now: number,
 ): GrantRequestRecord {
   const plan = request.plan;
+  if (isOwnerDescribedPlan(plan)) return applyApprovedAppPlan(request, plan, actor, approverContactId, now);
   if (isAgentContactSandboxGrantPlan(plan)) {
     return applyApprovedContactSandboxPlan(request, plan, actor, approverContactId, now);
   }
@@ -635,15 +693,173 @@ function applyApprovedContactSandboxPlan(
   );
 }
 
+function emitOwnerRequestAudit(
+  request: GrantRequestRecord,
+  plan: Extract<GrantRequestPlan, { profile: "app-trust" | "app-install" | "app-allow" | "owner-command" }>,
+  actor: VerifiedActor,
+  approverContactId: string,
+  changed: boolean,
+  errorText: string | undefined,
+  at: number,
+): void {
+  emitPermissionGrantAudit({
+    agentId: request.requester.agentId ?? "unknown",
+    requestId: request.id,
+    capability: ownerPlanCapability(plan),
+    intent: plan.profile,
+    scope: isOwnerCommandGrantPlan(plan) ? "owner-command" : "app",
+    clicker: { channel: actor.channel, userId: actor.senderId, actorId: approverContactId },
+    profile: null,
+    capabilities: [],
+    changed,
+    replay: false,
+    applied: errorText === undefined,
+    resolvedDenials: 0,
+    operations: [],
+    ...(errorText ? { error: errorText } : {}),
+    timestamp: new Date(at).toISOString(),
+  });
+}
+
+/** Record the outcome of an approved command that ran in the background. Never throws. */
+async function settleBackgroundOwnerCommand(
+  request: GrantRequestRecord,
+  plan: Extract<GrantRequestPlan, { profile: "owner-command" }>,
+  actor: VerifiedActor,
+  approverContactId: string,
+  work: Promise<{ readonly changed: boolean; readonly note?: string }>,
+): Promise<void> {
+  let changed = false;
+  let note: string | undefined;
+  let errorText: string | undefined;
+  try {
+    const done = await work;
+    changed = done.changed;
+    note = done.note;
+  } catch (error) {
+    errorText = error instanceof Error ? error.message : String(error);
+    log.warn("Approved owner command failed in the background", { requestId: request.id, error: errorText });
+  }
+  try {
+    emitOwnerRequestAudit(request, plan, actor, approverContactId, changed, errorText, Date.now());
+    settleBackgroundGrantRequest(
+      request.id,
+      errorText === undefined ? "applied" : "failed",
+      (errorText ?? note)?.slice(0, 500),
+    );
+  } catch (error) {
+    log.error("Could not record the outcome of an approved owner command", {
+      requestId: request.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+function applyApprovedAppPlan(
+  request: GrantRequestRecord,
+  plan: Extract<GrantRequestPlan, { profile: "app-trust" | "app-install" | "app-allow" | "owner-command" }>,
+  actor: VerifiedActor,
+  approverContactId: string,
+  now: number,
+): GrantRequestRecord {
+  let changed = false;
+  let errorText: string | undefined;
+  try {
+    if (isOwnerCommandGrantPlan(plan)) {
+      const result = ownerCommandDefinition(plan.command).apply(plan);
+      if (result instanceof Promise) {
+        // Background work: the approval stands now, marked with the process that runs it;
+        // the outcome is recorded when it settles (or as interrupted if this process goes away).
+        markGrantRequestRunning(request.id, process.pid, now, thisProcessStartedAt());
+        void settleBackgroundOwnerCommand(request, plan, actor, approverContactId, result);
+        return getGrantRequest(request.id) ?? request;
+      }
+      changed = result.changed;
+    } else
+      changed = isAppTrustGrantPlan(plan)
+        ? applyAppTrustPlan(plan).changed
+        : isAppAllowGrantPlan(plan)
+          ? applyAppAllowPlan(plan).changed
+          : applyAppInstallPlan(plan).changed;
+  } catch (error) {
+    errorText = error instanceof Error ? error.message : String(error);
+    log.warn("Approved owner request could not be applied", { requestId: request.id, error: errorText });
+  }
+  emitOwnerRequestAudit(request, plan, actor, approverContactId, changed, errorText, now);
+  return (
+    recordGrantRequestOutcome(
+      request.id,
+      errorText === undefined ? "applied" : "failed",
+      errorText === undefined ? undefined : "failed",
+      errorText === undefined ? undefined : errorText.slice(0, 500),
+    ) ?? request
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Status
 // ---------------------------------------------------------------------------
+
+/** When this process started (ms since epoch). */
+export function thisProcessStartedAt(): number {
+  return Math.round(Date.now() - process.uptime() * 1000);
+}
+
+/**
+ * When the process with this pid started, from its elapsed time in `ps`
+ * (`[[dd-]hh:]mm:ss`, independent of the time zone), or null if it cannot be read.
+ */
+export function processStartedAt(pid: number): number | null {
+  let output: string;
+  try {
+    output = execFileSync("ps", ["-o", "etime=", "-p", String(pid)], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    }).trim();
+  } catch {
+    // no-cause: ps missing or the pid gone; the caller falls back to the pid check alone.
+    return null;
+  }
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(output);
+  if (!match) return null;
+  const [, days, hours, minutes, seconds] = match;
+  const elapsed = ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes)) * 60 + Number(seconds);
+  return Date.now() - elapsed * 1000;
+}
+
+/** How far a process's start may differ from the recorded one and still be the same process. */
+const PROCESS_START_TOLERANCE_MS = 3000;
+
+/**
+ * Is the process that ran the work still running on this host? A live pid whose
+ * start time differs from the recorded one is another process that reused it.
+ */
+export function processIsAlive(pid: number, startedAt: number | null = null): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    // EPERM: it exists but belongs to someone else. Only "no such process" means it is gone.
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+  }
+  if (startedAt === null) return true;
+  const actual = processStartedAt(pid);
+  return actual === null || Math.abs(actual - startedAt) <= PROCESS_START_TOLERANCE_MS;
+}
+
+/** Background work whose process stopped is marked failed ("interrupted"); run on every sweep and status read. */
+export function reconcileInterruptedGrantRequests(
+  isAlive: (pid: number, startedAt: number | null) => boolean = processIsAlive,
+): GrantRequestRecord[] {
+  return failInterruptedGrantRequests(isAlive);
+}
 
 export function getGrantRequestStatus(
   requestId: string,
   dependencies: GrantRequestServiceDependencies = defaultDependencies,
 ): { readonly request: GrantRequestRecord; readonly deliveries: readonly GrantRequestDelivery[] } | null {
   expireGrantRequests(dependencies.now());
+  reconcileInterruptedGrantRequests();
   const request = getGrantRequest(requestId);
   return request ? { request, deliveries: listGrantRequestDeliveries(requestId) } : null;
 }
@@ -652,5 +868,6 @@ export function getGrantRequestStatus(
 export function sweepExpiredGrantRequests(
   dependencies: GrantRequestServiceDependencies = defaultDependencies,
 ): GrantRequestRecord[] {
+  reconcileInterruptedGrantRequests();
   return expireGrantRequests(dependencies.now());
 }

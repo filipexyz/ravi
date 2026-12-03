@@ -9,6 +9,7 @@
  * `hasContext: () => true` so contract helpers throw instead of exiting.
  */
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 const SECRET_VALUE = "super-secret-token-value";
 const SECRET_REF = "keychain:ravi/slack/main";
@@ -42,16 +43,7 @@ function publicConnection(record: MockConnection): Record<string, unknown> {
   return { ...record, secretRef: `${record.backend}:(redacted)` };
 }
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   getContext: () => undefined,

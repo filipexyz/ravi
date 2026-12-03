@@ -7,7 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preparePublication, executePublication } from "./service.js";
 import { publicationFixture } from "./test-fixture.js";
-import { prError, projectPublicationDetails } from "./contracts.js";
+import {
+  PUBLICATION_RECOVERY_CODES,
+  prError,
+  projectPublicationDetails,
+  publicationFailureHeadline,
+  publicationRecoveryAction,
+} from "./contracts.js";
 import { githubClient, GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
 import { parseCommit, LocalGit } from "./git.js";
 import { ContractError } from "../cli/agent-contract.js";
@@ -428,8 +434,14 @@ describe("verified Git Data API publication", () => {
     expect(error.message).toContain("181s budget in phase objects");
     expect(error.message).toContain("after uploading 1 of 3 objects");
     expect(error.message).toContain("RAVI_PR_PUBLISH_TIMEOUT_MS");
+    // The variable is read where the publication runs: for a session turn, the daemon, not the caller's shell (E12).
+    expect(error.message).toContain("the process that publishes (the daemon, for a session turn)");
     // What a gateway caller receives: the allowlist keeps the progress, not just the code.
     expect(projectPublicationDetails(error.details)).toMatchObject({ timeout: error.details.timeout });
+    // ...and the headline the remote CLI builds from it says the same progress without the daemon's text.
+    expect(publicationFailureHeadline("PUBLICATION_TIMEOUT", projectPublicationDetails(error.details))).toContain(
+      "181s budget in phase objects, after GitHub confirmed 1 of 3 objects",
+    );
     expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
   });
 
@@ -650,5 +662,45 @@ describe("verified Git Data API publication", () => {
     f.git(["replace", f.sha(), f.git(["rev-parse", "dev"]).toString().trim()]);
     const git = new LocalGit(f.cwd);
     expect((await git.object("commit", f.sha())).toString()).toContain("change");
+  });
+});
+
+describe("publication recovery copy", () => {
+  const generic = publicationRecoveryAction("SOMETHING_NEW");
+
+  it("gives each known code its own next step and headline", () => {
+    // The known codes stay; a new code with its own step does not break this (review N2 of #1245).
+    expect(PUBLICATION_RECOVERY_CODES).toEqual(
+      expect.arrayContaining([
+        "GIT_OBJECT_MISMATCH",
+        "NON_FAST_FORWARD",
+        "REMOTE_REF_CHANGED",
+        "FOLLOW_RUNTIME_UNAVAILABLE",
+        "PUBLICATION_TIMEOUT",
+        "PR_PUBLICATION_INCOMPLETE",
+        "PUBLICATION_REQUEST_TIMEOUT",
+        "PUBLICATION_AUDIT_FAILED",
+        "CONTEXT_EXPIRED",
+        "GITHUB_SECRET_DETECTED",
+        "LOCAL_HEAD_CHANGED",
+        "PUBLICATION_LIMIT",
+        "GIT_FORMAT_UNSUPPORTED",
+        "PUBLICATION_BUSY",
+        "RUNTIME_CONTEXT_INACTIVE",
+        "PUBLICATION_RESPONSE_TOO_LARGE",
+        "WORKTREE_DIRTY",
+        "PR_CONFLICT",
+      ]),
+    );
+    for (const code of PUBLICATION_RECOVERY_CODES) {
+      expect(publicationRecoveryAction(code), code).not.toBe(generic);
+      expect(publicationFailureHeadline(code), code).toBeString();
+    }
+  });
+
+  it("reads an object key that is not a code as unknown", () => {
+    for (const key of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+      expect(publicationRecoveryAction(key)).toBe(generic);
+    }
   });
 });

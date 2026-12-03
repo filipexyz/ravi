@@ -59,11 +59,13 @@ import {
   closeSlackThreadLifecycle,
   completeSlackThreadCreation,
   completeSlackThreadParentReturn,
+  failSlackThreadLifecycle,
   findSlackThreadLifecycleByChildRef,
   findSlackThreadLifecycleByChildSession,
   findSlackThreadLifecycleByParentAndProviderThread,
   findSlackThreadLifecycleByParentChatAndProviderThread,
   getSlackThreadLifecycle,
+  listLiveReviewThreadLifecycles,
   listPendingSlackThreadCreations,
   listPendingSlackThreadParentReturns,
   listSlackThreadLifecyclesByParent,
@@ -77,6 +79,20 @@ import {
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
 import { getLatestSessionTurn } from "../../session-trace/session-trace-db.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
+import { listHandoffs } from "../../handoffs/store.js";
+import {
+  fallbackOrigin,
+  isRuntimeReviewRecord,
+  reconcileReviewLiveness,
+  reviewFallbackKey,
+  reviewThreadKind,
+  type ReviewLivenessPorts,
+} from "../../handoffs/review-liveness.js";
+import { requestReply } from "../../utils/request-reply.js";
+import type { RuntimeControlResult } from "../../runtime/types.js";
+import { RUNTIME_NO_ACTIVE_TURN, RUNTIME_SESSION_NOT_ACTIVE } from "../../runtime/runtime-control-errors.js";
+import { readReviewHealth, readReviewLivenessMinutes, recordReviewHealth } from "../../handoffs/review-runtime.js";
+import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
 import {
   claimThreadReturnNudge,
   decideThreadParentReturn,
@@ -173,6 +189,8 @@ export const SLACK_THREAD_ERROR_CODES = [
   "THREAD_IDEMPOTENCY_KEY_REUSED",
   "THREAD_CLOSED",
   "THREAD_STALE",
+  "THREAD_WORKSPACE_AGENT_NOT_FOUND",
+  "THREAD_WORKSPACE_AGENT_NOT_ALLOWED",
 ] as const;
 export type SlackThreadErrorCode = (typeof SLACK_THREAD_ERROR_CODES)[number];
 
@@ -365,9 +383,152 @@ export async function reconcileSlackThreadLifecycle(
     publishPrompt: dependencies.publishPrompt,
     publishOutbound: dependencies.publishOutbound ?? publishChannelOutboundJobDurably,
   });
+  // A review that never answers, or dies without a verdict, is reopened on the fallback runtime (review-liveness.ts).
+  try {
+    const liveness = await reconcileReviewLiveness(buildReviewLivenessPorts(dependencies));
+    failures += liveness.failures;
+    if (liveness.fallbacks > 0 || liveness.notified > 0) log.info("Reconciled review liveness", liveness);
+  } catch (error) {
+    failures++;
+    log.warn("Failed to reconcile review liveness", { error: errorMessage(error) });
+  }
   // One owner: the gateway's existing startup/30s reconciliation. Lists never call observeThreadTurn.
   failures += await reconcileThreadTurnHealth(dependencies);
   return { creations, parentReturns, failures };
+}
+
+/** Health is rewritten when it changes or once an hour, not on every 30 s tick of a thread that already concluded. */
+const REVIEW_HEALTH_REWRITE_MS = 60 * 60_000;
+
+function buildReviewLivenessPorts(
+  dependencies: SlackThreadLifecycleDependencies,
+): ReviewLivenessPorts<SlackThreadLifecycleRecord> {
+  const now = () => dependencies.now?.() ?? Date.now();
+  return {
+    now,
+    minutes: readReviewLivenessMinutes(),
+    // Only what the runtime itself opened (its request id is the one derived from the brief) or a smoke: a thread a
+    // person titled like a review is none of this rule's business.
+    listLive: () =>
+      listLiveReviewThreadLifecycles().filter(
+        (record) =>
+          reviewThreadKind(record.initialPrompt) === "smoke" ||
+          isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
+      ),
+    readEvidence: (record) => {
+      const child = record.childSessionKey;
+      if (!child) return { lastActivityAt: null, turn: null, hasVerdict: false };
+      const row = getDb()
+        .prepare(
+          `SELECT MAX(timestamp) AS last FROM session_events WHERE session_key = ?
+             AND event_type IN ('adapter.request','tool.start','tool.end','assistant.message','runtime.status',
+               'response.emitted','delivery.delivered')`,
+        )
+        .get(child) as { last: number | null };
+      const turn = getLatestSessionTurn(child);
+      return {
+        lastActivityAt: row.last,
+        turn: turn ? { status: turn.status, completedAt: turn.completedAt } : null,
+        hasVerdict: listHandoffs({ childSessionKey: child, includeClosed: true }).length > 0,
+      };
+    },
+    authorRuntime: (record) => {
+      const author = record.initiatorSessionKey ? getSession(record.initiatorSessionKey) : null;
+      if (!author) return null;
+      const resolved = resolveEffectiveSessionRuntime({
+        session: author,
+        agent: getAgent(author.agentId) ?? loadRouterConfig().agents[author.agentId] ?? null,
+      });
+      // A runtime default is not the author's model: nothing says which model actually wrote the change.
+      return {
+        provider: resolved.provider.value,
+        model: resolved.model.source === "runtime_default" ? null : resolved.model.value,
+      };
+    },
+    fallbackExists: (record) =>
+      getSlackThreadLifecycle(
+        slackThreadRequestIdForKey(record.parentSessionKey, reviewFallbackKey(record.requestId)),
+      ) !== null,
+    openFallback: async ({ record, runtime, message, idempotencyKey }) => {
+      if (!record.initiatorSessionKey) return null;
+      const { SessionCommands } = await import("../../cli/commands/sessions.js");
+      return new SessionCommands().openReviewFallbackThread({
+        authorSessionKey: record.initiatorSessionKey,
+        message,
+        ...fallbackOrigin(record),
+        provider: runtime.provider,
+        model: runtime.model,
+        effort: runtime.effort,
+        idempotencyKey,
+      });
+    },
+    stop: async (record) => {
+      const child = record.childSessionKey ? getSession(record.childSessionKey) : null;
+      if (!child) return;
+      // Only a turn still running needs an interrupt; asking the runtime about an idle session proves nothing.
+      const turn = getLatestSessionTurn(child.sessionKey);
+      if (!turn || turn.completedAt !== null) return;
+      // The same request `stop` sends to the runtime (chat-commands/engine.ts).
+      const { CHAT_COMMAND_RUNTIME_CONTROL_TOPIC } = await import("../../chat-commands/engine.js");
+      const reply = await requestReply<{ result?: RuntimeControlResult }>(
+        CHAT_COMMAND_RUNTIME_CONTROL_TOPIC,
+        { sessionName: child.name, sessionKey: child.sessionKey, request: { operation: "turn.interrupt" } },
+        10_000,
+      );
+      const result = reply.result;
+      if (!result) throw new Error("the runtime control reply did not include a result");
+      // Nothing running, or the session already gone, is the state we want.
+      if (result.ok || result.code === RUNTIME_NO_ACTIVE_TURN || result.code === RUNTIME_SESSION_NOT_ACTIVE) return;
+      throw new Error(`could not interrupt the replaced reviewer's turn: ${result.code ?? "RUNTIME_CONTROL_FAILED"}`);
+    },
+    retire: async (record, reason) => {
+      if (record.childSessionKey) {
+        await closeSlackThreadRecord(record, `revisor substituído: ${reason}`, dependencies);
+        return;
+      }
+      failSlackThreadLifecycle({ requestId: record.requestId, reason: `review liveness: ${reason}`, now: now() });
+    },
+    notifyParent: async (record, text) => {
+      const parent = getSession(record.parentSessionKey);
+      if (!parent) return;
+      const messageId = `review-liveness:${record.requestId}`;
+      await publishChannelSessionPrompt(
+        {
+          sessionName: parent.name ?? parent.sessionKey,
+          action: "session.return",
+          principal: resolveChannelLifecyclePrincipal("session.return", record.childSessionKey, parent.agentId),
+          payload: {
+            prompt: buildSlackThreadParentNotice(
+              record,
+              "teve a revisão substituída pelo runtime.",
+              "Causa e troca",
+              text,
+            ),
+            _agentId: parent.agentId,
+            source: buildSlackThreadParentSource(record, record.providerThreadId),
+            deliveryBarrier: "after_response",
+            deliveryBarrierSource: "default",
+            _slackThreadLifecycle: {
+              eventId: messageId,
+              eventType: "thread.review_liveness",
+              requestId: record.requestId,
+              parentSessionKey: record.parentSessionKey,
+              ...(record.childSessionKey ? { childSessionKey: record.childSessionKey } : {}),
+              ...(record.childSessionName ? { childSessionName: record.childSessionName } : {}),
+            },
+          },
+          options: { messageId },
+        },
+        dependencies.publishPrompt,
+      );
+    },
+    recordHealth: (provider, ok, source, at) => {
+      const current = readReviewHealth(provider);
+      if (current && current.ok === ok && at - current.at < REVIEW_HEALTH_REWRITE_MS) return;
+      recordReviewHealth(provider, ok, source, at);
+    },
+    warn: (message, data) => log.warn(message, data),
+  };
 }
 
 /** Resolve authority from this physical attempt, never the session's later active context. */
@@ -1396,6 +1557,11 @@ export interface SlackThreadSendResult {
    * window): nothing new was queued, so a retried send never doubles an instruction.
    */
   duplicate: boolean;
+  /**
+   * The first publish timed out and the retry found the message already in the stream: it is queued once, but the
+   * stream cannot say whether the copy is that lost attempt or an identical send inside the window.
+   */
+  confirmedAfterTimeout: boolean;
   /** What made the send repeatable: the caller's own key, or the message content when none was given. */
   deduplicatedBy: "key" | "content";
 }
@@ -1687,6 +1853,8 @@ export async function sendSlackThreadMessage(
      * message content is the key, so retrying the identical command after a timeout cannot double it.
      */
     idempotencyKey?: string;
+    /** Epoch ms by which the publish must be done: the caller's remaining budget (see THREAD_SEND_BUDGET_MS). */
+    deadlineAt?: number;
   },
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<SlackThreadSendResult> {
@@ -1755,6 +1923,7 @@ export async function sendSlackThreadMessage(
     .digest("hex")
     .slice(0, 32)}`;
   let duplicate = false;
+  let confirmedAfterTimeout = false;
   await dependencies.publishPrompt(
     child.name ?? child.sessionKey,
     {
@@ -1780,13 +1949,28 @@ export async function sendSlackThreadMessage(
     },
     {
       messageId,
+      // The id comes from the key or the content: the same command repeated carries it again.
+      repeatable: true,
+      ...(input.deadlineAt !== undefined ? { deadlineAt: input.deadlineAt } : {}),
       onAck: (ack) => {
         duplicate = ack.duplicate;
+        confirmedAfterTimeout = ack.confirmedAfterTimeout === true;
       },
     },
   );
+  // Outside `deadlineAt` on purpose: best effort, only on a reopen, after the instruction is already queued. A
+  // publish that used most of the budget leaves this the gateway's remaining few seconds; its failure never fails
+  // the send.
   if (reopened) await updateSlackThreadCard(record, { status: "reopened" }, dependencies);
-  return { record, reopened, continued: reuse.continued, messageId, duplicate, deduplicatedBy };
+  return {
+    record,
+    reopened,
+    continued: reuse.continued,
+    messageId,
+    duplicate,
+    confirmedAfterTimeout,
+    deduplicatedBy,
+  };
 }
 
 /** The root card of a thread reopened by the delivery of a parent's queued instruction. Best effort. */
@@ -2051,7 +2235,7 @@ export function buildSlackThreadCompletionSource(
   };
 }
 
-function buildSlackThreadParentSource(record: SlackThreadLifecycleRecord, providerThreadId: string): MessageTarget {
+function buildSlackThreadParentSource(record: SlackThreadLifecycleRecord, providerThreadId?: string): MessageTarget {
   const rootChat =
     (record.rootCanonicalChatId ? dbGetChat(record.rootCanonicalChatId) : null) ??
     dbFindChat({
@@ -2065,7 +2249,7 @@ function buildSlackThreadParentSource(record: SlackThreadLifecycleRecord, provid
     instanceId: record.instanceId,
     chatId: record.platformChatId,
     ...(rootChat ? { canonicalChatId: rootChat.id } : {}),
-    sourceMessageId: providerThreadId,
+    ...(providerThreadId ? { sourceMessageId: providerThreadId } : {}),
     actorType: "system",
     suppressPresence: true,
   };

@@ -61,6 +61,7 @@ import { AppStoreError } from "./store/types.js";
 import { AppScriptError, runAppScript } from "./script-sandbox.js";
 import { checkThenArgs, collectScriptInput, readScriptSource, stageScriptOutput } from "./script-operation.js";
 import { rmSync } from "node:fs";
+import { isAppHookOperation } from "./hooks/manifest.js";
 
 interface ResolvedOperation {
   id: string;
@@ -89,6 +90,14 @@ interface CompositionPlan {
   /** The child credential is revoked when the process ends. */
   operationScoped: boolean;
 }
+
+/**
+ * How long a CLI in a turn waits for `ravi apps run` through the gateway before reporting GATEWAY_TIMEOUT. App CLI
+ * operations have no time bound of their own (a blog publish renders, ships a Page and waits on GitHub); the gateway
+ * client's 30 s default cut the wait while the app kept running. Lives here, not in the command module: every export
+ * of `cli/commands/index.ts` is read as a command class.
+ */
+export const APPS_RUN_REMOTE_TIMEOUT_MS = 600_000;
 
 export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviAppRunResult> {
   const startedAt = Date.now();
@@ -401,6 +410,12 @@ async function dispatchResolvedOperation(
     throw new RaviAppRefusalError(
       "APP_OPERATION_RESERVED",
       `Operation ${resolved.id} is reserved for app permission provider decisions and cannot be run directly.`,
+    );
+  }
+  if (isAppHookOperation(app, resolved.id)) {
+    throw new RaviAppRefusalError(
+      "APP_OPERATION_RESERVED",
+      `Operation ${resolved.id} is reserved for the app's turn hook and cannot be run directly; the runtime calls it on each turn of an agent the hook is on for (ravi apps hooks list).`,
     );
   }
   if (mutating && !hasDeclaredOperationPermission(operation)) {
@@ -896,7 +911,7 @@ function manifestOperations(app: RaviAppManifestRecord): Record<string, unknown>
 
 function visibleOperationIdsForHelp(app: RaviAppManifestRecord): string[] {
   return Object.keys(manifestOperations(app))
-    .filter((id) => !isPermissionProviderOperation(app, id))
+    .filter((id) => !isPermissionProviderOperation(app, id) && !isAppHookOperation(app, id))
     .sort();
 }
 

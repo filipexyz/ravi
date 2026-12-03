@@ -37,6 +37,17 @@ class CliOnlyCommands {
   }
 }
 
+@Group({ name: "slowwait", description: "Commands with a declared gateway wait", scope: "open" })
+class DeclaredWaitCommands {
+  @Command({ name: "short", description: "Declares a short wait", remoteTimeoutMs: 300 })
+  @CommandAccess({ kind: "read", resource: "slowwait", action: "short", risk: "low" })
+  short() {}
+
+  @Command({ name: "long", description: "Declares a longer wait", remoteTimeoutMs: 3_000 })
+  @CommandAccess({ kind: "read", resource: "slowwait", action: "long", risk: "low" })
+  long() {}
+}
+
 @Group({ name: "internal", description: "Internal commands", scope: "open", hidden: true })
 class HiddenGroupCommands {
   @Command({ name: "debug", description: "Hidden debug command" })
@@ -582,5 +593,83 @@ describe("registerCommands", () => {
 
       expect(capturedNested).toEqual([{ id: "id-789", json: undefined }]);
     });
+  });
+});
+
+describe("declared gateway wait (review of #1221, N2)", () => {
+  // The CLI waits as long as the command declares, not the client's 30 s default: the same gateway
+  // answer after 800 ms is cut for a command that declares 300 ms and arrives for one that declares 3 s.
+  async function runRemote(command: "short" | "long") {
+    const program = new CommanderCommand();
+    program.exitOverride();
+    registerCommands(program, [DeclaredWaitCommands]);
+    const saved = {
+      url: process.env.RAVI_GATEWAY_URL,
+      key: process.env.RAVI_CONTEXT_KEY,
+      audit: process.env.RAVI_SUPPRESS_AUDIT_EVENTS,
+    };
+    const originalFetch = globalThis.fetch;
+    const originalLog = console.log;
+    const originalError = console.error;
+    const originalExit = process.exit;
+    const originalWrite = process.stdout.write;
+    const output: string[] = [];
+    let exitCode: number | undefined;
+    process.env.RAVI_GATEWAY_URL = "https://gateway.example.test";
+    process.env.RAVI_CONTEXT_KEY = "rctx_declared_wait";
+    process.env.RAVI_SUPPRESS_AUDIT_EVENTS = "1";
+    globalThis.fetch = ((_input: unknown, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(Response.json({ ok: true, answered: true })), 800);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      })) as typeof fetch;
+    console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
+    console.error = (...args: unknown[]) => output.push(args.map(String).join(" "));
+    process.stdout.write = ((chunk: unknown) => {
+      output.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    process.exit = ((code?: number) => {
+      exitCode = code;
+      throw new Error("__declared_wait_exit__");
+    }) as typeof process.exit;
+    try {
+      await runWithContext({}, () => program.parseAsync(["node", "test", "slowwait", command])).catch(
+        (error: unknown) => {
+          if (!(error instanceof Error) || error.message !== "__declared_wait_exit__") throw error;
+        },
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+      console.log = originalLog;
+      console.error = originalError;
+      process.exit = originalExit;
+      process.stdout.write = originalWrite;
+      for (const [name, value] of [
+        ["RAVI_GATEWAY_URL", saved.url],
+        ["RAVI_CONTEXT_KEY", saved.key],
+        ["RAVI_SUPPRESS_AUDIT_EVENTS", saved.audit],
+      ] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    return { exitCode, output: output.join("\n") };
+  }
+
+  it("cuts the wait at the command's declared timeout", async () => {
+    const result = await runRemote("short");
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain("did not answer within 300 ms");
+  });
+
+  it("keeps waiting for a command that declares a longer wait", async () => {
+    const result = await runRemote("long");
+    expect(result.exitCode).toBeUndefined();
+    expect(result.output).toContain("answered");
+    expect(result.output).not.toContain("did not answer");
   });
 });

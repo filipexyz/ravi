@@ -3,12 +3,14 @@ import { SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
 import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import {
   formatUserFacingTurnFailure,
+  hasProviderTextSignature,
   isOpenToolsTurnFailure,
   isProviderUnavailableChatText,
   isRecoverableOpenToolsOrInterruptFailure,
   operatorRuntimeFailureDetail,
   PROVIDER_ENDED_AFTER_TOOLS_USER_MESSAGE,
   PROVIDER_ENDED_WITH_OPEN_TOOLS_USER_MESSAGE,
+  providerFailureStatus,
   publicRuntimeFailureDetail,
   shouldEmitUserFacingTurnFailure,
 } from "./public-failure.js";
@@ -85,8 +87,9 @@ describe("public runtime failures", () => {
       S.accessUnavailable,
     ],
     [
+      // A credential that comes back by itself decides, next to one that needs a person.
       "Error: No managed runtime credential could be resolved for provider codex. Rejected credentials: ops-codex: status:disabled; backup-codex: cooldown.",
-      S.accessUnavailable,
+      S.rateLimited,
     ],
     ["No managed runtime credential could be resolved for provider claude.", S.accessUnavailable],
     [
@@ -104,6 +107,22 @@ describe("public runtime failures", () => {
     [
       "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:needs_reauth.",
       S.accessBlocked,
+    ],
+    [
+      "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:exhausted; tf-2: status:cooldown.",
+      S.rateLimited,
+    ],
+    [
+      "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:exhausted; tf-2: status:disabled.",
+      S.usageLimit,
+    ],
+    [
+      "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:disabled; tf-2: status:needs_reauth.",
+      S.accessBlocked,
+    ],
+    [
+      "No managed runtime credential could be resolved for provider claude. Rejected credentials: tf-1: status:paused_by_admin.",
+      S.accessUnavailable,
     ],
   ])("says why no credential was usable, never which one: %s", (raw, sentence) => {
     const formatted = formatUserFacingTurnFailure(raw);
@@ -173,19 +192,110 @@ describe("public runtime failures", () => {
   });
 
   it.each([
-    "Runtime provider requires full access for this agent.",
     "See https://status.openai.com for updates.",
-    "Provider says see /docs/auth for remediation.",
-    "Provider says path=/docs/auth for remediation.",
     "Account cannot call /v1/responses; verify access.",
-    "Organization acme is not defined for this account.",
+    "Claude provider error (unexpected_shape): no message",
+    "api_error: unexpected upstream response shape",
+  ])("never echoes a provider's text, and blames the AI service when the text carries its signature: %s", (raw) => {
+    const formatted = formatUserFacingTurnFailure(raw);
+    expect(formatted).toBe(notice(S.unknown));
+  });
+
+  // An unclassified failure with no provider signature is Ravi's own error, not the AI service's,
+  // even when it says "provider", "account" or "organization" (review N2 of #1225).
+  it.each([
     "Conversation 019a0000-1111-7222-8333-444455556666 is busy. Try again later.",
     "Error: Error: retry later",
     "[ede_diagnostic] result_type=user stop_reason=tool_use",
+    "404 arquivos processados antes da falha",
+    "Runtime provider requires full access for this agent.",
+    "Provider says see /docs/auth for remediation.",
+    "provider not configured for agent main",
+    "account not found for contact c_123",
+    "Organization acme is not defined for this account.",
+    "organization policy denied the request",
+    // Ravi's own outcome codes look like provider error types; they are not (review N1 of #1231).
+    "usage_error: the command was called without its required argument",
+    "safe_error: the turn ended before a reply",
     "x".repeat(500),
-  ])("never echoes a provider's or runtime's own text: %s", (raw) => {
+  ])("never echoes the runtime's own text, and calls it an internal error: %s", (raw) => {
     const formatted = formatUserFacingTurnFailure(raw);
-    expect(formatted).toBe(notice(S.unknown));
+    expect(formatted).toBe(notice(S.internal));
+  });
+
+  // Provider SDKs write the HTTP status first; ordinary text that starts with a number is not one.
+  it.each([
+    ["402 Insufficient Balance", 402],
+    ["Error: 429 Too Many Requests", 429],
+    ["429 status code (no body)", 429],
+    ['529 {"type":"error","error":{"type":"overloaded_error"}}', 529],
+    ["Claude provider error (http_401): OAuth token has expired", 401],
+    ["upstream returned status code 503", 503],
+    // Proxies and gateways write the reason phrase in lowercase (review N1 of #1225).
+    ["503 upstream connect error or disconnect/reset before headers", 503],
+    ["502 bad gateway", 502],
+    ["504 gateway timeout", 504],
+    ["404 arquivos processados antes da falha", undefined],
+    // One common word after the number is not a reason phrase (review N2 of #1231).
+    ["404 not found in registry for agent main", undefined],
+    // Ordinary words count only as the whole reason, at the end or before a separator (review N2 of #1234).
+    ["401 unauthorized", 401],
+    ["403 forbidden: the token lacks the scope", 403],
+    ["529 overloaded", 529],
+    ["402 payment required.", 402],
+    // ...also at the end of its line or before a JSON body, as a stack or a body follows it (review N1 of #1236).
+    ["401 unauthorized\n    at fetch (x.js:1)", 401],
+    ['401 unauthorized {"error":1}', 401],
+    ["529 overloaded\nretry later", 529],
+    ["403 forbidden\r\nVia: proxy", 403],
+    ["401 unauthorized - invalid key", 401],
+    // A line is the unit: the word alone on its line is the reason even when text follows (review N4 of #1236).
+    ["403 forbidden\nthe user cannot open this file", 403],
+    // A hyphen joined to the word makes another word (review N2 of #1236).
+    ["403 forbidden-by-policy rule broke", undefined],
+    ["403 forbidden words in text", undefined],
+    ["529 overloaded queue drained before the retry", undefined],
+    ["500 upstream failures recorded today", undefined],
+    ["500 mensagens na fila", undefined],
+  ])("reads the provider's HTTP status from its text: %s", (text, status) => {
+    expect(providerFailureStatus(text)).toBe(status);
+  });
+
+  // Every provider error type in the closed list is a signature on its own; Ravi's own codes are not
+  // (reviews N1 and N3 of #1234).
+  it.each([
+    "api_error",
+    "overloaded_error",
+    "rate_limit_error",
+    "authentication_error",
+    "invalid_request_error",
+    "permission_error",
+    "not_found_error",
+    "billing_error",
+    "server_error",
+    "timeout_error",
+    "api_connection_error",
+    "request_too_large",
+  ])("reads the provider error type %s as the provider's signature", (type) => {
+    expect(hasProviderTextSignature(`${type}: opaque detail`)).toBe(true);
+  });
+
+  it.each(["usage_error", "safe_error", "handler_error", "schema_error"])(
+    "does not read Ravi's own code %s as a provider's signature",
+    (code) => {
+      expect(hasProviderTextSignature(`${code}: opaque detail`)).toBe(false);
+    },
+  );
+
+  // Only the operator reading alone (their own direct chat, the terminal) gets the cause.
+  it("puts the operator's cause and turn under the sentence, and nothing for anyone else", () => {
+    const raw = "ENOENT: no such file or directory, scandir '/Users/luis/.cache/ravi/plugins'";
+    expect(formatUserFacingTurnFailure(raw, NOW)).toBe(notice(S.internal));
+    expect(formatUserFacingTurnFailure(raw, NOW, { cause: raw, reference: "turn-42" })).toBe(
+      `${notice(S.internal)}\nCausa: ${raw}\nTurno: turn-42`,
+    );
+    expect(formatUserFacingTurnFailure(raw, NOW, { cause: raw })).toBe(`${notice(S.internal)}\nCausa: ${raw}`);
+    expect(formatUserFacingTurnFailure(raw, NOW, { cause: "" })).toBe(notice(S.internal));
   });
 
   it.each([
