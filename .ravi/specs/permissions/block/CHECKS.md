@@ -6,3 +6,7 @@
 - A limited turn MUST NOT block (`OWNER_REQUIRED_TO_BLOCK`) or lift a block (`OWNER_REQUIRED_TO_UNBLOCK`) through allow, approve or an update that sets `status`; the test fails if the check at the status writer is removed (4 tests).
 - The `permission-owner` contact MUST NOT be blocked (`OWNER_PROTECTED`), for the owner too; the test fails if the check is disabled.
 - Unlink, link and merge MUST be refused for the identities of a blocked contact; the test fails per door if its guard is removed.
+- A contact holding `admin:system:*` through a chat grant or a `permission-admin` tag MUST NOT block or lift a block; the test fails if the owner check goes back to "has admin".
+- `contacts remove` of a blocked contact MUST be refused; the test fails if the guard in `deleteContact` is removed.
+- The owner's merge of a blocked contact MUST leave the survivor blocked with no chat grant; the test fails if the re-block is removed.
+- An inbound message MUST NOT change a blocked contact's status.

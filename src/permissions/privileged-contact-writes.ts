@@ -9,7 +9,7 @@
  * (src/permissions/apply-grant.ts) stays the way to grant them.
  */
 import { CliExpectedError } from "../cli/expected-error.js";
-import { findContactsByTag } from "../contacts.js";
+import { findContactsByTag, getContactDetails } from "../contacts.js";
 import { canonicalTagSlugsForAsset } from "../tags/helpers.js";
 import { dbGetTagDefinition } from "../tags/tag-db.js";
 import type { TagDefinition } from "../tags/types.js";
@@ -37,8 +37,24 @@ export function callerHasAdminAuthority(): boolean {
   return !isScopeEnforced(getScopeContext());
 }
 
-// Spec permissions/block: the contacts store judges "who may block or lift a block" with this same check.
-registerOwnerSideCheck(callerHasAdminAuthority);
+/**
+ * The installation owner: the local operator (no turn, no agent), or the turn whose verified actor is the contact tagged
+ * `permission-owner` and allowed. Holding `admin:system:*` is not enough: a chat-scoped full-access grant, a global
+ * `permission-admin` tag or an autonomous agent all hold it without being the owner.
+ */
+export function callerIsInstallationOwner(): boolean {
+  if (!callerHasAdminAuthority()) return false;
+  const scope = getScopeContext();
+  if (!scope.context) return !scope.agentId;
+  const principal = scope.context.metadata?.actorPrincipal;
+  if (typeof principal !== "string" || !principal.startsWith("contact:")) return false;
+  const details = getContactDetails(principal.slice("contact:".length));
+  if (!details || details.policy?.status !== "allowed") return false;
+  return contactPermissionPolicyTags(details.contact.id).includes("permission-owner");
+}
+
+// Spec permissions/block: the contacts store judges "who may block or lift a block" with this check.
+registerOwnerSideCheck(callerIsInstallationOwner);
 
 /** Contacts whose tags or chat grants confer capabilities. */
 export function contactHoldsPermissionAuthority(contactId: string): boolean {

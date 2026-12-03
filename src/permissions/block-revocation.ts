@@ -50,7 +50,7 @@ export function applyBlockRevocation(
     if (deleted) grantsRevoked += 1;
     liveContextsRevoked += revokeLiveRuntimeContextsForContactGrant(
       plan.contactId,
-      `${grant.profileSlug}@${grant.scopeId}`,
+      `${grant.profileSlug}@${grant.scopeType === "chat" ? "chat" : "chat-tag"}:${grant.scopeId}`,
       { reason: "contact_blocked" },
     ).length;
   }

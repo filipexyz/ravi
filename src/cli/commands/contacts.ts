@@ -100,7 +100,12 @@ import {
   canWriteContacts,
   filterVisibleAgents,
 } from "../../permissions/scope.js";
-import { assertIdentityNotOfBlockedContact, blockRevokesEnabled } from "../../permissions/block-policy.js";
+import {
+  assertIdentityNotOfBlockedContact,
+  assertMayBlock,
+  assertOwnerMayMergeBlocked,
+  blockRevokesEnabled,
+} from "../../permissions/block-policy.js";
 import { applyBlockRevocation, planBlockRevocation } from "../../permissions/block-revocation.js";
 import {
   assertBreakGlassTagWriteAllowed,
@@ -1012,6 +1017,7 @@ export class ContactsCommands {
       failContactNotFound("contacts block", contactRef, asJson);
     }
     failIfChatContact(contactRef, contact);
+    if (blockRevokesEnabled()) assertMayBlock(contact);
     const plan = blockRevokesEnabled() ? planBlockRevocation(contact.id) : null;
     if (dryRun === true) {
       contractDryRun(
@@ -1031,8 +1037,9 @@ export class ContactsCommands {
         },
       );
     }
-    blockContact(contact.phone, resolveContactPolicyActor());
+    // The access goes first: if this stops half way the contact is still allowed and running the command again finishes it.
     const revoked = plan ? applyBlockRevocation(plan, contact.phone, resolveContactPolicyActor()) : null;
+    blockContact(contact.phone, resolveContactPolicyActor());
     const updated = getUpdatedContact(contact);
     const payload = {
       status: "blocked" as const,
@@ -2139,8 +2146,8 @@ export class ContactsCommands {
     const mergeCheck = () => {
       assertPrivilegedContactWriteAuthority("contacts merge", [source.id, target.id]);
       // A block is the owner's: merging into or out of a blocked contact would move its identities past the block.
-      assertIdentityNotOfBlockedContact("contacts merge", source.id, source.status);
-      assertIdentityNotOfBlockedContact("contacts merge", target.id, target.status);
+      assertOwnerMayMergeBlocked("contacts merge", source.id, source.status);
+      assertOwnerMayMergeBlocked("contacts merge", target.id, target.status);
     };
     if (execute === true) mergeCheck();
     const breakGlassRefusal = execute === true ? null : previewBreakGlassRefusal(mergeCheck);
@@ -2175,6 +2182,11 @@ export class ContactsCommands {
 
     try {
       const result = mergeContacts(target.id, source.id);
+      if (blockRevokesEnabled() && (source.status === "blocked" || target.status === "blocked")) {
+        // The merged contact stays blocked and holds none of the access the two carried.
+        applyBlockRevocation(planBlockRevocation(target.id), target.phone, resolveContactPolicyActor());
+        blockContact(target.phone, resolveContactPolicyActor());
+      }
       const payload = {
         status: "merged" as const,
         target: targetRef,

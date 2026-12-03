@@ -7,6 +7,8 @@ import {
   blockContact,
   closeContacts,
   createContact,
+  deleteContact,
+  ensureContactFromInbound,
   getContact,
   getContactDetails,
   unlinkContactIdentity,
@@ -27,6 +29,15 @@ let stateDir: string | null = null;
 
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-block-policy-");
+  ownerContactId = createContact({
+    phone: "5511900008100",
+    name: "Dona",
+    status: "allowed",
+    tags: ["permission-owner"],
+  }).id;
+  const breno = createContact({ phone: "5511900008101", name: "Breno", status: "allowed" });
+  OWNER = ctx(["admin:system:*"], ownerContactId);
+  ADMIN_NOT_OWNER = ctx(["admin:system:*"], breno.id);
   dbCreateTagDefinition({
     slug: "permission-chat-reader",
     label: "chat reader",
@@ -42,7 +53,7 @@ afterEach(async () => {
   stateDir = null;
 });
 
-function ctx(capabilities: string[]): ToolContext {
+function ctx(capabilities: string[], actorContactId?: string): ToolContext {
   const caps: ContextCapability[] = capabilities.map((value) => {
     const [permission, objectType, objectId] = value.split(":");
     return { permission: permission!, objectType: objectType!, objectId: objectId!, source: "test" };
@@ -60,13 +71,17 @@ function ctx(capabilities: string[]): ToolContext {
       sessionKey: "agent:crm:main",
       sessionName: "crm-main",
       capabilities: caps,
+      ...(actorContactId ? { metadata: { actorPrincipal: `contact:${actorContactId}` } } : {}),
       createdAt: 0,
     },
   };
 }
 
 const LIMITED = ctx(["mutate:contacts:*", "write_contacts:system:*"]);
-const OWNER = ctx(["admin:system:*"]);
+let ownerContactId = "";
+let OWNER: ToolContext;
+// A contact that holds admin:system:* through a chat-scoped full-access grant is not the owner.
+let ADMIN_NOT_OWNER: ToolContext;
 
 function seed(phone: string, name: string) {
   upsertContact(phone, name);
@@ -172,12 +187,7 @@ describe("only the owner blocks, and the owner is never blocked", () => {
 
   it("refuses to block the installation owner, even for the owner", () => {
     flagOn();
-    const owner = createContact({
-      phone: "5511900008205",
-      name: "Dona",
-      status: "allowed",
-      tags: ["permission-owner"],
-    });
+    const owner = getContact(ownerContactId)!;
     runWithContext(OWNER, () => {
       expect(codeOf(() => blockContact(owner.phone))).toBe("OWNER_PROTECTED");
     });
@@ -229,7 +239,7 @@ describe("only the owner lifts a block, through every door", () => {
   it("merging into or out of a blocked contact", () => {
     const contact = blocked("5511900008216");
     const other = seed("5511900008217", "Outro");
-    runWithContext(OWNER, () => {
+    runWithContext(ADMIN_NOT_OWNER, () => {
       const commands = new ContactsCommands();
       expect(codeOf(() => commands.merge(other.id, contact.id, true, true))).toBe("IDENTITY_OF_BLOCKED_CONTACT");
       expect(codeOf(() => commands.merge(contact.id, other.id, true, true))).toBe("IDENTITY_OF_BLOCKED_CONTACT");
@@ -247,5 +257,95 @@ describe("only the owner lifts a block, through every door", () => {
     dbDeleteSetting(BLOCK_REVOKES_SETTING);
     runWithContext(LIMITED, () => allowContact(contact.phone));
     expect(getContact(contact.phone)?.status).toBe("allowed");
+  });
+});
+
+describe("holding admin:system:* is not being the owner", () => {
+  it("a contact with a chat-scoped full-access grant cannot block or lift a block", () => {
+    flagOn();
+    const victim = seed("5511900008301", "Pedro");
+    runWithContext(ADMIN_NOT_OWNER, () => {
+      expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
+    });
+    runWithContext(OWNER, () => blockContact(victim.phone));
+    runWithContext(ADMIN_NOT_OWNER, () => {
+      expect(codeOf(() => allowContact(victim.phone))).toBe("OWNER_REQUIRED_TO_UNBLOCK");
+    });
+    expect(getContact(victim.phone)?.status).toBe("blocked");
+  });
+
+  it("the local operator, with no turn, is the owner", () => {
+    flagOn();
+    const victim = seed("5511900008302", "Pedro");
+    blockContact(victim.phone);
+    allowContact(victim.phone);
+    expect(getContact(victim.phone)?.status).toBe("allowed");
+  });
+
+  it("a turn with no contact actor is refused even with admin", () => {
+    flagOn();
+    const victim = seed("5511900008303", "Pedro");
+    runWithContext(ctx(["admin:system:*"]), () => {
+      expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
+    });
+  });
+});
+
+describe("the other doors out of a block", () => {
+  function blockedContact(phone: string) {
+    flagOn();
+    const contact = seed(phone, "Pedro");
+    runWithContext(OWNER, () => blockContact(contact.phone));
+    return contact;
+  }
+
+  it("removing a blocked contact is refused, so the person cannot come back as a new one", () => {
+    const contact = blockedContact("5511900008311");
+    expect(codeOf(() => deleteContact(contact.phone))).toBe("IDENTITY_OF_BLOCKED_CONTACT");
+    expect(getContact(contact.phone)?.status).toBe("blocked");
+  });
+
+  it("an inbound message never lifts a block", () => {
+    const contact = blockedContact("5511900008312");
+    ensureContactFromInbound({
+      channel: "whatsapp",
+      platformSenderId: "5511900008312",
+      contactIdentity: "5511900008312",
+      intakeMode: "allowed",
+    } as never);
+    expect(getContact(contact.phone)?.status).toBe("blocked");
+  });
+
+  it("the owner merges a blocked contact and the result stays blocked and holds no access", () => {
+    const contact = blockedContact("5511900008313");
+    const other = seed("5511900008314", "Outro");
+    dbEnsureContactChatGrant({
+      contactId: other.id,
+      profileSlug: "permission-chat-reader",
+      scopeType: "chat",
+      scopeId: "chat_z",
+    });
+    runWithContext(ADMIN_NOT_OWNER, () => {
+      expect(codeOf(() => new ContactsCommands().merge(other.id, contact.id, true, true))).toBe(
+        "IDENTITY_OF_BLOCKED_CONTACT",
+      );
+    });
+    runWithContext(OWNER, () => new ContactsCommands().merge(other.id, contact.id, true, true));
+    expect(getContact(contact.phone)?.status).toBe("blocked");
+    expect(dbListContactChatGrants({ contactId: contact.id })).toHaveLength(0);
+
+    // The blocked contact merged INTO an allowed one: the survivor ends blocked, with none of the access.
+    const third = seed("5511900008315", "Terceiro");
+    dbEnsureContactChatGrant({
+      contactId: third.id,
+      profileSlug: "permission-chat-reader",
+      scopeType: "chat",
+      scopeId: "chat_y",
+    });
+    const fourth = seed("5511900008316", "Quarto");
+    runWithContext(OWNER, () => blockContact(fourth.phone));
+    runWithContext(OWNER, () => new ContactsCommands().merge(fourth.id, third.id, true, true));
+    expect(getContact(third.phone)?.status).toBe("blocked");
+    expect(dbListContactChatGrants({ contactId: third.id })).toHaveLength(0);
   });
 });

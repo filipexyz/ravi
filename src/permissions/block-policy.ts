@@ -22,18 +22,19 @@ export function blockRevokesEnabled(): boolean {
   }
 }
 
-let ownerSideCheck: () => boolean = () => true;
+let ownerSideCheck: () => boolean = () => false;
 
 /**
  * The owner-side predicate is registered by `privileged-contact-writes.ts` (it already holds the scope machinery), so
  * the contacts store does not import the scope chain just to judge a status write. Until it is registered (a process that
- * never loaded the contact commands: the daemon's own intake, a test) there is no limited caller to refuse.
+ * never loaded the contact commands) nobody counts as the owner, so a block cannot be placed or lifted from there:
+ * the check fails closed.
  */
 export function registerOwnerSideCheck(check: () => boolean): void {
   ownerSideCheck = check;
 }
 
-/** The caller is the owner side: the local operator or a principal that holds admin on system:*. */
+/** The caller is the installation owner: the local operator, or the turn of the contact tagged `permission-owner`. */
 export function callerIsOwnerSide(): boolean {
   return ownerSideCheck();
 }
@@ -100,5 +101,28 @@ export function assertIdentityNotOfBlockedContact(
     "IDENTITY_OF_BLOCKED_CONTACT",
     `${action}: contact ${contactId} is blocked, so its identities stay with it.`,
     "Unblock the contact first (only the owner does that), then change its identities.",
+  );
+}
+
+/**
+ * Run before any side effect of a block: the same judgement the status writer will make, so a refused block never
+ * leaves a half-done revocation behind.
+ */
+export function assertMayBlock(contact: { id: string; status: string | null; tags: readonly string[] }): void {
+  assertBlockTransitionAllowed({
+    contactId: contact.id,
+    previousStatus: contact.status,
+    nextStatus: "blocked",
+    tags: contact.tags,
+  });
+}
+
+/** Merging a blocked contact moves its identities past the block: only the owner does it, and the result stays blocked. */
+export function assertOwnerMayMergeBlocked(action: string, contactId: string, contactStatus: string | null): void {
+  if (!blockRevokesEnabled() || contactStatus !== "blocked" || callerIsOwnerSide()) return;
+  throw refusal(
+    "IDENTITY_OF_BLOCKED_CONTACT",
+    `${action}: contact ${contactId} is blocked, so only the installation owner may merge it.`,
+    "Ask the owner to run the merge; the result stays blocked.",
   );
 }

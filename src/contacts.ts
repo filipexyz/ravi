@@ -9611,6 +9611,8 @@ export function deleteContact(phone: string): boolean {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (!contact) return false;
+  // Spec permissions/block: removing a blocked contact would drop the block and its identities with it.
+  assertIdentityNotOfBlockedContact("contacts remove", contact.id, contact.status);
   executeWrite(
     database,
     () => {
