@@ -76,6 +76,18 @@ function freePort(): number {
   return port;
 }
 
+/**
+ * A loopback port nobody listens on that is also not `taken`. `freePort()` binds an ephemeral port and releases it, so
+ * two calls in a row can hand back the same number; a test that needs two different redirects must not depend on that.
+ */
+function freePortOtherThan(taken: number): number {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const port = freePort();
+    if (port !== taken) return port;
+  }
+  throw new Error(`no free loopback port other than ${taken} after 50 attempts`);
+}
+
 async function register(name = "console", authKind: "oauth" | "bearer" = "oauth", options = {}) {
   fixture ??= startOAuthFixture(options);
   createMcpServer({ name, transport: "http", url: fixture.url, authKind });
@@ -320,7 +332,7 @@ describe("ravi mcp login (OAuth)", () => {
     await runMcpLogin({ server: getMcpServer("console")!, port }, browserDeps());
     expect(fixture!.registrations).toBe(1);
 
-    const other = freePort();
+    const other = freePortOtherThan(port);
     await runMcpLogin({ server: getMcpServer("console")!, port: other }, browserDeps());
     expect(fixture!.registrations).toBe(2);
     expect((await readMcpServerSecret("console"))?.oauth?.redirectUrl).toBe(mcpLoginRedirectUrl(other));
