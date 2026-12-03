@@ -52,7 +52,7 @@ import {
 } from "../session-inbox/owner.js";
 import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
 import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./task-runtime-context.js";
-import { getRuntimeToolAccessMode } from "./host-services.js";
+import { getRuntimeToolAccessMode, toolPermissionFromApproval } from "./host-services.js";
 import {
   isExplicitLocalRuntimeAbort,
   resolveRuntimeToolEffectFence,
@@ -125,6 +125,7 @@ export { buildRuntimeCredentialProfileEnv, formatRuntimeCredentialResolutionFail
 export { resolveRuntimeCredentialUpstreamProvider };
 import { logger } from "../utils/logger.js";
 import type {
+  RuntimeAppHookCallOptions,
   RuntimeApprovalResult,
   RuntimeCapabilities,
   RuntimeHostServices,
@@ -791,18 +792,9 @@ async function buildRuntimeStartRequestInternal(
       serializeRuntimeCredentialAttemptBinding(selectedCredential);
   }
   let activeProviderEnvKeys = resolveRuntimeProviderEnvKeys(providerEnv, raviEnv, runtimeEnv);
-  const canUseTool = async (toolName: string, input: Record<string, unknown>) => {
-    const result = await hostServices.authorizeToolUse({ toolName, input });
-    if (!result.approved) {
-      return {
-        behavior: "deny" as const,
-        reason: result.reason ?? `${toolName} permission denied.`,
-      };
-    }
-    return {
-      behavior: "allow" as const,
-      updatedInput: result.updatedInput ?? input,
-    };
+  const canUseTool = async (toolName: string, input: Record<string, unknown>, options?: RuntimeAppHookCallOptions) => {
+    const result = await hostServices.authorizeToolUse({ toolName, input, ...(options ?? {}) });
+    return toolPermissionFromApproval(result, toolName, input);
   };
 
   const resolvedAllowedSkills = resolveAgentSkills(agent.id, {

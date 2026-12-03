@@ -282,6 +282,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/backend.test.ts",
     "src/channels/runtime-events.test.ts",
     "src/router/router.test.ts",
+    // TTL prune: batches, yield, and the row budget an approved prune passes (maxRows).
+    "src/router/ttl-prune.test.ts",
     // Ravi's send record: the provider ids its own accounts sent, read to tell an agent account from a person.
     "src/router/channel-sent-messages.test.ts",
     "src/router/chat-schema.test.ts",

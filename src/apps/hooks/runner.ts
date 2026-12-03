@@ -15,6 +15,13 @@ import {
   APP_HOOK_PROCESS_ENV,
   type AppHookFailureCode,
   APP_HOOK_PROMPT_RESPONSE_SCHEMA,
+  APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA,
+  APP_TOOL_BEFORE_HOOK_MAX_APP_BYTES,
+  APP_TOOL_BEFORE_HOOK_MAX_TEXT_BYTES,
+  type AppToolBeforeDecision,
+  type AppToolBeforeHookDeclaration,
+  type AppToolBeforeHookOutcome,
+  type AppToolBeforeHookRequest,
   APP_HOOK_STDERR_TAIL_BYTES,
   APP_PROMPT_HOOK_BLOCK_NAME_PATTERN,
   APP_PROMPT_HOOK_CACHE_SCOPES,
@@ -130,7 +137,7 @@ function spawnHook(
         stderr: "",
         timedOut: false,
         tooLarge: false,
-        spawnError: appHookErrorCause(error, "apps.hooks.prompt.spawn"),
+        spawnError: appHookErrorCause(error, "apps.hooks.spawn"),
       });
       return;
     }
@@ -306,32 +313,39 @@ function parseCacheRequest(value: unknown): { ok: true; cache?: AppPromptHookCac
   return { ok: true, cache: { ttlSec: ttl, scope: scope as AppPromptHookCacheScope } };
 }
 
-/** Runs the prompt hook of `app` for one turn. Never throws. */
-export async function runAppPromptHook(
+type HookFailure = Extract<AppPromptHookOutcome, { ok: false }>;
+
+/**
+ * Runs the hook operation's command once: request on stdin, raw stdout back. Every failure before the answer is read
+ * (no command, spawn error, timeout, too much output, non-zero exit) comes back as a failure outcome; never throws.
+ */
+async function runHookProcess(
   app: RaviAppManifestRecord,
-  hook: AppPromptHookDeclaration,
-  request: AppPromptHookRequest,
-  options: {
+  operationId: string,
+  input: {
+    stdin: string;
+    timeoutMs: number;
+    maxStdoutBytes: number;
     env?: NodeJS.ProcessEnv;
     now?: () => number;
-    /** The hook's own key (PR 6), set only when the hook asked for one and it was issued; never the turn's. */
+    /** The hook's own key (PR 6, prompt hook only), set only when it was issued; never the turn's. */
     contextKey?: string;
-  } = {},
-): Promise<AppPromptHookOutcome> {
-  const now = options.now ?? Date.now;
+  },
+): Promise<{ ok: true; stdout: string; ms: number } | HookFailure> {
+  const now = input.now ?? Date.now;
   const startedAt = now();
   const elapsed = () => Math.max(0, now() - startedAt);
   const operations = app.manifest?.operations;
   const operation =
     operations && typeof operations === "object" && !Array.isArray(operations)
-      ? (operations as Record<string, unknown>)[hook.operation]
+      ? (operations as Record<string, unknown>)[operationId]
       : undefined;
   const command = isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
   if (!command) {
     return {
       ok: false,
       code: "APP_HOOK_SPAWN_FAILED",
-      cause: `operation ${hook.operation} declares no command.`,
+      cause: `operation ${operationId} declares no command.`,
       reason: "o gancho não declara comando",
       ms: elapsed(),
     };
@@ -342,19 +356,19 @@ export async function runAppPromptHook(
   } catch (error) {
     return appHookFailure(
       "APP_HOOK_SPAWN_FAILED",
-      `cannot resolve the command of ${hook.operation}: ${appHookErrorCause(error, "apps.hooks.prompt.resolve")}`,
+      `cannot resolve the command of ${operationId}: ${appHookErrorCause(error, "apps.hooks.resolve")}`,
       "o comando do gancho não pôde ser resolvido",
       elapsed(),
     );
   }
   const run = await spawnHook(invocation.executable, invocation.argv, {
     cwd: dirname(app.path),
-    env: options.contextKey
-      ? keyedAppHookEnv(options.env ?? process.env, dirname(app.path), options.contextKey)
-      : buildAppHookEnv(options.env ?? process.env, dirname(app.path)),
-    stdin: `${JSON.stringify(request)}\n`,
-    timeoutMs: hook.timeoutMs,
-    maxStdoutBytes: APP_PROMPT_HOOK_MAX_APP_BYTES,
+    env: input.contextKey
+      ? keyedAppHookEnv(input.env ?? process.env, dirname(app.path), input.contextKey)
+      : buildAppHookEnv(input.env ?? process.env, dirname(app.path)),
+    stdin: input.stdin,
+    timeoutMs: input.timeoutMs,
+    maxStdoutBytes: input.maxStdoutBytes,
   });
   const ms = elapsed();
   if (run.spawnError !== null && !run.timedOut) {
@@ -370,8 +384,8 @@ export async function runAppPromptHook(
     return {
       ok: false,
       code: "APP_HOOK_TIMEOUT",
-      cause: `no answer within ${hook.timeoutMs} ms; the process was killed.`,
-      reason: `tempo esgotado em ${hook.timeoutMs} ms`,
+      cause: `no answer within ${input.timeoutMs} ms; the process was killed.`,
+      reason: `tempo esgotado em ${input.timeoutMs} ms`,
       ms,
     };
   }
@@ -379,8 +393,8 @@ export async function runAppPromptHook(
     return {
       ok: false,
       code: "APP_HOOK_OUTPUT_TOO_LARGE",
-      cause: `stdout passed ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes; the whole answer was dropped.`,
-      reason: `resposta acima de ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes`,
+      cause: `stdout passed ${input.maxStdoutBytes} bytes; the whole answer was dropped.`,
+      reason: `resposta acima de ${input.maxStdoutBytes} bytes`,
       ms,
     };
   }
@@ -398,6 +412,30 @@ export async function runAppPromptHook(
       stderrTail,
     };
   }
+  return { ok: true, stdout: run.stdout, ms };
+}
+
+/** Runs the prompt hook of `app` for one turn. Never throws. */
+export async function runAppPromptHook(
+  app: RaviAppManifestRecord,
+  hook: AppPromptHookDeclaration,
+  request: AppPromptHookRequest,
+  options: {
+    env?: NodeJS.ProcessEnv;
+    now?: () => number;
+    /** The hook's own key (PR 6), set only when the hook asked for one and it was issued; never the turn's. */
+    contextKey?: string;
+  } = {},
+): Promise<AppPromptHookOutcome> {
+  const run = await runHookProcess(app, hook.operation, {
+    stdin: `${JSON.stringify(request)}\n`,
+    timeoutMs: hook.timeoutMs,
+    maxStdoutBytes: APP_PROMPT_HOOK_MAX_APP_BYTES,
+    env: options.env,
+    now: options.now,
+    ...(options.contextKey ? { contextKey: options.contextKey } : {}),
+  });
+  if (!run.ok) return run;
   const parsed = parsePromptHookResponse(run.stdout);
   if (!parsed.ok) {
     return {
@@ -405,10 +443,109 @@ export async function runAppPromptHook(
       code: parsed.code,
       cause: parsed.cause,
       reason: parsed.code === "APP_HOOK_OUTPUT_TOO_LARGE" ? "resposta grande demais" : "resposta inválida",
-      ms,
+      ms: run.ms,
     };
   }
-  return { ok: true, blocks: parsed.blocks, ms, ...(parsed.cache ? { cache: parsed.cache } : {}) };
+  return { ok: true, blocks: parsed.blocks, ms: run.ms, ...(parsed.cache ? { cache: parsed.cache } : {}) };
+}
+
+/** The decision of a tool-before response, or the reason it is refused. Exported for the tests. */
+export function parseToolBeforeHookResponse(
+  stdout: string,
+):
+  | { ok: true; decision: AppToolBeforeDecision }
+  | { ok: false; code: "APP_HOOK_OUTPUT_INVALID" | "APP_HOOK_OUTPUT_TOO_LARGE"; cause: string } {
+  const trimmed = stdout.trim();
+  if (!trimmed)
+    return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: "stdout was empty; expected one JSON object." };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (error) {
+    return invalidOutput(`stdout is not JSON (${appHookErrorCause(error, "apps.hooks.tool-before.parse")}).`);
+  }
+  if (!isObject(parsed)) return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: "stdout is not a JSON object." };
+  if (parsed.schema !== APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA) {
+    return {
+      ok: false,
+      code: "APP_HOOK_OUTPUT_INVALID",
+      cause: `schema must be "${APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA}".`,
+    };
+  }
+  const text = (field: "reason" | "result") => {
+    const value = parsed[field as keyof typeof parsed];
+    if (typeof value !== "string" || !value.trim()) {
+      return { error: `${field} must be a non-empty string for decision "${String(parsed.decision)}".` };
+    }
+    const bytes = Buffer.byteLength(value, "utf8");
+    if (bytes > APP_TOOL_BEFORE_HOOK_MAX_TEXT_BYTES) {
+      return { tooLarge: `${field} has ${bytes} bytes; at most ${APP_TOOL_BEFORE_HOOK_MAX_TEXT_BYTES}.` };
+    }
+    return { value };
+  };
+  switch (parsed.decision) {
+    case "continue":
+      return { ok: true, decision: { decision: "continue" } };
+    case "modify":
+      if (!isObject(parsed.input)) {
+        return {
+          ok: false,
+          code: "APP_HOOK_OUTPUT_INVALID",
+          cause: 'input must be the whole new tool input (a JSON object) for decision "modify".',
+        };
+      }
+      return { ok: true, decision: { decision: "modify", input: parsed.input } };
+    case "block":
+    case "respond": {
+      const field = parsed.decision === "block" ? "reason" : "result";
+      const checked = text(field);
+      if ("error" in checked) return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: checked.error as string };
+      if ("tooLarge" in checked) {
+        return { ok: false, code: "APP_HOOK_OUTPUT_TOO_LARGE", cause: checked.tooLarge as string };
+      }
+      return {
+        ok: true,
+        decision:
+          parsed.decision === "block"
+            ? { decision: "block", reason: checked.value as string }
+            : { decision: "respond", result: checked.value as string },
+      };
+    }
+    default:
+      return {
+        ok: false,
+        code: "APP_HOOK_OUTPUT_INVALID",
+        cause: `decision must be continue, modify, block or respond (got ${JSON.stringify(parsed.decision ?? null)}).`,
+      };
+  }
+}
+
+/** Runs the tool-before hook of `app` for one tool call. Never throws. */
+export async function runAppToolBeforeHook(
+  app: RaviAppManifestRecord,
+  hook: AppToolBeforeHookDeclaration,
+  request: AppToolBeforeHookRequest,
+  options: { env?: NodeJS.ProcessEnv; now?: () => number } = {},
+): Promise<AppToolBeforeHookOutcome> {
+  const run = await runHookProcess(app, hook.operation, {
+    stdin: `${JSON.stringify(request)}\n`,
+    timeoutMs: hook.timeoutMs,
+    maxStdoutBytes: APP_TOOL_BEFORE_HOOK_MAX_APP_BYTES,
+    env: options.env,
+    now: options.now,
+  });
+  if (!run.ok) return run;
+  const parsed = parseToolBeforeHookResponse(run.stdout);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      code: parsed.code,
+      cause: parsed.cause,
+      reason: parsed.code === "APP_HOOK_OUTPUT_TOO_LARGE" ? "resposta grande demais" : "resposta inválida",
+      ms: run.ms,
+    };
+  }
+  return { ok: true, decision: parsed.decision, ms: run.ms };
 }
 
 /** The command of an operation of the app, resolved, or the failure to report; shared by every hook. */
