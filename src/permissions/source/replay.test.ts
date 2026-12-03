@@ -243,6 +243,9 @@ describe("the parity replay", () => {
         asked.push(query);
         return { hash: "9".repeat(64) };
       }) as never,
+      ownerPresence: (() => {
+        throw new Error("the replay never asks who the owner is");
+      }) as never,
       status: () => ({ kind: "local", reads: 0, failures: 0, lastReadAt: null, lastFailure: null }),
     };
     record({
