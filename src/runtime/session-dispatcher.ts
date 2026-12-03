@@ -47,6 +47,7 @@ import {
   dbHasServingTaskForSession,
 } from "../tasks/task-db.js";
 import { logger } from "../utils/logger.js";
+import { appHookContinuityOf } from "./compaction-epoch.js";
 import { resolveRuntimeContext, revokeAgentRuntimeContextsForSession } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { selectRuntimeCredential } from "./credential-pool.js";
@@ -1311,10 +1312,7 @@ export class RuntimeSessionDispatcher {
         agentId: agent.id,
         sessionName,
         // Only a live runtime has read the earlier blocks; a start or a cold resume sends them whole.
-        continuity:
-          existing && !existing.done && existing.traceRunId
-            ? { runKey: existing.traceRunId, compactionEpoch: existing.compactionEpoch ?? 0 }
-            : null,
+        continuity: appHookContinuityOf(existing),
       });
       existing = this.streamingSessions.get(sessionName);
     }
