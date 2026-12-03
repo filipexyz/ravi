@@ -530,7 +530,8 @@ export async function withAppPromptHooks(
       // The hook runs only on the manifest and command the owner approved (above, APP_HOOK_MANIFEST_CHANGED), so the
       // key, which comes with the hook, never outlives an approval either (review of #1260, N2).
       let issued: AppHookContextKeyResult | null = null;
-      if (hook.context) {
+      // A script hook runs in the sandbox, which has no way to use a key: none is issued for it, whatever the manifest says.
+      if (hook.context && hook.interface !== "script") {
         try {
           issued = (deps.issueKey ?? issueAppHookContextKey)({
             app,

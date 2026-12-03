@@ -10,12 +10,12 @@ import { AppsHooksCommands } from "../../cli/commands/apps-hooks.js";
 import { ownerCommandDefinition } from "../../permissions/grant-requests/owner-commands.js";
 import { classifyAppManifest } from "../store/classify.js";
 import { commitChange, prepareLocalInstall, setExposure, uninstallApp } from "../store/install.js";
-import { readReceipt } from "../store/receipts.js";
+import { readReceipt, writeReceipt } from "../store/receipts.js";
 import type { RaviAppManifest, RaviAppManifestRecord } from "../types.js";
 import { listActiveAppHooks, listAllActiveAppHooks, listRunnableBindings } from "./activation.js";
 import { APPS_HOOKS_ON_COMMAND } from "./owner-command.js";
 import { appToolAfterHooksOn } from "./tool-after.js";
-import { appToolBeforeHooksOn } from "./tool-before.js";
+import { appToolBeforeHooksOn, runAppToolBeforeChain } from "./tool-before.js";
 import {
   clearAppHookMutes,
   disableAppHooks,
@@ -435,18 +435,132 @@ describe("store app hooks", () => {
     expect(listAppHookBindings()).toEqual([]);
   });
 
-  it("clears the exposure when an update turns on the hook's own key to call Ravi", () => {
-    install({ ...manifestWith({}), context: { allow: ["read:artifact:art_1"] } } as unknown as RaviAppManifest);
-    setExposure("hookstore", "agent-x", true, { env });
-    const withKey = {
-      ...manifestWith({}, { context: true }),
-      version: "1.0.1",
+  /** A store app whose prompt hook is a COMMAND (class `code`), the only kind that can ask for its own key. */
+  const commandHookApp = (version: string, context: boolean): RaviAppManifest =>
+    ({
+      ...manifestWith({}),
+      version,
       context: { allow: ["read:artifact:art_1"] },
-    } as unknown as RaviAppManifest;
-    const prepared = prepareLocalInstall(appDir(withKey), {}, { env });
+      operations: { "hookstore.prompt": { interface: "cli", command: "ravi apps list", mutating: false } },
+      hooks: { prompt: { operation: "hookstore.prompt", timeoutMs: 800, ...(context ? { context: true } : {}) } },
+    }) as unknown as RaviAppManifest;
+
+  it("clears the exposure when an update turns on the hook's own key to call Ravi", () => {
+    install(commandHookApp("1.0.0", false), ECHO_SCRIPT, true);
+    setExposure("hookstore", "agent-x", true, { env });
+    const prepared = prepareLocalInstall(appDir(commandHookApp("1.0.1", true)), { allowCode: true }, { env });
     expect(prepared.plan.grantsDiff?.hooks.changed).toEqual(["prompt"]);
     expect(prepared.plan.exposedTo).toEqual([]);
     expect(prepared.plan.grants.hooks.prompt).toContain("own key");
+  });
+
+  it("clears the exposure when an update widens what the app may read (context.allow stays in the grants)", () => {
+    install(commandHookApp("1.0.0", false), ECHO_SCRIPT, true);
+    setExposure("hookstore", "agent-x", true, { env });
+    const wider = {
+      ...commandHookApp("1.0.1", false),
+      context: { allow: ["read:artifact:art_1", "read:artifact:art_2"] },
+    };
+    const prepared = prepareLocalInstall(appDir(wider as unknown as RaviAppManifest), { allowCode: true }, { env });
+    expect(prepared.plan.exposedTo).toEqual([]);
+  });
+
+  it("refuses a script hook that asks for a context key, and issues none for one that slipped in", async () => {
+    const manifest = manifestWith({}, { context: true });
+    (manifest as unknown as { context: unknown }).context = { allow: ["read:artifact:art_1"] };
+    expect(validateAppHooks(manifest).join(" ")).toContain("context needs a command operation");
+    // A manifest that slipped past validation: the runtime still issues no key for a script, and the script sees none.
+    let issued = 0;
+    const dir = appDir(manifest);
+    const out = await withAppPromptHooks(
+      {
+        prompt: "oi",
+        _runtimePrompt: "[session surface] This turn came from a WhatsApp chat. A normal reply returns there.\noi",
+        source: { channel: "whatsapp", accountId: "line", chatId: "5500000000101@s.whatsapp.net", contactId: "c_1" },
+      } as RuntimeLaunchPrompt,
+      { agentId: "agent-x", sessionName: "s" },
+      {
+        bindings: () => [
+          {
+            appId: "hookstore",
+            agentId: "agent-x",
+            hook: "prompt",
+            enabledAt: 1,
+            enabledBy: "exposure",
+            manifestSha256: "",
+            command: "",
+            via: "exposure",
+          },
+        ],
+        manifest: () => recordOf(dir, manifest),
+        issueKey: (() => {
+          issued += 1;
+          throw new Error("a script hook must not get a key");
+        }) as never,
+        nonce: () => "0123456789abcdef",
+        record: () => undefined,
+      },
+    );
+    expect(issued).toBe(0);
+    expect(out._runtimePrompt).toContain("turno: oi");
+  }, 30_000);
+
+  it("a quarantined store app is out of the tool-before chain even when another app's binding keeps the hook on", async () => {
+    const before = process.env.RAVI_STATE_DIR;
+    process.env.RAVI_STATE_DIR = state;
+    try {
+      installToolAfterApp({ ...process.env });
+      setExposure("hookstore", "agent-x", true, { env: { ...process.env } });
+      for (const appId of ["hookstore", "localapp"]) {
+        enableAppHook({
+          appId,
+          agentId: "agent-x",
+          hook: "toolBefore",
+          enabledBy: "owner",
+          manifestSha256: "sha",
+          command: "ravi apps list",
+        });
+      }
+      const receipt = readReceipt("hookstore", { ...process.env });
+      if (!receipt) throw new Error("no receipt");
+      writeReceipt(
+        { ...receipt, state: "quarantined", quarantine: { reason: "test", at: "2026-12-03T00:00:00.000Z" } } as never,
+        { ...process.env },
+      );
+      const manifestFor = (appId: string) =>
+        ({
+          id: appId,
+          version: "1.0.0",
+          path: `/x/${appId}/ravi.app.json`,
+          valid: true,
+          errors: [],
+          warnings: [],
+          manifest: {
+            id: appId,
+            operations: { [`${appId}.before`]: { interface: "cli", command: "ravi apps list", mutating: false } },
+            hooks: { toolBefore: { operation: `${appId}.before`, timeoutMs: 500 } },
+          },
+        }) as unknown as RaviAppManifestRecord;
+      const ran: string[] = [];
+      const result = await runAppToolBeforeChain(
+        { agentId: "agent-x", sessionName: "s" },
+        { name: "Bash", canonical: "Bash", input: { command: "ls" } },
+        {
+          manifest: manifestFor,
+          manifestSha256: () => "sha",
+          record: () => undefined,
+          run: (async (app: RaviAppManifestRecord) => {
+            ran.push(app.id);
+            return { ok: true, decision: { action: "continue" }, ms: 1 };
+          }) as never,
+        },
+      );
+      expect(result.kind).not.toBe("block");
+      expect(ran).toEqual(["localapp"]);
+    } finally {
+      if (before === undefined) delete process.env.RAVI_STATE_DIR;
+      else process.env.RAVI_STATE_DIR = before;
+    }
   });
 
   it("clears the exposure when an update changes only what the hook's script does, and the hook stops until allowed again", () => {

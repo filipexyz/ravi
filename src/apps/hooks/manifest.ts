@@ -111,6 +111,11 @@ export function validateAppHooks(manifest: RaviAppManifest): string[] {
               `hooks.${name}.operation ${operationId} must not declare handoff or input: a script hook only returns text.`,
             );
           }
+          if (name === "prompt" && value.context === true) {
+            errors.push(
+              `hooks.${name}.context needs a command operation: a script runs in the sandbox, which has no way to use a context key, so none is issued.`,
+            );
+          }
         } else {
           errors.push(`hooks.${name}.operation ${operationId} must be a cli or a script operation.`);
         }

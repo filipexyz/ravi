@@ -50,7 +50,14 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   operator switched it on (`app_hook_bindings`); a store app is on for the agents it is exposed to (`ravi apps allow`),
   unless the hook was switched off for that agent (`app_hook_mutes`) and as long as the receipt is `active`. A store
   app MUST NOT run from a switch alone. A wildcard grant (`use app:*`, full-access) MUST NOT switch a hook on.
-- Any other hook of a store app (`toolAfter`; `toolBefore` when it lands) needs its switch (`ravi apps hooks on`) AND the
+- A script hook (a store app's sandboxed hook) MUST NOT get a context key: the sandbox has no way to use one, so the manifest
+  is refused with `context: true` on a script hook and the runtime issues none for it whatever the manifest says. A
+  store app's `context.allow` stays in its grants: widening it changes the grants and clears the exposure.
+- Quarantine hides a store app from every agent without touching its switches: while the receipt is not `active` no hook
+  of the app runs (the exposure is read at the moment of use), and when the app returns to `active` the exposure and the
+  switches come back as they were. Removing the exposure, an update that clears it and an uninstall drop the switches
+  (below); quarantine does not, because the owner did not take the app away.
+- Any other hook of a store app (`toolAfter`, `toolBefore`) needs its switch (`ravi apps hooks on`) AND the
   app active and exposed to that agent, checked at the moment the hook would run, never only when it was switched on.
   Taking the exposure away from an agent, an update that clears it, quarantine or uninstall MUST stop the hook at once,
   and the removal or the clearing MUST also drop the switch, so a later `ravi apps allow` does not bring it back.
