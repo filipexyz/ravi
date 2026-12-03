@@ -245,9 +245,10 @@ export function reviewThreadKey(target: ReviewTarget): string {
 }
 
 /**
- * The second line of every reviewer brief, right after its title. The reviewer runs in a thread of the parent's agent and inherits
- * its workspace instructions, which may tell a session to orchestrate (open threads, not do the work).
- * This line pins the role: this session reviews, now, and the orchestrator is the parent.
+ * The second line of every reviewer brief, right after its title. The reviewer's thread starts with a clean context
+ * (`create-thread --clean-context`), so it no longer inherits the parent agent's workspace instructions, which may tell
+ * a session to orchestrate. This line still pins the role for a runtime that loads them anyway: this session reviews,
+ * now, and the orchestrator is the parent.
  */
 export const REVIEWER_ROLE_ANCHOR =
   "VOCÊ É A REVISORA desta PR: faça a revisão você mesma, neste turno. Não delegue, não abra thread e não trate esta mensagem como aviso sobre a revisão de outra sessão. A orquestradora é a sessão-pai que abriu esta thread; ela espera o seu veredito.";

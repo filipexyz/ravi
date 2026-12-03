@@ -35,6 +35,12 @@ import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getSessionTraceBlob, getSessionTurn } from "../session-trace/session-trace-db.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
 import {
+  claimSlackThreadCreation,
+  completeSlackThreadCreation,
+  createSlackThreadLifecycle,
+  markSlackThreadRootDelivered,
+} from "../channels/slack/thread-lifecycle-store.js";
+import {
   bindRuntimeCredentialAttemptTurn,
   createRuntimeCredential,
   recordRuntimeCredentialFailure,
@@ -1104,6 +1110,98 @@ describe("runtime session trace instrumentation", () => {
         }
       });
     }
+  }
+
+  for (const clean of [true, false]) {
+    it(`a thread asked for ${clean ? "with" : "without"} --clean-context ${clean ? "skips" : "loads"} the workspace instructions`, async () => {
+      const cwd = stateDir ?? "/tmp";
+      const rulesDir = join(cwd, ".ravi", "rules");
+      mkdirSync(rulesDir, { recursive: true });
+      writeFileSync(join(cwd, "AGENTS.md"), "# Orchestration\n\nYou orchestrate: open threads, never do the work.\n");
+      writeFileSync(join(rulesDir, "project-tracking.md"), "Clean ctx Ravi rule.\n");
+      const threadKey = `${SESSION_KEY}:thread:1796297000.000100`;
+      getOrCreateSession(threadKey, AGENT_ID, cwd);
+      const lifecycle = createSlackThreadLifecycle({
+        parentSessionKey: SESSION_KEY,
+        parentSessionName: SESSION_NAME,
+        accountId: "ravi-slack",
+        instanceId: "instance-1",
+        platformChatId: "D0TEST",
+        initialPrompt: "review this PR",
+        ...(clean ? { workspaceInstructions: "skip" as const } : {}),
+      });
+      markSlackThreadRootDelivered({ requestId: lifecycle.requestId, providerThreadId: "1796297000.000100" });
+      const claim = claimSlackThreadCreation({ requestId: lifecycle.requestId });
+      completeSlackThreadCreation({
+        requestId: lifecycle.requestId,
+        claimId: claim!.creationClaimId!,
+        childSessionKey: threadKey,
+        childSessionName: `${SESSION_NAME}-t`,
+        threadCanonicalChatId: "chat_thread_1",
+      });
+
+      const streaming = makeStreamingSession({
+        sessionKey: threadKey,
+        pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "review this PR", source })],
+      });
+      const provider: SessionRuntimeProvider = {
+        id: PROVIDER,
+        getCapabilities: () => capabilities,
+        startSession: () => makeRuntimeSession([]),
+      };
+      const { runtimeRequest } = await buildRuntimeStartRequest({
+        runId: `run-clean-${clean}`,
+        sessionName: SESSION_NAME,
+        prompt: { prompt: "review this PR", source },
+        session: { ...makeSession(), sessionKey: threadKey },
+        agent: makeAgent({ systemPromptAppend: "Clean ctx agent instruction.", settingSources: ["user", "project"] }),
+        runtimeProviderId: PROVIDER,
+        runtimeProvider: provider,
+        runtimeCapabilities: capabilities,
+        sessionCwd: cwd,
+        dbSessionKey: threadKey,
+        model: MODEL,
+        configModel: MODEL,
+        runtimeResolution: {
+          options: { model: MODEL },
+          sources: { model: "agent_default" },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: source,
+        streamingSession: streaming,
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
+
+      // What the provider is told: Claude drops `project`, Codex and Pi read `workspaceInstructions`.
+      expect(runtimeRequest.settingSources).toEqual(clean ? ["user"] : ["user", "project"]);
+      expect(runtimeRequest.workspaceInstructions).toBe(clean ? "skip" : undefined);
+      if (clean) {
+        expect(runtimeRequest.systemPromptAppend).not.toContain("You orchestrate");
+        expect(runtimeRequest.systemPromptAppend).not.toContain("## Workspace Instructions");
+        expect(runtimeRequest.systemPromptAppend).not.toContain("Clean ctx Ravi rule.");
+        expect(runtimeRequest.systemPromptAppend).not.toContain("Clean ctx agent instruction.");
+        expect(runtimeRequest.systemPromptAppend).toContain("## Clean Context");
+      } else {
+        expect(runtimeRequest.systemPromptAppend).toContain("You orchestrate");
+        expect(runtimeRequest.systemPromptAppend).toContain("Clean ctx Ravi rule.");
+        expect(runtimeRequest.systemPromptAppend).toContain("Clean ctx agent instruction.");
+        expect(runtimeRequest.systemPromptAppend).not.toContain("## Clean Context");
+      }
+
+      // And the trace of the assembled prompt says the same.
+      await runtimeRequest.prompt.next();
+      const turn = getSessionTurn(streaming.currentTraceTurnId ?? "");
+      const systemPrompt = getSessionTraceBlob(turn?.systemPromptSha256 ?? "")?.contentText ?? "";
+      expect(systemPrompt.includes("You orchestrate")).toBe(!clean);
+      expect(getSessionTraceBlob(turn?.requestBlobSha256 ?? "")?.contentJson).toMatchObject({
+        workspace_instructions: clean ? "skip" : "load",
+        settings_sources: clean ? ["user"] : ["user", "project"],
+      });
+    });
   }
 
   it("records adapter.request with prompt blobs when the runtime prompt generator yields", async () => {

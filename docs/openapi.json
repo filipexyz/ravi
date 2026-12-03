@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "b2171c922f67865e"
+    "version": "e9da0f8538b90974"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -129155,6 +129155,10 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "cleanContext": {
+                    "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) or the agent's own instructions: only the first message and the runtime's minimal contract. For reviewers and executors that must not inherit the parent's role",
+                    "type": "boolean"
+                  },
                   "effort": {
                     "description": "Reasoning effort for the child session: none|minimal|low|medium|high|xhigh|max|ultra",
                     "type": "string"
@@ -129211,6 +129215,9 @@
                     "child": {
                       "additionalProperties": false,
                       "properties": {
+                        "cleanContext": {
+                          "type": "boolean"
+                        },
                         "effortOverride": {
                           "anyOf": [
                             {
@@ -129261,7 +129268,8 @@
                         "modelOverride",
                         "providerOverride",
                         "effortOverride",
-                        "thinkingLevel"
+                        "thinkingLevel",
+                        "cleanContext"
                       ],
                       "type": "object"
                     },

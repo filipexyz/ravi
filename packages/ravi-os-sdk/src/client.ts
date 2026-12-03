@@ -8171,6 +8171,7 @@ export class RaviClient {
     },
     /** Create a native Slack thread and start a child session in it */
     createThread: async (message: string, options?: {
+      cleanContext?: boolean;
       effort?: string;
       from?: string;
       idempotencyKey?: string;

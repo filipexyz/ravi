@@ -14,6 +14,8 @@ export interface SlackThreadRequestIdentity {
   providerOverride?: string;
   effortOverride?: string;
   thinkingLevel?: string;
+  /** `skip` for `--clean-context`: a clean thread and a normal one are different requests. */
+  workspaceInstructions?: "skip";
 }
 
 /**
@@ -43,7 +45,12 @@ export function normalizeSlackThreadOption(value: string | undefined): string | 
 export function slackThreadRequestMatches(
   record: Pick<
     SlackThreadLifecycleRecord,
-    "initialPrompt" | "modelOverride" | "providerOverride" | "effortOverride" | "thinkingLevel"
+    | "initialPrompt"
+    | "modelOverride"
+    | "providerOverride"
+    | "effortOverride"
+    | "thinkingLevel"
+    | "workspaceInstructions"
   >,
   identity: SlackThreadRequestIdentity,
   options: { providerFromParent?: boolean } = {},
@@ -54,6 +61,7 @@ export function slackThreadRequestMatches(
     (options.providerFromParent === true ||
       (record.providerOverride ?? null) === normalizeSlackThreadOption(identity.providerOverride)) &&
     (record.effortOverride ?? null) === normalizeSlackThreadOption(identity.effortOverride) &&
-    (record.thinkingLevel ?? null) === normalizeSlackThreadOption(identity.thinkingLevel)
+    (record.thinkingLevel ?? null) === normalizeSlackThreadOption(identity.thinkingLevel) &&
+    (record.workspaceInstructions ?? null) === (identity.workspaceInstructions ?? null)
   );
 }

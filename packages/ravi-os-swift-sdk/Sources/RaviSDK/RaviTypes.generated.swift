@@ -30315,6 +30315,7 @@ public struct SessionsConversationsSendReturn: Codable, Sendable {
 }
 
 public struct SessionsCreateThreadOptions: Codable, Sendable {
+  public var cleanContext: Bool?
   public var effort: String?
   public var from: String?
   public var idempotencyKey: String?
@@ -30323,7 +30324,8 @@ public struct SessionsCreateThreadOptions: Codable, Sendable {
   public var session: String?
   public var thinking: String?
 
-  public init(effort: String? = nil, from: String? = nil, idempotencyKey: String? = nil, model: String? = nil, provider: String? = nil, session: String? = nil, thinking: String? = nil) {
+  public init(cleanContext: Bool? = nil, effort: String? = nil, from: String? = nil, idempotencyKey: String? = nil, model: String? = nil, provider: String? = nil, session: String? = nil, thinking: String? = nil) {
+    self.cleanContext = cleanContext
     self.effort = effort
     self.from = from
     self.idempotencyKey = idempotencyKey
@@ -30334,6 +30336,7 @@ public struct SessionsCreateThreadOptions: Codable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
+    case cleanContext = "cleanContext"
     case effort = "effort"
     case from = "from"
     case idempotencyKey = "idempotencyKey"
@@ -30344,6 +30347,9 @@ public struct SessionsCreateThreadOptions: Codable, Sendable {
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.cleanContext {
+      body["cleanContext"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.effort {
       body["effort"] = try RaviJSON.fromEncodable(value)
     }

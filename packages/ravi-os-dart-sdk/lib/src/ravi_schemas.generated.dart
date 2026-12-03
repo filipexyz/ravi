@@ -114477,6 +114477,10 @@ class RaviSchemas {
 {
   "additionalProperties": false,
   "properties": {
+    "cleanContext": {
+      "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) or the agent's own instructions: only the first message and the runtime's minimal contract. For reviewers and executors that must not inherit the parent's role",
+      "type": "boolean"
+    },
     "effort": {
       "description": "Reasoning effort for the child session: none|minimal|low|medium|high|xhigh|max|ultra",
       "type": "string"
@@ -114528,6 +114532,9 @@ class RaviSchemas {
     "child": {
       "additionalProperties": false,
       "properties": {
+        "cleanContext": {
+          "type": "boolean"
+        },
         "effortOverride": {
           "anyOf": [
             {
@@ -114578,7 +114585,8 @@ class RaviSchemas {
         "modelOverride",
         "providerOverride",
         "effortOverride",
-        "thinkingLevel"
+        "thinkingLevel",
+        "cleanContext"
       ],
       "type": "object"
     },

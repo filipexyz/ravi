@@ -44,6 +44,12 @@ export interface RuntimeSystemPromptInput {
   >;
   /** Skills the runtime exposes to the agent; undefined means unfiltered (every skill visible). */
   allowedSkills?: readonly string[];
+  /**
+   * `skip` for a session opened with a clean context: the workspace's instruction files,
+   * its `.ravi/rules` and the agent's own appended instructions are left out, so the
+   * session starts from its first message and the runtime's minimal contract only.
+   */
+  workspaceInstructions?: "load" | "skip";
 }
 
 export interface RuntimeSystemPrompt {
@@ -64,9 +70,13 @@ export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput):
     ...buildSessionGoalPromptSections(input),
     ...buildDecisionsPromptSections(input),
     ...buildStickerPromptSectionsForRuntime(input.agent, input.ctx, input.sessionRuntimeParams),
-    ...(await buildWorkspacePromptSections(input.cwd)),
-    ...(await buildRaviRulesPromptSections(input.cwd)),
-    ...buildAgentPromptSections(input.agent),
+    ...(input.workspaceInstructions === "skip"
+      ? [buildCleanContextSection()]
+      : [
+          ...(await buildWorkspacePromptSections(input.cwd)),
+          ...(await buildRaviRulesPromptSections(input.cwd)),
+          ...buildAgentPromptSections(input.agent),
+        ]),
     ...buildExtraPromptSections(input.extraSections),
   ];
 
@@ -210,6 +220,25 @@ async function buildWorkspacePromptSections(cwd: string): Promise<PromptContextS
       ].join("\n"),
     },
   ];
+}
+
+export const CLEAN_CONTEXT_SECTION_ID = "workspace.clean_context";
+
+/**
+ * Stands in for the workspace instructions of a clean-context session, so the
+ * model knows why it has none and does not go looking for them.
+ */
+function buildCleanContextSection(): PromptContextSection {
+  return {
+    id: CLEAN_CONTEXT_SECTION_ID,
+    title: "Clean Context",
+    priority: 25,
+    source: "runtime",
+    content: [
+      "This session was opened with a clean context: the workspace's AGENTS.md, CLAUDE.md, MEMORY.md, `.ravi/rules` and the agent's own instructions were not loaded, on purpose.",
+      "Your instructions are the first message of this session and the runtime sections above. Do not read the workspace instruction files to recover a role; you are the one who does the work the first message asks for.",
+    ].join("\n"),
+  };
 }
 
 async function buildRaviRulesPromptSections(cwd: string): Promise<PromptContextSection[]> {

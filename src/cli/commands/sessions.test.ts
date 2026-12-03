@@ -3811,6 +3811,8 @@ describe("SessionCommands attach hints", () => {
         initialPrompt: expect.stringContaining(`SHA a revisar: ${sha}`),
         providerOverride: "claude",
         effortOverride: "high",
+        // The reviewer starts clean: it does not inherit the parent agent's orchestration instructions.
+        workspaceInstructions: "skip",
       });
       expect(reportedSlackThreads.at(-1)?.message).toContain("Revisão despachada pelo runtime:");
       expect(listOpenHandoffs(parentKey)).toHaveLength(0);

@@ -218,6 +218,37 @@ describe("sessions create-thread through the gateway, with the real handler", ()
     expect(count("channel_outbound_publish_jobs")).toBe(2);
   });
 
+  it("records --clean-context on the thread request, and a clean request is not a repeat of a normal one", async () => {
+    const normal = await createThread({ message: "Review the branch" });
+    const clean = await createThread({ message: "Review the branch", cleanContext: true });
+    const cleanAgain = await createThread({ message: "Review the branch", cleanContext: true });
+
+    expect(clean.status).toBe(200);
+    expect(sessionCreateThreadReturnSchema.safeParse(clean.body).error?.issues ?? []).toEqual([]);
+    expect(normal.body.child.cleanContext).toBe(false);
+    expect(clean.body.child.cleanContext).toBe(true);
+    expect(clean.body.replayed).toBe(false);
+    expect(clean.body.requestId).not.toBe(normal.body.requestId);
+    expect(cleanAgain.body).toMatchObject({ replayed: true, requestId: clean.body.requestId });
+    const stored = (id: string) =>
+      (
+        getDb().prepare("SELECT workspace_instructions FROM slack_thread_lifecycle WHERE request_id = ?").get(id) as {
+          workspace_instructions: string | null;
+        }
+      ).workspace_instructions;
+    expect(stored(clean.body.requestId)).toBe("skip");
+    expect(stored(normal.body.requestId)).toBeNull();
+    expect(count("slack_thread_lifecycle")).toBe(2);
+  });
+
+  it("refuses a key that created a normal thread when the repeat asks for a clean one", async () => {
+    await createThread({ message: "Review the branch", idempotencyKey: "rev-1" });
+    const clean = await createThread({ message: "Review the branch", idempotencyKey: "rev-1", cleanContext: true });
+
+    expect(clean.body).toMatchObject({ success: false, error: { code: "THREAD_IDEMPOTENCY_KEY_REUSED" } });
+    expect(count("slack_thread_lifecycle")).toBe(1);
+  });
+
   it("answers a repeat after the parent was renamed with the job the outbox saved, not a conflict with it", async () => {
     // The outbox fingerprints the whole request, including the name of the session that asked: a job rebuilt
     // under the new name would be refused as a different job for the same key.

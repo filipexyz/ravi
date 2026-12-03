@@ -663,6 +663,8 @@ export const sessionCreateThreadReturnSchema = z
       providerOverride: z.string().nullable(),
       effortOverride: z.string().nullable(),
       thinkingLevel: z.string().nullable(),
+      /** The child starts without the workspace's instruction files (`--clean-context`). */
+      cleanContext: z.boolean(),
     }),
   })
   .strict();
@@ -1182,7 +1184,7 @@ function buildSessionActionToolHints(sessionRef: string): Record<string, Record<
         "One thread, one objective: new work, even if it follows from an earlier thread, gets a new thread; --from <thread> points the new thread at that thread's title and result.",
       ],
       promptHint:
-        'Use `ravi sessions create-thread "<initial-message>" --model <model>`; omit `--model` when the child should inherit the normal model. Add `--provider`, `--effort` and `--thinking` when the thread needs a different runtime shape than the parent.',
+        'Use `ravi sessions create-thread "<initial-message>" --model <model>`; omit `--model` when the child should inherit the normal model. Add `--provider`, `--effort` and `--thinking` when the thread needs a different runtime shape than the parent. Add `--clean-context` when the child must not inherit the workspace instructions (a reviewer or an executor whose role differs from the parent\'s).',
     },
     closeThread: {
       id: "thread.close",
@@ -8164,6 +8166,12 @@ export class SessionCommands {
         "Earlier thread of this session that the new one follows from: its title and the command to read its result are added to the first message as context (session name, request id or Slack thread ts)",
     })
     from?: string,
+    @Option({
+      flags: "--clean-context",
+      description:
+        "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) or the agent's own instructions: only the first message and the runtime's minimal contract. For reviewers and executors that must not inherit the parent's role",
+    })
+    cleanContext?: boolean,
   ) {
     const queued = await this.queueThread({
       message,
@@ -8174,6 +8182,7 @@ export class SessionCommands {
       sessionOverride,
       idempotencyKey,
       from,
+      cleanContext: cleanContext === true,
     });
     if (!queued) return;
     const { payload } = queued;
@@ -8201,6 +8210,7 @@ export class SessionCommands {
     sessionOverride,
     idempotencyKey,
     from,
+    cleanContext,
   }: {
     message: string;
     model?: string;
@@ -8211,6 +8221,8 @@ export class SessionCommands {
     idempotencyKey?: string;
     /** Earlier thread the new one follows from; its context is appended to the first message. */
     from?: string;
+    /** The child starts without the workspace's instruction files (`--clean-context`). */
+    cleanContext?: boolean;
   }) {
     let initialMessage = decodeLiteralLineBreaks(message).trim();
     if (!initialMessage) {
@@ -8299,6 +8311,7 @@ export class SessionCommands {
       ...(resolvedProvider ? { providerOverride: resolvedProvider } : {}),
       ...(normalizedEffort ? { effortOverride: normalizedEffort } : {}),
       ...(normalizedThinking ? { thinkingLevel: normalizedThinking } : {}),
+      ...(cleanContext ? { workspaceInstructions: "skip" as const } : {}),
     };
     const keyReused = () =>
       slackThreadError(
@@ -8372,6 +8385,7 @@ export class SessionCommands {
       providerOverride: resolvedProvider,
       effortOverride: normalizedEffort,
       thinkingLevel: normalizedThinking,
+      ...(cleanContext ? { workspaceInstructions: "skip" as const } : {}),
     });
     // Two first calls with one key can both find no row: the insert keeps the first and answers with it. When that
     // row is another message or runtime, this call asked for what the key already refused, so it gets the same
@@ -8447,6 +8461,7 @@ export class SessionCommands {
         providerOverride: lifecycle.providerOverride ?? null,
         effortOverride: lifecycle.effortOverride ?? null,
         thinkingLevel: lifecycle.thinkingLevel ?? null,
+        cleanContext: lifecycle.workspaceInstructions === "skip",
       },
     } satisfies z.input<typeof sessionCreateThreadReturnSchema>;
     return { payload, status: lifecycle.status, chatId: creationTarget.platformChatId };
@@ -9079,6 +9094,9 @@ export class SessionCommands {
         // From the author's session, whatever session runs this command (`report --session`).
         sessionOverride: session.sessionKey,
         idempotencyKey: key,
+        // The reviewer starts clean: without the parent agent's workspace instructions it cannot
+        // read itself as the orchestrator and stop instead of reviewing (#1205, #1209).
+        cleanContext: true,
       });
       if (!queued) return { status: "skipped", reason: "the review thread could not be queued" };
       return {

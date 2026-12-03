@@ -25926,8 +25926,9 @@ class SessionsConversationsSendReturn {
 SessionsConversationsSendReturn sessionsConversationsSendReturnFromJson(Object? json) => SessionsConversationsSendReturn.fromJsonValue(json);
 
 class SessionsCreateThreadOptions {
-  const SessionsCreateThreadOptions({this.effort, this.from, this.idempotencyKey, this.model, this.provider, this.session, this.thinking});
+  const SessionsCreateThreadOptions({this.cleanContext, this.effort, this.from, this.idempotencyKey, this.model, this.provider, this.session, this.thinking});
 
+  final bool? cleanContext;
   final String? effort;
   final String? from;
   final String? idempotencyKey;
@@ -25937,6 +25938,9 @@ class SessionsCreateThreadOptions {
   final String? thinking;
 
   void encodeBody(Map<String, RaviJson> into) {
+    if (cleanContext != null) {
+      into["cleanContext"] = RaviJson.from(cleanContext);
+    }
     if (effort != null) {
       into["effort"] = RaviJson.from(effort);
     }
