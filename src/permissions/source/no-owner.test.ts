@@ -2,8 +2,11 @@ import { describe, expect, it } from "bun:test";
 import { createLocalPermissionSource } from "./local.js";
 import {
   DEFAULT_NO_OWNER_GRACE_DAYS,
+  NO_OWNER_CLOSE_SETTING,
   NO_OWNER_GRACE_DAYS_SETTING,
   NO_OWNER_SINCE_SETTING,
+  decideNoOwnerDm,
+  noOwnerCloseEnabled,
   noOwnerNotice,
   observeNoOwner,
   readOwnerPresence,
@@ -183,5 +186,64 @@ describe("the owner question goes through the permission source", () => {
       ]),
     });
     expect(presence).toEqual({ kind: "owner", ownerContactIds: ["c2"], blockedOwnerCount: 1 });
+  });
+});
+
+describe("closing the DM of an installation with no owner", () => {
+  it("only the exact value `on` switches it on; anything else, an unreadable switch included, is off", () => {
+    for (const value of ["on", " on "]) expect(noOwnerCloseEnabled(() => value)).toBe(true);
+    for (const value of ["", "off", "ON", "true", "1", "yes", null])
+      expect(noOwnerCloseEnabled(() => value)).toBe(false);
+    expect(
+      noOwnerCloseEnabled(() => {
+        throw new Error("db locked");
+      }),
+    ).toBe(false);
+  });
+
+  it("with the switch off nothing is read and no clock is touched", () => {
+    let writes = 0;
+    const decision = decideNoOwnerDm({
+      ...sourceOf(() => []),
+      getSetting: () => null,
+      setSetting: () => {
+        writes += 1;
+      },
+      now: () => NOW + 400 * DAY,
+    });
+    expect(decision).toEqual({ closed: false, why: "switch_off" });
+    expect(writes).toBe(0);
+  });
+
+  it("with the switch on it stays open during the grace period and closes exactly when it ends", () => {
+    const mem = memory({ [NO_OWNER_CLOSE_SETTING]: "on", [NO_OWNER_SINCE_SETTING]: String(NOW) });
+    const open = decideNoOwnerDm({ ...mem, ...sourceOf(() => []), now: () => NOW + 14 * DAY - 1 });
+    const closed = decideNoOwnerDm({ ...mem, ...sourceOf(() => []), now: () => NOW + 14 * DAY });
+    expect(open).toEqual({ closed: false, why: "in_grace" });
+    expect(closed).toMatchObject({ closed: true });
+  });
+
+  it("an owner of any non-blocked status, or an unreadable owner set, never closes it", () => {
+    const mem = memory({ [NO_OWNER_CLOSE_SETTING]: "on", [NO_OWNER_SINCE_SETTING]: String(NOW - 30 * DAY) });
+    expect(decideNoOwnerDm({ ...mem, ...sourceOf(() => [{ id: "c1", status: "pending" }]), now: () => NOW })).toEqual({
+      closed: false,
+      why: "has_owner",
+    });
+    expect(
+      decideNoOwnerDm({
+        ...mem,
+        ...sourceOf(() => {
+          throw new Error("db locked");
+        }),
+        now: () => NOW,
+      }),
+    ).toEqual({ closed: false, why: "unknown" });
+  });
+
+  it("a blocked-only owner set is no usable owner: it closes after the grace period like no owner at all", () => {
+    const mem = memory({ [NO_OWNER_CLOSE_SETTING]: "on", [NO_OWNER_SINCE_SETTING]: String(NOW - 30 * DAY) });
+    expect(
+      decideNoOwnerDm({ ...mem, ...sourceOf(() => [{ id: "c1", status: "blocked" }]), now: () => NOW }),
+    ).toMatchObject({ closed: true });
   });
 });

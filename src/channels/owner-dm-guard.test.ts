@@ -58,6 +58,42 @@ describe("owner DM guard", () => {
     ).toEqual({ blocked: false, reason: "no_owner_configured" });
   });
 
+  it("closes the DM of an installation with no owner once the grace period is over and the switch is on (NO_OWNER)", () => {
+    expect(
+      evaluateOwnerDmGuard(
+        { peerKind: "dm", sessionKey: "agent:main:main", senderContactId: PEER },
+        { ownerContactIds: () => [], noOwnerClosed: () => true },
+      ),
+    ).toEqual({ blocked: true, reason: "no_owner_dm_closed", ownerCount: 0, code: "NO_OWNER" });
+  });
+
+  it("does not ask whether the DM is closed when an owner exists, and never closes a DM that is not the shared session", () => {
+    let asked = 0;
+    const noOwnerClosed = () => {
+      asked += 1;
+      return true;
+    };
+    expect(
+      evaluateOwnerDmGuard(
+        { peerKind: "dm", sessionKey: "agent:main:main", senderContactId: OWNER },
+        { ownerContactIds: () => [OWNER], noOwnerClosed },
+      ),
+    ).toEqual({ blocked: false, reason: "owner" });
+    expect(
+      evaluateOwnerDmGuard(
+        { peerKind: "dm", sessionKey: "agent:main:dm:5511999999999", senderContactId: PEER },
+        { ownerContactIds: () => [], noOwnerClosed },
+      ).blocked,
+    ).toBe(false);
+    expect(
+      evaluateOwnerDmGuard(
+        { peerKind: "group", sessionKey: "agent:main:main", senderContactId: PEER },
+        { ownerContactIds: () => [], noOwnerClosed },
+      ).blocked,
+    ).toBe(false);
+    expect(asked).toBe(0);
+  });
+
   it("treats any tagged owner as the owner when several are tagged", () => {
     const team = { ownerContactIds: () => [OWNER, PEER] };
     expect(

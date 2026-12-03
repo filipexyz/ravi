@@ -9,6 +9,7 @@ import {
   createContact,
   ensureContactFromInbound,
   getContact,
+  getContactById,
   getContactDetails,
   getPendingContacts,
   linkContactIdentity,
@@ -49,6 +50,9 @@ import {
   dbUpsertInstance,
   getDb,
 } from "../../router/router-db.js";
+import { issueOwnerClaimCode } from "../../permissions/owner-claim/service.js";
+import { NO_OWNER_CLOSE_SETTING, NO_OWNER_SINCE_SETTING } from "../../permissions/source/no-owner.js";
+import { dbSetSetting } from "../../router/router-db.js";
 import type { InstanceConfig } from "../../router/router-db.js";
 import type { RouterConfig } from "../../router/types.js";
 import type { MessageContext, MessageTarget, RuntimeLaunchPrompt } from "../../runtime/message-types.js";
@@ -6790,6 +6794,46 @@ describe("Slack owner DM guard", () => {
       text: "Pronto: você agora é a dona ou o dono desta instalação.",
     });
     expect(published).toHaveLength(0);
+  });
+
+  it("an installation with no owner whose grace period is over and whose DM is closed holds a colleague, and a live code still makes the sender the owner", async () => {
+    const { peerId } = seedContacts({ tagOwner: false });
+    dbSetSetting(NO_OWNER_CLOSE_SETTING, "on");
+    dbSetSetting(NO_OWNER_SINCE_SETTING, String(Date.now() - 30 * 24 * 60 * 60 * 1000));
+    const published: Array<{ sessionName: string }> = [];
+    const postMessage = mock(async (_input: Record<string, unknown>) => ({ ok: true, ts: "1713000000.000997" }));
+    const slack = service(routerConfig(), published, { postMessage });
+
+    // A colleague's ordinary DM is held for review (the DM is closed): nothing reaches the agent.
+    await slack.handleEnvelope(dm("Ev-closed-1", "D0PEER", peerUser, "1713000000.000970"));
+    expect(published).toHaveLength(0);
+    expect(listAccountPendingContacts(accountId)).toMatchObject([{ accountId, phone: peerUser }]);
+
+    // The operator issues a code at the terminal; the same colleague sends ONLY the code: the claim is read before
+    // the guard that held the DM, and the sender becomes the owner.
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" });
+    await slack.handleEnvelope({
+      ...dm("Ev-closed-2", "D0PEER", peerUser, "1713000000.000971"),
+      payload: {
+        type: "event_callback",
+        team_id: "T123",
+        event_id: "Ev-closed-2",
+        event_time: 1_713_000_001,
+        event: {
+          type: "message",
+          channel: "D0PEER",
+          channel_type: "im",
+          user: peerUser,
+          text: issued.code,
+          ts: "1713000000.000971",
+        },
+      },
+    });
+    expect(published).toHaveLength(0);
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage.mock.calls[0]?.[0]).toMatchObject({ channel: "D0PEER" });
+    expect(String(postMessage.mock.calls[0]?.[0]?.text)).toContain("dona ou o dono");
+    expect(getContactById(peerId)?.tags).toContain("permission-owner");
   });
 
   it("does not offer a bot's message as a verified human sender of the owner claim", async () => {

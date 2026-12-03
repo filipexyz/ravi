@@ -16,4 +16,9 @@
 - The code is read at the channel before the DM policy, the route and the owner guard, so it works even on a line
   with DMs `closed` or `pairing`, or with no route for the sender. If the bot does not answer a correct code:
   check that the message is only the code in a direct message and that a code is live (`ravi owner claim --execute` issues one; without `--execute` it only prints the plan).
+- Closing the DM of an installation with no owner is OFF by default. To turn it on (the owner or the operator at the
+  host terminal): `ravi settings set permissions.no_owner.close on`; to turn it off, `ravi settings delete
+  permissions.no_owner.close`. With it on and the grace period over, a DM to the operator's agent session is held for
+  review (`NO_OWNER`) and `ravi doctor` fails with `permissions.owner_presence`. The way back is always a code:
+  `ravi owner claim --execute` at the host terminal, sent to the bot in a DM.
 

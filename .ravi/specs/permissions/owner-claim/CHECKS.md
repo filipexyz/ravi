@@ -30,4 +30,10 @@
   `src/channels/slack/socket-mode.test.ts` ("owner claim"): the claim is read before the link flow, the cloud chat,
   the dispatcher / route / hold (a colleague the owner guard holds still gets the code through), the reply goes out
   through the adapter's own sender, and an echo or a bot is never offered as a verified human.
+- Close: `src/permissions/source/no-owner.test.ts` ("closing the DM of an installation with no owner"): only `on`
+  switches it on; with it off nothing is read and no clock is touched; open during the grace period and closed exactly
+  when it ends (mutant: drop the grace check); any non-blocked owner or an unreadable set never closes; blocked-only
+  closes. `src/channels/owner-dm-guard.test.ts`: closes with `NO_OWNER` (mutant: ignore the close decision), does not
+  ask when an owner exists or for a DM that is not the shared session. `src/channels/slack/socket-mode.test.ts`:
+  with the close on and the grace over a colleague is held and a live code still makes the sender the owner.
 

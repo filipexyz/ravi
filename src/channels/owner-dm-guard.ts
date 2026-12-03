@@ -22,9 +22,11 @@
 // session.
 //
 // With no contact tagged `permission-owner` the guard admits everything
-// (fail-open).
+// (fail-open) until the installation's grace period is over and the operator
+// switched `permissions.no_owner.close` on; then the DM is closed (NO_OWNER).
 
 import { findContactsByTag } from "../contacts.js";
+import { decideNoOwnerDm } from "../permissions/source/no-owner.js";
 import { OWNER_CONTACT_TAG } from "../knowledge/owner.js";
 import { parseSessionKey } from "../router/session-key.js";
 import { logger } from "../utils/logger.js";
@@ -43,11 +45,15 @@ export interface OwnerDmGuardInput {
 export interface OwnerDmGuardDeps {
   /** Contacts tagged `permission-owner`. */
   ownerContactIds?: () => string[];
+  /** Whether the DM of an installation with no owner is closed (default: the switch and the grace period). */
+  noOwnerClosed?: () => boolean;
 }
 
 export type OwnerDmGuardResult =
   | { blocked: false; reason: "not_dm" | "not_owner_session" | "owner" | "no_owner_configured" }
-  | { blocked: true; reason: "non_owner_dm_to_owner_session"; ownerCount: number };
+  | { blocked: true; reason: "non_owner_dm_to_owner_session"; ownerCount: number }
+  /** No owner after the grace period, with the close switched on (error code `NO_OWNER`). */
+  | { blocked: true; reason: "no_owner_dm_closed"; ownerCount: 0; code: "NO_OWNER" };
 
 /** Whether the session key is an agent's shared DM session (`agent:<id>:main`) or a thread under it. */
 export function isSharedOwnerSessionKey(sessionKey: string): boolean {
@@ -65,9 +71,13 @@ export function evaluateOwnerDmGuard(input: OwnerDmGuardInput, deps: OwnerDmGuar
   }
   if (owners.size === 0) {
     // No owner tagged yet (a fresh installation before its operator is
-    // known). There is nobody to protect the session for and nobody to review
-    // a held message, so the legacy behaviour stays: fail-open until an owner
-    // contact is tagged. Nothing reports this state yet.
+    // known). Until the operator claims ownership the legacy behaviour stays:
+    // fail-open. It is reported at boot and in `ravi doctor`, and once the grace
+    // period is over, with `permissions.no_owner.close` = `on`, the DM is closed
+    // (error code NO_OWNER); the owner claim is read at the channel before this
+    // guard, so the operator can always come back with a code.
+    const closed = deps.noOwnerClosed ? deps.noOwnerClosed() : decideNoOwnerDm().closed;
+    if (closed) return { blocked: true, reason: "no_owner_dm_closed", ownerCount: 0, code: "NO_OWNER" };
     return { blocked: false, reason: "no_owner_configured" };
   }
   const sender = input.senderContactId?.trim();

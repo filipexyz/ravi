@@ -2272,8 +2272,28 @@ describe("doctor: installation owner presence", () => {
     expect(check.data).toMatchObject({ graceExpired: false, daysLeft: 9 });
   });
 
+  it("is an error only when the DM is actually closed (grace over and the close switch on)", () => {
+    const closed = buildOwnerPresenceCheck(
+      () => noOwner(true),
+      () => true,
+    );
+    expect(closed.severity).toBe("error");
+    expect(closed.summary).toContain("CLOSED (NO_OWNER)");
+    expect(closed.data).toMatchObject({ dmClosed: true });
+    // Grace still running with the switch on, or grace over with the switch off: nothing is closed.
+    const inGrace = buildOwnerPresenceCheck(
+      () => noOwner(false),
+      () => true,
+    );
+    expect(inGrace.severity).toBe("warn");
+    expect(inGrace.data).toMatchObject({ dmClosed: false });
+  });
+
   it("stays a warning once the grace period is over: nothing closes the DM yet, so the doctor must not exit 1", () => {
-    const check = buildOwnerPresenceCheck(() => noOwner(true));
+    const check = buildOwnerPresenceCheck(
+      () => noOwner(true),
+      () => false,
+    );
     expect(check.status).toBe("warn");
     expect(check.severity).toBe("warn");
     expect(check.summary).toContain("grace period ended");
