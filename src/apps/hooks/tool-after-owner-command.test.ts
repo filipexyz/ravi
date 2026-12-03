@@ -128,6 +128,6 @@ describe("switching an app's tool-after hook on from a turn", () => {
     const second = buildAppHooksOnPlan("afterdemo", "nba", "toolAfter");
     expect(second.pins.manifestSha256).not.toBe(first.pins.manifestSha256);
     approve((await requestGrant({ plan: second, requester }, deps())).request.id);
-    expect(listAppHookBindings({ agentId: "nba" })[0]?.manifestSha256).toBe(second.pins.manifestSha256);
+    expect(listAppHookBindings({ agentId: "nba" })[0]?.manifestSha256).toBe(String(second.pins.manifestSha256));
   });
 });
