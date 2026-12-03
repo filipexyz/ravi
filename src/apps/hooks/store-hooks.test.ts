@@ -6,6 +6,7 @@ import { describeAppPlan } from "../../permissions/grant-requests/describe-app.j
 import type { AppAllowGrantPlan } from "../../permissions/grant-requests/types.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { getAppManifest } from "../service.js";
+import { AppsHooksCommands } from "../../cli/commands/apps-hooks.js";
 import { classifyAppManifest } from "../store/classify.js";
 import { commitChange, prepareLocalInstall, setExposure, uninstallApp } from "../store/install.js";
 import { readReceipt } from "../store/receipts.js";
@@ -265,7 +266,7 @@ describe("store app hooks", () => {
   });
 
   /** A store app (class `code`, installed with --allow-code) whose tool-after hook runs a command. */
-  function installToolAfterApp() {
+  function installToolAfterApp(into: NodeJS.ProcessEnv = env) {
     const manifest = {
       ...manifestWith({}),
       operations: {
@@ -277,7 +278,7 @@ describe("store app hooks", () => {
         toolAfter: { operation: "hookstore.after", timeoutMs: 800 },
       },
     } as unknown as RaviAppManifest;
-    install(manifest, ECHO_SCRIPT, true);
+    commitChange(prepareLocalInstall(appDir(manifest), { allowCode: true }, { env: into }), { env: into });
   }
   const bindToolAfter = () =>
     enableAppHook({
@@ -302,6 +303,25 @@ describe("store app hooks", () => {
     // Another agent has no binding, and a store app's prompt hook is still not run from a binding.
     expect(listRunnableBindings("agent-y", "toolAfter", env)).toEqual([]);
     expect(listActiveAppHooks("agent-x", "toolAfter", env).map((entry) => entry.appId)).toEqual(["hookstore"]);
+  });
+
+  it("`hooks off --hook tool-after` drops that switch and does not mark the prompt hook off", () => {
+    // The command reads the store and the hook table from the process's own state, so the app goes in there.
+    const own = { ...process.env };
+    installToolAfterApp(own);
+    try {
+      setExposure("hookstore", "agent-x", true, { env: own });
+      bindToolAfter();
+      const commands = new AppsHooksCommands();
+      expect(commands.off("hookstore", "agent-x", "tool-after", true).removed).toBe(1);
+      expect(listAppHookBindings({ agentId: "agent-x" })).toEqual([]);
+      expect(listActiveAppHooks("agent-x", "prompt", own)).toHaveLength(1);
+      // Without --hook the prompt hook is marked off too.
+      commands.off("hookstore", "agent-x", undefined, true);
+      expect(listActiveAppHooks("agent-x", "prompt", own)).toEqual([]);
+    } finally {
+      uninstallApp("hookstore", { env: own });
+    }
   });
 
   it("takes a store app's switched-on hooks away with the exposure, and a new allow does not bring them back", () => {

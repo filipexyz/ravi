@@ -265,7 +265,9 @@ export class AppsHooksCommands {
     const id = normalizeAppId(appId);
     const agentId = agent?.trim() || undefined;
     let removed = disableAppHooks({ appId: id, agentId, hook: hookName });
-    if (isStoreApp(id)) {
+    // A store app's prompt hook follows its exposure, so switching it off is a mark; its other hooks are bindings that
+    // `disableAppHooks` already dropped. `--hook tool-after` never marks the prompt hook off.
+    if (isStoreApp(id) && (hookName === undefined || hookName === "prompt")) {
       // The record says who switched it off: the agent of the turn that asked, or the operator at the terminal.
       const turnAgent = hasRuntimeInvocationContext() ? getContext()?.agentId : undefined;
       const mutedBy = turnAgent ? `agent:${turnAgent}` : "operator";
@@ -275,7 +277,7 @@ export class AppsHooksCommands {
         : [
             ...new Set(
               listAllActiveAppHooks()
-                .filter((entry) => entry.appId === id)
+                .filter((entry) => entry.appId === id && entry.hook === "prompt")
                 .map((entry) => entry.agentId),
             ),
           ];
