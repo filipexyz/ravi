@@ -117177,6 +117177,45 @@ public enum RaviSchemas {
                     ],
                     "type": "object"
                   },
+                  "lenses": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "lens": {
+                          "enum": [
+                            "security",
+                            "correctness"
+                          ],
+                          "type": "string"
+                        },
+                        "model": {
+                          "type": "string"
+                        },
+                        "provider": {
+                          "type": "string"
+                        },
+                        "publishPending": {
+                          "type": "boolean"
+                        },
+                        "replayed": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "lens",
+                        "requestId",
+                        "replayed",
+                        "provider",
+                        "model",
+                        "publishPending"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "model": {
                     "type": "string"
                   },
@@ -117191,6 +117230,12 @@ public enum RaviSchemas {
                   },
                   "requestId": {
                     "type": "string"
+                  },
+                  "riskReasons": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   },
                   "status": {
                     "const": "dispatched",

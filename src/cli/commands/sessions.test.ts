@@ -3651,7 +3651,7 @@ describe("SessionCommands attach hints", () => {
     // The head the check-runs belong to follows the PR, and the changed files decide how many reviewers open.
     let headSha = sha;
     let changedFiles: unknown = [{ filename: "src/handoffs/service.ts", status: "modified", patch: "@@\n+x" }];
-    setReviewGithubReadForTest(async (endpoint) => {
+    const readGithub = async (endpoint: string) => {
       if (endpoint.endsWith("/pulls/938")) return pull;
       if (endpoint.includes("/pulls/938/files")) {
         if (changedFiles instanceof Error) throw changedFiles;
@@ -3669,7 +3669,8 @@ describe("SessionCommands attach hints", () => {
           },
         ],
       };
-    });
+    };
+    setReviewGithubReadForTest(readGithub);
     try {
       // Only a PR this thread follows (the follow `pr publish` arms) can be reviewed by the runtime.
       const stranger = (await new SessionCommands().report(
@@ -3882,7 +3883,10 @@ describe("SessionCommands attach hints", () => {
       expect(reportedSlackThreads.at(-1)?.message).toContain("Risco ALTO");
       expect(reportedSlackThreads.at(-1)?.message).toContain("duas revisões despachadas pelo runtime no mesmo SHA");
 
-      // The same report again opens nothing: both reviews of the head exist already.
+      // The same report again opens nothing, and reads nothing from GitHub: both reviews of the head exist already.
+      setReviewGithubReadForTest(async () => {
+        throw new Error("a replay must not read GitHub");
+      });
       const highAgain = (await new SessionCommands().report(
         "PR de permissão pronta (de novo)",
         undefined,
@@ -3894,6 +3898,7 @@ describe("SessionCommands attach hints", () => {
       expect(highAgain.reviewDispatch).toMatchObject({ status: "dispatched", replayed: true });
       expect(highAgain.reviewDispatch.lenses.every((entry: any) => entry.replayed)).toBe(true);
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeHigh + 2);
+      setReviewGithubReadForTest(readGithub);
 
       // A file list that cannot be read counts as high risk (one more review beats the riskiest change reviewed once).
       const blindSha = "d".repeat(40);
