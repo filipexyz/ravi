@@ -28,7 +28,7 @@ const LATER_HOOKS = new Set<string>();
  * none. Both pick tools with `match`.
  */
 const HOOK_KEYS: Record<string, readonly string[]> = {
-  prompt: ["operation", "timeoutMs", "order"],
+  prompt: ["operation", "timeoutMs", "order", "context"],
   toolBefore: ["operation", "timeoutMs", "order", "match"],
   toolAfter: ["operation", "timeoutMs", "match"],
 };
@@ -70,6 +70,18 @@ export function validateAppHooks(manifest: RaviAppManifest): string[] {
     }
     for (const key of Object.keys(value)) {
       if (!(HOOK_KEYS[name] ?? []).includes(key)) errors.push(`Unknown key hooks.${name}.${key}.`);
+    }
+    if (name === "prompt" && value.context !== undefined) {
+      if (typeof value.context !== "boolean") {
+        errors.push(`hooks.${name}.context must be true or false.`);
+      } else if (value.context) {
+        const allow = isObject(manifest.context) ? manifest.context.allow : undefined;
+        if (!Array.isArray(allow) || allow.length === 0) {
+          errors.push(
+            `hooks.${name}.context needs context.allow: the hook's key is cut to it, so an empty list would give nothing.`,
+          );
+        }
+      }
     }
     const operationId = typeof value.operation === "string" ? value.operation.trim() : "";
     if (!operationId) {
@@ -176,6 +188,7 @@ export function promptHookOf(record: RaviAppManifestRecord): AppPromptHookDeclar
     operation: prompt.operation.trim(),
     timeoutMs: typeof prompt.timeoutMs === "number" ? prompt.timeoutMs : APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS,
     order: typeof prompt.order === "number" ? prompt.order : APP_PROMPT_HOOK_DEFAULT_ORDER,
+    context: prompt.context === true,
   };
 }
 

@@ -50,7 +50,7 @@ import { cliOnlyCommandError, REMOTE_GATEWAY_URL_ENV, requiresRemoteGateway } fr
 import { buildRootOperationalHelp } from "../runtime/runtime-operational-context.js";
 import { runWithContext } from "./context.js";
 import { usesOperatorRecoveryPath } from "./operator-runtime.js";
-import { appHookNoRaviAccessError, runsInsideAppHook } from "./app-hook-guard.js";
+import { appHookNoRaviAccessError, runsInsideAppHookWithoutKey } from "./app-hook-guard.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(__dirname, "../../package.json"), "utf-8"));
@@ -58,8 +58,9 @@ const projectRoot = join(__dirname, "../..");
 
 configureCliLogging();
 
-// An app hook child never reaches a command: no default credential, no operator terminal path (spec apps/hooks).
-if (runsInsideAppHook()) {
+// An app hook child without its own key never reaches a command: no default credential, no operator terminal path
+// (spec apps/hooks). With the hook's own key (PR 6) it runs as that key.
+if (runsInsideAppHookWithoutKey()) {
   const refusal = appHookNoRaviAccessError(process.argv.slice(2));
   renderContractError(refusal, process.argv.includes("--json"));
   process.exit(refusal.exitCode);

@@ -50,12 +50,15 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   (`use app:*`, full-access) MUST NOT switch a hook on.
 - `ravi apps hooks on <app> --agent <id>` MUST apply only from the operator's terminal (with `--execute`); from a turn it
   MUST NOT write the binding nor send anyone to a terminal: it asks the installation owner through the grant-request
-  core (`owner-command` `apps.hooks.on`). The card MUST show the app, the agent, the command that will run on every turn
-  and the manifest's sha256; the approval MUST switch nothing on if the manifest, the operation or the command moved.
+  core (`owner-command` `apps.hooks.on`). The card MUST show the app, the agent, the command that will run on every turn,
+  whether the hook gets its own key to call Ravi live and, when it does, the `context.allow` it asks for and that each
+  turn bounds it (the key holds that list ∩ what the turn may do), and the manifest's sha256; the approval MUST switch
+  nothing on if the manifest, the operation, the command or the key request moved.
 - A binding MUST be pinned to what was approved: the manifest file's sha256 and the hook's command (the command
   string, not the contents of the script it runs: an edit of that script is the app's, which is trusted). On every turn the
   runtime MUST compare both with the app on disk; if either changed, the hook MUST NOT run (`APP_HOOK_MANIFEST_CHANGED`,
-  with the unavailable line and the trace) until it is switched on again. A new approval re-pins the binding.
+  with the unavailable line and the trace) until it is switched on again. A new approval re-pins the binding. The key
+  comes with the hook, so an edited manifest (a wider `context.allow` included) never gets a key without an approval.
 - `ravi apps hooks off` of a prompt hook only takes power away: it MUST apply at once, from anywhere, without approval.
   A tool-before hook may be blocking calls, so switching it off can give the agent back what the app refused: from the
   operator's terminal it applies at once; from a turn (the agent, or a contact steering it) it MUST NOT remove the
@@ -68,14 +71,39 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   (`_resumeStashedMessages`) MUST NOT run the hooks again; `_appHookPreamble` marks a prompt whose hooks already ran.
 - The child process MUST run without a shell, in its own process group, in the manifest's folder, with the request on
   stdin. Its environment MUST be an allowlist, never a denylist: `PATH`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`,
-  `TERM` from the daemon, and `HOME` set to the app's folder. Nothing else passes: no `RAVI_*` variable (the context
-  key and the turn's identity included), no credential (`SSH_*`, `AWS_*`, `DATABASE_URL`, `*_TOKEN`, `*_KEY`,
-  `*_SECRET`...), no `NODE_OPTIONS`. The child MUST carry `RAVI_APP_HOOK=1`, and a `ravi` command started with it
-  MUST fail closed before any command runs (`APP_HOOK_NO_RAVI_ACCESS`): a hook never falls back to the operator's
-  default credential nor to the operator's terminal path. A hook calling Ravi needs its own context key (PR 6).
+  `TERM` from the daemon, and `HOME` set to the app's folder. Nothing else passes: no `RAVI_*` variable inherited (the
+  turn's context key and identity included; the hook's own key below is the one exception, added by the runner with
+  the installation's `RAVI_STATE_DIR` so that key resolves while HOME is the app's folder), no credential (`SSH_*`, `AWS_*`, `DATABASE_URL`, `*_TOKEN`, `*_KEY`,
+  `*_SECRET`...), no `NODE_OPTIONS`. The child MUST carry `RAVI_APP_HOOK=1`, and a `ravi` command started with it and
+  no context key of its own MUST fail closed before any command runs (`APP_HOOK_NO_RAVI_ACCESS`): a hook never falls
+  back to the operator's default credential nor to the operator's terminal path. A hook calling Ravi needs its own
+  context key (PR 6), with which the command runs as that key.
 - At the timeout (or over the size limit) the runtime kills the hook's process group and MUST settle the run after a
   short grace even if a process the hook started in a session of its own still holds the pipes.
 - The stderr tail that goes into a failure's cause and the trace MUST be redacted like every Ravi diagnostic.
+- Context key (PR 6, opt-in): a hook that declares `"context": true` (allowed only when the manifest's `context.allow`
+  is a non-empty list) MUST get its own `RAVI_CONTEXT_KEY` to call Ravi live, never the turn's key. The key MUST be a
+  child (kind `app-hook`, no inherited capabilities) of the authority this turn runs with, derived by the same function
+  as the turn's own context (`issueTurnAuthorityForAppHook`: agent snapshot, task self, contact overlay, relay caller,
+  cron and trigger authority), holding only the `context.allow` entries that authority grants; an entry the turn
+  cannot grant MUST be dropped, never widened. An entry that is not an explicit capability (a wildcard, a malformed
+  string, a non-string) MUST mean no key at all, never a key cut to the rest (`ravi apps check` already refuses it).
+  When the turn grants none, the hook MUST run without a key. The key and
+  the borrowed authority MUST be revoked, with their children, when the hook ends (success, failure, timeout or
+  throw); both also expire on their own short TTL. A Console bridge turn MUST NOT lend its authority. The trace MUST
+  record, per app, `context: { issued, contextId, capabilities, dropped }` or `{ issued: false, reason }`; the key's
+  value MUST NOT reach the trace or the prompt.
+- The key MUST be held exactly like the turn it serves (review of #1260, B1): it carries the turn's `deny_*`
+  capabilities and its limit marks (`actorBreakGlassWithheld`, `relayNarrowing`, `relayCallerUnrestricted`, a
+  `user-overlay` authorization mode and its chat), so the automation, cron, workspace and break-glass guards, which read
+  the caller's own context, refuse with the key what they refuse in the turn. This is a core rule for every child
+  context (`issueRuntimeContext`, `inheritedTurnLimits`), not a hook rule: caller metadata cannot drop or forge the
+  marks.
+- Loop guard (PR 6): a turn whose origin caller context descends from an app hook's key (a relay, execute or ask the
+  hook sent; any depth of children) MUST NOT run app hooks; the guard reads the turn's origin, never text. In this
+  version it skips every app's hook on that turn, not only the app whose key started it. It MUST fail closed: an origin
+  whose lineage cannot be read (a read error, a context that no longer exists) runs no hook either. Each skip is
+  recorded per app as `APP_HOOK_SKIPPED` with the cause; the model is not told.
 - The request (`ravi.app.hook.prompt.request/v1`) carries the app, the turn kind (from the prompt's own marks), the
   turn text as the model reads it below the host lines (the channel's envelope, sender and `mid`, comes with it), the
   agent, the session, the chat (id, canonical id, dm/group, opaque channel, thread) and the actor (type, contact or agent
@@ -115,6 +143,9 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   the old answers, not the memory of the process that changed the binding. A daemon restart drops them all. The last
   `cache` an app declared to an agent is what that agent's next lookup uses; an answer without one removes it. The core separates its own cache by scope; the app's own memory
   is the app's to separate.
+- An answer the hook built while holding its own context key (PR 6) MUST NOT be cached, whatever `cache` it declares: the
+  key carries that turn's authority, and a cached answer would reach later turns that may not read what it read. A cache
+  hit never issues a key (the app is not called).
 - Same block as last turn: a block whose sha256 equals the one delivered on the previous turn of the same session, in
   the same live runtime (`traceRunId`) and with no compaction since (`compactionEpoch`), MUST go as one line
   `[app <app>/<block> <nonce>] (igual ao turno anterior)`. With no live runtime on the turn (it starts, resumes cold or
@@ -219,7 +250,10 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 ## Not in this version
 
 - `interface: "script"` hooks (store apps), the `apps allow` preview of hooks and clearing exposure on a hooks change
-  (PR 2); a context key for the hook (PR 6).
+  (PR 2). The tool hooks (`toolBefore`, `toolAfter`) do not get a context key in this version (PR 6 covers the prompt
+  hook only; `hooks.toolBefore.context` and `hooks.toolAfter.context` are unknown keys).
+- Per-app loop guard (skip only the hooks of the app whose key started the turn): follow-up of #1260 (N1 of the
+  security reading).
 - `toolBefore` on the Claude bridge tool hook and on Pi's host approval of a file change; a `respond` that becomes the
   tool's native result outside host dynamic tools; `toolAfter`'s `interceptedBy` filled from the tool-before chain.
 - When several messages join one turn, each keeps the app blocks it was given; one `[apps]` line per joined turn is not done.

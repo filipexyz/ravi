@@ -50,8 +50,10 @@ import {
 } from "./context-registry.js";
 import { pickRuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import {
+  APP_HOOK_TURN_AUTHORITY_TTL_MS,
   buildRuntimeRequestContext,
   contactTurnAuthority,
+  issueTurnAuthorityForAppHook,
   refreshRuntimeRequestContextForTurn,
   turnRunsBelowAgentExecution,
   startActiveRuntimeRequestContextLease,
@@ -739,6 +741,56 @@ describe("runtime request context authority", () => {
     });
     expect(runtimeContext.metadata?.surfaceCapabilityCount).toBe(0);
     expect(canWithCapabilities(runtimeContext.capabilities, "execute", "group", "sessions")).toBe(true);
+  });
+
+  it("lends an app hook the same turn authority, short-lived and marked, and never a bridge turn's", () => {
+    dbCreateAgent({ id: agent.id, cwd: agent.cwd });
+    getOrCreateSession(sessionKey, agent.id, agent.cwd, { name: sessionName });
+    const prompt = promptForContact("luis", "read");
+    const { runtimeContext } = buildRuntimeRequestContext({
+      dbSessionKey: sessionKey,
+      sessionName,
+      sessionCwd: agent.cwd,
+      agent,
+      prompt,
+      runtimeProviderId: "codex",
+      model: "gpt-5",
+      runtimeResolution,
+      resolvedSource: prompt.source,
+    });
+
+    const before = Date.now();
+    const lent = issueTurnAuthorityForAppHook({
+      agentId: agent.id,
+      sessionKey,
+      sessionName,
+      prompt,
+      resolvedSource: prompt.source,
+      appId: "hookapp",
+    });
+
+    expect(lent.kind).toBe("turn-runtime");
+    expect(lent.contextId).not.toBe(runtimeContext.contextId);
+    expect([...lent.capabilities].map((c) => JSON.stringify(c)).sort()).toEqual(
+      [...runtimeContext.capabilities].map((c) => JSON.stringify(c)).sort(),
+    );
+    expect(lent.metadata).toMatchObject({
+      appHookAuthority: { appId: "hookapp" },
+      actorPrincipal: "contact:luis",
+    });
+    expect(lent.expiresAt).toBeGreaterThanOrEqual(before + APP_HOOK_TURN_AUTHORITY_TTL_MS);
+    expect(lent.expiresAt).toBeLessThanOrEqual(Date.now() + APP_HOOK_TURN_AUTHORITY_TTL_MS);
+    expect(resolveRuntimeContext(lent.contextKey)?.contextId).toBe(lent.contextId);
+
+    expect(() =>
+      issueTurnAuthorityForAppHook({
+        agentId: agent.id,
+        sessionKey,
+        sessionName,
+        prompt: { ...prompt, _bridgeTurnId: "turn-test" },
+        appId: "hookapp",
+      }),
+    ).toThrow("does not lend its authority to app hooks");
   });
 
   it("creates and refreshes turn-runtime authority from provider materialization", () => {
