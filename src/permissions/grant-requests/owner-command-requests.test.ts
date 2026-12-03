@@ -538,8 +538,8 @@ describe("operator commands a turn asks the owner to run", () => {
       const cli = new AppsHooksCommands();
       // Every hook at once: refused with the cause, nothing removed.
       await expect(asTurn(() => cli.off("toolguard", "nba", undefined, true))).rejects.toThrow();
-      // The tool-before hook without --execute: only the plan.
-      await expect(asTurn(() => cli.off("toolguard", "nba", "tool-before", true))).rejects.toThrow();
+      // The tool-before hook: a request to the owner, whatever its delivery does here; the binding stays on.
+      await asTurn(() => cli.off("toolguard", "nba", "tool-before", true)).catch(() => undefined);
       expect(isAppHookEnabled("toolguard", "nba", "toolBefore")).toBe(true);
       // The operator's terminal still switches it off at once.
       expect(await cli.off("toolguard", "nba", "tool-before", true)).toMatchObject({ removed: 1 });

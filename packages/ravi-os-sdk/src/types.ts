@@ -1829,7 +1829,6 @@ export type AppsHooksListReturn = {
 export type AppsHooksOffInput = {
   agent?: string;
   app: string;
-  execute?: boolean;
   hook?: string;
 };
 

@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "f46a4f8c899fa989"
+    "version": "455e041c1d6f235e"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11441,10 +11441,6 @@
                   "app": {
                     "description": "App id",
                     "type": "string"
-                  },
-                  "execute": {
-                    "description": "From a turn, send the request to switch a tool-before hook off to the owner. Without it, prints the plan and exits 3",
-                    "type": "boolean"
                   },
                   "hook": {
                     "description": "Only this hook (default: every hook)",

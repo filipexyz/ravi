@@ -463,7 +463,6 @@ export class RaviClient {
       /** Switch an app's hooks off (one agent or all). A prompt hook only takes power away and goes off at once from anywhere; a tool-before hook may be blocking calls, so from a turn it asks the installation owner */
       off: async (app: string, options?: {
         agent?: string;
-        execute?: boolean;
         hook?: string;
       }): Promise<AppsHooksOffReturn> => {
         return this.transport.call({

@@ -10147,10 +10147,6 @@ export const AppsHooksOffInputSchema = {
       "description": "App id",
       "type": "string"
     },
-    "execute": {
-      "description": "From a turn, send the request to switch a tool-before hook off to the owner. Without it, prints the plan and exits 3",
-      "type": "boolean"
-    },
     "hook": {
       "description": "Only this hook (default: every hook)",
       "type": "string"

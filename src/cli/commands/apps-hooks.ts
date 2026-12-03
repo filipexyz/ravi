@@ -252,12 +252,6 @@ export class AppsHooksCommands {
     @Option({ flags: "--agent <id>", description: "Only this agent (default: every agent)" }) agent?: string,
     @Option({ flags: "--hook <name>", description: "Only this hook (default: every hook)" }) hook?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
-    @Option({
-      flags: "--execute",
-      description:
-        "From a turn, send the request to switch a tool-before hook off to the owner. Without it, prints the plan and exits 3",
-    })
-    execute?: boolean,
   ) {
     const op = "apps hooks off";
     const hookName = parseHook(op, hook, asJson);
@@ -275,7 +269,7 @@ export class AppsHooksCommands {
             exitCode: CONTRACT_EXIT_POLICY,
             diagnostic: errorDiagnostic("tool-before off from a turn needs the owner", { operation: op }),
             details: {
-              suggestedAction: `Pass --hook prompt to switch the prompt hook off now, or --hook tool-before --execute to ask the installation owner on their channel.`,
+              suggestedAction: `Pass --hook prompt to switch the prompt hook off now, or --hook tool-before to ask the installation owner on their channel.`,
             },
           },
         );
@@ -286,7 +280,9 @@ export class AppsHooksCommands {
       } catch (error) {
         failHook(op, error, asJson);
       }
-      return sendOwnerRequest(op, plan, { asJson, execute: execute === true });
+      // Only a question to the owner: nothing changes until they approve, so it is sent at once (no --execute brake,
+      // which would also brake the operator's immediate off; spec apps/hooks).
+      return sendOwnerRequest(op, plan, { asJson, execute: true });
     }
     const removed = disableAppHooks({ appId: id, agentId, hook: hookName });
     const result = { app: id, agent: agentId ?? null, hook: hookName ?? null, removed };

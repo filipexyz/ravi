@@ -57,7 +57,7 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 - `ravi apps hooks off` of a prompt hook only takes power away: it MUST apply at once, from anywhere, without approval.
   A tool-before hook may be blocking calls, so switching it off can give the agent back what the app refused: from the
   operator's terminal it applies at once; from a turn (the agent, or a contact steering it) it MUST NOT remove the
-  binding: `--hook tool-before --execute` asks the installation owner (`owner-command` `apps.hooks.off`, card naming
+  binding: `--hook tool-before` asks the installation owner (`owner-command` `apps.hooks.off`, card naming
   the app and the agents, and saying the agent goes back to what the app refused); approving removes only the agents
   shown. Without `--hook` from a turn, while a tool-before binding is in scope, it is refused with
   `APP_HOOK_OFF_NEEDS_OWNER`.

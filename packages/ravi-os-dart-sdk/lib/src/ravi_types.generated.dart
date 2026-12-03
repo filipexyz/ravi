@@ -1552,18 +1552,14 @@ class AppsHooksListReturn {
 AppsHooksListReturn appsHooksListReturnFromJson(Object? json) => AppsHooksListReturn.fromJsonValue(json);
 
 class AppsHooksOffOptions {
-  const AppsHooksOffOptions({this.agent, this.execute, this.hook});
+  const AppsHooksOffOptions({this.agent, this.hook});
 
   final String? agent;
-  final bool? execute;
   final String? hook;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (agent != null) {
       into["agent"] = RaviJson.from(agent);
-    }
-    if (execute != null) {
-      into["execute"] = RaviJson.from(execute);
     }
     if (hook != null) {
       into["hook"] = RaviJson.from(hook);

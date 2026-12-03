@@ -1769,27 +1769,21 @@ public struct AppsHooksListReturn: Codable, Sendable {
 
 public struct AppsHooksOffOptions: Codable, Sendable {
   public var agent: String?
-  public var execute: Bool?
   public var hook: String?
 
-  public init(agent: String? = nil, execute: Bool? = nil, hook: String? = nil) {
+  public init(agent: String? = nil, hook: String? = nil) {
     self.agent = agent
-    self.execute = execute
     self.hook = hook
   }
 
   enum CodingKeys: String, CodingKey {
     case agent = "agent"
-    case execute = "execute"
     case hook = "hook"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.agent {
       body["agent"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.execute {
-      body["execute"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.hook {
       body["hook"] = try RaviJSON.fromEncodable(value)
