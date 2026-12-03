@@ -3,6 +3,7 @@
 - [ ] `ravi channels status --json` MUST work without starting adapters.
 - [ ] `ravi channels probe --json` MUST start and stop cleanly.
 - [ ] Runner startup MUST create or verify `CHANNEL_OUTBOUND`.
+- [ ] A `CHANNEL_OUTBOUND` stream deleted while the runner lives MUST be recreated by the consume loop and by a publish that finds it gone, and the next reply MUST be delivered (`bun test src/channels/outbound-stream-recovery.test.ts`, real `nats-server`; mutants: no invalidation in the consume loop, none in the publish).
 - [ ] Runner MUST run without Slack credentials and report the adapter as disabled.
 - [ ] Runner MUST emit delivery events after adapter send.
 - [ ] Runner shutdown MUST close sockets and NATS clients.

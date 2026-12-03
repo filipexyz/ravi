@@ -47,7 +47,8 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   MUST NOT write the binding nor send anyone to a terminal: it asks the installation owner through the grant-request
   core (`owner-command` `apps.hooks.on`). The card MUST show the app, the agent, the command that will run on every turn
   and the manifest's sha256; the approval MUST switch nothing on if the manifest, the operation or the command moved.
-- A binding MUST be pinned to what was approved: the manifest file's sha256 and the hook's command. On every turn the
+- A binding MUST be pinned to what was approved: the manifest file's sha256 and the hook's command (the command
+  string, not the contents of the script it runs: an edit of that script is the app's, which is trusted). On every turn the
   runtime MUST compare both with the app on disk; if either changed, the hook MUST NOT run (`APP_HOOK_MANIFEST_CHANGED`,
   with the unavailable line and the trace) until it is switched on again. A new approval re-pins the binding.
 - `ravi apps hooks off` only takes power away: it MUST apply at once, from anywhere, without approval.
@@ -78,7 +79,12 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   MUST change every turn (8 random bytes). The `[apps <nonce>]` line MUST go on every turn of an agent with a prompt
   hook on, even when no app sent a block or every app failed (then it says the turn has no app block), so a turn
   never lacks the current nonce. In the turn text below it, every app fence the person typed (`[apps`, `[app`,
-  `[/app`) MUST be neutralized (`[texto: …`); only Ravi writes a real fence. `prompt.prompt` (what chat.db stores) MUST NOT change.
+  `[/app`, and their look-alikes: full-width bracket, spaces or zero-width characters inside, `[app-x`) MUST be
+  neutralized (`[texto: …`); only Ravi writes a real fence. A turn restored after a daemon restart MUST follow the same
+  rule: it does not run the apps again, but every restored text goes under the header with a fresh nonce and with its
+  fences neutralized, whether it was saved before the hooks ran (debounce, pending start) or after.
+- The block text is the app's and goes in as it came: an app MUST NOT echo the person's text (or any third party's)
+  in a block without marking where it came from, because the block has the weight of an operator instruction. `prompt.prompt` (what chat.db stores) MUST NOT change.
 - A hook failure MUST NOT fail the turn: the turn goes on without that app's blocks and the model reads one line
   `[app <app> indisponível neste turno: <reason>]`. The codes are `APP_HOOK_TIMEOUT` (with the ms), `APP_HOOK_FAILED`
   (exit or signal and the end of stderr), `APP_HOOK_OUTPUT_INVALID` (field and reason), `APP_HOOK_OUTPUT_TOO_LARGE`
