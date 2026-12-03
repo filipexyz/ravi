@@ -43,7 +43,9 @@ export type AppHookFailureCode =
   | "APP_HOOK_FAILED"
   | "APP_HOOK_OUTPUT_INVALID"
   | "APP_HOOK_OUTPUT_TOO_LARGE"
-  | "APP_HOOK_SPAWN_FAILED";
+  | "APP_HOOK_SPAWN_FAILED"
+  /** The hook did not run on this turn (loop guard); recorded in the trace, never shown to the model. */
+  | "APP_HOOK_SKIPPED";
 
 export interface AppPromptHookBlock {
   readonly name: string;

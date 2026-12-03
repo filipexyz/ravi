@@ -15,6 +15,7 @@ import { resolveRuntimePromptText } from "../../runtime/session-surface-hint.js"
 import { isSessionRelayTurn } from "../../runtime/turn-origin.js";
 import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { getAppManifest } from "../service.js";
+import { manifestFileSha256 } from "../trust.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
 import { promptHookOf } from "./manifest.js";
@@ -42,8 +43,10 @@ export interface AppPromptHookDeps {
   env?: NodeJS.ProcessEnv;
   /** Issues the hook's own key when the manifest asks for one (PR 6). */
   issueKey?: typeof issueAppHookContextKey;
-  /** Whether this turn was started by a hook's key: then no hook runs (loop guard). */
+  /** Whether this turn was started by a hook's key: then no hook runs (loop guard). Throws when it cannot tell. */
   isLoopTurn?: (prompt: RuntimeLaunchPrompt) => boolean;
+  /** The sha256 of the manifest file as it is now, compared with the one approved with the hook (PR 6). */
+  manifestSha256?: (path: string) => string;
 }
 
 /** What the trace keeps for one app on one turn (`apps.prompt_hook`, group `apps`). */
@@ -277,16 +280,6 @@ export async function withAppPromptHooks(
   deps: AppPromptHookDeps = {},
 ): Promise<RuntimeLaunchPrompt> {
   if (prompt._appHookPreamble || prompt._resumeStashedMessages) return prompt;
-  // Loop guard (PR 6): a turn a hook's key started does not ask the hooks again, so a hook that writes to a session
-  // cannot feed itself. It reads the turn's own origin, never text.
-  let loop = false;
-  try {
-    loop = (deps.isLoopTurn ?? ((p: RuntimeLaunchPrompt) => isAppHookLoopTurn(p)))(prompt);
-  } catch {
-    // no-cause: an unreadable origin cannot prove a loop; the turn runs its hooks as usual.
-    loop = false;
-  }
-  if (loop) return { ...prompt, _appHookPreamble: true };
   let bindings: AppHookBinding[];
   try {
     bindings = (deps.bindings ?? ((agentId: string) => listAppHookBindings({ agentId })))(ctx.agentId).filter(
@@ -299,6 +292,36 @@ export async function withAppPromptHooks(
   if (bindings.length === 0) return prompt;
 
   const now = deps.now ?? Date.now;
+  // Loop guard (PR 6): a turn a hook's key started does not ask the hooks again, so a hook that writes to a session
+  // cannot feed itself. It reads the turn's own origin, never text, and fails closed: an origin it cannot read runs
+  // no hook either (review of #1260, N4). Either way the trace says so for each app that was on.
+  let skipped: string | null = null;
+  try {
+    if ((deps.isLoopTurn ?? ((p: RuntimeLaunchPrompt) => isAppHookLoopTurn(p)))(prompt)) {
+      skipped = "this turn was started by an app hook's key, so no hook runs on it (loop guard).";
+    }
+  } catch (error) {
+    skipped = `the turn's origin could not be read, so no hook runs on it (the loop guard fails closed): ${appHookErrorCause(error, "apps.hooks.loop_guard")}`;
+  }
+  if (skipped) {
+    const record = deps.record ?? recordTrace;
+    for (const appId of [...new Set(bindings.map((binding) => binding.appId))]) {
+      try {
+        record({
+          sessionName: ctx.sessionName,
+          agentId: ctx.agentId,
+          appId,
+          appVersion: null,
+          outcome: appHookFailure("APP_HOOK_SKIPPED", skipped, "o gancho não rodou neste turno", 0),
+          delivered: [],
+        });
+      } catch {
+        // no-cause: the trace is diagnostics; failing to write it never takes the turn down.
+      }
+    }
+    return { ...prompt, _appHookPreamble: true };
+  }
+
   const text = resolveRuntimePromptText(prompt);
   const parts = splitPreamble(text);
   const operator = parts.knowledge?.startsWith("[knowledge] audience=operator") === true;
@@ -353,19 +376,37 @@ export async function withAppPromptHooks(
         const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, { env: deps.env, now });
         return { appId, version: app.version, order: hook.order, outcome };
       }
-      let issued: AppHookContextKeyResult;
+      // The key needs the manifest the owner approved (review of #1260, N2): a manifest edited after `hooks on` runs
+      // the hook without a key until it is approved again.
+      const approved = bindings.find((binding) => binding.appId === appId)?.manifestSha256 ?? null;
+      let current: string | null = null;
       try {
-        issued = (deps.issueKey ?? issueAppHookContextKey)({
-          app,
-          appId,
-          agentId: ctx.agentId,
-          sessionName: ctx.sessionName,
-          prompt,
-          timeoutMs: hook.timeoutMs,
-        });
-      } catch (error) {
-        issued = { ok: false, reason: appHookErrorCause(error, "apps.hooks.context.issue") };
+        current = (deps.manifestSha256 ?? manifestFileSha256)(app.path);
+      } catch {
+        // no-cause: an unreadable manifest cannot match the approved sha; the hook runs without a key and the trace says so below.
+        current = null;
       }
+      let issued: AppHookContextKeyResult;
+      if (!approved || current !== approved) {
+        issued = {
+          ok: false,
+          reason: approved
+            ? `the manifest changed after the hook was switched on (approved sha256 ${approved}, now ${current ?? "unreadable"}), so the hook gets no key until it is approved again: ravi apps hooks on ${appId} --agent ${ctx.agentId} --execute`
+            : `the hook was switched on before keys were approved with it, so it gets no key until it is approved again: ravi apps hooks on ${appId} --agent ${ctx.agentId} --execute`,
+        };
+      } else
+        try {
+          issued = (deps.issueKey ?? issueAppHookContextKey)({
+            app,
+            appId,
+            agentId: ctx.agentId,
+            sessionName: ctx.sessionName,
+            prompt,
+            timeoutMs: hook.timeoutMs,
+          });
+        } catch (error) {
+          issued = { ok: false, reason: appHookErrorCause(error, "apps.hooks.context.issue") };
+        }
       try {
         const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, {
           env: deps.env,

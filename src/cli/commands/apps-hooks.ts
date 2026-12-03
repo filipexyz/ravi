@@ -162,9 +162,14 @@ export class AppsHooksCommands {
           agent: target.agentId,
           hook: "prompt",
           command: target.command,
+          context: target.context,
+          contextAllow: target.contextAllow,
           manifestSha256: target.manifestSha256,
           effect:
-            "On every turn of this agent, external contacts included, the command runs with the conversation's text and ids, and what it returns goes into the turn as an operator instruction.",
+            "On every turn of this agent, external contacts included, the command runs with the conversation's text and ids, and what it returns goes into the turn as an operator instruction." +
+            (target.context
+              ? ` The hook also gets its own key to call Ravi live while it runs, holding what the turn may do among: ${target.contextAllow.join(", ")}; a later manifest change stops the key until the hook is switched on again.`
+              : ""),
         },
         { asJson },
       );
@@ -174,6 +179,7 @@ export class AppsHooksCommands {
       agentId: target.agentId,
       hook: "prompt",
       enabledBy: "operator",
+      manifestSha256: target.manifestSha256,
     });
     const result = { app: target.appId, agent: target.agentId, hook: "prompt", changed };
     if (asJson) printJson(result);

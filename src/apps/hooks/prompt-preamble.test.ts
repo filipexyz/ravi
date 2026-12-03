@@ -38,6 +38,7 @@ const binding = (appId: string): AppHookBinding => ({
   hook: "prompt",
   enabledAt: 1,
   enabledBy: "operator",
+  manifestSha256: "sha-approved",
 });
 
 function deps(outcomes: Record<string, AppPromptHookOutcome>, orders: Record<string, number> = {}) {
@@ -56,6 +57,7 @@ function deps(outcomes: Record<string, AppPromptHookOutcome>, orders: Record<str
       record: (event: AppPromptHookTraceEvent) => traces.push(event),
       nonce: () => "7f3a",
       now: () => 1_000,
+      manifestSha256: () => "sha-approved",
     },
   };
 }
@@ -307,5 +309,48 @@ describe("app prompt hook context key (PR 6)", () => {
     expect(t.calls).toHaveLength(0);
     expect(out._runtimePrompt).toBe(prompt()._runtimePrompt);
     expect(out._appHookPreamble).toBe(true);
+    expect(t.traces.map((event) => (event.outcome.ok ? "ok" : event.outcome.code))).toEqual(["APP_HOOK_SKIPPED"]);
+  });
+
+  it("loop guard fails closed: an origin it cannot read runs no hook, and the trace says why (review of #1260, N4)", async () => {
+    const t = deps({ crm: { ok: true, blocks: [{ name: "x", text: "y" }], ms: 1 } });
+    const out = await withAppPromptHooks(
+      prompt(),
+      { agentId: "agent-x", sessionName: "s" },
+      {
+        ...t.deps,
+        isLoopTurn: () => {
+          throw new Error("the context ctx_gone in the turn's origin no longer exists");
+        },
+      },
+    );
+    expect(t.calls).toHaveLength(0);
+    expect(out._runtimePrompt).toBe(prompt()._runtimePrompt);
+    const outcome = t.traces[0]?.outcome;
+    expect(outcome && !outcome.ok ? outcome.code : "").toBe("APP_HOOK_SKIPPED");
+    expect(outcome && !outcome.ok ? outcome.cause : "").toContain("fails closed");
+    expect(outcome && !outcome.ok ? outcome.cause : "").toContain("no longer exists");
+  });
+
+  it("a hook switched on for another manifest sha runs without a key, and says why (N2)", async () => {
+    let asked = 0;
+    const t = deps({ crm: { ok: true, blocks: [], ms: 1 } });
+    await withAppPromptHooks(
+      prompt(),
+      { agentId: "agent-x", sessionName: "s" },
+      {
+        ...t.deps,
+        manifest: contextRecord,
+        manifestSha256: () => "sha-edited",
+        issueKey: () => {
+          asked += 1;
+          return { ok: false, reason: "stub" };
+        },
+      },
+    );
+    expect(asked).toBe(0);
+    expect(t.calls).toHaveLength(1);
+    const context = t.traces[0]?.context;
+    expect(context && !context.issued ? context.reason : "").toContain("approved sha256 sha-approved, now sha-edited");
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   APPROVAL_TEST_SLACK_OWNER_PHONE,
@@ -13,15 +13,17 @@ import { GRANT_REQUEST_TTL_MS, decideGrantRequest, requestGrant } from "../../pe
 import type { GrantApprovalChannelAdapter, ReachableContact } from "../../permissions/grant-requests/types.js";
 import { dbCreateAgent } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
-import { isAppHookEnabled } from "./bindings.js";
+import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
+import { appHookApprovedSha256, isAppHookEnabled } from "./bindings.js";
 import { buildAppHooksOnPlan } from "./owner-command.js";
+import { type AppPromptHookTraceEvent, withAppPromptHooks } from "./prompt-preamble.js";
 
 let stateDir: string;
 const oldCwd = process.cwd();
 const oldStateDir = process.env.RAVI_STATE_DIR;
 const nowMs = 1_000_000;
 
-function writeApp(command = "bun ./hook.ts"): string {
+function writeApp(command = "bun ./hook.ts", key?: { allow: string[] }): string {
   const dir = join(stateDir, "apps", "hookdemo");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, "ravi.app.json");
@@ -34,10 +36,10 @@ function writeApp(command = "bun ./hook.ts"): string {
       version: "1.0.0",
       description: "test",
       interfaces: { cli: { command } },
-      context: { allow: [] },
+      context: { allow: key?.allow ?? [] },
       permissions: { required: [], optional: [], mutating: [] },
       operations: { "hookdemo.hooks.prompt": { interface: "cli", command } },
-      hooks: { prompt: { operation: "hookdemo.hooks.prompt" } },
+      hooks: { prompt: { operation: "hookdemo.hooks.prompt", ...(key ? { context: true } : {}) } },
       health: {},
     }),
   );
@@ -113,6 +115,67 @@ describe("switching an app's prompt hook on from a turn", () => {
     expect(decided.outcome).toBe("failed");
     expect(decided.reason).toContain("changed after the request");
     expect(isAppHookEnabled("hookdemo", "nba", "prompt")).toBe(false);
+  });
+
+  it("shows the owner the key the hook asks for, its capabilities and that the turn bounds it (review of #1260, N1)", () => {
+    writeApp("bun ./hook.ts", { allow: ["execute:group:bases", "execute:group:sessions"] });
+    const plan = buildAppHooksOnPlan("hookdemo", "nba");
+    expect(plan.pins.context).toBe(true);
+    expect(plan.pins.contextAllow).toBe("execute:group:bases, execute:group:sessions");
+    for (const language of ["pt", "en"] as const) {
+      const card = describeOwnerPlan(plan, requester, language).lines.join("\n");
+      expect(card).toContain("execute:group:bases, execute:group:sessions");
+      expect(card).toContain(
+        language === "pt" ? "chave própria para chamar o Ravi ao vivo" : "its own key to call Ravi live",
+      );
+      expect(card).toContain(language === "pt" ? "nunca mais que o turno" : "never more than the turn");
+    }
+    writeApp();
+    const noKey = describeOwnerPlan(buildAppHooksOnPlan("hookdemo", "nba"), requester, "pt").lines.join("\n");
+    expect(noKey).toContain("não recebe chave");
+  });
+
+  it("a manifest changed after the approval runs the hook without a key until the owner approves it again (N2)", async () => {
+    const path = writeApp("bun ./hook.ts", { allow: ["execute:group:bases"] });
+    const first = buildAppHooksOnPlan("hookdemo", "nba");
+    expect(approve((await requestGrant({ plan: first, requester }, deps())).request.id).outcome).toBe("applied");
+    expect(appHookApprovedSha256("hookdemo", "nba", "prompt")).toBe(String(first.pins.manifestSha256));
+
+    const issued: string[] = [];
+    const traces: AppPromptHookTraceEvent[] = [];
+    const turn = async () =>
+      withAppPromptHooks(
+        { prompt: "oi", _runtimePrompt: "oi" } as RuntimeLaunchPrompt,
+        { agentId: "nba", sessionName: "nba-dm" },
+        {
+          run: async () => ({ ok: true, blocks: [], ms: 1 }),
+          issueKey: (input) => {
+            issued.push(input.appId);
+            return { ok: false, reason: "stub" };
+          },
+          isLoopTurn: () => false,
+          record: (event) => traces.push(event),
+        },
+      );
+    await turn();
+    expect(issued).toEqual(["hookdemo"]);
+
+    // The app widens what its key asks for after the approval: the hook still runs, but gets no key.
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replace('"execute:group:bases"', '"execute:group:bases","execute:group:sessions"'),
+    );
+    await turn();
+    expect(issued).toEqual(["hookdemo"]);
+    const last = traces.at(-1)?.context;
+    expect(last?.issued).toBe(false);
+    expect(last && !last.issued ? last.reason : "").toContain("the manifest changed after the hook was switched on");
+
+    // Asking again is not "already held", and the new approval brings the key back.
+    const second = buildAppHooksOnPlan("hookdemo", "nba");
+    expect(approve((await requestGrant({ plan: second, requester }, deps())).request.id).outcome).toBe("applied");
+    await turn();
+    expect(issued).toEqual(["hookdemo", "hookdemo"]);
   });
 
   it("refuses an app without a prompt hook and an unknown agent before anyone is asked", () => {

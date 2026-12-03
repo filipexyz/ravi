@@ -75,8 +75,18 @@ export function issueAppHookContextKey(
   deps: AppHookContextKeyDeps = {},
 ): AppHookContextKeyResult {
   const declared = input.app.manifest?.context?.allow;
-  const allow = Array.isArray(declared) ? declared.filter((entry): entry is string => typeof entry === "string") : [];
-  if (allow.length === 0) return noKey("the app declares no context.allow");
+  if (!Array.isArray(declared) || declared.length === 0) return noKey("the app declares no context.allow");
+  // Fails closed (review of #1260, N3): one entry that is not an explicit capability means no key at all, never a
+  // key cut to the entries that parsed. `ravi apps check` refuses such a manifest; this guards a manifest edited later.
+  const allow: string[] = [];
+  for (const [index, entry] of declared.entries()) {
+    if (typeof entry !== "string" || entry.includes("*") || !tryParseRaviAppCapability(entry)) {
+      return noKey(
+        `context.allow[${index}] (${JSON.stringify(entry)}) is not an explicit capability, so the hook gets no key; fix the manifest and check it with: ravi apps check ${input.appId}`,
+      );
+    }
+    allow.push(entry);
+  }
   const session = (deps.session ?? getSessionByName)(input.sessionName);
   if (!session) return noKey(`session ${input.sessionName} not found`);
 
@@ -105,7 +115,7 @@ export function issueAppHookContextKey(
   };
 
   // The ceiling: the app's own list, cut to what this turn can do. An entry the turn cannot grant is dropped, never
-  // widened; an entry that is not a capability is dropped too.
+  // widened.
   const granted: ContextCapability[] = [];
   const dropped: string[] = [];
   for (const entry of allow) {
@@ -163,11 +173,13 @@ export function isAppHookLineage(
     let record: ContextRecord | null;
     try {
       record = read(cursor);
-    } catch {
-      // no-cause: an unreadable lineage cannot prove a loop; the turn runs its hooks as usual.
-      return false;
+    } catch (error) {
+      // Fails closed (review of #1260, N4): a lineage that cannot be read cannot prove the turn is not a loop.
+      throw new Error(
+        `the context ${cursor} in the turn's origin could not be read: ${appHookErrorCause(error, "apps.hooks.loop_guard")}`,
+      );
     }
-    if (!record) return false;
+    if (!record) throw new Error(`the context ${cursor} in the turn's origin no longer exists`);
     if (record.kind === APP_HOOK_CONTEXT_KIND || record.metadata?.appHookAuthority) return true;
     const parent = record.metadata?.parentContextId;
     cursor = typeof parent === "string" ? parent : undefined;
@@ -176,7 +188,10 @@ export function isAppHookLineage(
   return Boolean(cursor);
 }
 
-/** Whether this turn was started by an app hook's key (directly or through its children). */
+/**
+ * Whether this turn was started by an app hook's key (directly or through its children). Throws when the origin's
+ * lineage cannot be read; the caller then runs no hook (the guard fails closed).
+ */
 export function isAppHookLoopTurn(
   prompt: RuntimeLaunchPrompt,
   read: (id: string) => ContextRecord | null = dbGetContext,

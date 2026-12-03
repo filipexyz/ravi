@@ -142,7 +142,7 @@ describe("app hook context key: never more than the turn", () => {
   it("drops every context.allow entry the turn cannot grant (no widening)", () => {
     const result = issueAppHookContextKey(
       {
-        app: app(["execute:group:bases", "admin:system:*"]),
+        app: app(["execute:group:bases", "admin:system:ravi"]),
         appId: "crm",
         agentId: agent.id,
         sessionName: SESSION,
@@ -154,10 +154,10 @@ describe("app hook context key: never more than the turn", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.key.capabilities).toEqual(["execute:group:bases"]);
-    expect(result.key.dropped).toEqual(["admin:system:*"]);
+    expect(result.key.dropped).toEqual(["admin:system:ravi"]);
     const child = resolveRuntimeContext(result.key.contextKey);
     expect(child?.kind).toBe(APP_HOOK_CONTEXT_KIND);
-    expect(canWithCapabilityContext(child!, "admin", "system", "*")).toBe(false);
+    expect(canWithCapabilityContext(child!, "admin", "system", "ravi")).toBe(false);
     expect(canWithCapabilityContext(child!, "execute", "group", "bases")).toBe(true);
     result.key.revoke();
   });
@@ -187,7 +187,7 @@ describe("app hook context key: never more than the turn", () => {
     let authorityId = "";
     const result = issueAppHookContextKey(
       {
-        app: app(["admin:system:*"]),
+        app: app(["admin:system:ravi"]),
         appId: "crm",
         agentId: agent.id,
         sessionName: SESSION,
@@ -304,6 +304,51 @@ describe("app hook loop guard", () => {
     const read = (id: string) => (chain[id] ? ({ contextId: id, ...chain[id] } as never) : null);
     expect(isAppHookLineage("c3", read)).toBe(true);
     expect(isAppHookLineage("c2", read)).toBe(true);
-    expect(isAppHookLineage("zz", read)).toBe(false);
+    // An origin it cannot read is not proof of "no loop": the guard throws and the caller runs no hook (N4).
+    expect(() => isAppHookLineage("zz", read)).toThrow("no longer exists");
+    expect(() =>
+      isAppHookLineage("c3", () => {
+        throw new Error("database is locked");
+      }),
+    ).toThrow("could not be read");
+    // A turn with no caller context has nothing to walk: not a loop.
+    expect(isAppHookLineage(undefined, read)).toBe(false);
+    // A clean chain that ends without a hook is not a loop.
+    const clean: Record<string, { kind: string; metadata: Record<string, unknown> }> = {
+      d2: { kind: "cli-runtime", metadata: { parentContextId: "d1" } },
+      d1: { kind: "turn-runtime", metadata: {} },
+    };
+    expect(
+      isAppHookLineage("d2", (id: string) => (clean[id] ? ({ contextId: id, ...clean[id] } as never) : null)),
+    ).toBe(false);
+  });
+
+  it("fails closed on a context.allow entry that is not an explicit capability (N3)", () => {
+    let issued = false;
+    for (const bad of ["admin:system:*", "not a capability", 42]) {
+      const result = issueAppHookContextKey(
+        {
+          app: app(["execute:group:bases", bad as string]),
+          appId: "crm",
+          agentId: agent.id,
+          sessionName: SESSION,
+          prompt: contactPrompt("c_1"),
+          timeoutMs: 1_500,
+        },
+        {
+          issueAuthority: () => {
+            issued = true;
+            return turnAuthority([cap("execute", "group", "bases")])();
+          },
+          resolveSource: () => undefined,
+        },
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.reason).toContain("context.allow[1]");
+      expect(result.reason).toContain("ravi apps check crm");
+    }
+    // Refused before any authority is borrowed.
+    expect(issued).toBe(false);
   });
 });

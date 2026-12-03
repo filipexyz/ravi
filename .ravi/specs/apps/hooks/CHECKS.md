@@ -37,6 +37,14 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
   trigger, a followup, a hook, a signal, a task automation, an observer rule, a new agent workspace and a break-glass
   grant end the same way, for a person held below a full-access agent (real turn derivation), a contact narrowed to its
   chat grants and a held relay; the operator's relay stays unheld. Mutant without the inherited marks fails.
+- `owner-command.test.ts` (review N1, N2): the card shows, in pt and en, that the hook gets its own key, the
+  `context.allow` it asks for and that the turn bounds it, or that it gets no key; approve, edit the manifest to ask for
+  more, and the hook runs without a key (trace reason) until a new approval, which is not "already held" (mutants:
+  card line removed, sha check off, `held` ignoring the sha: each fails).
+- `prompt-preamble.test.ts` / `context-key.test.ts` (review N3, N4): the loop guard skips with `APP_HOOK_SKIPPED` and
+  fails closed on an unreadable or missing lineage (mutants: preamble fail-open, lineage `return false`); a
+  `context.allow` entry that is a wildcard, malformed or not a string gives no key and no borrowed authority (mutant
+  keeping the rest fails).
 - `context-registry.test.ts` (review B1): every child kind (`app-hook`, `app-runtime`, `cli-runtime`) and its children
   are held exactly like the parent turn; caller metadata cannot drop or forge the marks (mutant letting it fails).
 - `app-hook-context-key.test.ts` (PR 6, full loop): on a real turn the hook, in its own process, resolves a live

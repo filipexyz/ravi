@@ -16,7 +16,7 @@ describe("app hook bindings", () => {
     expect(appPromptHooksOn("agent-a")).toBe(true);
     expect(isAppHookEnabled("crm", "agent-b", "prompt")).toBe(true);
     expect(listAppHookBindings({ agentId: "agent-a" })).toEqual([
-      { appId: "crm", agentId: "agent-a", hook: "prompt", enabledAt: 5, enabledBy: "operator" },
+      { appId: "crm", agentId: "agent-a", hook: "prompt", enabledAt: 5, enabledBy: "operator", manifestSha256: null },
     ]);
 
     expect(disableAppHooks({ appId: "crm", agentId: "agent-a" })).toBe(1);
