@@ -11,3 +11,9 @@
   through.
 - Mutants killed: bound check, pending-owner filter, group check, relay check,
   lockout, single-use update.
+- `src/permissions/source/no-owner.test.ts`: a pending owner counts (never "no owner"); a blocked owner does not;
+  an unreadable owner set is unknown and neither starts nor clears the clock; the clock starts once, ends at the
+  configured day, is cleared when an owner exists; a bad grace value is the default (0, negative, text, fraction,
+  over 365); a clock in the future is restarted; a failed write never throws.
+- `src/cli/commands/doctor.test.ts` ("installation owner presence"): ok with an owner; `warn` with the way to claim
+  during the grace period; `error` after it; unknown is a warning that says why.
