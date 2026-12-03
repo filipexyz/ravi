@@ -6744,6 +6744,54 @@ describe("Slack owner DM guard", () => {
     expect(listAccountPendingContacts(accountId)).toEqual([]);
   });
 
+  it("reads the owner claim before the cloud chat interception: a claim wins over a run's approval reply", async () => {
+    const { peerId } = seedContacts({ tagOwner: true });
+    dbRecordCloudChatApproval({
+      approvalId: "ab12cd34-0000-4000-8000-000000000003",
+      runId: "run_3",
+      sessionName: "ravi-hil",
+      agentName: "triage",
+      tool: "create_issue",
+      actorUserId: "user-peer",
+      actorContactId: peerId,
+      actorName: "Colleague",
+    });
+    const published: Array<{ sessionName: string }> = [];
+    const postMessage = mock(async (_input: Record<string, unknown>) => ({ ok: true, ts: "1713000000.000998" }));
+    const slack = service(routerConfig(), published, {
+      postMessage,
+      consumeOwnerClaim: () => ({
+        handled: true,
+        reply: "Pronto: você agora é a dona ou o dono desta instalação.",
+        result: { kind: "claimed", contactId: peerId, codeId: "occ_2" },
+      }),
+    });
+
+    await slack.handleEnvelope({
+      ...dm("Ev-claim-vs-cloud", "D0PEER", peerUser, "1713000000.000980"),
+      payload: {
+        type: "event_callback",
+        team_id: "T123",
+        event_id: "Ev-claim-vs-cloud",
+        event_time: 1_713_000_000,
+        event: {
+          type: "message",
+          channel: "D0PEER",
+          channel_type: "im",
+          user: peerUser,
+          text: "aprovar ab12cd",
+          ts: "1713000000.000980",
+        },
+      },
+    });
+
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage.mock.calls[0]?.[0]).toMatchObject({
+      text: "Pronto: você agora é a dona ou o dono desta instalação.",
+    });
+    expect(published).toHaveLength(0);
+  });
+
   it("does not offer a bot's message as a verified human sender of the owner claim", async () => {
     seedContacts({ tagOwner: true });
     const published: Array<{ sessionName: string }> = [];

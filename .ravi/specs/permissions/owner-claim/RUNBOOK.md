@@ -15,5 +15,5 @@
   nothing closes the DM yet.
 - The code is read at the channel before the DM policy, the route and the owner guard, so it works even on a line
   with DMs `closed` or `pairing`, or with no route for the sender. If the bot does not answer a correct code:
-  check that the message is only the code in a direct message and that a code is live (`ravi owner claim` issues one).
+  check that the message is only the code in a direct message and that a code is live (`ravi owner claim --execute` issues one; without `--execute` it only prints the plan).
 

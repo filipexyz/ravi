@@ -2173,31 +2173,6 @@ export class SlackSocketModeService {
       alternatePlatformUserIds: message.botId ? [message.botId] : [],
       senderKind: message.senderKind,
     });
-    if (
-      cloudChatActor.actorType === "contact" &&
-      cloudChatActor.contactId &&
-      (await interceptCloudChatMessage(
-        {
-          channel: "slack",
-          accountId: this.options.accountId,
-          instanceId,
-          chatId: message.channelId,
-          threadTs: message.thread.inboundThreadTs ?? null,
-          isGroup,
-          contactId: cloudChatActor.contactId,
-          text: promptText,
-        },
-        (text) =>
-          this.webClient.postMessage({
-            channel: message.channelId,
-            ...(message.thread.outboundThreadTs ? { threadTs: message.thread.outboundThreadTs } : {}),
-            text,
-          }),
-      ))
-    ) {
-      return;
-    }
-
     // The owner claim, before any route, policy or owner guard: a DM that a closed or pairing policy, a missing route or
     // the guard would hold for review still reaches the code (spec permissions/owner-claim). A DM thread is the same DM.
     // Only a person: another app's bot, or an identity that is an agent's, never becomes the owner.
@@ -2228,6 +2203,31 @@ export class SlackSocketModeService {
           error: error instanceof Error ? error.name : "unknown",
         });
       }
+      return;
+    }
+
+    if (
+      cloudChatActor.actorType === "contact" &&
+      cloudChatActor.contactId &&
+      (await interceptCloudChatMessage(
+        {
+          channel: "slack",
+          accountId: this.options.accountId,
+          instanceId,
+          chatId: message.channelId,
+          threadTs: message.thread.inboundThreadTs ?? null,
+          isGroup,
+          contactId: cloudChatActor.contactId,
+          text: promptText,
+        },
+        (text) =>
+          this.webClient.postMessage({
+            channel: message.channelId,
+            ...(message.thread.outboundThreadTs ? { threadTs: message.thread.outboundThreadTs } : {}),
+            text,
+          }),
+      ))
+    ) {
       return;
     }
 
