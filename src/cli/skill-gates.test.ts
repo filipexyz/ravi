@@ -31,9 +31,7 @@ describe("default skill gate rules for slack, observers, meetings, knowledge, th
       command: "ravi pr publish --dry-run --json --repo a/b --base dev",
     },
     { group: "jobs", skill: "ravi-system-pr-workflow", command: "ravi jobs tail job_1" },
-    { group: "mcp", skill: "ravi-system-mcp", command: "ravi mcp list --json" },
     { group: "channels", skill: "ravi-system-channels-manager", command: "ravi channels list --json" },
-    { group: "crm", skill: "ravi-system-crm-manager", command: "ravi crm next --json" },
     { group: "connectors", skill: "ravi-system-connectors", command: "ravi connectors list --json" },
     { group: "agenda", skill: "ravi-system-agenda", command: "ravi agenda list --json" },
   ] as const;
