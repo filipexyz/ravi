@@ -8,7 +8,17 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { semver } from "bun";
@@ -615,7 +625,14 @@ export function requestStagingRoot(ctx: StoreOperationContext = {}): string {
   return join(appStoreRoot(ctx.env), "requests");
 }
 
-const STAGED_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
+/**
+ * A request waits 10 minutes for the owner, so a staged copy older than an hour
+ * serves nobody. A copy is never removed when its request is applied: two
+ * pending requests can share it (same id, version and tree).
+ */
+export const STAGED_REQUEST_TTL_MS = 60 * 60 * 1000;
+/** At most this many staged copies at once; the oldest goes first. */
+export const STAGED_REQUEST_MAX = 20;
 
 /** A direct child folder of the staging root, never the root or anything outside it. */
 function isStagedCopy(dir: string, ctx: StoreOperationContext): boolean {
@@ -625,25 +642,46 @@ function isStagedCopy(dir: string, ctx: StoreOperationContext): boolean {
 }
 
 /**
- * Keep the verified files of an official install or update until the owner
- * decides. The copy is checked again by tree hash when it is used, so an edit
- * of the staging folder applies nothing. Copies older than a day are removed.
+ * Remove staged copies older than the TTL and, past the cap, the oldest ones
+ * (keeping room for `reserve` new ones). Runs when a copy is staged and when
+ * one is applied.
  */
-export function stageOfficialChange(prepared: PreparedChange, ctx: StoreOperationContext = {}): string {
+export function pruneStagedChanges(ctx: StoreOperationContext = {}, reserve = 0): void {
   const root = requestStagingRoot(ctx);
-  mkdirSync(root, { recursive: true });
+  if (!existsSync(root)) return;
   const cutoff = now(ctx).getTime() - STAGED_REQUEST_TTL_MS;
+  const kept: { full: string; mtimeMs: number }[] = [];
   for (const name of readdirSync(root)) {
     const full = join(root, name);
     try {
-      if (statSync(full).mtimeMs < cutoff) rmSync(full, { recursive: true, force: true });
+      const { mtimeMs } = statSync(full);
+      if (mtimeMs < cutoff) rmSync(full, { recursive: true, force: true });
+      else kept.push({ full, mtimeMs });
     } catch (error) {
       // A copy another process just removed is not a reason to refuse a new request.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
+  kept.sort((left, right) => left.mtimeMs - right.mtimeMs);
+  for (const entry of kept.slice(0, Math.max(0, kept.length - (STAGED_REQUEST_MAX - reserve)))) {
+    rmSync(entry.full, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Keep the verified files of an official install or update until the owner
+ * decides. The copy is checked again by tree hash when it is used, so an edit
+ * of the staging folder applies nothing. A copy asked again is touched, so its
+ * TTL counts from the newest request.
+ */
+export function stageOfficialChange(prepared: PreparedChange, ctx: StoreOperationContext = {}): string {
+  const root = requestStagingRoot(ctx);
+  mkdirSync(root, { recursive: true });
   const dir = stagedDirFor(prepared.plan, ctx);
+  pruneStagedChanges(ctx, existsSync(dir) ? 0 : 1);
   storePackage(prepared.files, dir, prepared.plan.treeHash);
+  const stamp = now(ctx);
+  utimesSync(dir, stamp, stamp);
   return dir;
 }
 
@@ -654,12 +692,6 @@ export function stagedDirFor(
 ): string {
   const safeVersion = plan.version.replace(/[^A-Za-z0-9._-]/g, "_");
   return join(requestStagingRoot(ctx), `${appIdFileName(plan.id)}-${safeVersion}-${plan.treeHash.slice(0, 12)}`);
-}
-
-/** Drop a staged copy after it was applied. */
-export function removeStagedChange(dir: string, ctx: StoreOperationContext = {}): void {
-  if (!isStagedCopy(dir, ctx)) return;
-  rmSync(dir, { recursive: true, force: true });
 }
 
 /**

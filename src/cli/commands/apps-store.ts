@@ -38,6 +38,7 @@ import { readReceipt } from "../../apps/store/receipts.js";
 import { trustApp } from "../../apps/trust.js";
 import type { AppInstallGrantPlan } from "../../permissions/grant-requests/types.js";
 import { appsOwnerRequestReturnSchema, failAppRequestPlan, sendAppOwnerRequest } from "../app-owner-request.js";
+import { grantRequester } from "../grant-requester.js";
 import { getAppManifest, normalizeAppId } from "../../apps/service.js";
 import {
   CONTRACT_EXIT_POLICY,
@@ -114,7 +115,7 @@ async function officialPlanForTurn(
   },
 ): Promise<AppInstallGrantPlan | { upToDate: true; id: string; version: string }> {
   try {
-    return await buildOfficialAppPlan(input);
+    return await buildOfficialAppPlan({ ...input, askedBy: grantRequester() });
   } catch (error) {
     if (error instanceof AppRequestPlanError) failAppRequestPlan(op, error, input.asJson);
     failStore(op, error, input.asJson);

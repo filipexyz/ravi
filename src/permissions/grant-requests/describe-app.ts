@@ -194,7 +194,9 @@ export function describeAppPlan(
           ...(code ? ["Atenção: este app roda comandos próprios (não só ravi), com a autoridade do operador."] : []),
           ...(plan.skipCooldown ? ["Atenção: pula a espera de 24 h depois da publicação desta versão."] : []),
           ...(dropped.length > 0
-            ? [`As permissões mudam: deixa de estar visível para ${dropped.join(", ")} até um novo pedido.`]
+            ? [
+                `As permissões mudam: todo agente que vê o app deixa de vê-lo até um novo pedido (no pedido: ${dropped.join(", ")}).`,
+              ]
             : []),
           allowAgents.length > 0
             ? `Fica visível para: ${allowAgents.join(", ")}.`
@@ -219,7 +221,11 @@ export function describeAppPlan(
           `Gains: ${list(plan.grantsAdded, "nothing new")}. Loses: ${list(plan.grantsRemoved, "nothing")}.`,
           ...(code ? ["Warning: this app runs its own commands (not only ravi), with the operator's authority."] : []),
           ...(plan.skipCooldown ? ["Warning: skips the 24-hour wait after this version was published."] : []),
-          ...(dropped.length > 0 ? [`Its grants change: ${dropped.join(", ")} stop seeing it until asked again.`] : []),
+          ...(dropped.length > 0
+            ? [
+                `Its grants change: every agent that sees it stops seeing it until asked again (when asked: ${dropped.join(", ")}).`,
+              ]
+            : []),
           allowAgents.length > 0 ? `Visible to: ${allowAgents.join(", ")}.` : "No new agent sees it.",
           ...(plan.trust ? ["It is also trusted in restricted turns (contacts' DMs)."] : []),
           origin === "folder"

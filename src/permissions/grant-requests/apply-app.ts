@@ -17,7 +17,7 @@ import {
   planRollback,
   prepareLocalInstall,
   prepareStagedOfficialChange,
-  removeStagedChange,
+  pruneStagedChanges,
   setExposure,
   type GrantsDiff,
   type StoreOperationContext,
@@ -217,7 +217,8 @@ export function applyAppInstallPlan(
         }
       }
       commitChange(prepared, { ...storeSourceForTest, env });
-      if (origin === "official") removeStagedChange(plan.sourceDir, { env });
+      // Another pending request may use the same staged copy: it stays until the TTL, and old ones go now.
+      if (origin === "official") pruneStagedChanges({ ...storeSourceForTest, env });
     }
   }
   const exposedTo = new Set(readReceipt(plan.appId, env)?.exposedTo ?? []);
