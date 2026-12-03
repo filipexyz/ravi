@@ -59,11 +59,13 @@ import {
   closeSlackThreadLifecycle,
   completeSlackThreadCreation,
   completeSlackThreadParentReturn,
+  failSlackThreadLifecycle,
   findSlackThreadLifecycleByChildRef,
   findSlackThreadLifecycleByChildSession,
   findSlackThreadLifecycleByParentAndProviderThread,
   findSlackThreadLifecycleByParentChatAndProviderThread,
   getSlackThreadLifecycle,
+  listLiveReviewThreadLifecycles,
   listPendingSlackThreadCreations,
   listPendingSlackThreadParentReturns,
   listSlackThreadLifecyclesByParent,
@@ -77,6 +79,14 @@ import {
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
 import { getLatestSessionTurn } from "../../session-trace/session-trace-db.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
+import { listHandoffs } from "../../handoffs/store.js";
+import {
+  reconcileReviewLiveness,
+  reviewFallbackKey,
+  type ReviewLivenessPorts,
+} from "../../handoffs/review-liveness.js";
+import { readReviewHealth, readReviewLivenessMinutes, recordReviewHealth } from "../../handoffs/review-runtime.js";
+import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
 import {
   claimThreadReturnNudge,
   decideThreadParentReturn,
@@ -365,9 +375,123 @@ export async function reconcileSlackThreadLifecycle(
     publishPrompt: dependencies.publishPrompt,
     publishOutbound: dependencies.publishOutbound ?? publishChannelOutboundJobDurably,
   });
+  // A review that never answers, or dies without a verdict, is reopened on the fallback runtime (review-liveness.ts).
+  try {
+    const liveness = await reconcileReviewLiveness(buildReviewLivenessPorts(dependencies));
+    failures += liveness.failures;
+    if (liveness.fallbacks > 0 || liveness.notified > 0) log.info("Reconciled review liveness", liveness);
+  } catch (error) {
+    failures++;
+    log.warn("Failed to reconcile review liveness", { error: errorMessage(error) });
+  }
   // One owner: the gateway's existing startup/30s reconciliation. Lists never call observeThreadTurn.
   failures += await reconcileThreadTurnHealth(dependencies);
   return { creations, parentReturns, failures };
+}
+
+/** Health is rewritten when it changes or once an hour, not on every 30 s tick of a thread that already concluded. */
+const REVIEW_HEALTH_REWRITE_MS = 60 * 60_000;
+
+function buildReviewLivenessPorts(
+  dependencies: SlackThreadLifecycleDependencies,
+): ReviewLivenessPorts<SlackThreadLifecycleRecord> {
+  const now = () => dependencies.now?.() ?? Date.now();
+  return {
+    now,
+    minutes: readReviewLivenessMinutes(),
+    listLive: () => listLiveReviewThreadLifecycles(),
+    readEvidence: (record) => {
+      const child = record.childSessionKey;
+      if (!child) return { assistantMessages: 0, turn: null, hasVerdict: false };
+      const row = getDb()
+        .prepare(
+          "SELECT COUNT(*) AS count FROM session_events WHERE session_key = ? AND event_type = 'assistant.message'",
+        )
+        .get(child) as { count: number };
+      const turn = getLatestSessionTurn(child);
+      return {
+        assistantMessages: row.count,
+        turn: turn ? { status: turn.status, completedAt: turn.completedAt } : null,
+        hasVerdict: listHandoffs({ childSessionKey: child, includeClosed: true }).length > 0,
+      };
+    },
+    authorRuntime: (record) => {
+      const author = record.initiatorSessionKey ? getSession(record.initiatorSessionKey) : null;
+      if (!author) return null;
+      const resolved = resolveEffectiveSessionRuntime({
+        session: author,
+        agent: getAgent(author.agentId) ?? loadRouterConfig().agents[author.agentId] ?? null,
+      });
+      // A runtime default is not the author's model: nothing says which model actually wrote the change.
+      return {
+        provider: resolved.provider.value,
+        model: resolved.model.source === "runtime_default" ? null : resolved.model.value,
+      };
+    },
+    fallbackExists: (record) =>
+      getSlackThreadLifecycle(
+        slackThreadRequestIdForKey(record.parentSessionKey, reviewFallbackKey(record.requestId)),
+      ) !== null,
+    openFallback: async ({ record, runtime, message, idempotencyKey }) => {
+      if (!record.initiatorSessionKey) return null;
+      const { SessionCommands } = await import("../../cli/commands/sessions.js");
+      return new SessionCommands().openReviewFallbackThread({
+        authorSessionKey: record.initiatorSessionKey,
+        message,
+        provider: runtime.provider,
+        model: runtime.model,
+        effort: runtime.effort,
+        idempotencyKey,
+      });
+    },
+    retire: async (record, reason) => {
+      if (record.childSessionKey) {
+        await closeSlackThreadRecord(record, `revisor substituído: ${reason}`, dependencies);
+        return;
+      }
+      failSlackThreadLifecycle({ requestId: record.requestId, reason: `review liveness: ${reason}`, now: now() });
+    },
+    notifyParent: async (record, text) => {
+      const parent = getSession(record.parentSessionKey);
+      if (!parent) return;
+      const messageId = `review-liveness:${record.requestId}`;
+      await publishChannelSessionPrompt(
+        {
+          sessionName: parent.name ?? parent.sessionKey,
+          action: "session.return",
+          principal: resolveChannelLifecyclePrincipal("session.return", record.childSessionKey, parent.agentId),
+          payload: {
+            prompt: buildSlackThreadParentNotice(
+              record,
+              "teve a revisão substituída pelo runtime.",
+              "Causa e troca",
+              text,
+            ),
+            _agentId: parent.agentId,
+            source: buildSlackThreadParentSource(record, record.providerThreadId),
+            deliveryBarrier: "after_response",
+            deliveryBarrierSource: "default",
+            _slackThreadLifecycle: {
+              eventId: messageId,
+              eventType: "thread.review_liveness",
+              requestId: record.requestId,
+              parentSessionKey: record.parentSessionKey,
+              ...(record.childSessionKey ? { childSessionKey: record.childSessionKey } : {}),
+              ...(record.childSessionName ? { childSessionName: record.childSessionName } : {}),
+            },
+          },
+          options: { messageId },
+        },
+        dependencies.publishPrompt,
+      );
+    },
+    recordHealth: (provider, ok, source, at) => {
+      const current = readReviewHealth(provider);
+      if (current && current.ok === ok && at - current.at < REVIEW_HEALTH_REWRITE_MS) return;
+      recordReviewHealth(provider, ok, source, at);
+    },
+    warn: (message, data) => log.warn(message, data),
+  };
 }
 
 /** Resolve authority from this physical attempt, never the session's later active context. */
@@ -2074,7 +2198,7 @@ export function buildSlackThreadCompletionSource(
   };
 }
 
-function buildSlackThreadParentSource(record: SlackThreadLifecycleRecord, providerThreadId: string): MessageTarget {
+function buildSlackThreadParentSource(record: SlackThreadLifecycleRecord, providerThreadId?: string): MessageTarget {
   const rootChat =
     (record.rootCanonicalChatId ? dbGetChat(record.rootCanonicalChatId) : null) ??
     dbFindChat({
@@ -2088,7 +2212,7 @@ function buildSlackThreadParentSource(record: SlackThreadLifecycleRecord, provid
     instanceId: record.instanceId,
     chatId: record.platformChatId,
     ...(rootChat ? { canonicalChatId: rootChat.id } : {}),
-    sourceMessageId: providerThreadId,
+    ...(providerThreadId ? { sourceMessageId: providerThreadId } : {}),
     actorType: "system",
     suppressPresence: true,
   };

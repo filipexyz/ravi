@@ -363,7 +363,7 @@ export function isRuntimeReviewBrief(prompt: string | null | undefined): boolean
 }
 
 /** The lens a brief asks for: what a verdict of this review has to declare. */
-function briefLens(prompt: string): ReviewLens | "single" {
+export function briefLens(prompt: string): ReviewLens | "single" {
   if (prompt.includes("lente de SEGURANÇA")) return "security";
   if (prompt.includes("lente de CORREÇÃO E SPEC")) return "correctness";
   return "single";

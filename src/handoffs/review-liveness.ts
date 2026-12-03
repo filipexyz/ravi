@@ -1,0 +1,225 @@
+import { briefLens, type ReviewLens } from "./review-dispatch.js";
+import { pickFallbackReviewerRuntime, type ReviewerRuntime } from "./review-runtime.js";
+
+/**
+ * Liveness of the review the runtime opened: a reviewer that never answers, or that dies without a verdict, must not
+ * hold a PR. The same review is then reopened on the fallback runtime, on the same SHA, with the real cause told to
+ * the parent. Two reviews of one SHA and lens never run at once, and a fallback never falls back again.
+ */
+/** The part of a thread's record this rule reads. The core names no channel: any thread store that has these fits. */
+export interface ReviewThreadRecord {
+  requestId: string;
+  status: string;
+  createdAt: number;
+  initialPrompt?: string;
+  providerOverride?: string;
+  modelOverride?: string;
+  childSessionKey?: string;
+  initiatorSessionKey?: string;
+  parentSessionKey: string;
+}
+
+export const REVIEW_SMOKE_PREFIX = "Smoke de revisão: ";
+export const REVIEW_FALLBACK_MARKER = "Revisão reaberta pelo runtime";
+
+export type ReviewThreadKind = "review" | "smoke";
+
+export function reviewThreadKind(prompt: string | undefined): ReviewThreadKind | null {
+  if (prompt?.startsWith("Revisão independente: ")) return "review";
+  if (prompt?.startsWith(REVIEW_SMOKE_PREFIX)) return "smoke";
+  return null;
+}
+
+/** The fallback brief says why it exists; it marks the review that must not fall back a second time. */
+export function isFallbackReviewPrompt(prompt: string | undefined): boolean {
+  return !!prompt && prompt.includes(REVIEW_FALLBACK_MARKER);
+}
+
+/** The idempotency key of the fallback for one original review: at most one, however many ticks see the failure. */
+export function reviewFallbackKey(originalRequestId: string): string {
+  return `review-fallback:${originalRequestId}`;
+}
+
+/** What names one review: PR, short SHA and lens. The title line is the brief's first line. */
+export function reviewIdentity(prompt: string | undefined): string | null {
+  const title = /^Revisão independente: (\S+) #(\d+) @ ([0-9a-f]{7,40})/.exec(prompt ?? "");
+  if (!title) return null;
+  const lens = briefLens(prompt ?? "");
+  return `${title[1]}#${title[2]}@${title[3]}:${lens}`;
+}
+
+export interface ReviewEvidence {
+  /** Assistant messages the thread produced. */
+  assistantMessages: number;
+  /** The latest turn of the child session, when it ever had one. */
+  turn: { status: string; completedAt: number | null } | null;
+  /** The reviewer reported a verdict: a handoff of its own exists. */
+  hasVerdict: boolean;
+}
+
+export type ReviewLivenessState =
+  | { state: "ok" }
+  | { state: "concluded" }
+  | { state: "stalled"; cause: string }
+  | { state: "failed"; cause: string };
+
+const TERMINAL_FAILURES = new Set(["interrupted", "aborted", "failed", "timeout"]);
+
+/** Pure: is this review alive, finished, silent past its limit, or dead without a verdict. */
+export function decideReviewLiveness(input: {
+  now: number;
+  createdAt: number;
+  closed: boolean;
+  minutes: number;
+  kind: ReviewThreadKind;
+  evidence: ReviewEvidence;
+}): ReviewLivenessState {
+  const { evidence } = input;
+  // A smoke has no verdict to report: a completed turn is its answer.
+  const finished =
+    input.kind === "smoke" ? input.closed || evidence.turn?.status === "complete" : input.closed || evidence.hasVerdict;
+  if (finished) return { state: "concluded" };
+  if (evidence.turn && evidence.turn.completedAt !== null && TERMINAL_FAILURES.has(evidence.turn.status))
+    return { state: "failed", cause: `the reviewer's turn ended ${evidence.turn.status} without a verdict` };
+  if (evidence.assistantMessages === 0 && input.now - input.createdAt >= input.minutes * 60_000)
+    return {
+      state: "stalled",
+      cause: `no assistant message in ${input.minutes} min (${evidence.turn ? `turn ${evidence.turn.status}` : "no turn started"})`,
+    };
+  return { state: "ok" };
+}
+
+export interface ReviewLivenessPorts<R extends ReviewThreadRecord = ReviewThreadRecord> {
+  now: () => number;
+  minutes: number;
+  listLive: () => R[];
+  readEvidence: (record: R) => ReviewEvidence;
+  /** The author's model, from the session that asked for the review. */
+  authorRuntime: (record: R) => { provider: string | null; model: string | null } | null;
+  /** The fallback row already opened for this review, if any. */
+  fallbackExists: (record: R) => boolean;
+  openFallback: (input: {
+    record: R;
+    runtime: ReviewerRuntime;
+    message: string;
+    idempotencyKey: string;
+  }) => Promise<{ requestId: string } | null>;
+  /** Stop the replaced reviewer: closes a started thread, fails one that never started. */
+  retire: (record: R, reason: string) => Promise<void>;
+  notifyParent: (record: R, text: string) => Promise<void>;
+  recordHealth: (provider: string, ok: boolean, source: string, now: number) => void;
+  warn?: (message: string, data: Record<string, unknown>) => void;
+}
+
+export interface ReviewLivenessResult {
+  fallbacks: number;
+  notified: number;
+  failures: number;
+}
+
+export function buildFallbackBrief(prompt: string, input: { cause: string; from: string; to: string }): string {
+  return [
+    prompt.trimEnd(),
+    "",
+    `${REVIEW_FALLBACK_MARKER}: o primeiro revisor (${input.from}) não concluiu (${input.cause}). Esta é a mesma revisão, no mesmo SHA, em ${input.to}; revise você mesma e termine com o REGISTRO como indicado acima.`,
+  ].join("\n");
+}
+
+/**
+ * One pass over the live reviews and smokes. A stalled or dead review is reopened once on the fallback runtime and
+ * its parent told why; a smoke only records the provider's health. Never throws for one thread: a failure on a
+ * thread is counted and the next one still runs.
+ */
+export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
+  ports: ReviewLivenessPorts<R>,
+): Promise<ReviewLivenessResult> {
+  const result: ReviewLivenessResult = { fallbacks: 0, notified: 0, failures: 0 };
+  const now = ports.now();
+  const records = ports.listLive();
+  const judged = records.flatMap((record) => {
+    const kind = reviewThreadKind(record.initialPrompt);
+    if (!kind) return [];
+    const liveness = decideReviewLiveness({
+      now,
+      createdAt: record.createdAt,
+      closed: record.status === "closed",
+      minutes: ports.minutes,
+      kind,
+      evidence: ports.readEvidence(record),
+    });
+    return [{ record, kind, liveness }];
+  });
+
+  for (const { record, kind, liveness } of judged) {
+    try {
+      const provider = record.providerOverride ?? null;
+      if (liveness.state === "concluded") {
+        if (provider && provider !== "claude") ports.recordHealth(provider, true, kind, now);
+        continue;
+      }
+      if (liveness.state === "ok") continue;
+      if (provider && provider !== "claude") ports.recordHealth(provider, false, `${kind}: ${liveness.cause}`, now);
+
+      const from = `${provider ?? "claude"}/${record.modelOverride ?? "default"}`;
+      if (kind === "smoke") {
+        await ports.retire(record, liveness.cause);
+        await ports.notifyParent(
+          record,
+          `O smoke de ${from} falhou: ${liveness.cause}. ${provider ?? "esse provider"} não será usado como revisor até um smoke ou uma revisão dele concluir.`,
+        );
+        result.notified++;
+        continue;
+      }
+
+      const identity = reviewIdentity(record.initialPrompt);
+      const lens = (record.initialPrompt ? briefLens(record.initialPrompt) : "single") as ReviewLens | "single";
+      const peerAlive = judged.some(
+        (other) =>
+          other.record.requestId !== record.requestId &&
+          other.kind === "review" &&
+          reviewIdentity(other.record.initialPrompt) === identity &&
+          (other.liveness.state === "ok" || other.liveness.state === "concluded"),
+      );
+      const author = ports.authorRuntime(record);
+      const runtime = author ? pickFallbackReviewerRuntime(author, lens === "single" ? null : lens) : null;
+      let outcome: string;
+      if (isFallbackReviewPrompt(record.initialPrompt)) {
+        outcome =
+          "esta já era a revisão de fallback: não abro uma terceira; é decisão sua (revisão por mão ou nova tentativa).";
+      } else if (peerAlive || ports.fallbackExists(record)) {
+        outcome = "já existe outra revisão deste SHA e lente em andamento; não abro duas ao mesmo tempo.";
+      } else if (!runtime) {
+        outcome = "não sei o modelo do autor, então não escolho outro revisor sozinho; despache à mão.";
+      } else {
+        const to = `${runtime.provider}/${runtime.model}`;
+        const opened = await ports.openFallback({
+          record,
+          runtime,
+          message: buildFallbackBrief(record.initialPrompt ?? "", { cause: liveness.cause, from, to }),
+          idempotencyKey: reviewFallbackKey(record.requestId),
+        });
+        if (opened) {
+          result.fallbacks++;
+          outcome = `reaberta no mesmo SHA em ${to} (thread ${opened.requestId}).`;
+        } else {
+          outcome = `tentei reabrir em ${to} e não consegui; despache à mão.`;
+          result.failures++;
+        }
+      }
+      await ports.retire(record, liveness.cause);
+      await ports.notifyParent(
+        record,
+        `A revisão ${identity ?? record.requestId} em ${from} não concluiu: ${liveness.cause}. ${outcome}`,
+      );
+      result.notified++;
+    } catch (error) {
+      result.failures++;
+      // One broken thread does not stop the pass; the cause is logged, not swallowed.
+      ports.warn?.("Review liveness failed for a thread", {
+        requestId: record.requestId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return result;
+}

@@ -302,8 +302,6 @@ import {
   isFullSha,
   isRuntimeReviewBrief,
   parsePullRequestRef,
-  pickLensReviewerRuntime,
-  pickReviewerRuntime,
   pullRequestFollowedHere,
   readPullClosure,
   readReviewEvidence,
@@ -318,6 +316,12 @@ import {
   type ReviewTarget,
 } from "../../handoffs/review-dispatch.js";
 import { describeHandoff } from "../../handoffs/reconcile.js";
+import { reviewFallbackKey } from "../../handoffs/review-liveness.js";
+import {
+  pickConfiguredReviewerRuntime,
+  readReviewHealth,
+  readReviewRuntimeConfig,
+} from "../../handoffs/review-runtime.js";
 import {
   buildThreadHandoffPrompt,
   markThreadHandoffDelivered,
@@ -803,6 +807,8 @@ const slackThreadReportReturnSchema = z
               .optional(),
             // Why the PR is high risk: the paths or removed checks that made two lenses open (at most 8).
             riskReasons: z.array(z.string()).optional(),
+            // Why the configured reviewer runtime was not used and the Claude default ran instead.
+            runtimeNote: z.string().optional(),
           })
           .strict(),
         z.object({ status: z.literal("skipped"), reason: z.string() }).strict(),
@@ -8958,6 +8964,9 @@ export class SessionCommands {
     } else if (reviewDispatch) {
       reportText = `${reportText}\nRevisão não despachada pelo runtime: ${reviewDispatch.reason}.`;
     }
+    if (reviewDispatch?.status === "dispatched" && reviewDispatch.runtimeNote) {
+      reportText = `${reportText}\nRevisor no padrão Claude: ${reviewDispatch.runtimeNote}.`;
+    }
     try {
       result = await reportSlackThreadProgress(session, reportText, undefined, { awaiting: Boolean(awaitingKind) });
     } catch (error) {
@@ -9059,6 +9068,7 @@ export class SessionCommands {
           publishPending: boolean;
         }>;
         riskReasons?: string[];
+        runtimeNote?: string;
       }
     | { status: "skipped"; reason: string }
   > {
@@ -9085,8 +9095,18 @@ export class SessionCommands {
         };
       }
       const key = reviewThreadKey(target);
-      const existing = getSlackThreadLifecycle(
-        slackThreadRequestIdForKey(slackThreadParentSessionKey(session.sessionKey), key),
+      // A review the runtime reopened on the fallback runtime stands in for the original that never answered.
+      const effectiveRow = (row: ReturnType<typeof getSlackThreadLifecycle>) =>
+        row
+          ? (getSlackThreadLifecycle(
+              slackThreadRequestIdForKey(
+                slackThreadParentSessionKey(session.sessionKey),
+                reviewFallbackKey(row.requestId),
+              ),
+            ) ?? row)
+          : row;
+      const existing = effectiveRow(
+        getSlackThreadLifecycle(slackThreadRequestIdForKey(slackThreadParentSessionKey(session.sessionKey), key)),
       );
       if (existing) {
         const replay = replayedReviewDecision(existing.status);
@@ -9108,7 +9128,9 @@ export class SessionCommands {
       const parentKey = slackThreadParentSessionKey(session.sessionKey);
       const lensRows = REVIEW_LENSES.map((lens) => ({
         lens,
-        row: getSlackThreadLifecycle(slackThreadRequestIdForKey(parentKey, reviewThreadKey(target, lens))),
+        row: effectiveRow(
+          getSlackThreadLifecycle(slackThreadRequestIdForKey(parentKey, reviewThreadKey(target, lens))),
+        ),
       }));
       if (lensRows.every((entry) => entry.row)) {
         for (const entry of lensRows) {
@@ -9144,6 +9166,10 @@ export class SessionCommands {
       // A PR that touches permissions, credentials, approvals, context, hooks, the network edge or signing, or that
       // removes a check, is read through two lenses by two reviewers on the same SHA. A file list that cannot be
       // read counts as high: the cost is one more review, the alternative is to review the riskiest change once.
+      const reviewConfig = readReviewRuntimeConfig();
+      const reviewHealth =
+        reviewConfig.provider && reviewConfig.provider !== "claude" ? readReviewHealth(reviewConfig.provider) : null;
+      const runtimeNotes = new Set<string>();
       const risk = await readReviewRisk(target, reviewGithubRead()).catch((error) => ({
         level: "high" as const,
         reasons: [`file list not read (${error instanceof Error ? error.message : String(error)}); both lenses open`],
@@ -9173,10 +9199,13 @@ export class SessionCommands {
             });
             continue;
           }
-          const lensReviewer = pickLensReviewerRuntime(
-            { provider: author.provider.value, model: authorModel },
-            entry.lens,
-          );
+          const lensReviewer = pickConfiguredReviewerRuntime({
+            author: { provider: author.provider.value, model: authorModel },
+            lens: entry.lens,
+            config: reviewConfig,
+            health: reviewHealth,
+            now: Date.now(),
+          });
           if (!lensReviewer)
             return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
           const queuedLens = await this.queueThread({
@@ -9203,6 +9232,7 @@ export class SessionCommands {
             model: lensReviewer.model,
             publishPending: queuedLens.payload.publishPending,
           });
+          if (lensReviewer.reason) runtimeNotes.add(lensReviewer.reason);
         }
         const first = lenses[0]!;
         return {
@@ -9215,9 +9245,15 @@ export class SessionCommands {
           gate: { name: gate.name, checkRunId: gate.checkRunId, completedAt: gate.completedAt },
           lenses,
           riskReasons: risk.reasons,
+          ...(runtimeNotes.size ? { runtimeNote: [...runtimeNotes].join("; ") } : {}),
         };
       }
-      const reviewer = pickReviewerRuntime({ provider: author.provider.value, model: authorModel });
+      const reviewer = pickConfiguredReviewerRuntime({
+        author: { provider: author.provider.value, model: authorModel },
+        config: reviewConfig,
+        health: reviewHealth,
+        now: Date.now(),
+      });
       if (!reviewer)
         return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
       const queued = await this.queueThread({
@@ -9244,6 +9280,7 @@ export class SessionCommands {
         model: reviewer.model,
         publishPending: queued.payload.publishPending,
         gate: { name: gate.name, checkRunId: gate.checkRunId, completedAt: gate.completedAt },
+        ...(reviewer.reason ? { runtimeNote: reviewer.reason } : {}),
       };
     } catch (error) {
       return { status: "skipped", reason: error instanceof Error ? error.message : String(error) };
@@ -9320,6 +9357,30 @@ export class SessionCommands {
         console.log(handoff.status === "open" ? line : `${line} — ${handoff.status}: ${handoff.ackReason ?? ""}`);
       }
     return payload;
+  }
+
+  /**
+   * Opens the thread of a review the runtime reopens on the fallback runtime (no command: the daemon's review
+   * liveness rule calls it). Same machinery as `create-thread`, from the author's session, with a key that makes
+   * the reopening happen once however many ticks see the failure.
+   */
+  async openReviewFallbackThread(input: {
+    authorSessionKey: string;
+    message: string;
+    provider: string;
+    model: string;
+    effort: string;
+    idempotencyKey: string;
+  }): Promise<{ requestId: string } | null> {
+    const queued = await this.queueThread({
+      message: input.message,
+      provider: input.provider,
+      model: input.model,
+      effort: input.effort,
+      sessionOverride: input.authorSessionKey,
+      idempotencyKey: input.idempotencyKey,
+    });
+    return queued ? { requestId: queued.payload.requestId } : null;
   }
 
   @Command({
