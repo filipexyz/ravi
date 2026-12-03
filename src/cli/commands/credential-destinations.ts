@@ -18,6 +18,7 @@ import { REMOTE_CREDENTIAL_WRITER_PYTHON } from "../../credentials/remote/writer
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { buildCommand } from "../../utils/pagination.js";
 import { ContractError, contractDryRun, contractFail } from "../agent-contract.js";
+import { CliExpectedError } from "../expected-error.js";
 import { Arg, CliOnly, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { decodeListCursor, encodeListCursor, parseListLimit } from "../listing.js";
 
@@ -186,8 +187,15 @@ function render<T>(payload: T, asJson: boolean | undefined, text: string): T {
   return payload;
 }
 
+function callerSshConfigPath(config: string | undefined): string {
+  return resolveCallerPath(config ?? join(homedir(), ".ssh", "config"), "read");
+}
+
 function failDestination(op: string, error: unknown, asJson?: boolean): never {
   if (error instanceof ContractError) throw error;
+  // The caller's file authority says why a path is refused (the permission and the path boundary): that is not
+  // config text, so the cause stays visible instead of becoming DESTINATION_OPERATION_FAILED.
+  if (error instanceof CliExpectedError && error.code === "PERMISSION_DENIED") throw error;
   // no-cause: config and filesystem diagnostics can contain untrusted config text or private key coordinates; expose only typed codes.
   const code =
     error instanceof DestinationCliInputError || error instanceof RemoteDestinationError
@@ -239,7 +247,7 @@ export class CredentialDestinationsCommands {
   ) {
     const op = "credentials destinations discover";
     try {
-      const aliases = this.deps.discover(this.deps.readConfig(config ?? join(homedir(), ".ssh", "config")));
+      const aliases = this.deps.discover(this.deps.readConfig(callerSshConfigPath(config)));
       return render(
         { aliases },
         asJson,
@@ -315,7 +323,7 @@ export class CredentialDestinationsCommands {
         throw new DestinationCliInputError("DESTINATION_METADATA_REQUIRED");
       }
       const candidate = this.deps
-        .discover(this.deps.readConfig(config ?? join(homedir(), ".ssh", "config")))
+        .discover(this.deps.readConfig(callerSshConfigPath(config)))
         .find((item) => item.alias === sshAlias);
       if (!candidate) throw new DestinationCliInputError("DESTINATION_ALIAS_NOT_FOUND", 1);
       const input = this.deps.validate({

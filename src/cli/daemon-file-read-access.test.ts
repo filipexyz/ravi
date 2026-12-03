@@ -20,6 +20,9 @@ import { AppsIndexCommands, AppsStoreCommands } from "./commands/apps-store.js";
 import { AudioCommands } from "./commands/audio.js";
 import { BridgeCommands } from "./commands/bridge.js";
 import { MediaCommands } from "./commands/media.js";
+import { SlackCommands } from "./commands/slack.js";
+import { CredentialDestinationsCommands } from "./commands/credential-destinations.js";
+import { SdkOpenApiCommands } from "./commands/sdk.js";
 import { StickerCommands } from "./commands/stickers.js";
 import { TranscribeCommands } from "./commands/transcribe.js";
 import { runWithContext, type ToolContext } from "./context.js";
@@ -226,6 +229,44 @@ describe("daemon-side file reads follow the caller's file authority", () => {
       runWithContext(turn(), () => new BridgeCommands().enroll(operatorFile, true, true)),
     );
     expect(enroll.code).toBe("PERMISSION_DENIED");
+  });
+
+  it("refuses slack canvas-create --markdown-file, sdk openapi check --against and credentials destinations discover --config of an operator file to a turn without Read", async () => {
+    const canvas = await failure(() =>
+      runWithContext(heldNoRead(), () =>
+        new SlackCommands().canvasCreate(
+          undefined,
+          undefined,
+          undefined,
+          operatorFile,
+          undefined,
+          undefined,
+          false,
+          true,
+          false,
+        ),
+      ),
+    );
+    expect(canvas.message).toContain("use:tool:Read");
+    const sdk = await failure(() =>
+      runWithContext(heldNoRead(), () => new SdkOpenApiCommands().check(operatorFile, false)),
+    );
+    expect(sdk.message).toContain("use:tool:Read");
+    let configRead = false;
+    const destinations = new CredentialDestinationsCommands({
+      readConfig: () => {
+        configRead = true;
+        return "";
+      },
+      discover: () => [],
+    } as never);
+    const refused = await failure(() => runWithContext(heldNoRead(), () => destinations.discover(operatorFile, true)));
+    expect(refused.message).toContain("use:tool:Read");
+    expect(configRead).toBe(false);
+    // The default ~/.ssh/config is the operator's file too: refused with no --config at all.
+    const defaulted = await failure(() => runWithContext(heldNoRead(), () => destinations.discover(undefined, true)));
+    expect(defaulted.message).toContain("use:tool:Read");
+    expect(configRead).toBe(false);
   });
 
   it("does not narrow the operator", async () => {
