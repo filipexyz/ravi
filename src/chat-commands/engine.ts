@@ -431,6 +431,11 @@ function defaultDescribeRuntime(session: SessionEntry, config: RouterConfig): st
   }
 }
 
+/** Interrupts the running turn of a session (the same request `stop` sends). */
+export async function interruptSessionTurn(session: SessionEntry): Promise<RuntimeControlResult> {
+  return defaultInterrupt(session);
+}
+
 async function defaultInterrupt(session: SessionEntry): Promise<RuntimeControlResult> {
   const reply = await requestReply<{ result?: RuntimeControlResult }>(
     CHAT_COMMAND_RUNTIME_CONTROL_TOPIC,

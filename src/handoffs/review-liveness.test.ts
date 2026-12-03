@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test";
 import {
   buildFallbackBrief,
   decideReviewLiveness,
+  fallbackOrigin,
+  isRuntimeReviewRecord,
   isFallbackReviewPrompt,
   reconcileReviewLiveness,
   reviewFallbackKey,
@@ -113,7 +115,7 @@ describe("reviewer runtime configuration", () => {
 });
 
 const evidence = (over: Partial<ReviewEvidence> = {}): ReviewEvidence => ({
-  assistantMessages: 0,
+  lastActivityAt: null,
   turn: null,
   hasVerdict: false,
   ...over,
@@ -125,19 +127,47 @@ describe("review liveness decision", () => {
   it("a reviewer silent past the limit is stalled, and one inside it is still ok", () => {
     expect(decideReviewLiveness({ ...base, evidence: evidence() })).toMatchObject({ state: "stalled" });
     expect(decideReviewLiveness({ ...base, createdAt: NOW - 7 * MIN, evidence: evidence() })).toEqual({ state: "ok" });
-    expect(decideReviewLiveness({ ...base, evidence: evidence({ assistantMessages: 1 }) })).toEqual({ state: "ok" });
+    expect(decideReviewLiveness({ ...base, evidence: evidence({ lastActivityAt: NOW - MIN }) })).toEqual({
+      state: "ok",
+    });
   });
 
-  it("a turn that ended interrupted or failed without a verdict is dead at once, even inside the limit", () => {
-    for (const status of ["interrupted", "aborted", "failed", "timeout"]) {
+  it("a failed or timed-out turn without a verdict is dead at once, even inside the limit", () => {
+    for (const status of ["failed", "timeout"]) {
       expect(
         decideReviewLiveness({
           ...base,
           createdAt: NOW - MIN,
-          evidence: evidence({ assistantMessages: 2, turn: { status, completedAt: NOW - 10 } }),
+          evidence: evidence({ lastActivityAt: NOW - 20, turn: { status, completedAt: NOW - 10 } }),
         }),
       ).toMatchObject({ state: "failed", cause: expect.stringContaining(status) });
     }
+  });
+
+  it("an interrupted or aborted turn waits for its resume (a restart, a new message) before it counts as dead", () => {
+    for (const status of ["interrupted", "aborted"]) {
+      const turn = (completedAt: number) => evidence({ lastActivityAt: NOW - MIN, turn: { status, completedAt } });
+      expect(decideReviewLiveness({ ...base, createdAt: NOW - 2 * MIN, evidence: turn(NOW - 4 * MIN) })).toEqual({
+        state: "ok",
+      });
+      expect(decideReviewLiveness({ ...base, createdAt: NOW - 2 * MIN, evidence: turn(NOW - 6 * MIN) })).toMatchObject({
+        state: "failed",
+        cause: expect.stringContaining(status),
+      });
+    }
+  });
+
+  it("a reviewer that works through tool calls and says nothing is alive: only silence of every kind stalls it", () => {
+    const working = (lastActivityAt: number) =>
+      decideReviewLiveness({
+        ...base,
+        createdAt: NOW - 40 * MIN,
+        evidence: evidence({ lastActivityAt, turn: { status: "running", completedAt: null } }),
+      });
+    expect(working(NOW - 30_000)).toEqual({ state: "ok" });
+    // It paused longer than a mute reviewer is allowed, but not longer than the quiet a working one gets.
+    expect(working(NOW - 12 * MIN)).toEqual({ state: "ok" });
+    expect(working(NOW - 16 * MIN)).toMatchObject({ state: "stalled", cause: expect.stringContaining("15 min") });
   });
 
   it("a verdict or a closed thread concludes; a turn that failed after the verdict does not matter", () => {
@@ -156,7 +186,7 @@ describe("review liveness decision", () => {
       decideReviewLiveness({
         ...base,
         kind: "smoke",
-        evidence: evidence({ assistantMessages: 1, turn: { status: "complete", completedAt: NOW } }),
+        evidence: evidence({ lastActivityAt: NOW, turn: { status: "complete", completedAt: NOW } }),
       }),
     ).toEqual({ state: "concluded" });
     expect(decideReviewLiveness({ ...base, kind: "smoke", evidence: evidence() })).toMatchObject({ state: "stalled" });
@@ -203,6 +233,7 @@ function world(records: ReviewThreadRecord[], evidenceOf: Record<string, ReviewE
   const log = {
     opened: [] as Array<{ from: string; provider: string; model: string; message: string; key: string }>,
     retired: [] as Array<{ id: string; reason: string }>,
+    order: [] as string[],
     notices: [] as string[],
     health: [] as Array<{ provider: string; ok: boolean; source: string }>,
   };
@@ -211,10 +242,11 @@ function world(records: ReviewThreadRecord[], evidenceOf: Record<string, ReviewE
     now: () => NOW,
     minutes: 8,
     listLive: () => records.filter((r) => !log.retired.some((x) => x.id === r.requestId)),
-    readEvidence: (r) => evidenceOf[r.requestId] ?? evidence({ assistantMessages: 1 }),
+    readEvidence: (r) => evidenceOf[r.requestId] ?? evidence({ lastActivityAt: NOW - MIN }),
     authorRuntime: () => ({ provider: "claude", model: "claude-opus-5-5" }),
     fallbackExists: (r) => opened.has(reviewFallbackKey(r.requestId)),
     openFallback: async ({ record: r, runtime, message, idempotencyKey }) => {
+      log.order.push(`open:${r.requestId}`);
       opened.add(idempotencyKey);
       log.opened.push({
         from: r.requestId,
@@ -233,7 +265,11 @@ function world(records: ReviewThreadRecord[], evidenceOf: Record<string, ReviewE
       records.push(next);
       return { requestId: next.requestId };
     },
+    stop: async (r) => {
+      log.order.push(`stop:${r.requestId}`);
+    },
     retire: async (r, reason) => {
+      log.order.push(`retire:${r.requestId}`);
       log.retired.push({ id: r.requestId, reason });
     },
     notifyParent: async (_r, text) => {
@@ -261,11 +297,11 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     expect(w.log.opened[0]!.message).toContain("Revisão independente: filipexyz/ravi #1262 @ aaaaaaa");
     expect(isFallbackReviewPrompt(w.log.opened[0]!.message)).toBe(true);
     expect(w.log.retired).toEqual([
-      { id: dead.requestId, reason: expect.stringContaining("no assistant message in 8 min") },
+      { id: dead.requestId, reason: expect.stringContaining("no sign of work in 8 min") },
     ]);
     expect(w.log.notices[0]).toContain("codex/gpt-6-astra");
     expect(w.log.notices[0]).toContain("claude/sonnet");
-    expect(w.log.notices[0]).toContain("no assistant message in 8 min");
+    expect(w.log.notices[0]).toContain("no sign of work in 8 min");
     expect(w.log.health[0]).toMatchObject({ provider: "codex", ok: false });
 
     // The next tick sees the fallback alive and the original gone: nothing is opened twice.
@@ -277,7 +313,10 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
   it("a provider that interrupts: a dead turn without a verdict reopens at once, without waiting the limit", async () => {
     const r = record({ createdAt: NOW - MIN });
     const w = world([r], {
-      [r.requestId]: evidence({ assistantMessages: 3, turn: { status: "interrupted", completedAt: NOW - 5 } }),
+      [r.requestId]: evidence({
+        lastActivityAt: NOW - 6 * MIN,
+        turn: { status: "interrupted", completedAt: NOW - 6 * MIN },
+      }),
     });
     const result = await reconcileReviewLiveness(w.ports);
     expect(result.fallbacks).toBe(1);
@@ -321,7 +360,12 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
 
   it("a fallback that also dies is not reopened a third time: the parent is told and decides", async () => {
     const dead = record({
-      initialPrompt: buildFallbackBrief(prompt(), { cause: "x", from: "codex/y", to: "claude/sonnet" }),
+      initialPrompt: buildFallbackBrief(prompt(), {
+        cause: "x",
+        from: "codex/y",
+        to: "claude/sonnet",
+        origin: "slack-thread:orig",
+      }),
     });
     const w = world([dead], { [dead.requestId]: evidence() });
     const result = await reconcileReviewLiveness(w.ports);
@@ -352,8 +396,8 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     const good = record({ createdAt: NOW - MIN });
     const claude = record({ providerOverride: "claude", modelOverride: "sonnet" });
     const w = world([good, claude], {
-      [good.requestId]: evidence({ assistantMessages: 4, hasVerdict: true }),
-      [claude.requestId]: evidence({ assistantMessages: 4, hasVerdict: true }),
+      [good.requestId]: evidence({ lastActivityAt: NOW, hasVerdict: true }),
+      [claude.requestId]: evidence({ lastActivityAt: NOW, hasVerdict: true }),
     });
     await reconcileReviewLiveness(w.ports);
     expect(w.log.health).toEqual([{ provider: "codex", ok: true, source: "review" }]);
@@ -364,7 +408,7 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     const ok = record({ initialPrompt: "Smoke de revisão: codex/gpt-6-astra\nResponda OK." });
     const dead = record({ initialPrompt: "Smoke de revisão: codex/gpt-6-astra\nResponda OK." });
     const w = world([ok, dead], {
-      [ok.requestId]: evidence({ assistantMessages: 1, turn: { status: "complete", completedAt: NOW } }),
+      [ok.requestId]: evidence({ lastActivityAt: NOW, turn: { status: "complete", completedAt: NOW } }),
       [dead.requestId]: evidence(),
     });
     const result = await reconcileReviewLiveness(w.ports);
@@ -372,6 +416,38 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     expect(w.log.opened).toHaveLength(0);
     expect(w.log.health.map((h) => h.ok)).toEqual([true, false]);
     expect(w.log.notices[0]).toContain("smoke");
+  });
+
+  it("the replaced reviewer is stopped first, then the fallback opens, then the old thread closes: never two running", async () => {
+    const dead = record();
+    const w = world([dead], { [dead.requestId]: evidence() });
+    await reconcileReviewLiveness(w.ports);
+    expect(w.log.order).toEqual([`stop:${dead.requestId}`, `open:${dead.requestId}`, `retire:${dead.requestId}`]);
+  });
+
+  it("a reviewer that cannot be stopped is left alone: nothing opens beside a live turn, nothing is closed", async () => {
+    const dead = record();
+    const w = world([dead], { [dead.requestId]: evidence() });
+    w.ports.stop = async () => {
+      throw new Error("RUNTIME_CONTROL_FAILED");
+    };
+    const warnings: string[] = [];
+    w.ports.warn = (m) => warnings.push(m);
+    const result = await reconcileReviewLiveness(w.ports);
+    expect(result).toMatchObject({ fallbacks: 0, failures: 1 });
+    expect(w.log.opened).toHaveLength(0);
+    expect(w.log.retired).toHaveLength(0);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("a reviewer that only makes tool calls for 40 minutes is never replaced", async () => {
+    const r = record({ createdAt: NOW - 40 * MIN });
+    const w = world([r], {
+      [r.requestId]: evidence({ lastActivityAt: NOW - 20_000, turn: { status: "running", completedAt: null } }),
+    });
+    const result = await reconcileReviewLiveness(w.ports);
+    expect(result).toMatchObject({ fallbacks: 0, notified: 0 });
+    expect(w.log.order).toEqual([]);
   });
 
   it("one broken thread does not stop the pass", async () => {
@@ -402,5 +478,62 @@ describe("review thread identity", () => {
     expect(reviewThreadKind(prompt())).toBe("review");
     expect(reviewThreadKind("Smoke de revisão: codex/x")).toBe("smoke");
     expect(reviewThreadKind("Faça X")).toBeNull();
+  });
+});
+
+describe("which threads are the runtime's own reviews", () => {
+  const idFor = (parent: string, key: string) => `id(${parent}|${key})`;
+  const sha = "b".repeat(40);
+  const brief = (extra = "") =>
+    `Revisão independente: filipexyz/ravi #1262 @ bbbbbbb\nVOCÊ É A REVISORA desta PR\n- SHA a revisar: ${sha}${extra}`;
+
+  it("the request id derived from the brief's own PR, SHA and lens marks the runtime's review", () => {
+    const key = `review:filipexyz/ravi#1262@${sha}`;
+    expect(
+      isRuntimeReviewRecord({ requestId: idFor("p", key), parentSessionKey: "p", initialPrompt: brief() }, idFor),
+    ).toBe(true);
+    expect(
+      isRuntimeReviewRecord(
+        {
+          requestId: idFor("p", `${key}:security`),
+          parentSessionKey: "p",
+          initialPrompt: brief("\nlente de SEGURANÇA"),
+        },
+        idFor,
+      ),
+    ).toBe(true);
+  });
+
+  it("a thread a person titled like a review is not the runtime's: random id, another SHA, another lens", () => {
+    const key = `review:filipexyz/ravi#1262@${sha}`;
+    const ask = (requestId: string, initialPrompt: string) =>
+      isRuntimeReviewRecord({ requestId, parentSessionKey: "p", initialPrompt }, idFor);
+    expect(ask("slack-thread:uuid-1234", brief())).toBe(false);
+    expect(ask(idFor("p", `review:filipexyz/ravi#1262@${"c".repeat(40)}`), brief())).toBe(false);
+    expect(ask(idFor("p", `${key}:security`), brief())).toBe(false);
+    expect(ask(idFor("p", key), "Qualquer outra thread")).toBe(false);
+    expect(ask(idFor("other-parent", key), brief())).toBe(false);
+  });
+
+  it("a reopened review is the runtime's only when its id derives from the original it names", () => {
+    const fallback = buildFallbackBrief(brief(), {
+      cause: "x",
+      from: "codex/y",
+      to: "claude/sonnet",
+      origin: "orig-1",
+    });
+    const ask = (requestId: string, initialPrompt: string) =>
+      isRuntimeReviewRecord({ requestId, parentSessionKey: "p", initialPrompt }, idFor);
+    expect(ask(idFor("p", reviewFallbackKey("orig-1")), fallback)).toBe(true);
+    expect(ask(idFor("p", reviewFallbackKey("orig-2")), fallback)).toBe(false);
+    expect(ask("slack-thread:uuid-1234", fallback)).toBe(false);
+  });
+
+  it("a reopened review inherits the origin of the original and nothing more", () => {
+    expect(fallbackOrigin({ initiatorContextId: "ctx_1", requestedBy: "Luís" })).toEqual({
+      initiatorContextId: "ctx_1",
+      requestedBy: "Luís",
+    });
+    expect(fallbackOrigin({})).toEqual({});
   });
 });

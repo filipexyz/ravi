@@ -81,10 +81,14 @@ import { getLatestSessionTurn } from "../../session-trace/session-trace-db.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
 import { listHandoffs } from "../../handoffs/store.js";
 import {
+  fallbackOrigin,
+  isRuntimeReviewRecord,
   reconcileReviewLiveness,
   reviewFallbackKey,
+  reviewThreadKind,
   type ReviewLivenessPorts,
 } from "../../handoffs/review-liveness.js";
+import { RUNTIME_NO_ACTIVE_TURN, RUNTIME_SESSION_NOT_ACTIVE } from "../../runtime/runtime-control-errors.js";
 import { readReviewHealth, readReviewLivenessMinutes, recordReviewHealth } from "../../handoffs/review-runtime.js";
 import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
 import {
@@ -399,18 +403,27 @@ function buildReviewLivenessPorts(
   return {
     now,
     minutes: readReviewLivenessMinutes(),
-    listLive: () => listLiveReviewThreadLifecycles(),
+    // Only what the runtime itself opened (its request id is the one derived from the brief) or a smoke: a thread a
+    // person titled like a review is none of this rule's business.
+    listLive: () =>
+      listLiveReviewThreadLifecycles().filter(
+        (record) =>
+          reviewThreadKind(record.initialPrompt) === "smoke" ||
+          isRuntimeReviewRecord(record, slackThreadRequestIdForKey),
+      ),
     readEvidence: (record) => {
       const child = record.childSessionKey;
-      if (!child) return { assistantMessages: 0, turn: null, hasVerdict: false };
+      if (!child) return { lastActivityAt: null, turn: null, hasVerdict: false };
       const row = getDb()
         .prepare(
-          "SELECT COUNT(*) AS count FROM session_events WHERE session_key = ? AND event_type = 'assistant.message'",
+          `SELECT MAX(timestamp) AS last FROM session_events WHERE session_key = ?
+             AND event_type IN ('adapter.request','tool.start','tool.end','assistant.message','runtime.status',
+               'response.emitted','delivery.delivered')`,
         )
-        .get(child) as { count: number };
+        .get(child) as { last: number | null };
       const turn = getLatestSessionTurn(child);
       return {
-        assistantMessages: row.count,
+        lastActivityAt: row.last,
         turn: turn ? { status: turn.status, completedAt: turn.completedAt } : null,
         hasVerdict: listHandoffs({ childSessionKey: child, includeClosed: true }).length > 0,
       };
@@ -438,11 +451,24 @@ function buildReviewLivenessPorts(
       return new SessionCommands().openReviewFallbackThread({
         authorSessionKey: record.initiatorSessionKey,
         message,
+        ...fallbackOrigin(record),
         provider: runtime.provider,
         model: runtime.model,
         effort: runtime.effort,
         idempotencyKey,
       });
+    },
+    stop: async (record) => {
+      const child = record.childSessionKey ? getSession(record.childSessionKey) : null;
+      if (!child) return;
+      // Only a turn still running needs an interrupt; asking the runtime about an idle session proves nothing.
+      const turn = getLatestSessionTurn(child.sessionKey);
+      if (!turn || turn.completedAt !== null) return;
+      const { interruptSessionTurn } = await import("../../chat-commands/engine.js");
+      const result = await interruptSessionTurn(child);
+      // Nothing running, or the session already gone, is the state we want.
+      if (result.ok || result.code === RUNTIME_NO_ACTIVE_TURN || result.code === RUNTIME_SESSION_NOT_ACTIVE) return;
+      throw new Error(`could not interrupt the replaced reviewer's turn: ${result.code ?? "RUNTIME_CONTROL_FAILED"}`);
     },
     retire: async (record, reason) => {
       if (record.childSessionKey) {

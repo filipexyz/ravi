@@ -300,7 +300,6 @@ import {
   formatPullRequestHandoffRef,
   replayedReviewDecision,
   isFullSha,
-  isRuntimeReviewBrief,
   parsePullRequestRef,
   pullRequestFollowedHere,
   readPullClosure,
@@ -316,7 +315,7 @@ import {
   type ReviewTarget,
 } from "../../handoffs/review-dispatch.js";
 import { describeHandoff } from "../../handoffs/reconcile.js";
-import { reviewFallbackKey } from "../../handoffs/review-liveness.js";
+import { isRuntimeReviewRecord, reviewFallbackKey } from "../../handoffs/review-liveness.js";
 import {
   pickConfiguredReviewerRuntime,
   readReviewHealth,
@@ -8230,6 +8229,8 @@ export class SessionCommands {
     sessionOverride,
     idempotencyKey,
     from,
+    initiatorContextId,
+    requestedBy: requestedByOverride,
   }: {
     message: string;
     model?: string;
@@ -8240,6 +8241,9 @@ export class SessionCommands {
     idempotencyKey?: string;
     /** Earlier thread the new one follows from; its context is appended to the first message. */
     from?: string;
+    /** A thread reopened by the daemon carries the origin of the one it replaces (no turn is running to ask). */
+    initiatorContextId?: string;
+    requestedBy?: string;
   }) {
     let initialMessage = decodeLiteralLineBreaks(message).trim();
     if (!initialMessage) {
@@ -8317,7 +8321,7 @@ export class SessionCommands {
     // agent default while `--model` was measured against a different runtime.
     const inheritedProvider = creationTarget.parentSession.runtimeProviderOverride?.trim() || undefined;
     const resolvedProvider = normalizedProvider ?? inheritedProvider;
-    const requestedBy = resolveSlackThreadRequester();
+    const requestedBy = requestedByOverride ?? resolveSlackThreadRequester();
 
     // A call whose outcome the caller lost (a timeout, an interrupted turn, a retry after an error) repeats
     // itself. The same request must then come back, not a second thread: with a key it is the request that key
@@ -8395,7 +8399,7 @@ export class SessionCommands {
       rootCanonicalChatId: creationTarget.rootCanonicalChatId,
       initialPrompt: initialMessage,
       requestedBy,
-      initiatorContextId: getContext()?.contextId,
+      initiatorContextId: initiatorContextId ?? getContext()?.contextId,
       ...(creationTarget.origin ? { origin: creationTarget.origin } : {}),
       modelOverride: normalizedModel,
       providerOverride: resolvedProvider,
@@ -8884,9 +8888,12 @@ export class SessionCommands {
     // merge, and with the record line the parent copies into the PR body. A review opened in the old format does not
     // count. This is the flow's discipline, not a gate: nothing here is a CI check.
     if (awaitingKind === "merge") {
-      const reviewBrief = findSlackThreadLifecycleByChildSession(session.sessionKey)?.initialPrompt;
-      if (isRuntimeReviewBrief(reviewBrief)) {
-        const problem = reviewMergeReportProblem(reviewBrief!, reportText, ref ?? null);
+      // Only a review the runtime itself opened is checked: its request id is the one derived from its own brief. A review
+      // a person opened by hand (the lens model main uses while the dispatch is still the old one) carries a title and
+      // nothing else, and is not refused.
+      const reviewRecord = findSlackThreadLifecycleByChildSession(session.sessionKey);
+      if (reviewRecord && isRuntimeReviewRecord(reviewRecord, slackThreadRequestIdForKey)) {
+        const problem = reviewMergeReportProblem(reviewRecord.initialPrompt ?? "", reportText, ref ?? null);
         if (problem) throw new CliExpectedError(problem, "REVIEW_RECORD_REQUIRED", 2);
       }
     }
@@ -9371,8 +9378,13 @@ export class SessionCommands {
     model: string;
     effort: string;
     idempotencyKey: string;
+    /** The original review's own origin: the reopened review never has more authority than the one it replaces. */
+    initiatorContextId?: string;
+    requestedBy?: string;
   }): Promise<{ requestId: string } | null> {
     const queued = await this.queueThread({
+      initiatorContextId: input.initiatorContextId,
+      requestedBy: input.requestedBy,
       message: input.message,
       provider: input.provider,
       model: input.model,

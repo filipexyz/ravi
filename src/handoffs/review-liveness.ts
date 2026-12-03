@@ -1,4 +1,4 @@
-import { briefLens, type ReviewLens } from "./review-dispatch.js";
+import { briefLens, reviewThreadKey, type ReviewLens } from "./review-dispatch.js";
 import { pickFallbackReviewerRuntime, type ReviewerRuntime } from "./review-runtime.js";
 
 /**
@@ -8,6 +8,8 @@ import { pickFallbackReviewerRuntime, type ReviewerRuntime } from "./review-runt
  */
 /** The part of a thread's record this rule reads. The core names no channel: any thread store that has these fits. */
 export interface ReviewThreadRecord {
+  initiatorContextId?: string;
+  requestedBy?: string;
   requestId: string;
   status: string;
   createdAt: number;
@@ -40,6 +42,41 @@ export function reviewFallbackKey(originalRequestId: string): string {
   return `review-fallback:${originalRequestId}`;
 }
 
+/**
+ * Whether the runtime itself opened this thread as a review. The title is free text anyone can type, so it proves
+ * nothing: the record's request id must be the one the runtime derives from the brief's own PR, SHA and lens (or, for a
+ * reopened review, from the original it names). A review a person opened by hand with the same title is not checked,
+ * not watched and not replaced.
+ */
+export function isRuntimeReviewRecord(
+  record: Pick<ReviewThreadRecord, "requestId" | "initialPrompt" | "parentSessionKey">,
+  requestIdForKey: (parentSessionKey: string, key: string) => string,
+): boolean {
+  const prompt = record.initialPrompt;
+  if (reviewThreadKind(prompt) !== "review" || !prompt) return false;
+  if (isFallbackReviewPrompt(prompt)) {
+    const origin = /\(origem (\S+)\)/.exec(prompt)?.[1];
+    return !!origin && record.requestId === requestIdForKey(record.parentSessionKey, reviewFallbackKey(origin));
+  }
+  const title = /^Revisão independente: (\S+) #(\d+) @ /.exec(prompt);
+  const sha = /- SHA a revisar: ([0-9a-f]{40})/.exec(prompt)?.[1];
+  if (!title || !sha) return false;
+  const lens = briefLens(prompt);
+  const key = reviewThreadKey({ repo: title[1]!, pr: Number(title[2]), sha }, lens === "single" ? undefined : lens);
+  return record.requestId === requestIdForKey(record.parentSessionKey, key);
+}
+
+/** What a reopened review inherits from the one it replaces: no turn is running to ask, and it never gains authority. */
+export function fallbackOrigin(record: Pick<ReviewThreadRecord, "initiatorContextId" | "requestedBy">): {
+  initiatorContextId?: string;
+  requestedBy?: string;
+} {
+  return {
+    ...(record.initiatorContextId ? { initiatorContextId: record.initiatorContextId } : {}),
+    ...(record.requestedBy ? { requestedBy: record.requestedBy } : {}),
+  };
+}
+
 /** What names one review: PR, short SHA and lens. The title line is the brief's first line. */
 export function reviewIdentity(prompt: string | undefined): string | null {
   const title = /^Revisão independente: (\S+) #(\d+) @ ([0-9a-f]{7,40})/.exec(prompt ?? "");
@@ -49,8 +86,11 @@ export function reviewIdentity(prompt: string | undefined): string | null {
 }
 
 export interface ReviewEvidence {
-  /** Assistant messages the thread produced. */
-  assistantMessages: number;
+  /**
+   * When the child session last showed any sign of work (a request, a tool call and its result, a message, a status).
+   * A reviewer that reads the diff through tool calls and says nothing is working; only silence of every kind counts.
+   */
+  lastActivityAt: number | null;
   /** The latest turn of the child session, when it ever had one. */
   turn: { status: string; completedAt: number | null } | null;
   /** The reviewer reported a verdict: a handoff of its own exists. */
@@ -63,7 +103,16 @@ export type ReviewLivenessState =
   | { state: "stalled"; cause: string }
   | { state: "failed"; cause: string };
 
-const TERMINAL_FAILURES = new Set(["interrupted", "aborted", "failed", "timeout"]);
+/** A failed or timed-out turn is dead at once. */
+const DEAD_TURN_STATUSES = new Set(["failed", "timeout"]);
+/**
+ * An interrupted or aborted turn may be a restart or a new message about to resume it, so it counts only after the
+ * restart-recovery window passes with nothing new.
+ */
+const INTERRUPTED_TURN_STATUSES = new Set(["interrupted", "aborted"]);
+export const REVIEW_INTERRUPTED_GRACE_MS = 5 * 60_000;
+/** A reviewer that already worked may pause between tools for longer than a mute one is allowed to stay mute. */
+export const REVIEW_ACTIVE_QUIET_MIN_MINUTES = 15;
 
 /** Pure: is this review alive, finished, silent past its limit, or dead without a verdict. */
 export function decideReviewLiveness(input: {
@@ -79,12 +128,25 @@ export function decideReviewLiveness(input: {
   const finished =
     input.kind === "smoke" ? input.closed || evidence.turn?.status === "complete" : input.closed || evidence.hasVerdict;
   if (finished) return { state: "concluded" };
-  if (evidence.turn && evidence.turn.completedAt !== null && TERMINAL_FAILURES.has(evidence.turn.status))
-    return { state: "failed", cause: `the reviewer's turn ended ${evidence.turn.status} without a verdict` };
-  if (evidence.assistantMessages === 0 && input.now - input.createdAt >= input.minutes * 60_000)
+  const turn = evidence.turn;
+  if (turn && turn.completedAt !== null) {
+    if (DEAD_TURN_STATUSES.has(turn.status))
+      return { state: "failed", cause: `the reviewer's turn ended ${turn.status} without a verdict` };
+    if (INTERRUPTED_TURN_STATUSES.has(turn.status) && input.now - turn.completedAt >= REVIEW_INTERRUPTED_GRACE_MS)
+      return {
+        state: "failed",
+        cause: `the reviewer's turn ended ${turn.status} without a verdict and nothing resumed it in ${REVIEW_INTERRUPTED_GRACE_MS / 60_000} min`,
+      };
+  }
+  const worked = evidence.lastActivityAt !== null;
+  const quietMinutes = worked ? Math.max(input.minutes, REVIEW_ACTIVE_QUIET_MIN_MINUTES) : input.minutes;
+  const quietSince = Math.max(input.createdAt, evidence.lastActivityAt ?? 0);
+  if (input.now - quietSince >= quietMinutes * 60_000)
     return {
       state: "stalled",
-      cause: `no assistant message in ${input.minutes} min (${evidence.turn ? `turn ${evidence.turn.status}` : "no turn started"})`,
+      cause: worked
+        ? `no sign of work in ${quietMinutes} min (${turn ? `turn ${turn.status}` : "no turn"})`
+        : `no sign of work in ${input.minutes} min (${turn ? `turn ${turn.status}` : "no turn started"})`,
     };
   return { state: "ok" };
 }
@@ -104,6 +166,8 @@ export interface ReviewLivenessPorts<R extends ReviewThreadRecord = ReviewThread
     message: string;
     idempotencyKey: string;
   }) => Promise<{ requestId: string } | null>;
+  /** Interrupt the replaced reviewer's running turn, so it never runs beside its replacement. Throws when it cannot. */
+  stop: (record: R) => Promise<void>;
   /** Stop the replaced reviewer: closes a started thread, fails one that never started. */
   retire: (record: R, reason: string) => Promise<void>;
   notifyParent: (record: R, text: string) => Promise<void>;
@@ -117,11 +181,14 @@ export interface ReviewLivenessResult {
   failures: number;
 }
 
-export function buildFallbackBrief(prompt: string, input: { cause: string; from: string; to: string }): string {
+export function buildFallbackBrief(
+  prompt: string,
+  input: { cause: string; from: string; to: string; origin: string },
+): string {
   return [
     prompt.trimEnd(),
     "",
-    `${REVIEW_FALLBACK_MARKER}: o primeiro revisor (${input.from}) não concluiu (${input.cause}). Esta é a mesma revisão, no mesmo SHA, em ${input.to}; revise você mesma e termine com o REGISTRO como indicado acima.`,
+    `${REVIEW_FALLBACK_MARKER} (origem ${input.origin}): o primeiro revisor (${input.from}) não concluiu (${input.cause}). Esta é a mesma revisão, no mesmo SHA, em ${input.to}; revise você mesma e termine com o REGISTRO como indicado acima.`,
   ].join("\n");
 }
 
@@ -159,6 +226,9 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
       }
       if (liveness.state === "ok") continue;
       if (provider && provider !== "claude") ports.recordHealth(provider, false, `${kind}: ${liveness.cause}`, now);
+      // The replaced reviewer stops first: a thread closed while its turn still runs would work beside its replacement.
+      // A stop that fails leaves everything as it is for the next tick; nothing is reopened beside a live turn.
+      await ports.stop(record);
 
       const from = `${provider ?? "claude"}/${record.modelOverride ?? "default"}`;
       if (kind === "smoke") {
@@ -195,7 +265,12 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
         const opened = await ports.openFallback({
           record,
           runtime,
-          message: buildFallbackBrief(record.initialPrompt ?? "", { cause: liveness.cause, from, to }),
+          message: buildFallbackBrief(record.initialPrompt ?? "", {
+            cause: liveness.cause,
+            from,
+            to,
+            origin: record.requestId,
+          }),
           idempotencyKey: reviewFallbackKey(record.requestId),
         });
         if (opened) {

@@ -91,7 +91,7 @@ let sendSlackThreadError: unknown = null;
 let sentSlackThreadDeadlines: Array<number | undefined> = [];
 const closedSlackThreads: Array<{ session: Record<string, unknown>; returnResult?: string }> = [];
 const reportedSlackThreads: Array<{ session: Record<string, unknown>; message: string }> = [];
-let childThreadLifecycle: { parentSessionKey: string; initialPrompt?: string } | null = null;
+let childThreadLifecycle: { parentSessionKey: string; initialPrompt?: string; requestId?: string } | null = null;
 const sentSlackThreadMessages: Array<{
   parentSession: Record<string, unknown>;
   ref: string;
@@ -4134,7 +4134,15 @@ describe("SessionCommands attach hints", () => {
       `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=${lens} sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}.md`;
 
     // A reviewer in the lens format: refused without the record line, with another lens or another SHA.
-    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: brief("security") };
+    // The runtime's own review: its request id is the one derived from the brief's PR, SHA and lens.
+    const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
+    const { reviewThreadKey } = await import("../../handoffs/review-dispatch.js");
+    const own = (lens?: "security" | "correctness") => ({
+      parentSessionKey: parentKey,
+      initialPrompt: brief(lens),
+      requestId: slackThreadRequestIdForKey(parentKey, reviewThreadKey({ repo: "filipexyz/ravi", pr: 938, sha }, lens)),
+    });
+    childThreadLifecycle = own("security");
     await expect(merge("MERGEÁVEL")).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
     await expect(merge(record("correção e spec"))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
     await expect(merge(record("segurança", "b".repeat(40)))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
@@ -4145,11 +4153,15 @@ describe("SessionCommands attach hints", () => {
     await acknowledgeHandoffById(delivered.handoff.id, "test reset");
 
     // The review opened in the old format (no lenses) does not count, even with a perfect record line.
-    childThreadLifecycle = {
-      parentSessionKey: parentKey,
-      initialPrompt: brief().replace("L1. TRIAGEM", "L1. triagem"),
-    };
+    childThreadLifecycle = { ...own(), initialPrompt: brief().replace("L1. TRIAGEM", "L1. triagem") };
     await expect(merge(record("única"))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+
+    // A review a person opened by hand (the lens model, while the dispatch is still the old one) carries the title
+    // and a random request id: it is not the runtime's, so its merge wait is not refused.
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: brief(), requestId: "slack-thread:uuid-1" };
+    const manual = (await merge("MERGEÁVEL (revisão manual por lentes)")) as Record<string, any>;
+    expect(manual.handoff).toMatchObject({ kind: "merge", status: "open" });
+    await acknowledgeHandoffById(manual.handoff.id, "test reset");
 
     // A thread that is not a reviewer is not touched: its merge wait needs no record line.
     childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
@@ -4157,7 +4169,7 @@ describe("SessionCommands attach hints", () => {
     expect(plain.handoff).toMatchObject({ kind: "merge", status: "open" });
     await acknowledgeHandoffById(plain.handoff.id, "test reset");
     // A reviewer that waits on instruction (NOT MERGEÁVEL) needs no record line either.
-    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: brief() };
+    childThreadLifecycle = own();
     const notMergeable = (await new SessionCommands().report(
       "NÃO MERGEÁVEL: B1",
       undefined,
