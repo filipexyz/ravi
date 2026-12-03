@@ -696,10 +696,11 @@ export class AppsStoreCommands {
           { asJson },
         );
       }
-      const { receipt, changed } = setExposure(normalized, agent, true);
+      const agentId = agent.trim();
+      const { receipt, changed } = setExposure(normalized, agentId, true);
       // A fresh allow starts the hooks the preview showed: an old "switch off" does not outlive it.
-      clearAppHookMutes({ appId: receipt.id, agentId: agent });
-      const payload = { id: receipt.id, agent, changed, exposedTo: receipt.exposedTo };
+      clearAppHookMutes({ appId: receipt.id, agentId });
+      const payload = { id: receipt.id, agent: agentId, changed, exposedTo: receipt.exposedTo };
       if (asJson) printJson(payload);
       else console.log(`${receipt.id} is visible to ${receipt.exposedTo.join(", ")}.`);
       return payload;

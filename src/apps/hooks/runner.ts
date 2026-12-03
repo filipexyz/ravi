@@ -11,6 +11,7 @@ import { resolveRaviAppCommand } from "../command.js";
 import { readScriptSource } from "../script-operation.js";
 import { AppScriptError, runAppScript } from "../script-sandbox.js";
 import { errorDiagnostic, redactDiagnosticText } from "../../utils/error-diagnostic.js";
+import { getRaviStateDir } from "../../utils/paths.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import {
   APP_HOOK_PROCESS_ENV,
@@ -65,6 +66,15 @@ export function buildAppHookEnv(source: NodeJS.ProcessEnv, home: string): NodeJS
   env.HOME = home;
   env[APP_HOOK_PROCESS_ENV] = "1";
   return env;
+}
+
+/**
+ * The env of a hook that holds its own key (PR 6): the allowlisted env plus that key and the installation's state
+ * directory. HOME is the app's folder, so without `RAVI_STATE_DIR` a `ravi` command in the hook would look for the
+ * state under the app and never find its own key. Nothing else is added: no turn identity, no credential.
+ */
+export function keyedAppHookEnv(source: NodeJS.ProcessEnv, home: string, contextKey: string): NodeJS.ProcessEnv {
+  return { ...buildAppHookEnv(source, home), RAVI_CONTEXT_KEY: contextKey, RAVI_STATE_DIR: getRaviStateDir(source) };
 }
 
 interface RawRun {
@@ -320,7 +330,15 @@ type HookFailure = Extract<AppPromptHookOutcome, { ok: false }>;
 async function runHookProcess(
   app: RaviAppManifestRecord,
   operationId: string,
-  input: { stdin: string; timeoutMs: number; maxStdoutBytes: number; env?: NodeJS.ProcessEnv; now?: () => number },
+  input: {
+    stdin: string;
+    timeoutMs: number;
+    maxStdoutBytes: number;
+    env?: NodeJS.ProcessEnv;
+    now?: () => number;
+    /** The hook's own key (PR 6, prompt hook only), set only when it was issued; never the turn's. */
+    contextKey?: string;
+  },
 ): Promise<{ ok: true; stdout: string; ms: number } | HookFailure> {
   const now = input.now ?? Date.now;
   const startedAt = now();
@@ -353,7 +371,9 @@ async function runHookProcess(
   }
   const run = await spawnHook(invocation.executable, invocation.argv, {
     cwd: dirname(app.path),
-    env: buildAppHookEnv(input.env ?? process.env, dirname(app.path)),
+    env: input.contextKey
+      ? keyedAppHookEnv(input.env ?? process.env, dirname(app.path), input.contextKey)
+      : buildAppHookEnv(input.env ?? process.env, dirname(app.path)),
     stdin: input.stdin,
     timeoutMs: input.timeoutMs,
     maxStdoutBytes: input.maxStdoutBytes,
@@ -408,7 +428,12 @@ export async function runAppPromptHook(
   app: RaviAppManifestRecord,
   hook: AppPromptHookDeclaration,
   request: AppPromptHookRequest,
-  options: { env?: NodeJS.ProcessEnv; now?: () => number } = {},
+  options: {
+    env?: NodeJS.ProcessEnv;
+    now?: () => number;
+    /** The hook's own key (PR 6), set only when the hook asked for one and it was issued; never the turn's. */
+    contextKey?: string;
+  } = {},
 ): Promise<AppPromptHookOutcome> {
   const now = options.now ?? Date.now;
   // A script hook runs in the QuickJS sandbox, not as a command (spec apps/hooks).
@@ -419,6 +444,7 @@ export async function runAppPromptHook(
     maxStdoutBytes: APP_PROMPT_HOOK_MAX_APP_BYTES,
     env: options.env,
     now: options.now,
+    ...(options.contextKey ? { contextKey: options.contextKey } : {}),
   });
   if (!run.ok) return run;
   const parsed = parsePromptHookResponse(run.stdout);
@@ -576,7 +602,7 @@ async function runScriptHook(
         elapsed(),
       );
     }
-    return { ok: true, blocks: parsed.blocks, ms: elapsed() };
+    return { ok: true, blocks: parsed.blocks, ms: elapsed(), ...(parsed.cache ? { cache: parsed.cache } : {}) };
   } catch (error) {
     return scriptFailure(error, hook, elapsed());
   }

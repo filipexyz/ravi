@@ -68,6 +68,33 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts and app-tool-after
   the re-check.
 - `app-prompt-hook.test.ts`: real dispatcher, real CLI child, deterministic provider: the block in the agent's prompt
   and `apps.prompt_hook` in the trace; `APP_HOOK_TIMEOUT` and the unavailable line; no call after `hooks off`.
+- `context-key.test.ts` (PR 6, real registry): the hook authority equals the turn's for the same contact prompt (same
+  capabilities, same admin/executable answer); `context.allow` entries the turn cannot grant are dropped (forgery:
+  `admin:system:*` asked by the app on a turn without it); a turn with admin gives the hook only the manifest's list
+  (mutant `inheritCapabilities: true` fails); no key when the turn grants none, with the authority revoked; `revoke()`
+  kills the key; no `context.allow`, no key; a Console bridge turn lends nothing; loop guard on a relay from the key,
+  after revocation too, and through grandchildren.
+- `prompt-preamble.test.ts` (PR 6): the key is handed only to a hook that asked, revoked after the run and after a
+  throw (mutant without the `finally` fails), the trace keeps what was issued or why not; a loop turn runs no hook
+  (mutant without the guard fails); the key's value is in neither
+  the trace nor the prompt.
+- `context-key-forgery.test.ts` (PR 6, review B1, real stores): with the hook's key and with the turn, a cron job, a
+  trigger, a followup, a hook, a signal, a task automation, an observer rule, a new agent workspace and a break-glass
+  grant end the same way, for a person held below a full-access agent (real turn derivation), a contact narrowed to its
+  chat grants and a held relay; the operator's relay stays unheld. Mutant without the inherited marks fails.
+- `owner-command.test.ts` (review N1, N2): the card shows, in pt and en, that the hook gets its own key, the
+  `context.allow` it asks for and that the turn bounds it, or that it gets no key; approve, edit the manifest to ask for
+  more, and no key is issued (the hook waits, `APP_HOOK_MANIFEST_CHANGED`) until a new approval, which is not "already
+  held" (mutant: card line removed fails).
+- `prompt-preamble.test.ts` / `context-key.test.ts` (review N3, N4): the loop guard skips with `APP_HOOK_SKIPPED` and
+  fails closed on an unreadable or missing lineage (mutants: preamble fail-open, lineage `return false`); a
+  `context.allow` entry that is a wildcard, malformed or not a string gives no key and no borrowed authority (mutant
+  keeping the rest fails).
+- `context-registry.test.ts` (review B1): every child kind (`app-hook`, `app-runtime`, `cli-runtime`) and its children
+  are held exactly like the parent turn; caller metadata cannot drop or forge the marks (mutant letting it fails).
+- `app-hook-context-key.test.ts` (PR 6, full loop): on a real turn the hook, in its own process, resolves a live
+  `app-hook` key holding exactly the turn ∩ `context.allow`, never admin unless the turn holds it; the key is dead
+  after the hook.
 
 - `tool-after.test.ts`: `hooks.toolAfter` validation (no `order`, timeout over 10000, bad `match`, `toolBefore` still
   refused), name and prefix matching, the 64 KiB output cut on a character boundary, the input marker, the request's

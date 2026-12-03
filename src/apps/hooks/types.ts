@@ -107,6 +107,11 @@ export interface AppPromptHookDeclaration {
   readonly script: string | null;
   readonly timeoutMs: number;
   readonly order: number;
+  /**
+   * Whether the hook gets a context key to call Ravi live (PR 6): a child of this turn's authority cut to the app's
+   * `context.allow`, revoked when the hook ends. Off unless the manifest says `"context": true`.
+   */
+  readonly context: boolean;
 }
 
 /** Why a hook runs for an agent: switched on by the operator, or the store app is exposed to that agent. */
@@ -120,6 +125,8 @@ export type AppHookFailureCode =
   | "APP_HOOK_SPAWN_FAILED"
   /** The manifest or the hook's command changed after the hook was switched on: it waits for a new approval. */
   | "APP_HOOK_MANIFEST_CHANGED"
+  /** The hook did not run on this turn (loop guard); recorded in the trace, never shown to the model. */
+  | "APP_HOOK_SKIPPED"
   /** `toolAfter`: too many runs of this app were still going; this call was not handed over. */
   | "APP_HOOK_DROPPED";
 

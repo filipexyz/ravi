@@ -40,7 +40,16 @@ class WaitProbeCommands {
   }
 }
 
-const registry = buildRegistry([WaitProbeCommands]);
+@Group({ name: "waitguard", description: "Declared wait behind command access", scope: "resource" })
+class WaitGuardCommands {
+  @Command({ name: "two-min", description: "Declares 120 s", remoteTimeoutMs: 120_000 })
+  @CommandAccess({ kind: "read", resource: "waitguard", action: "two-min", risk: "low" })
+  twoMin() {
+    return { ok: true };
+  }
+}
+
+const registry = buildRegistry([WaitProbeCommands, WaitGuardCommands]);
 const table = buildRouteTable(registry);
 const post = (path: string, headers: Record<string, string> = {}) =>
   new Request(`http://127.0.0.1/api/v1/${path}`, {
@@ -79,11 +88,25 @@ describe("gateway request idle wait", () => {
   });
 });
 
+const noAccessContext: ContextRecord = {
+  ...validContext,
+  contextId: "ctx_wait_probe_no_access",
+  contextKey: "rctx_wait_probe_no_access",
+  capabilities: [],
+};
+
 describe("the gateway extends the wait only after authentication", () => {
   function gatewayWithRecorder() {
     const ctx = createGatewayHandlerContext({
       registry,
-      auth: { resolveContext: (token) => (token === validContext.contextKey ? validContext : null) },
+      auth: {
+        resolveContext: (token) =>
+          token === validContext.contextKey
+            ? validContext
+            : token === noAccessContext.contextKey
+              ? noAccessContext
+              : null,
+      },
     });
     const calls: number[] = [];
     const server: RequestTimeoutServer = { timeout: (_request, seconds) => calls.push(seconds) };
@@ -109,6 +132,13 @@ describe("the gateway extends the wait only after authentication", () => {
     const { calls, send } = gatewayWithRecorder();
     const response = await send(post("waitprobe/two-min", { authorization: "Bearer rctx_not_a_real_context" }));
     expect(response.status).toBe(401);
+    expect(calls).toEqual([]);
+  });
+
+  it("keeps the default cut for an authenticated caller the command refuses (review of #1237, N1)", async () => {
+    const { calls, send } = gatewayWithRecorder();
+    const response = await send(post("waitguard/two-min", { authorization: `Bearer ${noAccessContext.contextKey}` }));
+    expect(response.status).toBe(403);
     expect(calls).toEqual([]);
   });
 
@@ -150,4 +180,48 @@ describe("a request whose wait was extended survives the listener's idle cut", (
       server.stop(true);
     }
   }, 20_000);
+});
+
+describe("the extension stays with its request on a keep-alive socket (review of #1237, N2)", () => {
+  // Measured on Bun 1.3.3: a request that reuses the socket of an extended request is cut on the same
+  // schedule as one that reuses a plain socket. The extension does not carry to the next request.
+  async function secondRequestOnReusedSocket(extendFirst: boolean): Promise<{ reset: boolean; ms: number }> {
+    const server = serve(
+      raviHttpServeOptions({
+        hostname: "127.0.0.1",
+        port: 0,
+        idleTimeout: 1,
+        allowRequestIdleExtension: true,
+        fetch: async (request) => {
+          if (new URL(request.url).pathname === "/first") {
+            if (extendFirst) extendRequestIdle(request, 30);
+            return new Response("first");
+          }
+          await sleep(20_000);
+          return new Response("second");
+        },
+      }),
+    );
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+      await (await fetch(`${base}/first`)).text();
+      const started = Date.now();
+      const reset = await fetch(`${base}/second`).then(
+        async (response) => {
+          await response.text();
+          return false;
+        },
+        () => true,
+      );
+      return { reset, ms: Date.now() - started };
+    } finally {
+      server.stop(true);
+    }
+  }
+
+  it("cuts the next request on the same socket well before the extended wait", async () => {
+    const extended = await secondRequestOnReusedSocket(true);
+    expect(extended.reset).toBe(true);
+    expect(extended.ms).toBeLessThan(15_000);
+  }, 30_000);
 });

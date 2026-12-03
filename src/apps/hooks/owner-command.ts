@@ -2,7 +2,9 @@
  * `ravi apps hooks on` asked from a turn: switching a prompt hook on hands every conversation of that agent (contact
  * text, names, ids) to the app's code and gives the app's text the operator's weight in each turn, so the installation
  * owner approves it on their channel (spec apps/hooks). The card shows the app, the agent, the command that will run on
- * every turn and the manifest's sha256; the approval re-reads all of them and switches nothing on if one moved.
+ * every turn, whether the hook gets its own key to call Ravi live and what that key asks for (`context.allow`), and the
+ * manifest's sha256; the approval re-reads all of them and switches nothing on if one moved. The binding keeps the
+ * approved sha: a manifest changed later runs no key until the owner approves it again.
  * Switching off only takes power away and never asks.
  */
 import { dbGetAgent } from "../../router/router-db.js";
@@ -103,6 +105,7 @@ export function resolveHookTarget(
       `Allow it first (the owner approves): ravi apps allow ${record.manifest.id} --agent ${agent} --execute`,
     );
   }
+  const allow = (record.manifest.context as { allow?: unknown } | undefined)?.allow;
   return {
     appId: record.manifest.id,
     agentId: agent,
@@ -123,6 +126,9 @@ export function resolveHookTarget(
         : hookName === "toolBefore"
           ? toolBeforeHookCommand(record)
           : promptHookCommand(record),
+    /** Prompt hook only: whether it gets its own key to call Ravi live (PR 6), and what that key asks for. */
+    context: "context" in hook ? hook.context === true : false,
+    contextAllow: "context" in hook && hook.context === true && Array.isArray(allow) ? allow.map(String) : [],
     manifestPath: record.path,
     manifestSha256: manifestFileSha256(record.path),
   };
@@ -154,6 +160,7 @@ export function buildAppHooksOnPlan(
       operation: target.operation,
       command: target.command,
       ...(target.hook === "toolAfter" ? { tools: target.tools.join(",") } : {}),
+      ...(target.hook === "prompt" ? { context: target.context, contextAllow: target.contextAllow.join(", ") } : {}),
       manifest: target.manifestPath,
       manifestSha256: target.manifestSha256,
     },
@@ -249,6 +256,15 @@ registerOwnerCommand({
             applied: `The tool-after hook of app ${app} is on for agent ${agent}.`,
           };
     }
+    const allow = shown(String(pins.contextAllow ?? ""), 400);
+    const keyLine =
+      pins.context === true
+        ? language === "pt"
+          ? `O gancho também recebe uma chave própria para chamar o Ravi ao vivo enquanto roda. O app pede: ${allow}. Em cada turno a chave vale a interseção disso com o que o próprio turno pode, nunca mais que o turno, e é revogada quando o gancho termina.`
+          : `The hook also gets its own key to call Ravi live while it runs. The app asks for: ${allow}. On each turn the key holds the intersection of that with what the turn itself may do, never more than the turn, and it is revoked when the hook ends.`
+        : language === "pt"
+          ? "O gancho não recebe chave para chamar o Ravi."
+          : "The hook gets no key to call Ravi.";
     return language === "pt"
       ? {
           title: "Pedido para ligar o gancho de prompt de um app",
@@ -256,7 +272,8 @@ registerOwnerCommand({
             `${who} pede para ligar o gancho de prompt do app ${app} (versão ${version}) no agente ${agent}.`,
             `Em todo turno desse agente, inclusive de contato externo, o Ravi roda este comando com o texto, o nome e os ids da conversa: ${command}`,
             "O que o app devolver entra no turno com peso de instrução do operador. O app guarda o que quiser; desligar vale na hora (ravi apps hooks off).",
-            `Manifesto (sha256): ${sha}`,
+            keyLine,
+            `Manifesto (sha256): ${sha}. Se o manifesto ou o comando mudar depois, o gancho (e a chave dele) para até um novo pedido aprovado.`,
           ],
           scope: `Escopo: app ${app}, agente ${agent}, gancho de prompt`,
           applied: `O gancho de prompt do app ${app} está ligado no agente ${agent}.`,
@@ -267,7 +284,8 @@ registerOwnerCommand({
             `${who} asks to switch on the prompt hook of app ${app} (version ${version}) for agent ${agent}.`,
             `On every turn of that agent, external contacts included, Ravi runs this command with the conversation's text, name and ids: ${command}`,
             "What the app returns goes into the turn with the weight of an operator instruction. The app keeps what it wants; switching off applies at once (ravi apps hooks off).",
-            `Manifest (sha256): ${sha}`,
+            keyLine,
+            `Manifest (sha256): ${sha}. If the manifest or the command changes later, the hook (and its key) stops until a new request is approved.`,
           ],
           scope: `Scope: app ${app}, agent ${agent}, prompt hook`,
           applied: `The prompt hook of app ${app} is on for agent ${agent}.`,
@@ -278,7 +296,10 @@ registerOwnerCommand({
     const agent = String(plan.pins.agent);
     const hook = normalizeHookName(typeof plan.pins.hook === "string" ? plan.pins.hook : undefined) ?? "prompt";
     // A store app's prompt hook follows its exposure: it is on unless it was switched off for that agent.
-    if (plan.pins.store === true) return !isAppHookMuted(app, agent, "prompt");
+    // A hidden store app does not run it, so nothing is held: the request must reach the exposure refusal.
+    if (plan.pins.store === true) {
+      return storeExposureFor(app, agent) === "exposed" && !isAppHookMuted(app, agent, "prompt");
+    }
     return isAppHookEnabled(app, agent, hook, {
       manifestSha256: String(plan.pins.manifestSha256 ?? ""),
       command: String(plan.pins.command ?? ""),
@@ -297,7 +318,9 @@ registerOwnerCommand({
     if (
       now.operation !== plan.pins.operation ||
       now.command !== plan.pins.command ||
-      (hook === "toolBefore" && now.tools.join(",") !== String(plan.pins.tools ?? ""))
+      (hook === "toolBefore" && now.tools.join(",") !== String(plan.pins.tools ?? "")) ||
+      (hook === "prompt" &&
+        (now.context !== plan.pins.context || now.contextAllow.join(", ") !== plan.pins.contextAllow))
     ) {
       throw new Error(`The hook of ${now.appId} changed after the request; nothing was switched on. Ask again.`);
     }

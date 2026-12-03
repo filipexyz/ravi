@@ -80,14 +80,17 @@ function operationsLine(plan: AppTrustGrantPlan | AppAllowGrantPlan, pt: boolean
 function hooksLines(plan: AppAllowGrantPlan, target: string, appId: string, pt: boolean): string[] {
   const entries = Object.entries(plan.hooks ?? {});
   if (entries.length === 0) return [];
-  const items = entries.map(([name, line]) => `${shown(name, 30)}: ${shown(line, 160)}`);
+  const items = entries.map(([name, line]) => `${shown(name, 30)}: ${shown(line, 200)}`);
+  // Each line already went through `shown` (sanitized and bounded to 200): joined here, not through `list`, which would
+  // cut every item to 60 characters and lose the script's sha256 (64 characters) the owner is approving.
+  const hookList = items.join("; ");
   return pt
     ? [
-        `Este app tem gancho no turno (${list(items, "nenhum")}). Em todo turno do agente ${target}, inclusive de contato externo, ele recebe o texto, o nome e os ids da conversa, roda no sandbox do Ravi, e o que devolve entra no turno com peso de instrução do operador.`,
+        `Este app tem gancho no turno (${hookList}). Em todo turno do agente ${target}, inclusive de contato externo, ele recebe o texto, o nome e os ids da conversa, roda no sandbox do Ravi, e o que devolve entra no turno com peso de instrução do operador.`,
         `Desligar vale na hora: ravi apps hooks off ${appId} --agent ${target}.`,
       ]
     : [
-        `This app has a turn hook (${list(items, "none")}). On every turn of agent ${target}, external contacts included, it receives the conversation's text, name and ids, runs in Ravi's sandbox, and what it returns goes into the turn with the weight of an operator instruction.`,
+        `This app has a turn hook (${hookList}). On every turn of agent ${target}, external contacts included, it receives the conversation's text, name and ids, runs in Ravi's sandbox, and what it returns goes into the turn with the weight of an operator instruction.`,
         `Switching off applies at once: ravi apps hooks off ${appId} --agent ${target}.`,
       ];
 }

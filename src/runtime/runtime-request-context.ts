@@ -609,6 +609,54 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
 }
 
 /**
+ * How long the authority an app hook borrows for one turn may live. It outlives the hook's key (the longest hook
+ * timeout, `APP_PROMPT_HOOK_MAX_TIMEOUT_MS`, plus 5 s): the key is its child and dies with it.
+ */
+export const APP_HOOK_TURN_AUTHORITY_TTL_MS = 30_000;
+
+/**
+ * The authority this turn will run with, issued for an app hook (spec apps/hooks, PR 6): the same derivation as the
+ * turn's own context (`createRuntimeContextForPrompt`: agent snapshot, task self, contact overlay, relay caller,
+ * cron and trigger authority), so the hook can never hold more than the turn. It is short-lived and the caller
+ * revokes it, with its children, as soon as the hook ends. Console bridge turns are refused: their delegation is
+ * consumed by the turn itself.
+ */
+export function issueTurnAuthorityForAppHook(options: {
+  agentId: string;
+  sessionKey: string;
+  sessionName: string;
+  prompt: RuntimeLaunchPrompt;
+  resolvedSource?: RuntimeMessageTarget;
+  appId: string;
+}): ContextRecord {
+  if (options.prompt._bridgeTurnId || isBridgeSessionRef(options.sessionKey)) {
+    throw new Error("a Console bridge turn does not lend its authority to app hooks");
+  }
+  const derived = deriveRuntimeContextForPrompt({
+    agentId: options.agentId,
+    sessionKey: options.sessionKey,
+    sessionName: options.sessionName,
+    prompt: options.prompt,
+    resolvedSource: options.resolvedSource,
+    capabilities: buildRuntimeContextCapabilities(options.agentId, options.sessionName, options.prompt),
+    metadata: {
+      ...buildTurnAuthorityMetadata(options.prompt, options.resolvedSource, options.sessionKey),
+      appHookAuthority: { appId: options.appId },
+    },
+  });
+  return createRuntimeContext({
+    kind: TURN_SCOPED_AUTHORITY_KIND,
+    agentId: options.agentId,
+    sessionKey: options.sessionKey,
+    sessionName: options.sessionName,
+    source: derived.source,
+    capabilities: derived.capabilities,
+    metadata: derived.metadata,
+    ttlMs: APP_HOOK_TURN_AUTHORITY_TTL_MS,
+  });
+}
+
+/**
  * For the authority parity report (spec cloud/authority), which decides nothing: what a turn of `contactId` in the
  * Ravi chat `chatId` gets from `agentId` today, computed as a live turn from that person is (agent identity, their chat
  * grants, owner authority, break-glass), with no relay, automation or observation; and the agent identity's own
@@ -1248,9 +1296,6 @@ function buildRuntimeContextMetadata(options: {
   approvalSource?: RuntimeMessageTarget;
   replyTarget?: TurnReplyTarget;
 }): Record<string, unknown> {
-  const actorMetadata = buildRuntimeContextActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
-  const turnOrigin = resolveRuntimeTurnOrigin(options.prompt._turnOrigin);
-  const human = resolveHumanRequestCaller(options.prompt);
   return {
     runtimeProvider: options.runtimeProviderId,
     runtimeModel: options.model,
@@ -1270,6 +1315,25 @@ function buildRuntimeContextMetadata(options: {
     runtimeThinkingSource: options.runtimeResolution.sources.thinking,
     ...(options.approvalSource ? { approvalSource: options.approvalSource } : {}),
     ...(options.replyTarget ? { [TURN_REPLY_TARGET_METADATA_KEY]: options.replyTarget } : {}),
+    ...buildTurnAuthorityMetadata(options.prompt, options.resolvedSource, options.sessionKey),
+  };
+}
+
+/**
+ * The part of a turn context's metadata that decides authority: who acts (actor), how the turn came in (origin,
+ * human request, cron or trigger run, observation, thread). Shared by the turn's own context and by the context an
+ * app hook gets for the same turn (spec apps/hooks, PR 6), so the two can never be derived differently.
+ */
+function buildTurnAuthorityMetadata(
+  prompt: RuntimeLaunchPrompt,
+  resolvedSource: RuntimeMessageTarget | undefined,
+  sessionKey: string,
+): Record<string, unknown> {
+  const options = { prompt, resolvedSource, sessionKey };
+  const actorMetadata = buildRuntimeContextActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
+  const turnOrigin = resolveRuntimeTurnOrigin(options.prompt._turnOrigin);
+  const human = resolveHumanRequestCaller(options.prompt);
+  return {
     ...(actorMetadata ? { actor: actorMetadata, actorMetadata } : {}),
     ...(turnOrigin ? { turnOrigin } : {}),
     ...(human

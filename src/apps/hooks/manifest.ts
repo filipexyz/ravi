@@ -29,7 +29,7 @@ const LATER_HOOKS = new Set<string>();
  * none. Both pick tools with `match`.
  */
 const HOOK_KEYS: Record<string, readonly string[]> = {
-  prompt: ["operation", "timeoutMs", "order"],
+  prompt: ["operation", "timeoutMs", "order", "context"],
   toolBefore: ["operation", "timeoutMs", "order", "match"],
   toolAfter: ["operation", "timeoutMs", "match"],
 };
@@ -71,6 +71,18 @@ export function validateAppHooks(manifest: RaviAppManifest): string[] {
     }
     for (const key of Object.keys(value)) {
       if (!(HOOK_KEYS[name] ?? []).includes(key)) errors.push(`Unknown key hooks.${name}.${key}.`);
+    }
+    if (name === "prompt" && value.context !== undefined) {
+      if (typeof value.context !== "boolean") {
+        errors.push(`hooks.${name}.context must be true or false.`);
+      } else if (value.context) {
+        const allow = isObject(manifest.context) ? manifest.context.allow : undefined;
+        if (!Array.isArray(allow) || allow.length === 0) {
+          errors.push(
+            `hooks.${name}.context needs context.allow: the hook's key is cut to it, so an empty list would give nothing.`,
+          );
+        }
+      }
     }
     const operationId = typeof value.operation === "string" ? value.operation.trim() : "";
     if (!operationId) {
@@ -199,6 +211,7 @@ export function promptHookOf(record: RaviAppManifestRecord): AppPromptHookDeclar
     script: isScript && typeof operation.script === "string" ? operation.script : null,
     timeoutMs: typeof prompt.timeoutMs === "number" ? prompt.timeoutMs : APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS,
     order: typeof prompt.order === "number" ? prompt.order : APP_PROMPT_HOOK_DEFAULT_ORDER,
+    context: prompt.context === true,
   };
 }
 
@@ -230,7 +243,9 @@ export function hookGrantsOf(
     } else if (isObject(operation) && typeof operation.command === "string") runs = operation.command.trim();
     const timeout = typeof value.timeoutMs === "number" ? value.timeoutMs : APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS;
     const order = typeof value.order === "number" ? value.order : APP_PROMPT_HOOK_DEFAULT_ORDER;
-    out[name] = `${operationId}: ${runs} (${timeout} ms, order ${order})`;
+    // A hook that asks for its own key to call Ravi is part of what the owner approves: flipping it changes the grants.
+    const key = value.context === true ? ", own key" : "";
+    out[name] = `${operationId}: ${runs} (${timeout} ms, order ${order}${key})`;
   }
   return out;
 }

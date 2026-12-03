@@ -220,6 +220,8 @@ export class AppsHooksCommands {
           agent: target.agentId,
           hook: target.hook,
           command: target.command,
+          context: target.context,
+          contextAllow: target.contextAllow,
           manifestSha256: target.manifestSha256,
           ...(target.hook === "toolBefore" ? { tools: target.tools.length > 0 ? target.tools : ["*"] } : {}),
           effect:
@@ -227,7 +229,10 @@ export class AppsHooksCommands {
               ? "Before every matching tool call of this agent, external contacts included, the command runs with the tool's name and whole input, and may let it go, change the input, block it or answer in its place. A changed input goes through every Ravi guard again."
               : target.hook === "toolAfter"
                 ? "After every tool call of this agent, external contacts' turns included, the command runs with the tool's input and output (secrets that passed through included) and the conversation's ids. The runtime does not wait for it and ignores what it returns."
-                : "On every turn of this agent, external contacts included, the command runs with the conversation's text and ids, and what it returns goes into the turn as an operator instruction.",
+                : "On every turn of this agent, external contacts included, the command runs with the conversation's text and ids, and what it returns goes into the turn as an operator instruction." +
+                  (target.context
+                    ? ` The hook also gets its own key to call Ravi live while it runs, holding what the turn may do among: ${target.contextAllow.join(", ")}; a later manifest change stops the hook and its key until it is switched on again.`
+                    : ""),
         },
         { asJson },
       );

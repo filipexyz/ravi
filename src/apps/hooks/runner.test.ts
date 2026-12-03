@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RaviAppManifestRecord } from "../types.js";
-import { parsePromptHookResponse, runAppPromptHook } from "./runner.js";
+import { keyedAppHookEnv, parsePromptHookResponse, runAppPromptHook } from "./runner.js";
 import {
   APP_HOOK_PROMPT_REQUEST_SCHEMA,
   APP_HOOK_PROMPT_RESPONSE_SCHEMA,
@@ -71,6 +71,7 @@ const hook = (timeoutMs = 3_000) => ({
   script: null,
   timeoutMs,
   order: 100,
+  context: false,
 });
 
 const ok = (blocks: unknown) =>
@@ -187,6 +188,33 @@ describe("app prompt hook runner", () => {
     expect(outcome.cause).not.toContain("111111111111");
     expect(outcome.cause).not.toContain("abcdefghijklmnop1234");
     expect(outcome.stderrTail ?? "").not.toContain("111111111111");
+  });
+
+  it("hands the child its own key (PR 6), never the turn's, when one was issued", async () => {
+    const app = appWith(`
+      process.stdout.write(JSON.stringify({ schema: "${APP_HOOK_PROMPT_RESPONSE_SCHEMA}", blocks: [{ name: "key", text: String(process.env.RAVI_CONTEXT_KEY) }] }));
+    `);
+    const outcome = await runAppPromptHook(app, hook(), request, {
+      env: { PATH: process.env.PATH, RAVI_CONTEXT_KEY: "rctx_the_turns_key" },
+      contextKey: "rctx_hook_child",
+    });
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.blocks[0]?.text).toBe("rctx_hook_child");
+  });
+
+  it("a keyed hook also gets the installation's state dir, so its key resolves with HOME in the app (PR 6)", () => {
+    const env = keyedAppHookEnv(
+      { PATH: "/bin", RAVI_STATE_DIR: "/srv/ravi-state", RAVI_SESSION_NAME: "turn", SLACK_TOKEN: "x" },
+      "/apps/crm",
+      "rctx_hook_child",
+    );
+    expect(env.RAVI_CONTEXT_KEY).toBe("rctx_hook_child");
+    expect(env.RAVI_STATE_DIR).toBe("/srv/ravi-state");
+    expect(env.HOME).toBe("/apps/crm");
+    expect(env.RAVI_SESSION_NAME).toBeUndefined();
+    expect(env.SLACK_TOKEN).toBeUndefined();
+    // Without an explicit state dir, the daemon's own default, never one under the app's folder.
+    expect(keyedAppHookEnv({ PATH: "/bin" }, "/apps/crm", "k").RAVI_STATE_DIR?.startsWith("/apps/crm")).toBe(false);
   });
 
   it("reports a command that cannot start", async () => {

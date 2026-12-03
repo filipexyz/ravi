@@ -32,6 +32,7 @@ import {
   storeCachedAnswer,
 } from "./hook-cache.js";
 import { promptHookCommand, promptHookOf } from "./manifest.js";
+import { type AppHookContextKeyResult, issueAppHookContextKey, isAppHookLoopTurn } from "./context-key.js";
 import { appHookErrorCause, appHookFailure, runAppPromptHook } from "./runner.js";
 import {
   APP_HOOK_PROMPT_REQUEST_SCHEMA,
@@ -56,6 +57,10 @@ export interface AppPromptHookDeps {
   nonce?: () => string;
   now?: () => number;
   env?: NodeJS.ProcessEnv;
+  /** Issues the hook's own key when the manifest asks for one (PR 6). */
+  issueKey?: typeof issueAppHookContextKey;
+  /** Whether this turn was started by a hook's key: then no hook runs (loop guard). Throws when it cannot tell. */
+  isLoopTurn?: (prompt: RuntimeLaunchPrompt) => boolean;
 }
 
 /** What the trace keeps for one app on one turn (`apps.prompt_hook`, group `apps`). */
@@ -69,11 +74,22 @@ export interface AppPromptHookTraceEvent {
   readonly outcome: AppPromptHookOutcome;
   /** The blocks that went into the turn: name, size, sha256 and the full text. */
   readonly delivered: ReadonlyArray<AppPromptHookBlock & { bytes: number; sha256: string }>;
+  /** The key the hook got (PR 6): its capabilities and what the turn could not grant, or why there was none. */
+  readonly context?: AppHookContextTrace;
   /** `hit`: the blocks came from the core's cache and the app was not called; `miss`: it was called and cached; `none`. */
   readonly cache?: "hit" | "miss" | "none";
   /** The blocks that went as one line because the live runtime already read them whole. */
   readonly collapsed?: readonly string[];
 }
+
+export type AppHookContextTrace =
+  | {
+      readonly issued: true;
+      readonly contextId: string;
+      readonly capabilities: readonly string[];
+      readonly dropped: readonly string[];
+    }
+  | { readonly issued: false; readonly reason: string };
 
 interface AppRun {
   readonly appId: string;
@@ -81,6 +97,7 @@ interface AppRun {
   readonly version: string | null;
   readonly order: number;
   readonly outcome: AppPromptHookOutcome;
+  readonly context?: AppHookContextTrace;
 }
 
 /** The turn kind the hook is told, from the marks the prompt already carries. */
@@ -297,6 +314,7 @@ function recordTrace(event: AppPromptHookTraceEvent): void {
             cause: outcome.cause,
             ...(outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}),
           }),
+      ...(event.context ? { context: event.context } : {}),
       cache: event.cache ?? "none",
       ...(event.collapsed && event.collapsed.length > 0 ? { collapsed: event.collapsed } : {}),
       blocks: event.delivered.map((block) => ({
@@ -373,6 +391,44 @@ export async function withAppPromptHooks(
   if (bindings.length === 0) return prompt;
 
   const now = deps.now ?? Date.now;
+  // Loop guard (PR 6): a turn a hook's key started does not ask the hooks again, so a hook that writes to a session
+  // cannot feed itself. It reads the turn's own origin, never text, and fails closed: an origin it cannot read runs
+  // no hook either (review of #1260, N4). Either way the trace says so for each app that was on.
+  let skipped: string | null = null;
+  try {
+    if ((deps.isLoopTurn ?? ((p: RuntimeLaunchPrompt) => isAppHookLoopTurn(p)))(prompt)) {
+      skipped = "this turn was started by an app hook's key, so no hook runs on it (loop guard).";
+    }
+  } catch (error) {
+    skipped = `the turn's origin could not be read, so no hook runs on it (the loop guard fails closed): ${appHookErrorCause(error, "apps.hooks.loop_guard")}`;
+  }
+  if (skipped) {
+    const record = deps.record ?? recordTrace;
+    for (const appId of [...new Set(bindings.map((binding) => binding.appId))]) {
+      try {
+        record({
+          sessionName: ctx.sessionName,
+          agentId: ctx.agentId,
+          appId,
+          appVersion: null,
+          outcome: appHookFailure("APP_HOOK_SKIPPED", skipped, "o gancho não rodou neste turno", 0),
+          delivered: [],
+        });
+      } catch {
+        // no-cause: the trace is diagnostics; failing to write it never takes the turn down.
+      }
+    }
+    // Like a turn with no block: the current nonce's header and the person's fences neutralized, so no text in a
+    // skipped turn can pass for an app's block.
+    const skippedParts = splitPreamble(resolveRuntimePromptText(prompt));
+    const skippedHead = `${skippedParts.surface}${skippedParts.knowledge ? `${skippedParts.knowledge}\n` : ""}`;
+    return {
+      ...prompt,
+      _runtimePrompt: `${skippedHead}${emptyTurnHeader((deps.nonce ?? newAppTurnNonce)())}\n${neutralizeAppFences(skippedParts.body)}`,
+      _appHookPreamble: true,
+    };
+  }
+
   const text = resolveRuntimePromptText(prompt);
   const parts = splitPreamble(text);
   const operator = parts.knowledge?.startsWith("[knowledge] audience=operator") === true;
@@ -427,6 +483,7 @@ export async function withAppPromptHooks(
       if (changed) {
         return {
           appId,
+          via: binding.via,
           version: app.version,
           order: hook.order,
           outcome: appHookFailure(
@@ -463,18 +520,59 @@ export async function withAppPromptHooks(
         if (cached) {
           return {
             appId,
+            via: binding.via,
             version: app.version,
             order: hook.order,
             outcome: { ok: true, blocks: cached, ms: 0, cache: declared, cacheState: "hit" },
           };
         }
       }
-      const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, { env: deps.env, now });
+      // The hook runs only on the manifest and command the owner approved (above, APP_HOOK_MANIFEST_CHANGED), so the
+      // key, which comes with the hook, never outlives an approval either (review of #1260, N2).
+      let issued: AppHookContextKeyResult | null = null;
+      if (hook.context) {
+        try {
+          issued = (deps.issueKey ?? issueAppHookContextKey)({
+            app,
+            appId,
+            agentId: ctx.agentId,
+            sessionName: ctx.sessionName,
+            prompt,
+            timeoutMs: hook.timeoutMs,
+          });
+        } catch (error) {
+          issued = { ok: false, reason: appHookErrorCause(error, "apps.hooks.context.issue") };
+        }
+      }
+      let outcome: AppPromptHookOutcome;
+      try {
+        outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, {
+          env: deps.env,
+          now,
+          ...(issued?.ok ? { contextKey: issued.key.contextKey } : {}),
+        });
+      } finally {
+        // The key never outlives the hook: revoked here, whatever the hook did (timeout, crash, success).
+        if (issued?.ok) issued.key.revoke();
+      }
+      const context: AppHookContextTrace | undefined = !issued
+        ? undefined
+        : issued.ok
+          ? {
+              issued: true,
+              contextId: issued.key.contextId,
+              capabilities: issued.key.capabilities,
+              dropped: issued.key.dropped,
+            }
+          : { issued: false, reason: issued.reason };
+      const run = { appId, via: binding.via, version: app.version, order: hook.order, ...(context ? { context } : {}) };
       if (outcome.ok) {
         // What the app asked for now replaces what it asked for before; an answer without a cache clears it.
         rememberCacheDeclaration(appId, ctx.agentId, outcome.cache);
         const scopeValue = outcome.cache ? cacheScopeValue(outcome.cache.scope, request, ctx.sessionName) : null;
-        if (outcome.cache && scopeValue) {
+        // An answer built with the hook's own key is never cached: the key carries this turn's authority, and a
+        // cached answer would reach later turns that may not read what it read (PR 6).
+        if (outcome.cache && scopeValue && !issued?.ok) {
           storeCachedAnswer(
             answerCacheKey({
               appId,
@@ -490,16 +588,10 @@ export async function withAppPromptHooks(
             outcome.cache.ttlSec,
             now(),
           );
-          return {
-            appId,
-            via: binding.via,
-            version: app.version,
-            order: hook.order,
-            outcome: { ...outcome, cacheState: "miss" },
-          };
+          return { ...run, outcome: { ...outcome, cacheState: "miss" } };
         }
       }
-      return { appId, via: binding.via, version: app.version, order: hook.order, outcome };
+      return { ...run, outcome };
     }),
   );
 
@@ -539,6 +631,7 @@ export async function withAppPromptHooks(
         appVersion: run.version,
         via: run.via,
         outcome: run.outcome,
+        ...(run.context ? { context: run.context } : {}),
         cache: run.outcome.ok ? (run.outcome.cacheState ?? "none") : "none",
         collapsed: [...collapsed].filter((key) => key.startsWith(`${run.appId}/`)),
         delivered: run.outcome.ok

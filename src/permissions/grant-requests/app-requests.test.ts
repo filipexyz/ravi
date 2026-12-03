@@ -621,6 +621,11 @@ describe("app install and trust approved by the owner in the channel", () => {
       const pt = describeAppPlan(allow, "nba", "pt").lines.join("\n");
       expect(pt).toContain("Este app tem gancho no turno");
       expect(pt).toContain("prompt: hookshop.prompt: sandbox:hooks/prompt.js");
+      // The script's sha256 is what the owner approves: the card carries all 64 characters of it.
+      const scriptSha = /@sha256:([0-9a-f]{64})/.exec(allow.hooks?.prompt ?? "")?.[1] ?? "";
+      expect(scriptSha).toHaveLength(64);
+      expect(pt).toContain(scriptSha);
+      expect(describeAppPlan(allow, "nba", "en").lines.join("\n")).toContain(scriptSha);
       expect(pt).toContain("ravi apps hooks off hookshop --agent nba");
       expect(describeAppPlan(allow, "nba", "en").lines.join("\n")).toContain("This app has a turn hook");
       // the plain app of the section above has no hook: no hook line on its card

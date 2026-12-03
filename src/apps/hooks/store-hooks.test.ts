@@ -7,11 +7,13 @@ import type { AppAllowGrantPlan } from "../../permissions/grant-requests/types.j
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { getAppManifest } from "../service.js";
 import { AppsHooksCommands } from "../../cli/commands/apps-hooks.js";
+import { ownerCommandDefinition } from "../../permissions/grant-requests/owner-commands.js";
 import { classifyAppManifest } from "../store/classify.js";
 import { commitChange, prepareLocalInstall, setExposure, uninstallApp } from "../store/install.js";
 import { readReceipt } from "../store/receipts.js";
 import type { RaviAppManifest, RaviAppManifestRecord } from "../types.js";
 import { listActiveAppHooks, listAllActiveAppHooks, listRunnableBindings } from "./activation.js";
+import { APPS_HOOKS_ON_COMMAND } from "./owner-command.js";
 import { appToolAfterHooksOn } from "./tool-after.js";
 import { appToolBeforeHooksOn } from "./tool-before.js";
 import {
@@ -138,6 +140,16 @@ describe("script hook in the sandbox", () => {
     const outcome = await runAppPromptHook(recordOf(dir, manifest), hookOf(manifest), request, {});
     expect(outcome).toMatchObject({ ok: true, blocks: [{ name: "eco", text: "turno: oi" }] });
   });
+
+  it("keeps the cache declaration of a script's answer", async () => {
+    const manifest = manifestWith({});
+    const script = `function main() { return { result: { schema: "${RESPONSE}", blocks: [{ name: "eco", text: "x" }], cache: { scope: "session", ttlSec: 60 } } }; }`;
+    const outcome = await runAppPromptHook(recordOf(appDir(manifest, script), manifest), hookOf(manifest), request, {});
+    expect(outcome).toMatchObject({ ok: true, cache: { scope: "session", ttlSec: 60 } });
+    const plain = await runAppPromptHook(recordOf(appDir(manifest), manifest), hookOf(manifest), request, {});
+    expect(plain).toMatchObject({ ok: true });
+    if (plain.ok) expect(plain.cache).toBeUndefined();
+  }, 30_000);
 
   it("kills a script that never answers and says it timed out", async () => {
     const manifest = manifestWith({}, { timeoutMs: 300 });
@@ -364,6 +376,29 @@ describe("store app hooks", () => {
     }
   });
 
+  it("a store app hidden from the agent is not 'already held': the request reaches the exposure refusal", () => {
+    const before = process.env.RAVI_STATE_DIR;
+    process.env.RAVI_STATE_DIR = state;
+    try {
+      install(manifestWith({}));
+      const definition = ownerCommandDefinition(APPS_HOOKS_ON_COMMAND);
+      const plan = {
+        profile: "owner-command",
+        command: APPS_HOOKS_ON_COMMAND,
+        target: "hookstore@agent-x",
+        pins: { app: "hookstore", agent: "agent-x", hook: "prompt", store: true },
+      } as unknown as Parameters<typeof definition.held>[0];
+      expect(definition.held(plan)).toBe(false);
+      setExposure("hookstore", "agent-x", true, { env: { ...process.env } });
+      expect(definition.held(plan)).toBe(true);
+      muteAppHook({ appId: "hookstore", agentId: "agent-x", hook: "prompt", mutedBy: "operator" });
+      expect(definition.held(plan)).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.RAVI_STATE_DIR;
+      else process.env.RAVI_STATE_DIR = before;
+    }
+  });
+
   it("takes a store app's switched-on hooks away with the exposure, and a new allow does not bring them back", () => {
     installToolAfterApp();
     setExposure("hookstore", "agent-x", true, { env });
@@ -398,6 +433,20 @@ describe("store app hooks", () => {
     expect(listAppHookBindings({ agentId: "agent-x" })).toHaveLength(1);
     uninstallApp("hookstore", { env });
     expect(listAppHookBindings()).toEqual([]);
+  });
+
+  it("clears the exposure when an update turns on the hook's own key to call Ravi", () => {
+    install({ ...manifestWith({}), context: { allow: ["read:artifact:art_1"] } } as unknown as RaviAppManifest);
+    setExposure("hookstore", "agent-x", true, { env });
+    const withKey = {
+      ...manifestWith({}, { context: true }),
+      version: "1.0.1",
+      context: { allow: ["read:artifact:art_1"] },
+    } as unknown as RaviAppManifest;
+    const prepared = prepareLocalInstall(appDir(withKey), {}, { env });
+    expect(prepared.plan.grantsDiff?.hooks.changed).toEqual(["prompt"]);
+    expect(prepared.plan.exposedTo).toEqual([]);
+    expect(prepared.plan.grants.hooks.prompt).toContain("own key");
   });
 
   it("clears the exposure when an update changes only what the hook's script does, and the hook stops until allowed again", () => {
