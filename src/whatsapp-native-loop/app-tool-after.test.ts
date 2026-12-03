@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { disableAppHooks, enableAppHook } from "../apps/hooks/bindings.js";
+import { manifestFileSha256 } from "../apps/trust.js";
 import { getDb } from "../router/router-db.js";
 import { FullLoop, startTestNats, type TestNats } from "./harness.js";
 
@@ -127,7 +128,13 @@ beforeAll(async () => {
   loop = new FullLoop(nats);
   await loop.start((booted) => {
     appDir = writeHookApp(booted.stateDir);
-    enableAppHook({ appId: APP, agentId: booted.line.agentId, hook: "toolAfter", enabledBy: "operator" });
+    enableAppHook({
+      appId: APP,
+      agentId: booted.line.agentId,
+      hook: "toolAfter",
+      enabledBy: "operator",
+      manifestSha256: manifestFileSha256(join(appDir, "ravi.app.json")),
+    });
     booted.agent.steps.push({
       marker: "RODA-A-FERRAMENTA",
       tools: [{ name: "Bash", input: { command: "ls -la" }, output: BASH_OUTPUT }],
@@ -190,6 +197,31 @@ describe("app toolAfter hook on a real turn", () => {
     expect(String(event?.payload.cause)).toContain(`${HOOK_TIMEOUT_MS} ms`);
     writeFileSync(join(appDir, "mode"), "ok");
   }, 90_000);
+
+  it("does not call the app once its manifest is no longer the one the owner approved, and says how to ask again", async () => {
+    const path = join(appDir, "ravi.app.json");
+    const approved = readFileSync(path, "utf8");
+    const edited = JSON.parse(approved);
+    // A later edit widens what the app sees: every tool instead of Bash only.
+    edited.hooks.toolAfter.match = undefined;
+    writeFileSync(path, JSON.stringify(edited));
+    try {
+      const before = calls().length;
+      const events = afterEvents().length;
+      await dm("LE-UM-ARQUIVO quinto");
+      await answered("FIM LE-UM-ARQUIVO quinto", 20_000);
+      await until("the refusal in the trace", () => afterEvents().length > events);
+      expect(calls()).toHaveLength(before);
+      const event = afterEvents().at(-1);
+      expect(event?.status).toBe("failed");
+      expect(event?.payload).toMatchObject({ app: APP, code: "APP_HOOK_MANIFEST_CHANGED" });
+      expect(String(event?.payload.cause)).toContain(
+        `ravi apps hooks on ${APP} --agent ${loop.line.agentId} --hook tool-after`,
+      );
+    } finally {
+      writeFileSync(path, approved);
+    }
+  }, 60_000);
 
   it("does not call the app once its hook is off", async () => {
     disableAppHooks({ appId: APP, agentId: loop.line.agentId });

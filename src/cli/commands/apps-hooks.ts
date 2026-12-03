@@ -209,6 +209,7 @@ export class AppsHooksCommands {
       agentId: target.agentId,
       hook: target.hook,
       enabledBy: "operator",
+      manifestSha256: target.manifestSha256,
     });
     const result = { app: target.appId, agent: target.agentId, hook: target.hook, changed };
     if (asJson) printJson(result);

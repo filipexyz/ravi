@@ -564,6 +564,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/apps/": [
     // App hooks: the manifest, the runner and the tool-after request/trace contract.
     "src/apps/hooks/tool-after.test.ts",
+    "src/apps/hooks/tool-after-owner-command.test.ts",
     "src/apps/permissions.test.ts",
     "src/apps/restricted-turn.test.ts",
     "src/permissions/grant-requests/app-requests.test.ts",

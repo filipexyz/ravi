@@ -31,6 +31,8 @@ export const APP_TOOL_AFTER_HOOK_MAX_TIMEOUT_MS = 10_000;
 export const APP_TOOL_AFTER_MAX_OUTPUT_BYTES = 64 * 1024;
 /** The tool's input the hook is told; above it the input is replaced by a marker with its size. */
 export const APP_TOOL_AFTER_MAX_INPUT_BYTES = 64 * 1024;
+/** Runs of one app's `toolAfter` hook that may be going at once; the next call is dropped and traced. */
+export const APP_TOOL_AFTER_MAX_IN_FLIGHT = 4;
 export const APP_TOOL_AFTER_MAX_TOOL_PATTERNS = 32;
 export const APP_TOOL_AFTER_MAX_PATTERN_LENGTH = 128;
 export const APP_PROMPT_HOOK_BLOCK_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -49,7 +51,11 @@ export type AppHookFailureCode =
   | "APP_HOOK_FAILED"
   | "APP_HOOK_OUTPUT_INVALID"
   | "APP_HOOK_OUTPUT_TOO_LARGE"
-  | "APP_HOOK_SPAWN_FAILED";
+  | "APP_HOOK_SPAWN_FAILED"
+  /** `toolAfter`: the manifest on disk is not the one the owner approved; nothing ran. */
+  | "APP_HOOK_MANIFEST_CHANGED"
+  /** `toolAfter`: too many runs of this app were still going; this call was not handed over. */
+  | "APP_HOOK_DROPPED";
 
 export interface AppPromptHookBlock {
   readonly name: string;

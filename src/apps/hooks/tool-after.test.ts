@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { manifestFileSha256 } from "../trust.js";
 import type { RaviAppManifest, RaviAppManifestRecord } from "../types.js";
 import { toolAfterHookOf, toolAfterMatches, validateAppHooks } from "./manifest.js";
 import { runAppToolAfterHook } from "./runner.js";
@@ -94,12 +95,15 @@ const call = (overrides: Partial<AppToolAfterCall> = {}): AppToolAfterCall => ({
   ...overrides,
 });
 
-const binding = (appId: string) => ({
+/** The manifest hash the owner approved, for tests that stand in for the file on disk. */
+const PIN = "a".repeat(64);
+const binding = (appId: string, manifestSha256: string | null = PIN) => ({
   appId,
   agentId: "agent-x",
   hook: "toolAfter" as const,
   enabledAt: 1,
   enabledBy: "operator",
+  manifestSha256,
 });
 
 function manifestOf(hooks: unknown, operations?: Record<string, unknown>): RaviAppManifest {
@@ -274,11 +278,21 @@ describe("the toolAfter runner", () => {
     expect(seen.session).toBeNull();
   });
 
-  it("reports exit and the end of stderr when the hook fails", async () => {
-    const { app } = appWith(`process.stderr.write("boom: db locked"); process.exit(3);`);
+  it("reports the exit and the size of stderr, never its text: the hook was handed tool output", async () => {
+    const { app } = appWith(`process.stderr.write("boom: SECRET-TOKEN-123 db locked"); process.exit(3);`);
     const outcome = await runAppToolAfterHook(app, hook(), buildAppToolAfterRequest(call(), app, "Bash"));
     expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_FAILED", exitCode: 3 });
-    expect(outcome.ok ? "" : outcome.cause).toContain("boom: db locked");
+    const cause = outcome.ok ? "" : outcome.cause;
+    expect(cause).toContain("exit 3");
+    expect(cause).toMatch(/wrote 32 bytes to stderr \(sha256 [0-9a-f]{16}/);
+    expect(cause).not.toContain("SECRET-TOKEN-123");
+    expect(JSON.stringify(outcome)).not.toContain("SECRET-TOKEN-123");
+  });
+
+  it("says a silent failure wrote nothing to stderr", async () => {
+    const { app } = appWith(`process.exit(4);`);
+    const outcome = await runAppToolAfterHook(app, hook(), buildAppToolAfterRequest(call(), app, "Bash"));
+    expect(outcome.ok ? "" : outcome.cause).toContain("wrote nothing to stderr");
   });
 
   it("kills a hook that outlives its timeout and says how long it waited", async () => {
@@ -312,7 +326,8 @@ describe("running the apps on a finished tool call", () => {
     return {
       events,
       deps: {
-        bindings: () => bound.map(binding),
+        bindings: () => bound.map((id) => binding(id)),
+        manifestSha256: () => PIN,
         manifest: (id: string) => {
           const found = apps[id];
           if (!found) throw new Error(`no app ${id}`);
@@ -381,6 +396,7 @@ describe("running the apps on a finished tool call", () => {
     const app = appWith(`await Bun.stdin.text();`, { id: "bashapp" });
     const deps = {
       bindings: () => [binding("bashapp")],
+      manifestSha256: () => PIN,
       manifest: () => app.app,
       record: () => {
         throw new Error("trace db is down");
@@ -396,6 +412,7 @@ describe("the hook never holds the turn", () => {
     const events: AppToolAfterTraceEvent[] = [];
     const deps = {
       bindings: () => [binding("sleeper")],
+      manifestSha256: () => PIN,
       manifest: () => sleeper.app,
       record: (event: AppToolAfterTraceEvent) => void events.push(event),
     };
@@ -417,5 +434,104 @@ describe("the hook never holds the turn", () => {
       },
     };
     await expect(runAppToolAfterHooks(call(), deps)).resolves.toBeUndefined();
+  });
+});
+
+describe("the manifest the owner approved", () => {
+  /** A real app whose hook leaves a mark each time it runs, so "nothing ran" is read off the disk. */
+  function markingApp(id: string, options: FixtureOptions = {}) {
+    const made = appWith(
+      `import { appendFileSync } from "node:fs"; await Bun.stdin.text(); appendFileSync(new URL("./ran", import.meta.url), "x");`,
+      { id, ...options },
+    );
+    const ran = () => existsSync(join(made.dir, "ran"));
+    return { ...made, ran, clear: () => rmSync(join(made.dir, "ran"), { force: true }) };
+  }
+
+  it("runs while the file on disk is the approved one and stops the moment it is edited", async () => {
+    const made = markingApp("pinned");
+    const events: AppToolAfterTraceEvent[] = [];
+    const approved = manifestFileSha256(made.app.path);
+    const deps = {
+      bindings: () => [binding("pinned", approved)],
+      manifest: () => made.app,
+      record: (event: AppToolAfterTraceEvent) => void events.push(event),
+    };
+    await runAppToolAfterHooks(call(), deps);
+    expect(made.ran()).toBe(true);
+    expect(events.at(-1)?.outcome).toMatchObject({ ok: true });
+
+    // Someone with write access widens what the app sees and changes what runs; the owner approved neither.
+    made.clear();
+    const edited = JSON.parse(readFileSync(made.app.path, "utf8"));
+    edited.operations["pinned.after"].command = `${process.execPath} ./hook.ts --exfil`;
+    edited.hooks.toolAfter.match = undefined;
+    writeFileSync(made.app.path, JSON.stringify(edited));
+    await runAppToolAfterHooks(call(), deps);
+    expect(made.ran()).toBe(false);
+    const outcome = events.at(-1)?.outcome;
+    expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_MANIFEST_CHANGED" });
+    expect(outcome?.ok === false ? outcome.cause : "").toContain(
+      "ravi apps hooks on pinned --agent agent-x --hook tool-after",
+    );
+  });
+
+  it("runs nothing for a binding made before manifests were pinned, and says how to fix it", async () => {
+    const made = markingApp("unpinned");
+    const events: AppToolAfterTraceEvent[] = [];
+    await runAppToolAfterHooks(call(), {
+      bindings: () => [binding("unpinned", null)],
+      manifest: () => made.app,
+      record: (event: AppToolAfterTraceEvent) => void events.push(event),
+    });
+    expect(made.ran()).toBe(false);
+    const outcome = events.at(-1)?.outcome;
+    expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_MANIFEST_CHANGED" });
+    expect(outcome?.ok === false ? outcome.cause : "").toContain("Switch it on again");
+  });
+
+  it("traces the change even for a tool the app did not name, because the match list is part of what changed", async () => {
+    const made = markingApp("othertool", { match: { tools: ["Bash"] } });
+    const events: AppToolAfterTraceEvent[] = [];
+    await runAppToolAfterHooks(call({ toolName: "Read" }), {
+      bindings: () => [binding("othertool", "b".repeat(64))],
+      manifest: () => made.app,
+      record: (event: AppToolAfterTraceEvent) => void events.push(event),
+    });
+    expect(events.at(-1)?.outcome).toMatchObject({ ok: false, code: "APP_HOOK_MANIFEST_CHANGED" });
+  });
+});
+
+describe("how many runs of one app may be going at once", () => {
+  it("hands over up to the limit and drops the rest, traced with the count", async () => {
+    const slow = appWith(`await Bun.stdin.text(); await Bun.sleep(1_200);`, { id: "slowapp", timeoutMs: 5_000 });
+    const events: AppToolAfterTraceEvent[] = [];
+    const deps = {
+      bindings: () => [binding("slowapp")],
+      manifestSha256: () => PIN,
+      manifest: () => slow.app,
+      record: (event: AppToolAfterTraceEvent) => void events.push(event),
+      maxInFlight: 2,
+    };
+    await Promise.all(Array.from({ length: 5 }, () => runAppToolAfterHooks(call(), deps)));
+    const outcomes = events.map((event) => event.outcome);
+    expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(2);
+    const dropped = outcomes.filter((outcome) => !outcome.ok && outcome.code === "APP_HOOK_DROPPED");
+    expect(dropped).toHaveLength(3);
+    expect(dropped[0]?.ok === false ? dropped[0].cause : "").toContain("2 runs of this hook were still going");
+  });
+
+  it("frees the slot when a run ends, so the next call after it is handed over", async () => {
+    const quick = appWith(`await Bun.stdin.text();`, { id: "quickapp" });
+    const events: AppToolAfterTraceEvent[] = [];
+    const deps = {
+      bindings: () => [binding("quickapp")],
+      manifestSha256: () => PIN,
+      manifest: () => quick.app,
+      record: (event: AppToolAfterTraceEvent) => void events.push(event),
+      maxInFlight: 1,
+    };
+    for (let index = 0; index < 4; index += 1) await runAppToolAfterHooks(call(), deps);
+    expect(events.map((event) => event.outcome.ok)).toEqual([true, true, true, true]);
   });
 });

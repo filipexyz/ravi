@@ -123,13 +123,18 @@ registerOwnerCommand({
     const sha = String(pins.manifestSha256 ?? "");
     if (pins.hook === "toolAfter") {
       const tools = shown(String(pins.tools ?? ""), 200);
+      // "*" alone means every tool; the card says so in words instead of showing a bare asterisk.
+      const rawTools = String(pins.tools ?? "").trim();
+      const every = rawTools === "" || rawTools.split(",").some((entry) => entry.trim() === "*");
       return language === "pt"
         ? {
             title: "Pedido para ligar o gancho de fim de ferramenta de um app",
             lines: [
               `${who} pede para ligar o gancho de fim de ferramenta do app ${app} (versão ${version}) no agente ${agent}.`,
               `Depois de cada chamada de ferramenta desse agente, em turno de qualquer pessoa, inclusive contato externo, o Ravi roda este comando com a entrada e a SAÍDA da ferramenta (o que o comando ou o arquivo mostrou, segredos que passarem por ali incluídos), o nome e os ids da conversa: ${command}`,
-              tools ? `Ferramentas que o app pediu para ver: ${tools}.` : "O app pediu para ver TODAS as ferramentas.",
+              every
+                ? "O app pediu para ver TODAS as ferramentas (*)."
+                : `Ferramentas que o app pediu para ver: ${tools}.`,
               "O app só observa: o Ravi não espera por ele nem lê a resposta. O app guarda o que quiser; desligar vale na hora (ravi apps hooks off).",
               `Manifesto (sha256): ${sha}`,
             ],
@@ -141,7 +146,7 @@ registerOwnerCommand({
             lines: [
               `${who} asks to switch on the tool-after hook of app ${app} (version ${version}) for agent ${agent}.`,
               `After every tool call of that agent, in anyone's turn, external contacts included, Ravi runs this command with the tool's input and OUTPUT (what the command or file showed, any secret that passed through included), and the conversation's name and ids: ${command}`,
-              tools ? `Tools the app asked to see: ${tools}.` : "The app asked to see EVERY tool.",
+              every ? "The app asked to see EVERY tool (*)." : `Tools the app asked to see: ${tools}.`,
               "The app only observes: Ravi neither waits for it nor reads its answer. The app keeps what it wants; switching off applies at once (ravi apps hooks off).",
               `Manifest (sha256): ${sha}`,
             ],
@@ -195,7 +200,13 @@ registerOwnerCommand({
         `The tools ${now.appId} asked to see changed after the request; nothing was switched on. Ask again.`,
       );
     }
-    const changed = enableAppHook({ appId: now.appId, agentId: now.agentId, hook, enabledBy: "owner" });
+    const changed = enableAppHook({
+      appId: now.appId,
+      agentId: now.agentId,
+      hook,
+      enabledBy: "owner",
+      manifestSha256: now.manifestSha256,
+    });
     return { changed };
   },
 });

@@ -5,6 +5,7 @@
  * a cause, never as a throw: a hook never takes the turn down.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { resolveRaviAppCommand } from "../command.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
@@ -437,14 +438,19 @@ export async function runAppToolAfterHook(
   }
   if (run.exitCode !== 0) {
     const how = run.exitCode === null ? `signal ${run.signal ?? "unknown"}` : `exit ${run.exitCode}`;
-    const stderrTail = tail(run.stderr);
+    // The hook was handed tool output (secrets included): what it wrote to stderr may echo that output, and the trace
+    // has a wider audience than the app, so only its size and a hash are kept, enough to tell two failures apart.
+    const stderrBytes = Buffer.byteLength(run.stderr, "utf8");
+    const stderrNote =
+      stderrBytes === 0
+        ? " and wrote nothing to stderr"
+        : ` and wrote ${stderrBytes} bytes to stderr (sha256 ${createHash("sha256").update(run.stderr).digest("hex").slice(0, 16)}; not copied here because the hook was handed tool output, read it in the app's own log)`;
     return {
       ok: false,
       code: "APP_HOOK_FAILED",
-      cause: `the hook ended with ${how}${stderrTail ? `: ${stderrTail}` : " and wrote nothing to stderr"}.`,
+      cause: `the hook ended with ${how}${stderrNote}.`,
       ms,
       exitCode: run.exitCode,
-      stderrTail,
     };
   }
   return { ok: true, ms };

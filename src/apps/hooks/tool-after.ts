@@ -13,11 +13,13 @@ import type { RuntimeMessageTarget } from "../../runtime/host-session.js";
 import type { TurnProvenance } from "../../runtime/turn-provenance.js";
 import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { getAppManifest } from "../service.js";
+import { manifestFileSha256 } from "../trust.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
 import { toolAfterHookOf, toolAfterMatches } from "./manifest.js";
 import { appHookErrorCause, runAppToolAfterHook } from "./runner.js";
 import {
+  APP_TOOL_AFTER_MAX_IN_FLIGHT,
   APP_TOOL_AFTER_MAX_INPUT_BYTES,
   APP_TOOL_AFTER_MAX_OUTPUT_BYTES,
   APP_TOOL_AFTER_REQUEST_SCHEMA,
@@ -55,6 +57,9 @@ export interface AppToolAfterTraceEvent {
 export interface AppToolAfterDeps {
   bindings?: (agentId: string) => AppHookBinding[];
   manifest?: (appId: string) => RaviAppManifestRecord;
+  /** The sha256 of the manifest file as it is on disk now. */
+  manifestSha256?: (record: RaviAppManifestRecord) => string;
+  maxInFlight?: number;
   run?: typeof runAppToolAfterHook;
   record?: (event: AppToolAfterTraceEvent) => void;
   now?: () => number;
@@ -208,8 +213,11 @@ function recordTrace(event: AppToolAfterTraceEvent): void {
   });
 }
 
+/** Runs of each app that have not ended yet; the hook is fire and forget, so this is the only thing that bounds it. */
+const inFlightByApp = new Map<string, number>();
+
 function failure(
-  code: "APP_HOOK_SPAWN_FAILED" | "APP_HOOK_FAILED",
+  code: "APP_HOOK_SPAWN_FAILED" | "APP_HOOK_FAILED" | "APP_HOOK_MANIFEST_CHANGED" | "APP_HOOK_DROPPED",
   cause: string,
   ms: number,
 ): AppToolAfterHookOutcome {
@@ -284,7 +292,52 @@ export async function runAppToolAfterHooks(call: AppToolAfterCall, deps: AppTool
         });
         return;
       }
+      // The owner approved one manifest; what runs is whatever the file says now. A hook runs only while the file is the
+      // approved one (the sha256 pinned when it was switched on), whichever tool this is: a changed `match` or `command`
+      // is exactly what the approval did not cover.
+      const pinned = bindings.find((binding) => binding.appId === appId)?.manifestSha256 ?? null;
+      let live: string | null = null;
+      try {
+        live = (deps.manifestSha256 ?? ((record: RaviAppManifestRecord) => manifestFileSha256(record.path)))(app);
+      } catch (error) {
+        emit(
+          app.version,
+          failure(
+            "APP_HOOK_MANIFEST_CHANGED",
+            `the manifest could not be read to compare it with the approved one (${appHookErrorCause(error, "apps.hooks.tool-after.pin")}); nothing ran. Ask again: ravi apps hooks on ${appId} --agent ${call.agentId} --hook tool-after.`,
+            Math.max(0, now() - startedAt),
+          ),
+        );
+        return;
+      }
+      if (!pinned || pinned !== live) {
+        emit(
+          app.version,
+          failure(
+            "APP_HOOK_MANIFEST_CHANGED",
+            pinned
+              ? `the manifest of ${appId} is not the one the owner approved (approved sha256 ${pinned.slice(0, 12)}, on disk ${live.slice(0, 12)}); nothing ran. Ask again so the owner sees the current one: ravi apps hooks on ${appId} --agent ${call.agentId} --hook tool-after.`
+              : `this hook was switched on before manifests were pinned, so there is nothing to compare the manifest with; nothing ran. Switch it on again: ravi apps hooks on ${appId} --agent ${call.agentId} --hook tool-after.`,
+            Math.max(0, now() - startedAt),
+          ),
+        );
+        return;
+      }
       if (!toolAfterMatches(hook, names)) return;
+      const cap = deps.maxInFlight ?? APP_TOOL_AFTER_MAX_IN_FLIGHT;
+      const running = inFlightByApp.get(appId) ?? 0;
+      if (running >= cap) {
+        emit(
+          app.version,
+          failure(
+            "APP_HOOK_DROPPED",
+            `${running} runs of this hook were still going (the limit is ${cap} at once), so this call was not handed over. The hook is too slow for the rate of tool calls; make it return sooner.`,
+            Math.max(0, now() - startedAt),
+          ),
+        );
+        return;
+      }
+      inFlightByApp.set(appId, running + 1);
       try {
         const request = buildAppToolAfterRequest(call, app, canonical);
         const outcome = await (deps.run ?? runAppToolAfterHook)(app, hook, request, { env: deps.env, now });
@@ -298,6 +351,10 @@ export async function runAppToolAfterHooks(call: AppToolAfterCall, deps: AppTool
             Math.max(0, now() - startedAt),
           ),
         );
+      } finally {
+        const left = (inFlightByApp.get(appId) ?? 1) - 1;
+        if (left <= 0) inFlightByApp.delete(appId);
+        else inFlightByApp.set(appId, left);
       }
     }),
   );
