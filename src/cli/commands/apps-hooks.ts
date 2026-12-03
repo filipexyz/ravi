@@ -23,7 +23,7 @@ import { ownerCommandRequestReturnSchema, sendOwnerRequest } from "../app-owner-
 import { hasRuntimeInvocationContext } from "../context.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
-import { cliOffsetPaginationSchema } from "../return-schemas.js";
+import { strictCliOffsetPaginationSchema } from "../return-schemas.js";
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -84,7 +84,7 @@ export class AppsHooksCommands {
   @Returns(
     z.object({
       total: z.number(),
-      pagination: cliOffsetPaginationSchema,
+      pagination: strictCliOffsetPaginationSchema,
       bindings: z.array(hookBindingSchema),
       declared: z.array(declaredHookSchema),
     }),

@@ -1820,7 +1820,6 @@ export type AppsHooksListReturn = {
     offset: number;
     returned: number;
     total: number;
-    [k: string]: unknown;
   };
   total: number;
 };
