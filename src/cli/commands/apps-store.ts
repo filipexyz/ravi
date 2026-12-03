@@ -416,7 +416,8 @@ export class AppsStoreCommands {
       let plan: AppInstallGrantPlan;
       try {
         plan = buildAppInstallPlan({
-          sourceDir: from.trim(),
+          // The plan reads the folder in the daemon: it first passes the asking person's file authority.
+          sourceDir: resolveCallerPath(from.trim(), "read"),
           allowCode: allowCode === true,
           trust: trust === true,
           allowAgents,
@@ -842,7 +843,8 @@ export class AppsIndexCommands {
       }
       let plan: ReturnType<typeof buildAppsIndexSignPlan>;
       try {
-        plan = buildAppsIndexSignPlan(file, key);
+        // The plan reads the file and the key in the daemon: both pass the asking person's file authority.
+        plan = buildAppsIndexSignPlan(resolveCallerPath(file, "read"), resolveCallerPath(key, "read"));
       } catch (error) {
         failStore(op, error, asJson);
       }

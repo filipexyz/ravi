@@ -162,8 +162,25 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   `permissions inventory --code --root`, operator-only); a new command file
   outside that list fails the ratchet. `agenda --file` (also refused over the
   gateway), `audio --text-file` (confined to the caller's cwd, not the
-  daemon's), `apps install --from` and the `apps index sign --key` read go
-  through the check too.
+  daemon's), `apps install --from`, `apps index sign` (file and `--key`) and
+  `bridge enroll` go through the check too, ALSO in their turn branch: the
+  plan that shows the owner what they approve reads the file in the daemon, so
+  the asking person's file authority comes first, before the owner's card.
+- When the session workspace of a held turn is unknown (no session in the
+  context, or a session without a cwd) nothing is a workspace: only the temp
+  directory is reachable, and the refusal says the workspace is unknown. The
+  caller's declared cwd never stands in for it (fail closed).
+- What the ratchet does NOT see, on purpose: it works per command FILE, not per
+  handler, so one `resolveCallerPath(` in a file covers the whole file; reads
+  done in an auxiliary module (`src/pages/ship.ts`, the bridge and app plan
+  builders) are not scanned; a call that only appears in a comment or a string
+  does not count. The behavior tests in `daemon-file-read-access.test.ts`
+  (media, audio, apps install and sign, bridge enroll) are what pin each
+  command. Reads by reference that only the operator's terminal reaches
+  (`runtime credentials add --auth-profile`, `import --from-codex-home`,
+  `cron|triggers --env-file`, `jobs --log/--cwd`, `sessions runtime fork
+  --path/--cwd`) are operator-level: a turn is refused by the command access
+  before they run.
 - A Codex turn of a person held below the agent (no grant in an ungoverned
   chat, a held relay, or a contact narrowed to a governed chat's grants that do
   not run every executable) runs in Codex's `read-only` sandbox, sent on every

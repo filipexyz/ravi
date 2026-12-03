@@ -11,11 +11,14 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { getOrCreateSession } from "../router/index.js";
 import { dbCreateAgent } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { AppsIndexCommands, AppsStoreCommands } from "./commands/apps-store.js";
+import { AudioCommands } from "./commands/audio.js";
+import { BridgeCommands } from "./commands/bridge.js";
 import { MediaCommands } from "./commands/media.js";
 import { StickerCommands } from "./commands/stickers.js";
 import { TranscribeCommands } from "./commands/transcribe.js";
@@ -157,6 +160,72 @@ describe("daemon-side file reads follow the caller's file authority", () => {
     };
     const allowed = await failure(() => runWithContext(unrestricted, () => send(operatorFile)));
     expect(allowed.code).toBe("WRITE_REQUIRES_EXECUTE");
+  });
+
+  it("fails closed when the held turn's session workspace is unknown: only temp is reachable, never the caller's cwd", async () => {
+    // No session in the context, or a session the store does not know: the declared cwd is the
+    // workspace's own directory, yet it must not stand in for the authenticated workspace.
+    const tempFile = join(tmpdir(), `ravi-disk-access-temp-${process.pid}.pdf`);
+    writeFileSync(tempFile, "%PDF-1.4 temp\n");
+    try {
+      for (const sessionKey of [undefined, "agent:support:not-in-the-store"]) {
+        const base = () =>
+          context(workspace, sessionKey, "mutate:media:send", "use:tool:Read", "deny_execute:executable:*");
+        const refusedInside = await failure(() => runWithContext(base(), () => send(inside)));
+        expect(refusedInside.code).toBe("PERMISSION_DENIED");
+        expect(refusedInside.message).toContain("session workspace of this turn is unknown");
+        const refusedOutside = await failure(() => runWithContext(base(), () => send(operatorFile)));
+        expect(refusedOutside.code).toBe("PERMISSION_DENIED");
+        // Temp stays reachable: the read passes and the command reaches its write brake.
+        const temp = await failure(() => runWithContext(base(), () => send(tempFile)));
+        expect(temp.code).toBe("WRITE_REQUIRES_EXECUTE");
+      }
+    } finally {
+      rmSync(tempFile, { force: true });
+    }
+  });
+
+  it("refuses the files that audio, apps install, apps index sign and bridge enroll read for a turn without Read", async () => {
+    // The turn branches of these commands run only inside a runtime invocation: pin it by transport
+    // (not by RAVI_* in the environment, which a CI run does not have).
+    const turn = (): ToolContext => ({ ...heldNoRead(), transport: "gateway" });
+    // `--text-file` is relative to the caller's cwd; the others take an absolute path from a turn.
+    writeFileSync(join(workspace, "notes.txt"), "read this aloud\n");
+    const audio = await failure(() =>
+      runWithContext(turn(), () =>
+        new AudioCommands().generate(
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          "notes.txt",
+          false,
+        ),
+      ),
+    );
+    expect(audio.code).toBe("PERMISSION_DENIED");
+    const install = await failure(() =>
+      runWithContext(turn(), () =>
+        new AppsStoreCommands().install(undefined, undefined, outside, false, undefined, false, true, true),
+      ),
+    );
+    expect(install.code).toBe("PERMISSION_DENIED");
+    const key = join(outside, "signing.pem");
+    writeFileSync(key, "not a key\n");
+    const sign = await failure(() =>
+      runWithContext(turn(), () => new AppsIndexCommands().sign(join(outside, "index.json"), key, true, true)),
+    );
+    expect(sign.code).toBe("PERMISSION_DENIED");
+    const enroll = await failure(() =>
+      runWithContext(turn(), () => new BridgeCommands().enroll(operatorFile, true, true)),
+    );
+    expect(enroll.code).toBe("PERMISSION_DENIED");
   });
 
   it("does not narrow the operator", async () => {

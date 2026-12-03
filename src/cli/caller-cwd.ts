@@ -64,6 +64,12 @@ export function resolveCallerPath(path: string, mode: CallerPathMode = "read"): 
   return resolved;
 }
 
+/**
+ * The filesystem root stands for "no workspace": the read and write boundaries never treat the
+ * root as a workspace, so a held turn with an unknown session workspace reaches only temp.
+ */
+const NO_SESSION_WORKSPACE = "/";
+
 /** Authorize an exact filesystem path without trimming manifest filenames. */
 export function assertCallerFileAccess(path: string, mode: CallerPathMode): void {
   const ctx = getContext();
@@ -76,6 +82,10 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
   // out of its sandbox (`canEscalateRestrictedRaviCli`): a person held below the
   // agent's break-glass, or a held relay. Both stay in the session workspace.
   const held = isTurnHeldBelowAgent(context);
+  // A held turn is bound to the workspace of the session it was issued for. When that workspace is
+  // unknown (no session, or a session without a cwd) the answer is NOT "the caller's cwd": nothing
+  // is a workspace, and only the temp directory stays reachable (fail closed).
+  const heldWorkspace = held ? authenticatedSessionWorkspace(context) : null;
   const allowed = can("use", "tool", tool) || can("execute", "executable", "*") || can("admin", "system", "*");
   const denial = !allowed
     ? `Permission denied: this context cannot ${mode} local files (${path}); it needs use:tool:${tool}`
@@ -86,33 +96,42 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
           targets: [path],
           // A limited person's workspace is the authenticated session's, never the cwd the
           // caller declares (`x-ravi-cwd` is chosen by the caller: a `cd` would move it).
-          cwd: held ? authenticatedSessionWorkspace(context) : getCallerCwd(),
+          cwd: held ? (heldWorkspace ?? NO_SESSION_WORKSPACE) : getCallerCwd(),
           restrictToWorkspace: held,
         })
       : providerFileReadDenial({
           can,
           agentId: ctx?.agentId ?? context.agentId,
           targets: [path],
-          cwd: held ? authenticatedSessionWorkspace(context) : getCallerCwd(),
+          cwd: held ? (heldWorkspace ?? NO_SESSION_WORKSPACE) : getCallerCwd(),
           restrictToWorkspace: held,
         });
   if (denial) {
-    throw new CliExpectedError(denial, "PERMISSION_DENIED", 1, "Ask the operator for file access, or use stdout");
+    const unknownWorkspace =
+      held && heldWorkspace === null
+        ? " (the session workspace of this turn is unknown, so only the temp directory is reachable)"
+        : "";
+    throw new CliExpectedError(
+      `${denial}${unknownWorkspace}`,
+      "PERMISSION_DENIED",
+      1,
+      "Ask the operator for file access, or use stdout",
+    );
   }
 }
 
 /**
  * The workspace of the session the runtime context was issued for, as the
- * runtime runs it (`expandHome(session.agentCwd)`). Without a session the
- * filesystem root is returned, which the write boundary never treats as a
- * workspace: only temp directories stay writable.
+ * runtime runs it (`expandHome(session.agentCwd)`), or `null` when it is not
+ * known (no session in the context, or a session without a cwd). The caller
+ * never substitutes its own cwd for an unknown workspace.
  */
-function authenticatedSessionWorkspace(context: { sessionKey?: string }): string {
-  if (!context.sessionKey) return "/";
+function authenticatedSessionWorkspace(context: { sessionKey?: string }): string | null {
+  if (!context.sessionKey) return null;
   // Lazily required: the session store reaches the router DB, which reaches
   // the permissions modules that import this file.
   const { getSession } = require("../router/sessions.js") as typeof import("../router/sessions.js");
   const { expandHome } = require("../router/resolver.js") as typeof import("../router/resolver.js");
   const agentCwd = getSession(context.sessionKey)?.agentCwd;
-  return agentCwd ? expandHome(agentCwd) : "/";
+  return agentCwd ? expandHome(agentCwd) : null;
 }

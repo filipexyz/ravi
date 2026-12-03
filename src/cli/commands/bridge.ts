@@ -6,6 +6,7 @@ import { z } from "zod";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { CONTRACT_EXIT_USAGE, contractDryRun, contractFail } from "../agent-contract.js";
 import { hasRuntimeInvocationContext } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { ownerCommandRequestReturnSchema, sendOwnerRequest } from "../app-owner-request.js";
 import { bridgeStateDir } from "../../bridge/store.js";
 import { runtimeIdentity } from "../../bridge/auth.js";
@@ -93,7 +94,10 @@ export class BridgeCommands {
       }
       let plan: OwnerCommandGrantPlan;
       try {
-        plan = buildBridgeEnrollPlan(file);
+        // The plan reads the document to show the owner exactly what they approve. That read runs in
+        // the daemon with its own filesystem authority, so it first passes the asking person's file
+        // authority (a person held below the agent reads only the session workspace and temp).
+        plan = buildBridgeEnrollPlan(resolveCallerPath(file, "read"));
       } catch (error) {
         failEnroll(op, error);
       }
