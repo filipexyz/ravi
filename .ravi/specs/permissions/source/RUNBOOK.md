@@ -81,3 +81,5 @@ prompt. A source that cannot answer refuses (the media action shows as unavailab
 and logs `The permission source could not answer a snapshot check; refusing`.
 
 First boot after the release that adds `idx_session_events_permission_replay`: the daemon builds the index under the migration lock. Measured proxies on the real `ravi.db` (4 GB, 352 548 events): a full table scan that reads only `event_type` and `timestamp` takes 0.16 s (the wide payloads sit in overflow pages the scan skips), and building the same index on a 352 548-row table takes 0.13 s. Expect well under a few seconds; the real build was not run on the 4 GB file (no disk for a copy), so confirm on the first boot with `ravi daemon logs`.
+
+A `NO USABLE DECISION (the turn's request could not be read, so its origin is unknown)` line blocks the criterion until it is looked at: an unreadable request may belong to a turn that was never a person turn, and the replay prefers a false red to a false green. A `decision_unreadable` line is reported from the decision event itself, even when its turn has no request in the window.
