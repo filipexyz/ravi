@@ -139,6 +139,25 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   through `idx_session_events_permission_replay` (`event_type`, `timestamp`), which the replay queries pin with `INDEXED BY`. A payload that cannot be parsed raises. Turns of a job, a relay or an
   overlay are not compared (their marks are not built by the person-turn calculation).
 
+## Gateway checks (area `gateway`, PR 1c-a)
+
+- `PermissionSource.decide` answers a second question, `snapshot-any`: "does this capability snapshot allow any of these
+  candidates?" The local source answers it with the same matcher every gateway check uses (`canWithCapabilities`:
+  wildcards, the admin shortcut and the `deny_*` entries). It needs no person and no runtime, so it is asked through
+  `getSnapshotPermissionSource()` (no import cycle).
+- The first callers behind the `gateway` flag are `cli/media-send-access` (`capabilitiesAllowMediaSend`) and
+  `knowledge/prompt-section` (`canRunKnowledgeSearch`), through `askSnapshotSource("gateway", ...)`. With
+  `permissions.source.gateway` at `legacy` (the default) it returns `null` and the old code answers, untouched and still
+  counted by the ratchet. Only an operator can switch the flag; switching it back is immediate.
+- Equivalence: for the same snapshot and candidates the source and the old code MUST answer the same
+  (`gateway-equivalence.test.ts`, 18 snapshots with wildcards, admin and deny entries).
+- A question the source cannot answer (a failed read, a malformed question) is a NO and is logged, because both checks
+  only open a door (send media, show the knowledge section); an error that is not a permission failure is raised.
+- Before the flag is switched on in an installation: `ravi permissions diff --replay --days 30` with zero `different`,
+  zero `unavailable` and zero `missingDecision`. Switching it on is the operator's decision, never a PR's.
+- Next in the area: `mailbox/access` and `calendar/access` (they ask "can this context do X on this resource", which
+  reads the agent's grants), each in its own PR.
+
 ## Not in this version
 
 The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving any caller. Each is a later PR of the same design, behind the flag of its area.

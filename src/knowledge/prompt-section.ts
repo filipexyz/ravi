@@ -4,6 +4,7 @@
 // grants anything by itself.
 
 import { canWithCapabilities } from "../permissions/capability-snapshot.js";
+import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import type { ContextCapability } from "../router/router-db.js";
 
 export const KNOWLEDGE_SECTION_ID = "knowledge.tools";
@@ -45,6 +46,9 @@ function parseCapability(value: string): ContextCapability | null {
 
 /** Whether a capability snapshot may run `ravi knowledge search`. */
 export function canRunKnowledgeSearch(capabilities: readonly ContextCapability[]): boolean {
+  // `permissions.source.gateway` is `legacy` unless an operator switches it: then the permission source answers.
+  const fromSource = askSnapshotSource("gateway", capabilities, KNOWLEDGE_SEARCH_CANDIDATES);
+  if (fromSource !== null) return fromSource;
   return KNOWLEDGE_SEARCH_CANDIDATES.some((candidate) =>
     canWithCapabilities([...capabilities], candidate.permission, candidate.objectType, candidate.objectId),
   );
