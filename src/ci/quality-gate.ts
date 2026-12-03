@@ -334,6 +334,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/whatsapp-native-loop/app-tool-after.test.ts",
     // A live runtime counts its compactions so an app's prompt-hook block goes whole again after one.
     "src/runtime/compaction-epoch.test.ts",
+    // Which abort reasons the runtime restarts, which a person or the host stopped on purpose, and which nothing recovers.
+    "src/runtime/recovery-classification.test.ts",
     // What a failed turn says: the person's sentence and reason, the operator's note, the provider vs internal split.
     "src/runtime/public-failure.test.ts",
     "src/runtime/person-failure-sentence.test.ts",
