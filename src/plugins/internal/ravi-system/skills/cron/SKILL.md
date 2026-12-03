@@ -95,7 +95,7 @@ ravi cron add "Resumo semanal" --cron "0 9 * * 1" --message "Resuma a semana" --
 ```
 - `--thread` é o padrão para trabalho: cada disparo abre uma sessão filha, que devolve o resultado uma vez por `sessions report` ou `close-thread --return`. Só vale para job com agent (não `--shell`).
 - `--report-to` é uma sessão **do agent do job** (default: a sessão que criou o job, senão a principal do agent); sessão de outro agent é recusada com a causa.
-- `--visible` mostra a execução no Slack de quem recebe; sem ele o run fica nos bastidores (opt-in, para não mudar a saída de jobs antigos).
+- `--visible` mostra cada execução onde a sessão do `--report-to` responde (uma thread no chat do Slack), **e todos desse chat veem**: não ligue em chat com terceiros sem querer. Sem ele o run fica nos bastidores (opt-in, para não mudar a saída de jobs antigos).
 - Há no máximo uma execução aberta por job: o disparo agendado é pulado enquanto a anterior está aberta; uma aberta há mais de 2 h fecha como falha, e o aviso ao dono sai no máximo uma vez a cada 24 h por origem.
 - `--isolated` (uma sessão compartilhada que só cresce) está **depreciado**: use `--thread`.
 
