@@ -81,6 +81,22 @@ describe("reviewer runtime configuration", () => {
     expect(pick("opus", "claude-opus-5-5")).toMatchObject({ provider: "claude", model: "sonnet" });
   });
 
+  it("a configured claude model never lowers the security lens (it stays Opus), but codex may take every lens", () => {
+    const sonnetConfig = { provider: "claude", model: "sonnet" };
+    expect(
+      pickConfiguredReviewerRuntime({ author, lens: "security", config: sonnetConfig, health: null, now: NOW }),
+    ).toMatchObject({ provider: "claude", model: "opus" });
+    expect(
+      pickConfiguredReviewerRuntime({ author, lens: "correctness", config: sonnetConfig, health: null, now: NOW }),
+    ).toMatchObject({ provider: "claude", model: "sonnet" });
+    const codex = { provider: "codex", model: "gpt-6-astra" };
+    for (const lens of ["security", "correctness"] as const)
+      expect(pickConfiguredReviewerRuntime({ author, lens, config: codex, health: healthy, now: NOW })).toMatchObject({
+        provider: "codex",
+        model: "gpt-6-astra",
+      });
+  });
+
   it("chooses nothing without the author's model", () => {
     expect(
       pickConfiguredReviewerRuntime({

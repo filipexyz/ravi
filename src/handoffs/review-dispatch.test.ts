@@ -196,6 +196,11 @@ describe("review by lenses", () => {
       "src/channels/slack/credential-intake.ts",
       "src/permissions/grant-requests/service.ts",
       "src/apps/sandbox/quickjs.ts",
+      ".github/workflows/ci.yml",
+      ".githooks/pre-commit",
+      "src/webhooks/http-server.ts",
+      "package.json",
+      "bun.lock",
     ])
       expect(high(name).level, name).toBe("high");
     // Text, tests, specs and docs are not high risk even on a high-risk path.

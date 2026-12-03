@@ -101,6 +101,8 @@ export function pickConfiguredReviewerRuntime(input: {
   if (!model) return { ...base, reason: `${REVIEW_PROVIDER_SETTING} is set without ${REVIEW_MODEL_SETTING}` };
 
   if (provider === "claude") {
+    // The security lens is always Opus: a configured Claude model does not lower it (a configured provider may).
+    if (input.lens === "security") return base;
     const wanted = model.toLowerCase();
     if (wanted !== "opus" && wanted !== "sonnet")
       return { ...base, reason: `${REVIEW_MODEL_SETTING}=${model} is not opus or sonnet for claude` };

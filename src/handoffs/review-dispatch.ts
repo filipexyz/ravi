@@ -275,6 +275,11 @@ export const HIGH_RISK_PATH_PATTERNS: readonly RegExp[] = [
   /(^|\/)bridge(\/|\.|-)/i,
   /(^|\/)sign(ing|-)/i,
   /(^|\/)apps\/(store|trust|exposure)/i,
+  // CI, git hooks, the HTTP edge and the dependency set decide what runs and what is reachable.
+  /^\.github\//,
+  /^\.githooks\//,
+  /(^|\/)webhooks\/http-server/i,
+  /^(package\.json|bun\.lockb?)$/,
 ];
 
 /** A removed line that looks like a check: the PR may be taking a validation away. */
