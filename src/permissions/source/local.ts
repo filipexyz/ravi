@@ -5,6 +5,7 @@ import {
   PermissionSourceError,
   type AccessDecision,
   type AccessQuery,
+  type OwnerPresence,
   type PermissionSource,
   type PersonTurnQuery,
   type SnapshotAnyDecision,
@@ -27,6 +28,8 @@ export interface LocalPermissionSourceDeps {
     today: ContextCapability[];
     ceiling: ContextCapability[];
   };
+  /** The contacts that hold the owner tag, with their status. Not wired: `ownerPresence()` says so instead of guessing. */
+  ownerContacts?(): ReadonlyArray<{ readonly id: string; readonly status?: string | null }>;
   now?: () => number;
 }
 
@@ -127,6 +130,38 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
   return {
     kind: "local",
     decide,
+    ownerPresence(): OwnerPresence {
+      if (!deps.ownerContacts) {
+        return fail(
+          "AUTHORITY_UNAVAILABLE",
+          "This permission source has no owner contacts wired, so whether the installation has an owner is unknown. Nothing was decided.",
+        );
+      }
+      let contacts: ReadonlyArray<{ readonly id: string; readonly status?: string | null }>;
+      try {
+        contacts = deps.ownerContacts();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return fail(
+          "AUTHORITY_UNAVAILABLE",
+          `The owner contacts could not be read (${detail}). That is neither "has an owner" nor "has none": nothing was decided. Retry; if it keeps failing, run \`ravi doctor\`.`,
+          error,
+        );
+      }
+      const ids = new Set<string>();
+      let blocked = 0;
+      for (const contact of contacts) {
+        const id = contact.id.trim();
+        if (!id) continue;
+        if (contact.status === "blocked") blocked += 1;
+        else ids.add(id);
+      }
+      reads += 1;
+      lastReadAt = now();
+      return ids.size > 0
+        ? { kind: "owner", ownerContactIds: [...ids], blockedOwnerCount: blocked }
+        : { kind: "no_owner", blockedOwnerCount: blocked };
+    },
     status(): PermissionSourceStatus {
       return { kind: "local", reads, failures, lastReadAt, lastFailure };
     },

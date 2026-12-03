@@ -2180,7 +2180,9 @@ export function buildOwnerPresenceCheck(observe: () => NoOwnerState = observeNoO
     domain: "permissions",
     title: "Installation owner",
     status: "warn",
-    severity: state.graceExpired ? "error" : "warn",
+    // `warn` even after the grace period: nothing closes the DM until the close flag exists (PR 2b-2), and a doctor
+    // that exits 1 for it would turn a cron that runs `ravi doctor` red on an installation that has done nothing wrong.
+    severity: "warn",
     summary: noOwnerNotice(state),
     fixHint: "at the host terminal: `ravi owner claim`, then send the code to the bot in a direct message",
     data: {

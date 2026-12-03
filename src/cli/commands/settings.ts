@@ -1,3 +1,4 @@
+import { callerIsInstallationOwner } from "../../permissions/source/owner-check.js";
 import {
   DISK_CRITICAL_FREE_GIB_SETTING,
   DISK_WARN_FREE_GIB_SETTING,
@@ -64,10 +65,22 @@ import {
  */
 const PERMISSION_SETTINGS_PREFIX = "permissions.";
 
+/**
+ * The grace period of an installation with no owner (`permissions.no_owner.*`) decides when the DM of that
+ * installation closes: stretching it, or resetting its clock, keeps the door open. Holding `admin:system:*` is not
+ * enough to change it: only the installation owner (the local operator, or the owner's own direct turn) may.
+ */
+const NO_OWNER_SETTINGS_PREFIX = "permissions.no_owner.";
+
 function assertCanMutatePermissionSetting(key: string): void {
   if (!key.startsWith(PERMISSION_SETTINGS_PREFIX)) return;
   if (isScopeEnforced(getScopeContext())) {
     fail(`Permission denied: ${key} requires admin on system:* (superadmin)`);
+  }
+  if (key.startsWith(NO_OWNER_SETTINGS_PREFIX) && !callerIsInstallationOwner()) {
+    fail(
+      `Permission denied: ${key} changes when an installation with no owner closes its DM, so only the installation owner may change it: the operator at the host terminal, or the owner in their own direct message.`,
+    );
   }
 }
 

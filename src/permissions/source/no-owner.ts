@@ -1,7 +1,8 @@
-import { findContactsByTag } from "../../contacts.js";
 import { dbGetSetting, dbSetSetting } from "../../router/router-db.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { logger } from "../../utils/logger.js";
+import { getLocalPermissionSource } from "./local-default.js";
+import type { PermissionSource } from "./types.js";
 
 const log = logger.child("permissions:no-owner");
 
@@ -16,9 +17,6 @@ const log = logger.child("permissions:no-owner");
  * effect on any message: nothing in this file closes a door.
  */
 
-/** The `permission-owner` tag: the installation owner (spec permissions/owner-claim). */
-export const NO_OWNER_OWNER_TAG = "permission-owner";
-
 /** Stable error code for a DM refused because the installation has no owner after the grace period (PR 2b-2). */
 export const NO_OWNER_ERROR_CODE = "NO_OWNER";
 
@@ -30,28 +28,27 @@ export const DEFAULT_NO_OWNER_GRACE_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * The owner is a contact tagged `permission-owner` that is not blocked. Whatever status the contact came in with
+ * The owner is a contact that holds the owner tag and is not blocked. Whatever status the contact came in with
  * (`pending` included) counts as an owner here: the question is whether somebody holds the tag, so that an owner who
- * has not been approved yet is never treated as "no owner" and locked out of their own installation. Whether that
- * contact holds any capability is a different question, answered by the permission source.
+ * is not approved yet is never treated as "no owner" and locked out of their own installation. Whether that contact
+ * holds any capability is a different question, answered by `PermissionSource.decide`.
+ *
+ * The question goes to the permission source (the one door), so that where the answer lives can change without this
+ * module learning it. A read that fails is "unreadable", never "no owner" and never "owner".
  */
-export type OwnerPresence =
-  | { readonly kind: "owner"; readonly ownerContactIds: readonly string[] }
-  | { readonly kind: "no_owner" }
+export type OwnerReading =
+  | { readonly kind: "owner"; readonly ownerContactIds: readonly string[]; readonly blockedOwnerCount: number }
+  | { readonly kind: "no_owner"; readonly blockedOwnerCount: number }
   | { readonly kind: "unreadable"; readonly cause: string };
 
 export interface OwnerPresenceDeps {
-  readonly ownerContacts?: () => ReadonlyArray<{ readonly id: string; readonly status?: string | null }>;
+  /** The source to ask. Default: the local permission source of this installation. */
+  readonly source?: Pick<PermissionSource, "ownerPresence">;
 }
 
-export function readOwnerPresence(deps: OwnerPresenceDeps = {}): OwnerPresence {
+export function readOwnerPresence(deps: OwnerPresenceDeps = {}): OwnerReading {
   try {
-    const contacts = deps.ownerContacts ? deps.ownerContacts() : findContactsByTag(NO_OWNER_OWNER_TAG);
-    const ids = contacts
-      .filter((contact) => contact.status !== "blocked")
-      .map((contact) => contact.id.trim())
-      .filter(Boolean);
-    return ids.length > 0 ? { kind: "owner", ownerContactIds: ids } : { kind: "no_owner" };
+    return (deps.source ?? getLocalPermissionSource()).ownerPresence();
   } catch (error) {
     // The owner set could not be read: say so. It is never "no owner" (which starts a clock and warns) and never
     // "owner" (which would hide the problem): the caller treats it as unknown and acts on neither.
@@ -79,6 +76,8 @@ export type NoOwnerState =
       readonly graceExpired: boolean;
       /** Whole days left in the grace period, 0 once it is over. */
       readonly daysLeft: number;
+      /** Contacts that hold the owner tag but are blocked: with some, the installation has an owner nobody can use. */
+      readonly blockedOwnerCount: number;
     };
 
 function readGraceDays(getSetting: (key: string) => string | null): number {
@@ -125,7 +124,7 @@ export function observeNoOwner(deps: NoOwnerClockDeps = {}): NoOwnerState {
         log.warn("The no-owner clock could not be cleared", { error: errorDiagnostic(error) });
       }
     }
-    return presence;
+    return { kind: "owner", ownerContactIds: presence.ownerContactIds };
   }
 
   let since = recorded;
@@ -147,6 +146,7 @@ export function observeNoOwner(deps: NoOwnerClockDeps = {}): NoOwnerState {
     graceEndsAt,
     graceExpired,
     daysLeft: graceExpired ? 0 : Math.ceil((graceEndsAt - now) / DAY_MS),
+    blockedOwnerCount: presence.blockedOwnerCount,
   };
 }
 
@@ -154,9 +154,12 @@ export function observeNoOwner(deps: NoOwnerClockDeps = {}): NoOwnerState {
 export function noOwnerNotice(state: Extract<NoOwnerState, { kind: "no_owner" }>): string {
   const when = new Date(state.graceEndsAt).toISOString().slice(0, 10);
   const lead =
-    "This installation has no owner: no contact is tagged `permission-owner`, so a direct message from anyone lands in the operator's own agent session.";
+    state.blockedOwnerCount > 0
+      ? `This installation has no usable owner: the only owner contact(s) (${state.blockedOwnerCount}) are blocked. Unblock one at the host terminal, or claim a new owner.`
+      : "This installation has no owner: no contact holds the owner tag, so a direct message from anyone lands in the operator's own agent session.";
+  const claim = "`ravi owner claim` at the host terminal, then send the code to the bot in a direct message";
   if (state.graceExpired) {
-    return `${lead} The ${state.graceDays}-day grace period ended on ${when}. Claim ownership now with \`ravi owner claim\` at the host terminal, then send the code to the bot in a direct message.`;
+    return `${lead} The ${state.graceDays}-day grace period ended on ${when}. Claim ownership now with ${claim}.`;
   }
-  return `${lead} Claim ownership with \`ravi owner claim\` at the host terminal and send the code to the bot in a direct message; ${state.daysLeft} day(s) left of the ${state.graceDays}-day grace period (ends ${when}).`;
+  return `${lead} Claim ownership with ${claim}; ${state.daysLeft} day(s) left of the ${state.graceDays}-day grace period (ends ${when}).`;
 }
