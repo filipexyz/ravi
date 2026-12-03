@@ -10102,6 +10102,16 @@ public enum RaviSchemas {
                 }
               ]
             },
+            "toolAfterOperation": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "valid": {
               "type": "boolean"
             }
@@ -10110,6 +10120,7 @@ public enum RaviSchemas {
             "app",
             "hooks",
             "promptOperation",
+            "toolAfterOperation",
             "valid"
           ],
           "type": "object"
@@ -10138,7 +10149,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "hook": {
-        "description": "Only this hook (default: every hook)",
+        "description": "Only this hook: prompt or tool-after (default: every hook)",
         "type": "string"
       }
     },
@@ -10207,7 +10218,7 @@ public enum RaviSchemas {
         "type": "boolean"
       },
       "hook": {
-        "description": "Hook to switch on (only prompt in this version)",
+        "description": "Hook to switch on: prompt (default) or tool-after",
         "type": "string"
       }
     },

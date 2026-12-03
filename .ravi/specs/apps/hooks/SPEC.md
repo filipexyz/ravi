@@ -6,6 +6,7 @@ domain: apps
 capabilities:
   - hooks
   - prompt-hook
+  - tool-after-hook
   - manifest
   - runtime
 tags:
@@ -16,6 +17,7 @@ applies_to:
   - .ravi/specs/apps
   - src/apps/hooks
   - src/runtime/session-dispatcher.ts
+  - src/runtime/host-event-loop.ts
   - src/cli/commands/apps-hooks.ts
 owners:
   - ravi-dev
@@ -26,9 +28,9 @@ normative: true
 # App Hooks on the Turn
 
 An app may declare hooks in `ravi.app.json` that the runtime calls on every turn of an agent the hook is on for. This
-version runs the prompt hook only: the app returns named blocks that go into the turn's preamble. Tool hooks
-(`toolBefore`, `toolAfter`) are designed in `research/2026-12-02-apps-prompt-hook.md` and are refused by `apps check`
-until they ship.
+version runs two hooks. The prompt hook: the app returns named blocks that go into the turn's preamble. The tool-after
+hook (`toolAfter`): the app is told about every finished tool call of the agent and only observes. `toolBefore` is
+designed in `research/2026-12-02-apps-prompt-hook.md` and is refused by `apps check` until it ships.
 
 The app is trusted (operator decision, 02/12/2026): the core neither reads nor filters what a hook returns, and a hook
 runs on every turn of the agent, external contacts included. The rules live in the app. The limits below exist only so a
@@ -74,8 +76,40 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   app, version, ms, result, the code and cause on failure, and each delivered block with name, size, sha256 and full
   text.
 
+## Tool-after hook
+
+- `hooks.toolAfter` takes `operation` (same rules as the prompt hook's), `timeoutMs` (default 2000, at most 10000) and an
+  optional `match.tools`: a non-empty list of at most 32 names of up to 128 characters, each a tool name or a prefix
+  ending in `*` (`mcp__ravi__*`). It has no `order` and no answer: `order` and any other key MUST be refused by
+  `apps check`. Without `match` the app sees every tool.
+- A name in `match.tools` MUST match the name the provider reported or the name the core resolves for it
+  (`normalizeRuntimeBuiltinToolName`: `Bash` covers the pi `bash` and the codex `exec_command`).
+- The runtime MUST run the hook when the host loop records `tool.end` for a tool call, for every app whose `toolAfter` is
+  on for the agent (`app_hook_bindings`, hook `toolAfter`) and whose `match` names the tool, in parallel. It MUST NOT
+  wait for the hook: the call is scheduled after the current event-loop step, the tool result reaches the model first,
+  and nothing a hook does (a failure, a hang, a slow disk) changes the turn.
+- `ravi apps hooks on <app> --agent <id> --hook tool-after` follows the same rules as the prompt hook (terminal applies;
+  a turn asks the owner). The card MUST say that the app is told the tool's input and OUTPUT of every matching call in
+  anyone's turn, secrets that pass through included, and which tools it asked to see; the approval MUST switch nothing on
+  if the manifest, the operation, the command or the tool list moved. `hooks off` applies at once.
+- The request (`ravi.app.hook.tool-after.request/v1`) carries the app, the turn kind (from the provenance the host loop
+  classified), the agent, the session, the chat (opaque channel), the actor (type, contact or agent id; no operator flag:
+  the host loop does not know the audience) and the tool: call id, name, canonical name, input, output, `isError`,
+  duration and `interceptedBy` (empty until `toolBefore` ships).
+- The output MUST be the tool's text up to 64 KiB, cut on a character boundary, with `output.truncated` and the real
+  `output.bytes`; a structured content MUST be written as JSON. An input above 64 KiB MUST be replaced by
+  `{ "truncated": true, "bytes": N }`.
+- The child runs as the prompt hook's (no shell, own process group, manifest folder, no `RAVI_CONTEXT_KEY`, no turn
+  identity, no secret-looking variable). Its stdout MUST be drained and thrown away: a long answer is no failure. It is
+  killed at `timeoutMs`; exit 0 is success.
+- A failure never reaches the turn. The code and cause go only to the trace: `APP_HOOK_TIMEOUT`, `APP_HOOK_FAILED` (exit
+  or signal and the end of stderr), `APP_HOOK_SPAWN_FAILED` (no command, an app that is gone, or a manifest that no
+  longer declares the hook).
+- Every app run MUST be recorded in the session trace as `apps.tool_after` (group `apps`): app, version, tool, call id,
+  ms, result, and the code and cause on failure. The output itself is not kept in the trace.
+
 ## Not in this version
 
 - `interface: "script"` hooks (store apps), the `apps allow` preview of hooks and clearing exposure on a hooks change
-  (PR 2); `cache` and "same block as last turn" (PR 3); tool hooks (PR 4 and 5); a context key for the hook (PR 6).
+  (PR 2); `cache` and "same block as last turn" (PR 3); `toolBefore` (PR 4); a context key for the hook (PR 6).
 - When several messages join one turn, each keeps the app blocks it was given (one `[apps]` line per turn is PR 3).
