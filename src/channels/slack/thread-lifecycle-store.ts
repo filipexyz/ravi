@@ -531,16 +531,19 @@ export function listLiveReviewThreadLifecycles(input: { limit?: number } = {}): 
 /** A thread that never started and will not: the runtime gave up on it, with the reason on the record. */
 export function failSlackThreadLifecycle(input: { requestId: string; reason: string; now?: number }): boolean {
   const now = input.now ?? Date.now();
+  // The schema fence wraps every write of this table: a thread that is being migrated is not written under it.
   const result = executeWrite(getDb(), (database) =>
-    database
-      .prepare(
-        `
+    runThreadMutation(
+      database,
+      `
         UPDATE slack_thread_lifecycle
         SET status = 'failed', failure_reason = ?, updated_at = ?
         WHERE request_id = ? AND status IN ('queued', 'root_delivered', 'starting')
       `,
-      )
-      .run(input.reason.slice(0, 500), now, input.requestId),
+      input.reason.slice(0, 500),
+      now,
+      input.requestId,
+    ),
   );
   return result.changes > 0;
 }
