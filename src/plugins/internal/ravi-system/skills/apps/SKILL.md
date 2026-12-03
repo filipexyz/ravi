@@ -324,6 +324,36 @@ turno: o modelo lê `[app <id> indisponível neste turno: <motivo>]`.
 O texto do bloco entra com peso de instrução do operador, em todo turno, inclusive
 de contato externo: o app vê a conversa inteira. Ligue só app em que confia.
 
+### Ganchos de ferramenta (`hooks.toolBefore`, `hooks.toolAfter`)
+
+Além do prompt, o app pode ver cada chamada de ferramenta do agente.
+
+- `toolBefore`: roda **antes** da ferramenta e decide: deixar seguir, alterar a
+  entrada, bloquear ou responder no lugar. A entrada alterada passa de novo por
+  todas as guardas do Ravi (nada do que o Ravi protege sai de cena) e a trava do
+  `ravi pr publish` continua valendo. Vale em Claude, Codex, Pi e Grok, e nas
+  ferramentas dinâmicas do host.
+- `toolAfter`: roda **depois** e só **observa** o resultado; não altera nada.
+- Ligar: `ravi apps hooks on <app> --agent <id> --hook tool-before|tool-after --execute`
+  (sem `--hook` liga o de prompt). Mesma regra: do terminal aplica; de um turno
+  vira pedido ao dono, que aprova no canal. O cartão mostra comando, `match`
+  (por nome canônico da ferramenta) e `order`.
+- Desligar de dentro de um turno: o gancho `toolBefore` pede o **cartão do dono**
+  (ele pode ser uma guarda de bloqueio); sem `--hook`, o comando recusa com
+  `APP_HOOK_OFF_NEEDS_OWNER`. O de `toolAfter` e o de prompt desligam na hora.
+- Cada gancho fica preso ao sha256 do manifesto e ao comando aprovados:
+  manifesto ou comando alterado, o gancho para até ligar de novo.
+- Falha, timeout ou resposta inválida **nunca derruba o turno**: segue sem
+  interceptar e o motivo vai para o trace (`ravi sessions trace <sessão> --only apps`).
+- Chave de contexto própria: `hooks.prompt.context: true` com `context.allow` no
+  manifesto pede uma chave filha para o gancho de prompt chamar o Ravi ao vivo. Ela
+  vale só a interseção do `context.allow` com o que o próprio turno pode, é revogada
+  quando o gancho termina e o dono a vê no cartão. Os ganchos de ferramenta não
+  recebem chave.
+- App de loja: o gancho em script roda numa sandbox (sem arquivos, rede, processo
+  nem ambiente) e só funciona com o app ativo e exposto ao agente; retirar a
+  exposição, atualizar ou desinstalar derruba o gancho.
+
 ## Composicao De Apps
 
 Um app pode oferecer um servico a outros apps (`provides`) e declarar os
