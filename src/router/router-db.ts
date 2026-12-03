@@ -12315,6 +12315,8 @@ export interface DbPruneResult {
   vacuumed: boolean;
   vacuumedBytesReclaimed?: number;
   walCheckpointed: boolean;
+  /** Set when `maxRows` stopped the deletes before every expired row was gone. */
+  limitReached?: boolean;
 }
 
 export interface DbPruneBatchInfo {
@@ -12338,6 +12340,11 @@ export interface DbPruneOptions {
   yieldBetweenBatches?: boolean | (() => Promise<void> | void);
   /** Called after every DELETE batch, including the final short/empty one. */
   onBatch?: (info: DbPruneBatchInfo) => void;
+  /**
+   * Delete at most this many rows in total, across every table (an approved
+   * prune's ceiling). Unset: no limit.
+   */
+  maxRows?: number;
 }
 
 type TtlPruneResultKey = keyof Pick<
@@ -12424,21 +12431,24 @@ async function deleteExpiredRowsInBatches(
   batchSize: number,
   onBatch: DbPruneOptions["onBatch"],
   yieldBetweenBatches: (() => Promise<void> | void) | null,
+  budget: { remaining: number } = { remaining: Number.POSITIVE_INFINITY },
 ): Promise<number> {
   const stmt = db.prepare(buildTtlPruneDeleteSql(spec.table, spec.whereSql));
   let total = 0;
   let batchIndex = 0;
-  while (true) {
-    const deleted = executeWrite(db, () => Number(stmt.run(spec.threshold, batchSize).changes ?? 0), {
+  while (budget.remaining > 0) {
+    const limit = Math.min(batchSize, budget.remaining);
+    const deleted = executeWrite(db, () => Number(stmt.run(spec.threshold, limit).changes ?? 0), {
       label: `ttl-prune:${spec.table}`,
     });
+    budget.remaining -= deleted;
     total += deleted;
     batchIndex += 1;
     onBatch?.({ table: spec.table, deleted, totalForTable: total });
     if (batchIndex === 1 || batchIndex % 25 === 0) {
       log.debug("TTL prune batch", { table: spec.table, batchIndex, deleted, total });
     }
-    if (deleted < batchSize) break;
+    if (deleted < limit) break;
     if (yieldBetweenBatches) {
       await yieldBetweenBatches();
     }
@@ -12554,6 +12564,7 @@ export async function dbPruneStaleRows(options: DbPruneOptions = {}): Promise<Db
 
   const batchSize = resolveTtlPruneBatchSize(options.batchSize);
   const yieldBetweenBatches = resolveTtlPruneYield(options.yieldBetweenBatches);
+  const budget = { remaining: options.maxRows ?? Number.POSITIVE_INFINITY };
   for (const spec of specs) {
     result[spec.resultKey] = await deleteExpiredRowsInBatches(
       db,
@@ -12561,8 +12572,10 @@ export async function dbPruneStaleRows(options: DbPruneOptions = {}): Promise<Db
       batchSize,
       options.onBatch,
       yieldBetweenBatches,
+      budget,
     );
   }
+  if (options.maxRows !== undefined && budget.remaining <= 0) result.limitReached = true;
 
   if (options.walCheckpoint) {
     db.exec("PRAGMA wal_checkpoint(PASSIVE)");

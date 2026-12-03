@@ -13699,6 +13699,7 @@ export type DbPruneReturn = ({
   auditLog: number;
   costEvents: number;
   expiredSessions: number;
+  limitReached?: boolean;
   messageMetadata: number;
   sessionEvents: number;
   sessionTraceBlobs: number;

@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "ee79c9db68530e12"
+    "version": "5a472bcb3fe2f567"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -80290,6 +80290,9 @@
                         },
                         "expiredSessions": {
                           "type": "number"
+                        },
+                        "limitReached": {
+                          "type": "boolean"
                         },
                         "messageMetadata": {
                           "type": "number"

@@ -20,6 +20,12 @@ export interface OwnerCommandDescription {
   readonly running?: string;
 }
 
+export interface OwnerCommandApplyResult {
+  readonly changed: boolean;
+  /** Something the owner should know about a successful run (kept as the request's reason). */
+  readonly note?: string;
+}
+
 export interface OwnerCommandDefinition {
   /** Registry name of the command, e.g. `bridge.enroll`. */
   readonly command: string;
@@ -38,7 +44,7 @@ export interface OwnerCommandDefinition {
    * approval is recorded at once and the outcome (`applied` or `failed`) when
    * the promise settles.
    */
-  apply(plan: OwnerCommandGrantPlan): { readonly changed: boolean } | Promise<{ readonly changed: boolean }>;
+  apply(plan: OwnerCommandGrantPlan): OwnerCommandApplyResult | Promise<OwnerCommandApplyResult>;
 }
 
 const definitions = new Map<string, OwnerCommandDefinition>();

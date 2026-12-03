@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { actorCanGrantRequestedPermission } from "../../approval/grantor.js";
 import { logger } from "../../utils/logger.js";
@@ -726,12 +727,15 @@ async function settleBackgroundOwnerCommand(
   plan: Extract<GrantRequestPlan, { profile: "owner-command" }>,
   actor: VerifiedActor,
   approverContactId: string,
-  work: Promise<{ readonly changed: boolean }>,
+  work: Promise<{ readonly changed: boolean; readonly note?: string }>,
 ): Promise<void> {
   let changed = false;
+  let note: string | undefined;
   let errorText: string | undefined;
   try {
-    changed = (await work).changed;
+    const done = await work;
+    changed = done.changed;
+    note = done.note;
   } catch (error) {
     errorText = error instanceof Error ? error.message : String(error);
     log.warn("Approved owner command failed in the background", { requestId: request.id, error: errorText });
@@ -741,7 +745,7 @@ async function settleBackgroundOwnerCommand(
     settleBackgroundGrantRequest(
       request.id,
       errorText === undefined ? "applied" : "failed",
-      errorText === undefined ? undefined : errorText.slice(0, 500),
+      (errorText ?? note)?.slice(0, 500),
     );
   } catch (error) {
     log.error("Could not record the outcome of an approved owner command", {
@@ -766,7 +770,7 @@ function applyApprovedAppPlan(
       if (result instanceof Promise) {
         // Background work: the approval stands now, marked with the process that runs it;
         // the outcome is recorded when it settles (or as interrupted if this process goes away).
-        markGrantRequestRunning(request.id, process.pid, now);
+        markGrantRequestRunning(request.id, process.pid, now, thisProcessStartedAt());
         void settleBackgroundOwnerCommand(request, plan, actor, approverContactId, result);
         return getGrantRequest(request.id) ?? request;
       }
@@ -796,20 +800,56 @@ function applyApprovedAppPlan(
 // Status
 // ---------------------------------------------------------------------------
 
-/** Is the process with this pid still running on this host? */
-export function processIsAlive(pid: number): boolean {
+/** When this process started (ms since epoch). */
+export function thisProcessStartedAt(): number {
+  return Math.round(Date.now() - process.uptime() * 1000);
+}
+
+/**
+ * When the process with this pid started, from its elapsed time in `ps`
+ * (`[[dd-]hh:]mm:ss`, independent of the time zone), or null if it cannot be read.
+ */
+export function processStartedAt(pid: number): number | null {
+  let output: string;
+  try {
+    output = execFileSync("ps", ["-o", "etime=", "-p", String(pid)], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    }).trim();
+  } catch {
+    // no-cause: ps missing or the pid gone; the caller falls back to the pid check alone.
+    return null;
+  }
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(output);
+  if (!match) return null;
+  const [, days, hours, minutes, seconds] = match;
+  const elapsed = ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes)) * 60 + Number(seconds);
+  return Date.now() - elapsed * 1000;
+}
+
+/** How far a process's start may differ from the recorded one and still be the same process. */
+const PROCESS_START_TOLERANCE_MS = 3000;
+
+/**
+ * Is the process that ran the work still running on this host? A live pid whose
+ * start time differs from the recorded one is another process that reused it.
+ */
+export function processIsAlive(pid: number, startedAt: number | null = null): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     // EPERM: it exists but belongs to someone else. Only "no such process" means it is gone.
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
   }
+  if (startedAt === null) return true;
+  const actual = processStartedAt(pid);
+  return actual === null || Math.abs(actual - startedAt) <= PROCESS_START_TOLERANCE_MS;
 }
 
 /** Background work whose process stopped is marked failed ("interrupted"); run on every sweep and status read. */
 export function reconcileInterruptedGrantRequests(
-  isAlive: (pid: number) => boolean = processIsAlive,
+  isAlive: (pid: number, startedAt: number | null) => boolean = processIsAlive,
 ): GrantRequestRecord[] {
   return failInterruptedGrantRequests(isAlive);
 }
