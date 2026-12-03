@@ -10038,6 +10038,14 @@ public enum RaviSchemas {
       "agent": {
         "description": "Only this agent",
         "type": "string"
+      },
+      "limit": {
+        "description": "Page size of the switched-on hooks (default: 50, max: 500)",
+        "type": "string"
+      },
+      "offset": {
+        "description": "Number of switched-on hooks to skip (default: 0)",
+        "type": "string"
       }
     },
     "type": "object"
@@ -10115,9 +10123,61 @@ public enum RaviSchemas {
           "type": "object"
         },
         "type": "array"
+      },
+      "pagination": {
+        "additionalProperties": {},
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "nextCommand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset": {
+            "type": "number"
+          },
+          "returned": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "limit",
+          "offset",
+          "returned",
+          "total"
+        ],
+        "type": "object"
+      },
+      "total": {
+        "type": "number"
       }
     },
     "required": [
+      "total",
+      "pagination",
       "bindings",
       "declared"
     ],
