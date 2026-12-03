@@ -216,7 +216,7 @@ Rode via cron:
 - O trace de cada condition
 - Que tags seriam adicionadas/removidas no apply
 
-`ravi contacts events <phone>` mostra timeline incluindo `profile.tag_added`/`profile.tag_removed`.
+`ravi contacts timeline <phone> --event profile.tag_added` mostra a timeline (sem `--event`, todos os eventos), incluindo `profile.tag_added`/`profile.tag_removed`.
 
 NATS: assine `ravi.tags.rule.applied` para reagir em outros sistemas.
 
