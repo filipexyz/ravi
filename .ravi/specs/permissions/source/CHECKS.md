@@ -7,4 +7,7 @@
 - `permissionSourceMode` MUST be `legacy` for every value but the exact `source`, and for an unreadable setting.
 - `settings set` and `settings delete` of every `permissions.source.<area>` MUST be refused to an enforced scope (`src/cli/commands/settings.test.ts`).
 - `src/permissions/source` MUST NOT name any channel and `local.ts` MUST NOT import from `src/runtime`.
+- `LocalPermissionSource` MUST equal a live turn for the owner (`permission-owner`) and for a full-access agent with a contact that has no grant, including the `deny_*` entries (`local-default.test.ts`).
+- `ravi permissions show` MUST refuse a missing `--chat`, a missing or unknown `--agent`, an unknown contact and an unknown chat with a code and a next step, and MUST answer with a sentence and a hash otherwise (`permissions-show-inventory.test.ts`).
+- `ravi permissions inventory` MUST print counts only: no contact name, phone, id, chat id or agent id; with `--code` it MUST fail with `SOURCE_TREE_REQUIRED` without a `src/` tree, and MUST leave out tests and `src/permissions/source/`.
 - `bun test src/permissions/source` MUST pass.

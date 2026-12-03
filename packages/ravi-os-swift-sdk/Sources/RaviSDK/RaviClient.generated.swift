@@ -5315,6 +5315,12 @@ public struct PermissionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["permissions"], command: "deny", body: requestBody, as: PermissionsDenyReturn.self)
   }
 
+  public func inventory(_ options: PermissionsInventoryOptions = .init()) async throws -> PermissionsInventoryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["permissions"], command: "inventory", body: requestBody, as: PermissionsInventoryReturn.self)
+  }
+
   public func list(_ options: PermissionsListOptions = .init()) async throws -> PermissionsListReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
@@ -5345,6 +5351,13 @@ public struct PermissionsNamespace: Sendable {
     requestBody["denialId"] = try RaviJSON.fromEncodable(denialId)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["permissions"], command: "resolve", body: requestBody, as: PermissionsResolveReturn.self)
+  }
+
+  public func show(_ contact: String, _ options: PermissionsShowOptions = .init()) async throws -> PermissionsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["contact"] = try RaviJSON.fromEncodable(contact)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["permissions"], command: "show", body: requestBody, as: PermissionsShowReturn.self)
   }
 
   public func status() async throws -> PermissionsStatusReturn {
