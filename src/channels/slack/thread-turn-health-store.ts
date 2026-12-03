@@ -148,3 +148,25 @@ export function listThreadTurnHealthCandidates(): string[] {
       .all() as Array<{ request_id: string }>
   ).map((row) => row.request_id);
 }
+
+/**
+ * Whether this thread already told its parent about another turn that failed for the same cause since `sinceMs`.
+ * The receipt is per physical turn, so a provider that keeps failing would otherwise notify once per turn.
+ * A refused notice never reached the parent and does not count.
+ */
+export function hasRecentThreadNoticeForCause(
+  requestId: string,
+  turnId: string,
+  cause: string,
+  sinceMs: number,
+): boolean {
+  const row = getDb()
+    .prepare(`
+    SELECT 1 AS found FROM slack_thread_attention_notices
+    WHERE request_id = ? AND turn_id != ? AND created_at >= ? AND admission_status != 'refused'
+      AND json_extract(payload_json, '$._slackThreadLifecycle.cause') = ?
+    LIMIT 1
+  `)
+    .get(requestId, turnId, sinceMs, cause);
+  return row !== null && row !== undefined;
+}
