@@ -318,6 +318,11 @@ export interface PromptMessage {
    */
   _knowledgePreamble?: boolean;
   /**
+   * Internal marker: the prompt hooks of the apps on for this agent already ran and their blocks were put in
+   * `_runtimePrompt` (spec apps/hooks), so durable replay does not ask the apps again.
+   */
+  _appHookPreamble?: boolean;
+  /**
    * The turn's answer is read by the operator alone: their own direct chat or the terminal, never a
    * group. Set by the session dispatcher (`isOperatorPrivateReader`), which drops any value a
    * producer sent. A failed turn then shows the operator the cause under the person sentence.

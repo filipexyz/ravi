@@ -6,3 +6,4 @@
 import "../../bridge/owner-commands.js";
 import "../../apps/store/sign-owner-command.js";
 import "../../db/prune-owner-command.js";
+import "../../apps/hooks/owner-command.js";
