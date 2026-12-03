@@ -7,6 +7,7 @@ import { getRaviStateDir } from "../utils/paths.js";
 import { parseRaviAppCapability, parseRaviAppCommand, tokenizeRaviAppCommand } from "./command.js";
 import { markCompositionCycles, markUnavailableDependencies, validateComposition } from "./composition.js";
 import { markStoreOwnership } from "./store/discovery-guard.js";
+import { validateAppHooks } from "./hooks/manifest.js";
 import {
   RaviAppError,
   type RaviAppCheckResult,
@@ -371,6 +372,7 @@ function validateManifest(
   validateContext(manifest.context, errors);
   validateOperations(manifest.operations, manifest.interfaces, manifest.id, errors, warnings);
   validateComposition(manifest, operationIds, errors);
+  errors.push(...validateAppHooks(manifest));
 
   if (!isObject(manifest.permissions)) {
     errors.push("permissions is required and must be an object.");
