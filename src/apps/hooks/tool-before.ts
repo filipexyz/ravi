@@ -20,7 +20,8 @@ import { getSessionByName } from "../../router/index.js";
 import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { getAppManifest } from "../service.js";
 import type { RaviAppManifestRecord } from "../types.js";
-import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
+import { listRunnableBindings } from "./activation.js";
+import type { AppHookBinding } from "./bindings.js";
 import { manifestFileSha256 } from "../trust.js";
 import { toolBeforeHookCommand, toolBeforeHookOf, toolBeforeMatches } from "./manifest.js";
 import { appHookErrorCause, runAppToolBeforeHook } from "./runner.js";
@@ -195,7 +196,8 @@ function chainFor(
 ): ChainEntry[] {
   let bindings: AppHookBinding[];
   try {
-    bindings = (deps.bindings ?? ((id: string) => listAppHookBindings({ agentId: id })))(agentId).filter(
+    // A store app's binding counts only while the app is still installed and shown to this agent (read now).
+    bindings = (deps.bindings ?? ((id: string) => listRunnableBindings(id, "toolBefore")))(agentId).filter(
       (binding) => binding.hook === "toolBefore",
     );
   } catch {
@@ -237,7 +239,7 @@ export function appToolBeforeHookWants(agentId: string, canonical: string, deps:
 /** Whether any app's tool-before hook is on for the agent; a read error counts as none. */
 export function appToolBeforeHooksOn(agentId: string): boolean {
   try {
-    return listAppHookBindings({ agentId }).some((binding) => binding.hook === "toolBefore");
+    return listRunnableBindings(agentId, "toolBefore").length > 0;
   } catch {
     // no-cause: an unreadable hook table means no hook is known to be on; the call goes as it would without apps.
     return false;

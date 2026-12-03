@@ -15,7 +15,8 @@ import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
 import type { RaviAppManifestRecord } from "../types.js";
-import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
+import { listRunnableBindings } from "./activation.js";
+import type { AppHookBinding } from "./bindings.js";
 import { toolAfterHookCommand, toolAfterHookOf, toolAfterMatches } from "./manifest.js";
 import { appHookErrorCause, runAppToolAfterHook } from "./runner.js";
 import {
@@ -227,7 +228,7 @@ function failure(
 /** Whether any app's `toolAfter` hook is on for the agent; a read error counts as none. */
 export function appToolAfterHooksOn(agentId: string): boolean {
   try {
-    return listAppHookBindings({ agentId }).some((binding) => binding.hook === "toolAfter");
+    return listRunnableBindings(agentId, "toolAfter").length > 0;
   } catch {
     // no-cause: an unreadable hook table means no hook is known to be on; the tool call goes as it would without apps.
     return false;
@@ -241,9 +242,10 @@ export function appToolAfterHooksOn(agentId: string): boolean {
 export async function runAppToolAfterHooks(call: AppToolAfterCall, deps: AppToolAfterDeps = {}): Promise<void> {
   let bindings: AppHookBinding[];
   try {
-    bindings = (deps.bindings ?? ((agentId: string) => listAppHookBindings({ agentId })))(call.agentId).filter(
-      (binding) => binding.hook === "toolAfter",
-    );
+    // A store app's binding counts only while the app is still installed and shown to this agent (read now).
+    bindings = (deps.bindings ?? ((agentId: string) => listRunnableBindings(agentId, "toolAfter")))(
+      call.agentId,
+    ).filter((binding) => binding.hook === "toolAfter");
   } catch {
     // no-cause: an unreadable hook table means no hook is known to be on; the tool call goes as it would without apps.
     return;

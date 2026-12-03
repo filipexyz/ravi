@@ -12,6 +12,7 @@
  */
 
 import { parseRaviAppCommand } from "../command.js";
+import { hookGrantsOf } from "../hooks/manifest.js";
 import type { RaviAppManifest, RaviAppOperationDeclaration } from "../types.js";
 import type { CommandRegistryEntry, RegistrySnapshot } from "../../cli/registry-snapshot.js";
 import type { AppGrants, RaviAppClass } from "./types.js";
@@ -51,6 +52,8 @@ export interface AppClassification {
 
 export interface ClassifyOptions {
   registry?: RegistrySnapshot;
+  /** The sha256 of a package file's content by path, or null when the package has no such file (pins a script hook). */
+  scriptSha256?: (scriptPath: string) => string | null;
 }
 
 interface CommandSite {
@@ -245,11 +248,22 @@ export function classifyAppManifest(manifest: RaviAppManifest, options: Classify
       mutating: operation.mutating === true,
     };
   }
+  // A hook runs on every turn of an agent the app is exposed to, outside the router and without the caller's grants:
+  // only a sandboxed script is safe to run that way, so a store app whose hook runs a command is not `compose`.
+  const hooks = isObject(manifest.hooks) ? manifest.hooks : {};
+  for (const [hookName, raw] of Object.entries(hooks)) {
+    if (!isObject(raw) || typeof raw.operation !== "string") continue;
+    const hookOperation = declared[raw.operation.trim()];
+    if (isObject(hookOperation) && hookOperation.interface !== "script") {
+      reasons.push(`hooks.${hookName} runs a command; a store app's turn hook must be a sandboxed script operation`);
+    }
+  }
   const grants: AppGrants = {
     contextAllow: [...(manifest.context?.allow ?? [])].sort(),
     operations,
     hosts: [],
     connections: [],
+    hooks: hookGrantsOf(manifest, options.scriptSha256),
   };
   return { class: reasons.length === 0 ? "compose" : "code", reasons, grants };
 }

@@ -41,13 +41,42 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 
 ## Rules
 
-- `hooks.prompt.operation` MUST name an operation of the same manifest with `interface: "cli"` and a `command`, and MUST
-  NOT be mutating. `timeoutMs` (default 1500) MUST be at most 5000; `order` (default 100) is an integer from 0 to
+- `hooks.prompt.operation` MUST name an operation of the same manifest with `interface: "cli"` and a `command`, or with
+  `interface: "script"` and a `.js` package path in `script` (no `handoff`, no `input`), and MUST NOT be mutating. `timeoutMs` (default 1500) MUST be at most 5000; `order` (default 100) is an integer from 0 to
   1000000. Unknown hooks and unknown keys MUST be refused by `apps check`.
 - A hook operation MUST be reserved for the runtime: `ravi <app> <op>` and `ravi apps run` refuse it with
   `APP_OPERATION_RESERVED`, and help does not list it.
-- A prompt hook MUST run only for an agent it was switched on for (`app_hook_bindings`). A wildcard grant
-  (`use app:*`, full-access) MUST NOT switch a hook on.
+- A prompt hook MUST run only for an agent it is on for. A local app (repo, plugin, `$RAVI_HOME`) is on where the
+  operator switched it on (`app_hook_bindings`); a store app is on for the agents it is exposed to (`ravi apps allow`),
+  unless the hook was switched off for that agent (`app_hook_mutes`) and as long as the receipt is `active`. A store
+  app MUST NOT run from a switch alone. A wildcard grant (`use app:*`, full-access) MUST NOT switch a hook on.
+- A script hook (a store app's sandboxed hook) MUST NOT get a context key: the sandbox has no way to use one, so the manifest
+  is refused with `context: true` on a script hook and the runtime issues none for it whatever the manifest says. A
+  store app's `context.allow` stays in its grants: widening it changes the grants and clears the exposure.
+- Quarantine hides a store app from every agent without touching its switches: while the receipt is not `active` no hook
+  of the app runs (the exposure is read at the moment of use), and when the app returns to `active` the exposure and the
+  switches come back as they were. Removing the exposure, an update that clears it and an uninstall drop the switches
+  (below); quarantine does not, because the owner did not take the app away.
+- Any other hook of a store app (`toolAfter`, `toolBefore`) needs its switch (`ravi apps hooks on`) AND the
+  app active and exposed to that agent, checked at the moment the hook would run, never only when it was switched on.
+  Taking the exposure away from an agent, an update that clears it, quarantine or uninstall MUST stop the hook at once,
+  and the removal or the clearing MUST also drop the switch, so a later `ravi apps allow` does not bring it back.
+- A store app's turn hook MUST be a `script` operation: a store app whose hook runs a command MUST classify as `code`
+  (it runs with the operator's authority and needs `--allow-code`). The hooks the app declares MUST be part of its
+  grants (`grants.hooks`, one line per hook with the operation, how it runs, the time and the order; for a script hook
+  `how it runs` is `sandbox:<path>@sha256:<sha256 of the script's content>`): an update that adds, drops or changes a
+  hook, or only the content of its script, MUST clear the exposure, so the owner allows the app again after seeing the
+  hooks. The sandboxed script of a store app is NOT trusted as a local app's is: what it says goes into every turn as
+  an operator instruction, so what the owner approved is its content.
+- The `ravi apps allow` card (from a turn) and its terminal preview MUST list the app's turn hooks and say that the app
+  reads every turn of that agent, external contacts included, that its answer goes in the turn as an operator
+  instruction, and how to switch it off at once. A fresh `allow` and an `uninstall` MUST clear the agent's switch-off
+  marks of that app.
+- A `script` hook runs in the QuickJS sandbox (no disk, network, environment, process or host function), in a fresh
+  child process per run. It gets the request as `input.args[0]` (a JSON text) and MUST answer
+  `{ "result": { "schema": "ravi.app.hook.prompt.response/v1", "blocks": [...] } }`; `result` is checked like a command
+  hook's stdout. It runs `timeoutMs` plus up to 1500 ms to start the sandbox, so the turn waits at most that, and the
+  64 KiB answer limit applies to the whole script output.
 - `ravi apps hooks on <app> --agent <id>` MUST apply only from the operator's terminal (with `--execute`); from a turn it
   MUST NOT write the binding nor send anyone to a terminal: it asks the installation owner through the grant-request
   core (`owner-command` `apps.hooks.on`). The card MUST show the app, the agent, the command that will run on every turn,
@@ -59,6 +88,8 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   runtime MUST compare both with the app on disk; if either changed, the hook MUST NOT run (`APP_HOOK_MANIFEST_CHANGED`,
   with the unavailable line and the trace) until it is switched on again. A new approval re-pins the binding. The key
   comes with the hook, so an edited manifest (a wider `context.allow` included) never gets a key without an approval.
+  A store app has no binding: its pin is the exposure the owner approved, which the store clears when the hook's grant line
+  changes (script content and the hook's own key included).
 - `ravi apps hooks off` of a prompt hook only takes power away: it MUST apply at once, from anywhere, without approval.
   A tool-before hook may be blocking calls, so switching it off can give the agent back what the app refused: from the
   operator's terminal it applies at once; from a turn (the agent, or a contact steering it) it MUST NOT remove the
@@ -66,6 +97,9 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   the app and the agents, and saying the agent goes back to what the app refused); approving removes only the agents
   shown. Without `--hook` from a turn, while a tool-before binding is in scope, it is refused with
   `APP_HOOK_OFF_NEEDS_OWNER`.
+  For a store app, switching off the prompt hook MUST keep the exposure and mark the hook off for that agent; `hooks on` MUST
+  lift that mark (from a turn, through the same owner request) and MUST refuse an agent the store app is not allowed to
+  (`APP_HOOK_STORE_NOT_EXPOSED`, with `ravi apps allow` as the next step).
 - The runtime MUST run the prompt hook once per prompt in the session dispatcher, right after the Knowledge preamble,
   with every app on for the agent in parallel. A restart replay (`_daemonRestartResume`) and a stash drain
   (`_resumeStashedMessages`) MUST NOT run the hooks again; `_appHookPreamble` marks a prompt whose hooks already ran.
@@ -158,7 +192,8 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   with the one-line form for a block the model did not read.
 - Every app run on a turn MUST be recorded in the session trace as `apps.prompt_hook` (group `apps`, `--only apps`):
   app, version, ms, result, the code and cause on failure, `cache` (`hit`, `miss` or `none`), the blocks that went as one
-  line (`collapsed`), and each delivered block with name, size, sha256 and full text.
+  line (`collapsed`), and each delivered block with name, size, sha256 and full text, and `via` (`hooks-on` or
+  `exposure`) says why the hook ran for the agent.
 
 ## toolBefore
 
@@ -256,4 +291,9 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   security reading).
 - `toolBefore` on the Claude bridge tool hook and on Pi's host approval of a file change; a `respond` that becomes the
   tool's native result outside host dynamic tools; `toolAfter`'s `interceptedBy` filled from the tool-before chain.
+- A context key for the hook (PR 6).
+- `toolBefore` on the Claude bridge tool hook and on Pi's host approval of a file change; a `respond` that becomes the
+  tool's native result outside host dynamic tools; `toolAfter`'s `interceptedBy` filled from the tool-before chain.
+- A script hook starts a fresh sandbox process on every turn (about as long as a script operation takes to start); the
+  answer cache is what removes that cost for a block that did not change.
 - When several messages join one turn, each keeps the app blocks it was given; one `[apps]` line per joined turn is not done.

@@ -13,7 +13,16 @@ import { registerOwnerCommand } from "../../permissions/grant-requests/owner-com
 import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/types.js";
 import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
-import { disableAppHooks, enableAppHook, isAppHookEnabled, listAppHookBindings } from "./bindings.js";
+import { storeExposureFor } from "../store/gate.js";
+import { isStoreApp } from "./activation.js";
+import {
+  disableAppHooks,
+  enableAppHook,
+  isAppHookEnabled,
+  isAppHookMuted,
+  listAppHookBindings,
+  unmuteAppHook,
+} from "./bindings.js";
 import {
   promptHookCommand,
   promptHookOf,
@@ -28,7 +37,12 @@ export const APPS_HOOKS_ON_COMMAND = "apps.hooks.on";
 
 export class AppHookPlanError extends Error {
   constructor(
-    readonly code: "APP_HOOK_NOT_DECLARED" | "APP_HOOK_AGENT_INVALID" | "APP_HOOK_AGENT_NOT_FOUND" | "APP_HOOK_NOT_ON",
+    readonly code:
+      | "APP_HOOK_NOT_DECLARED"
+      | "APP_HOOK_AGENT_INVALID"
+      | "APP_HOOK_AGENT_NOT_FOUND"
+      | "APP_HOOK_NOT_ON"
+      | "APP_HOOK_STORE_NOT_EXPOSED",
     message: string,
     readonly suggestedAction: string,
   ) {
@@ -83,6 +97,14 @@ export function resolveHookTarget(
       `Declare hooks.${hookName} in ${record.path} and check it with: ravi apps check ${record.id}`,
     );
   }
+  const store = isStoreApp(record.manifest.id, env);
+  if (store && storeExposureFor(record.manifest.id, agent, env) !== "exposed") {
+    throw new AppHookPlanError(
+      "APP_HOOK_STORE_NOT_EXPOSED",
+      `${record.manifest.id} is a store app and is not shown to agent ${agent}: its hook runs only on the agents it is allowed to.`,
+      `Allow it first (the owner approves): ravi apps allow ${record.manifest.id} --agent ${agent} --execute`,
+    );
+  }
   const allow = (record.manifest.context as { allow?: unknown } | undefined)?.allow;
   return {
     appId: record.manifest.id,
@@ -90,6 +112,7 @@ export function resolveHookTarget(
     hook: hookName,
     version: record.version ?? "",
     operation: hook.operation,
+    store,
     /** `toolBefore` and `toolAfter`: the tools the app asked to see; empty means every tool. */
     tools:
       hookName === "toolBefore"
@@ -130,6 +153,8 @@ export function buildAppHooksOnPlan(
       app: target.appId,
       agent: target.agentId,
       hook: target.hook,
+      // A store app's prompt hook follows its exposure (no binding): the request only lifts a switch-off.
+      store: target.store && target.hook === "prompt",
       ...(target.hook === "toolBefore" ? { tools: target.tools.join(",") } : {}),
       version: target.version,
       operation: target.operation,
@@ -267,8 +292,15 @@ registerOwnerCommand({
         };
   },
   held(plan) {
+    const app = String(plan.pins.app);
+    const agent = String(plan.pins.agent);
     const hook = normalizeHookName(typeof plan.pins.hook === "string" ? plan.pins.hook : undefined) ?? "prompt";
-    return isAppHookEnabled(String(plan.pins.app), String(plan.pins.agent), hook, {
+    // A store app's prompt hook follows its exposure: it is on unless it was switched off for that agent.
+    // A hidden store app does not run it, so nothing is held: the request must reach the exposure refusal.
+    if (plan.pins.store === true) {
+      return storeExposureFor(app, agent) === "exposed" && !isAppHookMuted(app, agent, "prompt");
+    }
+    return isAppHookEnabled(app, agent, hook, {
       manifestSha256: String(plan.pins.manifestSha256 ?? ""),
       command: String(plan.pins.command ?? ""),
     });
@@ -296,6 +328,9 @@ registerOwnerCommand({
       throw new Error(
         `The tools ${now.appId} asked to see changed after the request; nothing was switched on. Ask again.`,
       );
+    }
+    if (now.store && hook === "prompt") {
+      return { changed: unmuteAppHook({ appId: now.appId, agentId: now.agentId, hook: "prompt" }) };
     }
     const changed = enableAppHook({
       appId: now.appId,

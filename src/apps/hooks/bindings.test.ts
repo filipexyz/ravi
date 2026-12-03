@@ -63,7 +63,7 @@ describe("hooks in the manifest", () => {
     );
     expect(
       validateAppHooks(base({ prompt: { operation: "crm.hooks.prompt" } }, { interface: "builtin", handler: "x" }))[0],
-    ).toContain("must be a cli operation");
+    ).toContain("must be a cli or a script operation");
     expect(
       validateAppHooks(
         base({ prompt: { operation: "crm.hooks.prompt" } }, { interface: "cli", command: "x", mutating: true }),

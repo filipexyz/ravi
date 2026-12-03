@@ -50,6 +50,12 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts and app-tool-after
 - `prompt-preamble.test.ts` and `app-prompt-hook.test.ts`: a hook whose manifest or command changed after it was
   switched on does not run and the turn reads `APP_HOOK_MANIFEST_CHANGED`; switched on again, it runs (mutant without
   the comparison fails in both).
+- `store-hooks.test.ts`: a script hook in the real sandbox (blocks, timeout, error, invalid and too-large answer, no
+  `require`/`process`/`fetch`, missing file); manifest validation of script hooks; `compose` with a script hook and
+  `code` with a command hook; the hook runs only on the agents a store app is allowed to (a switch alone never runs it);
+  switch-off keeps the exposure and `on` lifts it; an update that changes a hook, or only the content of its script (same
+  path, same manifest), clears the exposure and the hook stops, and one that only moves the version keeps it; a store app's tool-after switch runs only while the app is exposed to the agent, and removing the exposure, an update that clears it or an uninstall drops the switch (a new allow does not revive it); the whole turn through `withAppPromptHooks` with the exposed store app and `via` in the
+  trace; the `app-allow` card lists the hooks (en and pt) and the card of a plan without hooks does not.
 - `tool-before.test.ts`: manifest (`toolBefore` keys, timeout cap, match patterns), canonical names, response parsing,
   a real child that changes the input and one that times out, chain order, block ending the chain, a failing hook
   skipped, match by tool.

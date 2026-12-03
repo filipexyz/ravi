@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import type { RaviAppManifestRecord } from "../types.js";
-import type { AppHookBinding } from "./bindings.js";
+import type { ActiveAppHook } from "./activation.js";
 import {
   APP_HOOK_UNCHANGED_NOTE,
   appHookEpoch,
@@ -47,7 +47,7 @@ function record(id: string, version = "1.0.0"): RaviAppManifestRecord {
   } as unknown as RaviAppManifestRecord;
 }
 
-const binding = (appId: string, enabledAt = 1, agentId = "agent-x"): AppHookBinding => ({
+const binding = (appId: string, enabledAt = 1, agentId = "agent-x"): ActiveAppHook => ({
   appId,
   agentId,
   hook: "prompt",
@@ -55,6 +55,7 @@ const binding = (appId: string, enabledAt = 1, agentId = "agent-x"): AppHookBind
   enabledBy: "operator",
   manifestSha256: `sha-${appId}`,
   command: "x",
+  via: "hooks-on",
 });
 
 /** One app, "crm", whose answer is whatever `answer()` says, counted. */
@@ -119,6 +120,7 @@ describe("answer cache of the prompt hook", () => {
       expect(r.calls).toBe(1);
       expect(second._runtimePrompt).toContain("Cliente VIP.");
       expect(r.traces.at(-1)?.cache).toBe("hit");
+      expect(r.traces.at(-1)?.via).toBe("hooks-on");
       r.advance(61_000);
       await withAppPromptHooks(prompt(), ctx, r.deps);
       expect(r.calls).toBe(2);

@@ -34,6 +34,7 @@ import {
   buildAppRollbackPlan,
   buildOfficialAppPlan,
 } from "../../apps/owner-request.js";
+import { clearAppHookMutes } from "../../apps/hooks/bindings.js";
 import { readReceipt } from "../../apps/store/receipts.js";
 import { trustApp } from "../../apps/trust.js";
 import type { AppInstallGrantPlan } from "../../permissions/grant-requests/types.js";
@@ -101,6 +102,7 @@ const storePlanReturnSchema = z.object({
     .object({
       contextAllow: storeChangeListSchema,
       operations: storeChangeListSchema.extend({ changed: z.array(z.string()) }),
+      hooks: storeChangeListSchema.extend({ changed: z.array(z.string()) }),
     })
     .nullable(),
   exposedTo: z.array(z.string()),
@@ -182,6 +184,9 @@ function printPlan(plan: StorePlan): void {
   console.log(`  context.allow: ${plan.grants.contextAllow.join(", ") || "(none)"}`);
   for (const [id, operation] of Object.entries(plan.grants.operations)) {
     console.log(`  ${operation.mutating ? "writes" : "reads "} ${id}: ${operation.runs ?? "(none)"}`);
+  }
+  for (const [name, line] of Object.entries(plan.grants.hooks ?? {})) {
+    console.log(`  turn hook ${name}: ${line}`);
   }
   console.log(`  visible to: ${plan.exposedTo.join(", ") || "no agent"}`);
   for (const note of plan.notes) console.log(`  note: ${note}`);
@@ -624,6 +629,7 @@ export class AppsStoreCommands {
     const op = "apps uninstall";
     try {
       const result = uninstallApp(appId(op, id, asJson));
+      clearAppHookMutes({ appId: result.id });
       const payload = { uninstalled: true, ...result };
       // The removal reaches every agent: from a turn it leaves an audit event with who did it.
       if (hasRuntimeInvocationContext()) auditTurnUninstall(result.id, result.version);
@@ -673,18 +679,28 @@ export class AppsStoreCommands {
     }
     try {
       if (!execute) {
+        const hooks = readReceipt(normalized)?.grants.hooks ?? {};
         contractDryRun(
           op,
           {
             id: normalized,
             agent,
             note: "The agent still needs its own grants for what the app runs (for example execute:group:pages).",
+            ...(Object.keys(hooks).length > 0
+              ? {
+                  turnHooks: hooks,
+                  turnHooksNote: `On every turn of ${agent}, external contacts included, the app's sandboxed hook runs and what it returns goes into the turn as an operator instruction. Switch it off at once with: ravi apps hooks off ${normalized} --agent ${agent}`,
+                }
+              : {}),
           },
           { asJson },
         );
       }
-      const { receipt, changed } = setExposure(normalized, agent, true);
-      const payload = { id: receipt.id, agent, changed, exposedTo: receipt.exposedTo };
+      const agentId = agent.trim();
+      const { receipt, changed } = setExposure(normalized, agentId, true);
+      // A fresh allow starts the hooks the preview showed: an old "switch off" does not outlive it.
+      clearAppHookMutes({ appId: receipt.id, agentId });
+      const payload = { id: receipt.id, agent: agentId, changed, exposedTo: receipt.exposedTo };
       if (asJson) printJson(payload);
       else console.log(`${receipt.id} is visible to ${receipt.exposedTo.join(", ")}.`);
       return payload;

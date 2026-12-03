@@ -1804,11 +1804,14 @@ export type AppsHooksListReturn = {
     enabledAt: number;
     enabledBy: string;
     hook: string;
+    via: string;
   }>;
   declared: Array<{
     app: string;
     hooks: string[];
+    promptInterface: string | null;
     promptOperation: string | null;
+    store: boolean;
     toolAfterOperation: string | null;
     toolBeforeOperation: string | null;
     toolBeforeTools: string[] | null;
@@ -2239,6 +2242,7 @@ export type AppsRollbackReturn = ({
     grants: {
       connections: string[];
       contextAllow: string[];
+      hooks: Record<string, string>;
       hosts: string[];
       operations: Record<string, {
         mutating: boolean;
@@ -2248,6 +2252,11 @@ export type AppsRollbackReturn = ({
     grantsDiff: ({
       contextAllow: {
         added: string[];
+        removed: string[];
+      };
+      hooks: {
+        added: string[];
+        changed: string[];
         removed: string[];
       };
       operations: {
@@ -2269,6 +2278,7 @@ export type AppsRollbackReturn = ({
     grants: {
       connections: string[];
       contextAllow: string[];
+      hooks: Record<string, string>;
       hosts: string[];
       operations: Record<string, {
         mutating: boolean;
@@ -2573,6 +2583,7 @@ export type AppsUpdateReturn = ({
     grants: {
       connections: string[];
       contextAllow: string[];
+      hooks: Record<string, string>;
       hosts: string[];
       operations: Record<string, {
         mutating: boolean;
@@ -2582,6 +2593,11 @@ export type AppsUpdateReturn = ({
     grantsDiff: ({
       contextAllow: {
         added: string[];
+        removed: string[];
+      };
+      hooks: {
+        added: string[];
+        changed: string[];
         removed: string[];
       };
       operations: {
@@ -2602,6 +2618,7 @@ export type AppsUpdateReturn = ({
     grants: {
       connections: string[];
       contextAllow: string[];
+      hooks: Record<string, string>;
       hosts: string[];
       operations: Record<string, {
         mutating: boolean;

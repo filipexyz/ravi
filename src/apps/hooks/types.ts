@@ -38,6 +38,14 @@ export const APP_TOOL_AFTER_MAX_PATTERN_LENGTH = 128;
 export const APP_PROMPT_HOOK_BLOCK_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** How much of a failing hook's stderr the trace keeps. */
 export const APP_HOOK_STDERR_TAIL_BYTES = 2 * 1024;
+/**
+ * A script hook runs in a fresh sandbox process (QuickJS on WebAssembly). The interpreter's own clock starts once the
+ * process is up, so the host allows this much extra for the start: the turn waits at most `timeoutMs` plus this.
+ */
+export const APP_HOOK_SCRIPT_STARTUP_MS = 1_500;
+
+/** How the hook's operation runs: `cli` is the app's own command, `script` is the QuickJS sandbox (store apps). */
+export type AppHookOperationInterface = "cli" | "script";
 
 export const APP_HOOK_TOOL_BEFORE_REQUEST_SCHEMA = "ravi.app.hook.tool-before.request/v1";
 export const APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA = "ravi.app.hook.tool-before.response/v1";
@@ -92,8 +100,11 @@ export interface AppToolBeforeHookRequest {
 }
 
 export interface AppPromptHookDeclaration {
-  /** An operation of the same manifest, `interface: "cli"`. Reserved: it never runs as `ravi <app> <op>`. */
+  /** An operation of the same manifest, `interface: "cli"` or `"script"`. Reserved: it never runs as `ravi <app> <op>`. */
   readonly operation: string;
+  readonly interface: AppHookOperationInterface;
+  /** The script file of the package, for `interface: "script"`. */
+  readonly script: string | null;
   readonly timeoutMs: number;
   readonly order: number;
   /**
@@ -102,6 +113,9 @@ export interface AppPromptHookDeclaration {
    */
   readonly context: boolean;
 }
+
+/** Why a hook runs for an agent: switched on by the operator, or the store app is exposed to that agent. */
+export type AppHookActivation = "hooks-on" | "exposure";
 
 export type AppHookFailureCode =
   | "APP_HOOK_TIMEOUT"

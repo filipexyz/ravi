@@ -1,7 +1,8 @@
 import "reflect-metadata";
 import { z } from "zod";
 import { throwRaviAppContractError } from "../../apps/error-contract.js";
-import { disableAppHooks, enableAppHook, listAppHookBindings } from "../../apps/hooks/bindings.js";
+import { isStoreApp, listAllActiveAppHooks, listActiveAppHooks } from "../../apps/hooks/activation.js";
+import { disableAppHooks, enableAppHook, muteAppHook, unmuteAppHook } from "../../apps/hooks/bindings.js";
 import { declaredHookNames, promptHookOf, toolAfterHookOf, toolBeforeHookOf } from "../../apps/hooks/manifest.js";
 import {
   AppHookPlanError,
@@ -22,7 +23,7 @@ import {
   errorDiagnostic,
 } from "../agent-contract.js";
 import { ownerCommandRequestReturnSchema, sendOwnerRequest } from "../app-owner-request.js";
-import { hasRuntimeInvocationContext } from "../context.js";
+import { getContext, hasRuntimeInvocationContext } from "../context.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import { strictCliOffsetPaginationSchema } from "../return-schemas.js";
@@ -35,6 +36,8 @@ const hookBindingSchema = z.object({
   app: z.string(),
   agent: z.string(),
   hook: z.string(),
+  /** `hooks-on`: the operator switched it on (local app). `exposure`: the store app is allowed to the agent. */
+  via: z.string(),
   enabledAt: z.number(),
   enabledBy: z.string(),
 });
@@ -43,6 +46,10 @@ const declaredHookSchema = z.object({
   app: z.string(),
   hooks: z.array(z.string()),
   promptOperation: z.string().nullable(),
+  /** How the prompt hook runs: `cli` (the app's command) or `script` (the sandbox). Null without a prompt hook. */
+  promptInterface: z.string().nullable(),
+  /** A store app's hook runs on the agents it is allowed to, not where it was switched on. */
+  store: z.boolean(),
   toolBeforeOperation: z.string().nullable(),
   /** The tools the tool-before hook sees; null = every tool (or no tool-before hook). */
   toolBeforeTools: z.array(z.string()).nullable(),
@@ -101,7 +108,8 @@ export class AppsHooksCommands {
     limit?: string,
     @Option({ flags: "--offset <n>", description: "Number of switched-on hooks to skip (default: 0)" }) offset?: string,
   ) {
-    const page = paginateCliItems(listAppHookBindings(agent ? { agentId: agent.trim() } : {}), { limit, offset });
+    const active = agent ? listActiveAppHooks(agent.trim(), "prompt") : listAllActiveAppHooks();
+    const page = paginateCliItems(active, { limit, offset });
     const pagination = buildCliOffsetPagination({
       baseCommand: ["ravi", "apps", "hooks", "list"],
       limit: page.limit,
@@ -114,6 +122,7 @@ export class AppsHooksCommands {
       app: binding.appId,
       agent: binding.agentId,
       hook: binding.hook,
+      via: binding.via,
       enabledAt: binding.enabledAt,
       enabledBy: binding.enabledBy,
     }));
@@ -123,6 +132,8 @@ export class AppsHooksCommands {
         app: record.manifest?.id ?? record.id,
         hooks: declaredHookNames(record),
         promptOperation: promptHookOf(record)?.operation ?? null,
+        promptInterface: promptHookOf(record)?.interface ?? null,
+        store: isStoreApp(record.manifest?.id ?? record.id),
         toolBeforeOperation: toolBeforeHookOf(record)?.operation ?? null,
         toolBeforeTools: toolBeforeHookOf(record)?.tools ? [...(toolBeforeHookOf(record)?.tools ?? [])] : null,
         toolAfterOperation: toolAfterHookOf(record)?.operation ?? null,
@@ -133,10 +144,16 @@ export class AppsHooksCommands {
     else {
       if (bindings.length === 0) console.log("No app hook is on for any agent.");
       for (const binding of bindings) {
-        console.log(`${binding.app} ${binding.hook} on for ${binding.agent} (by ${binding.enabledBy})`);
+        console.log(
+          `${binding.app} ${binding.hook} on for ${binding.agent} (${
+            binding.via === "exposure" ? "store app allowed to the agent" : `by ${binding.enabledBy}`
+          })`,
+        );
       }
       for (const entry of declared) {
-        console.log(`${entry.app} declares ${entry.hooks.join(", ")}${entry.valid ? "" : " (manifest invalid)"}`);
+        console.log(
+          `${entry.app} declares ${entry.hooks.join(", ")}${entry.store ? " (store app: runs on the agents it is allowed to)" : ""}${entry.valid ? "" : " (manifest invalid)"}`,
+        );
       }
       if (pagination.nextCommand) console.log(`\nNext page:\n  ${pagination.nextCommand}`);
     }
@@ -220,14 +237,18 @@ export class AppsHooksCommands {
         { asJson },
       );
     }
-    const changed = enableAppHook({
-      appId: target.appId,
-      agentId: target.agentId,
-      hook: target.hook,
-      enabledBy: "operator",
-      manifestSha256: target.manifestSha256,
-      command: target.command,
-    });
+    // A store app's prompt hook follows its exposure: switching it on lifts a switch-off; nothing else is stored.
+    const changed =
+      target.store && target.hook === "prompt"
+        ? unmuteAppHook({ appId: target.appId, agentId: target.agentId, hook: "prompt" })
+        : enableAppHook({
+            appId: target.appId,
+            agentId: target.agentId,
+            hook: target.hook,
+            enabledBy: "operator",
+            manifestSha256: target.manifestSha256,
+            command: target.command,
+          });
     const result = { app: target.appId, agent: target.agentId, hook: target.hook, changed };
     if (asJson) printJson(result);
     else
@@ -293,7 +314,27 @@ export class AppsHooksCommands {
       // which would also brake the operator's immediate off; spec apps/hooks).
       return sendOwnerRequest(op, plan, { asJson, execute: true });
     }
-    const removed = disableAppHooks({ appId: id, agentId, hook: hookName });
+    let removed = disableAppHooks({ appId: id, agentId, hook: hookName });
+    // A store app's prompt hook follows its exposure, so switching it off is a mark; its other hooks are bindings that
+    // `disableAppHooks` already dropped. `--hook tool-after` never marks the prompt hook off.
+    if (isStoreApp(id) && (hookName === undefined || hookName === "prompt")) {
+      // The record says who switched it off: the agent of the turn that asked, or the operator at the terminal.
+      const turnAgent = hasRuntimeInvocationContext() ? getContext()?.agentId : undefined;
+      const mutedBy = turnAgent ? `agent:${turnAgent}` : "operator";
+      // A store app's hook runs on every agent it is allowed to: switching it off is a mark that keeps the exposure.
+      const agents = agentId
+        ? [agentId]
+        : [
+            ...new Set(
+              listAllActiveAppHooks()
+                .filter((entry) => entry.appId === id && entry.hook === "prompt")
+                .map((entry) => entry.agentId),
+            ),
+          ];
+      for (const target of agents) {
+        if (muteAppHook({ appId: id, agentId: target, hook: "prompt", mutedBy })) removed += 1;
+      }
+    }
     const result = { app: id, agent: agentId ?? null, hook: hookName ?? null, removed };
     if (asJson) printJson(result);
     else

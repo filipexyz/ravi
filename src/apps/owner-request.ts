@@ -96,6 +96,7 @@ export function buildAppAllowPlan(
     operations: Object.entries(receipt.grants.operations)
       .map(([id, operation]) => ({ id, mutating: operation.mutating === true }))
       .sort((left, right) => left.id.localeCompare(right.id)),
+    ...(Object.keys(receipt.grants.hooks ?? {}).length > 0 ? { hooks: { ...receipt.grants.hooks } } : {}),
   };
 }
 
