@@ -78,9 +78,13 @@
   computing "held" from break-glass limits alone MUST fail it.
 
 - `bun test src/cli/caller-file-read-ratchet.test.ts` MUST fail when a command
-  file reads a path argument without `resolveCallerPath`/`assertCallerFileAccess`
-  and is not in its allowlist, and when an allowlist entry is stale; a call that
-  only appears in a comment or a string MUST NOT count as the check.
+  handler reads a path (fs call, `Bun.file`, `import("node:fs")`) with no
+  `resolveCallerPath`/`assertCallerFileAccess` in an enclosing function and the read is not in
+  `caller-file-read-baseline.json`; when the baseline holds slack (a count above today's) or an
+  entry without a reason; and removing the check from `slack canvas-create --markdown-file`,
+  `sandbox --task-file`, `artifacts publish` or `sdk openapi check` MUST fail it. A check that
+  only appears in a comment or a string MUST NOT count; an aliased check and an aliased read
+  MUST be seen.
 
 - `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse the turn
   branch of `audio generate --text-file`, `apps install --from`, `apps index
@@ -111,3 +115,14 @@
 - `bun test src/runtime/runtime-request-context.test.ts -t "every executable"`
   MUST show a governed-chat grant for named executables (`ravi`, `ra*`) held
   and only `execute:executable:*` keeping the agent's sandbox.
+
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse `slack canvas-create
+  --markdown-file`, `sdk openapi check --against` and `credentials destinations discover --config`
+  (also with no `--config`, the default `~/.ssh/config`) of an operator file to a turn without
+  Read, with the permission in the message.
+
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse a held turn a read in the SHARED
+  temp directory, in another session's temp directory and through a symlink out of its own, and let
+  it read its own `sessionTempRoot`; letting the shared temp back into the read allowlist MUST fail
+  it. `bun test src/permissions/source/artifact-publish.test.ts` MUST refuse a held turn another
+  session's artifact (and one with no session) and not narrow the operator.

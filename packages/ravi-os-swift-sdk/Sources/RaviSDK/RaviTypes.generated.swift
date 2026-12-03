@@ -12361,6 +12361,24 @@ public struct ContactsBackfillOptions: Codable, Sendable {
 
 public typealias ContactsBackfillReturn = [String: RaviJSON]
 
+public struct ContactsBlockOptions: Codable, Sendable {
+  public var dryRun: Bool?
+
+  public init(dryRun: Bool? = nil) {
+    self.dryRun = dryRun
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case dryRun = "dryRun"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
 public typealias ContactsBlockReturn = [String: RaviJSON]
 
 public typealias ContactsCheckReturn = [String: RaviJSON]
@@ -26401,6 +26419,72 @@ public struct PermissionsDenyReturn: Codable, Sendable {
     case scopes = "scopes"
     case tagSlug = "tagSlug"
     case targets = "targets"
+  }
+}
+
+public struct PermissionsDiffOptions: Codable, Sendable {
+  public var days: String?
+  public var replay: Bool?
+
+  public init(days: String? = nil, replay: Bool? = nil) {
+    self.days = days
+    self.replay = replay
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case days = "days"
+    case replay = "replay"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.days {
+      body["days"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.replay {
+      body["replay"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsDiffReturn: Codable, Sendable {
+  public var compared: Double
+  public var coveredDays: Double
+  public var days: Double
+  public var different: [RaviJSON]
+  public var missingDecision: [RaviJSON]
+  public var recordingStartedAt: RaviJSON
+  public var same: Double
+  public var sinceMs: Double
+  public var truncated: Bool
+  public var unavailable: [RaviJSON]
+  public var windowCovered: Bool
+
+  public init(compared: Double, coveredDays: Double, days: Double, different: [RaviJSON], missingDecision: [RaviJSON], recordingStartedAt: RaviJSON, same: Double, sinceMs: Double, truncated: Bool, unavailable: [RaviJSON], windowCovered: Bool) {
+    self.compared = compared
+    self.coveredDays = coveredDays
+    self.days = days
+    self.different = different
+    self.missingDecision = missingDecision
+    self.recordingStartedAt = recordingStartedAt
+    self.same = same
+    self.sinceMs = sinceMs
+    self.truncated = truncated
+    self.unavailable = unavailable
+    self.windowCovered = windowCovered
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case compared = "compared"
+    case coveredDays = "coveredDays"
+    case days = "days"
+    case different = "different"
+    case missingDecision = "missingDecision"
+    case recordingStartedAt = "recordingStartedAt"
+    case same = "same"
+    case sinceMs = "sinceMs"
+    case truncated = "truncated"
+    case unavailable = "unavailable"
+    case windowCovered = "windowCovered"
   }
 }
 

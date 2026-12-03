@@ -9,3 +9,7 @@
 - "Não reconheci quem você é neste canal": the sender is not linked to a contact;
   check `ravi contacts` and retry.
 - Audit: `ravi events replay --subject 'ravi.audit.owner_claim' --since 1d --json`.
+- "This installation has no owner" (boot log, `ravi doctor`): no contact holds `permission-owner`. At the host
+  terminal run `ravi owner claim --execute`, give the code to the future owner and have them send it to the bot in a
+  direct message. The grace period (default 14 days, `permissions.no_owner.grace_days`) is only a clock for now:
+  nothing closes the DM yet.

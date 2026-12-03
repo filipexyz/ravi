@@ -2498,9 +2498,10 @@ public struct ContactsNamespace: Sendable {
     return try await transport.call(groupSegments: ["contacts"], command: "backfill", body: requestBody, as: ContactsBackfillReturn.self)
   }
 
-  public func block(_ contact: String) async throws -> ContactsBlockReturn {
+  public func block(_ contact: String, _ options: ContactsBlockOptions = .init()) async throws -> ContactsBlockReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["contact"] = try RaviJSON.fromEncodable(contact)
+    try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["contacts"], command: "block", body: requestBody, as: ContactsBlockReturn.self)
   }
 
@@ -5313,6 +5314,12 @@ public struct PermissionsNamespace: Sendable {
     requestBody["profile"] = try RaviJSON.fromEncodable(profile)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["permissions"], command: "deny", body: requestBody, as: PermissionsDenyReturn.self)
+  }
+
+  public func diff(_ options: PermissionsDiffOptions = .init()) async throws -> PermissionsDiffReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["permissions"], command: "diff", body: requestBody, as: PermissionsDiffReturn.self)
   }
 
   public func inventory(_ options: PermissionsInventoryOptions = .init()) async throws -> PermissionsInventoryReturn {

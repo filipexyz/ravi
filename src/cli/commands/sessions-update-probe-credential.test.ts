@@ -23,7 +23,7 @@ mock.module("../../permissions/scope.js", () => ({
   filterAccessibleSessions: <T>(_: unknown, sessions: T[]) => sessions,
 }));
 
-const { SessionCommands } = await import("./sessions.js");
+const { SessionCommands, runtimeProbeFailureNextStep } = await import("./sessions.js");
 
 const SESSION_KEY = "agent:main:update-probe-credential";
 const SESSION_NAME = "update-probe-credential";
@@ -153,5 +153,27 @@ describe("sessions update probe failure names where it stopped and why", () => {
       "ravi runtime credentials select --provider claude --model sonnet --upstream anthropic --agent main --json",
     );
     expect(resolveSession(SESSION_KEY)).toMatchObject({ modelOverride: "haiku", effortOverride: "high" });
+  });
+});
+
+describe("probe failure next step builds a command only from ids the envelope accepts", () => {
+  const probe = { phase: "credential" as const, provider: "claude", upstreamProvider: "anthropic", timedOut: false };
+
+  it("builds the preview command when every id is in format", () => {
+    expect(runtimeProbeFailureNextStep({ ...probe, model: "sonnet" }, "main")).toContain(
+      "ravi runtime credentials select --provider claude --model sonnet --upstream anthropic --agent main --json",
+    );
+  });
+
+  it.each([
+    ["a model with brackets", { model: "claude-opus-4-5[1m]" }, "main"],
+    ["an agent id with a glob", { model: "sonnet" }, "legacy*agent"],
+    ["an upstream with a space", { model: "sonnet", upstreamProvider: "anthropic cloud" }, "main"],
+  ])("gives the step in words, without a command, for %s", (_case, override, agentId) => {
+    const step = runtimeProbeFailureNextStep({ ...probe, ...override }, agentId);
+    expect(step).not.toContain("--provider");
+    expect(step).not.toContain("[1m]");
+    expect(step).not.toContain("legacy*agent");
+    expect(step).toContain("no command is built");
   });
 });

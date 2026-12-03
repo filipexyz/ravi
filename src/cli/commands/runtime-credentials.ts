@@ -26,6 +26,7 @@ import {
   setRuntimeCredentialEnabled,
 } from "../../runtime/credential-store.js";
 import { previewRuntimeCredentialResolution } from "../../runtime/credential-resolver.js";
+import { isDaemonRunArgv } from "../../daemon-stdin.js";
 import { findRuntimeCredentialSecretShapeMismatch } from "../../runtime/credential-secret-shape.js";
 import { refreshRuntimeCredential, refreshRuntimeCredentialPool } from "../../runtime/credential-refresh.js";
 import {
@@ -219,6 +220,25 @@ async function runCredentialOpAsync<T>(
     }
     fail(message);
   }
+}
+
+/**
+ * Whose environment the `select` preview checked secrets against. The daemon
+ * resolves a real turn's credential from its own environment (it loads
+ * `~/.ravi/.env`); through the gateway the preview runs in the daemon and sees
+ * the same. Run in the CLI process (local mode), it sees the CLI's environment
+ * instead, so `missing_secret` or `selected` may differ from what a turn gets.
+ */
+export function runtimeCredentialSecretEnvironment(argv: readonly string[] = process.argv): {
+  secretEnvironment: "daemon" | "cli";
+  secretEnvironmentNote: string | null;
+} {
+  if (isDaemonRunArgv(argv)) return { secretEnvironment: "daemon", secretEnvironmentNote: null };
+  return {
+    secretEnvironment: "cli",
+    secretEnvironmentNote:
+      "Secrets were checked against this CLI process, not the daemon that starts turns; a secret the daemon loads from ~/.ravi/.env can be missing here. Run the preview through the daemon (gateway) to see what a turn gets.",
+  };
 }
 
 @Group({
@@ -544,7 +564,9 @@ export class RuntimeCredentialsCommands {
       agentId: agentId?.trim() || undefined,
       taskProfile: taskProfile?.trim() || undefined,
     });
+    const secretEnvironment = runtimeCredentialSecretEnvironment();
     const payload = {
+      ...secretEnvironment,
       request: {
         runtimeProvider: result.request.runtimeProvider,
         upstreamProvider: result.request.upstreamProvider ?? null,
@@ -563,6 +585,7 @@ export class RuntimeCredentialsCommands {
       for (const item of result.rejected) {
         console.log(`  refused ${item.label}: ${item.reason}${item.detail ? ` (${item.detail})` : ""}`);
       }
+      if (secretEnvironment.secretEnvironmentNote) console.log(`Note: ${secretEnvironment.secretEnvironmentNote}`);
     });
     return payload;
   }

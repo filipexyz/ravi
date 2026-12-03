@@ -205,7 +205,7 @@ export class SdkOpenApiCommands {
     try {
       const target = against?.trim();
       if (!target) fail("--against <path> is required.");
-      const absolute = resolve(target);
+      const absolute = resolve(resolveCallerPath(target, "read"));
       let stored: string;
       try {
         stored = readFileSync(absolute, "utf8");
@@ -326,9 +326,9 @@ export class SdkClientCommands {
       const sources = generatedSources(version?.trim() || DEFAULT_TYPESCRIPT_SDK_VERSION);
       const sourceMap = generatedSourceMap(sources);
       const drift: { file: GeneratedFileName; reason: string; path: string }[] = [];
-      const dir = resolve(out);
+      const dir = resolve(resolveCallerPath(out, "read"));
       for (const file of GENERATED_FILES) {
-        const target = resolve(out, file);
+        const target = resolve(dir, file);
         let stored: string;
         try {
           stored = readFileSync(target, "utf8");
@@ -456,9 +456,9 @@ export class SdkSwiftCommands {
       const sources = generatedSwiftSources(version?.trim() || DEFAULT_SWIFT_SDK_VERSION);
       const sourceMap = generatedSwiftSourceMap(sources);
       const drift: { file: GeneratedSwiftFileName; reason: string; path: string }[] = [];
-      const dir = resolve(out);
+      const dir = resolve(resolveCallerPath(out, "read"));
       for (const file of GENERATED_SWIFT_FILES) {
-        const target = resolve(out, file);
+        const target = resolve(dir, file);
         let stored: string;
         try {
           stored = readFileSync(target, "utf8");
@@ -586,9 +586,9 @@ export class SdkDartCommands {
       const sources = generatedDartSources(version?.trim() || DEFAULT_DART_SDK_VERSION);
       const sourceMap = generatedDartSourceMap(sources);
       const drift: { file: GeneratedDartFileName; reason: string; path: string }[] = [];
-      const dir = resolve(out);
+      const dir = resolve(resolveCallerPath(out, "read"));
       for (const file of GENERATED_DART_FILES) {
-        const target = resolve(out, file);
+        const target = resolve(dir, file);
         let stored: string;
         try {
           stored = readFileSync(target, "utf8");

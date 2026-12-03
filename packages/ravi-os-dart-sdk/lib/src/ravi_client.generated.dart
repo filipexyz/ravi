@@ -3264,9 +3264,10 @@ class ContactsNamespace {
     );
   }
 
-  Future<ContactsBlockReturn> block(String contact) async {
+  Future<ContactsBlockReturn> block(String contact, [ContactsBlockOptions options = const ContactsBlockOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["contact"] = RaviJson.from(contact);
+    options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["contacts"],
       command: "block",
@@ -7475,6 +7476,17 @@ class PermissionsNamespace {
       command: "deny",
       body: requestBody,
       decode: permissionsDenyReturnFromJson,
+    );
+  }
+
+  Future<PermissionsDiffReturn> diff([PermissionsDiffOptions options = const PermissionsDiffOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["permissions"],
+      command: "diff",
+      body: requestBody,
+      decode: permissionsDiffReturnFromJson,
     );
   }
 

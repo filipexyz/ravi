@@ -71,6 +71,17 @@ every access request reaches that person in the chat.
   before approving it; a sender that cannot be a contact is refused (`unknown_sender`).
 - Known limit: on a line with DMs `closed` or `pairing`, a sender with no route is held for review before the
   session dispatcher, so the claim is not read there. A new installation's lines default to `open`.
+- **MUST** report an installation with no owner instead of staying silent: at every daemon boot (a warning) and in
+  `ravi doctor` (`permissions.owner_presence`, `warn`, `error` once the grace period is over), naming the way out
+  (`ravi owner claim`). "No owner" here means no contact holding the `permission-owner` tag that is not blocked, so
+  an owner who is still `pending` is NOT "no owner" and is never locked out; whether that contact holds any
+  capability is the permission source's question, and the claim above still treats a pending owner as no owner.
+- **MUST** keep the clock of a grace period (`permissions.no_owner.since`, started the first time the installation is
+  seen without an owner, cleared as soon as one exists; `permissions.no_owner.grace_days`, default 14, a whole
+  number from 1 to 365, anything else is the default). An unreadable owner set is "unknown": it neither starts nor
+  clears the clock and never reads as "no owner". The clock is bookkeeping only: nothing in it closes a door.
+  Closing the DM of an installation with no owner after the grace period, with the claim read before every guard
+  so the owner can always come back without a terminal, is PR 2b-2 and is not in force.
 - **MUST NOT** depend on any channel: Slack, WhatsApp and the rest only deliver
   the message and its verified sender.
 

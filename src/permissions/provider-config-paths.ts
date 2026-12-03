@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
@@ -179,12 +180,34 @@ export function providerFileReadDenial(input: {
   targets: string[];
   cwd?: string;
   restrictToWorkspace?: boolean;
+  /**
+   * The temp directory of the session the turn was issued for (see `sessionTempRoot`). The shared temp directory
+   * (`/tmp`, `$TMPDIR`) is NOT readable by a held turn: other sessions and the operator leave files there (review
+   * notes, instructions, generated artifacts). Writes keep the shared temp, reads only the session's own.
+   */
+  sessionTempRoot?: string | null;
 }): string | undefined {
   const breakGlass = input.can("admin", "system", "*") || input.can("execute", "executable", "*");
   if (!input.restrictToWorkspace || breakGlass) return undefined;
-  const outside = input.targets.filter((target) => !isWorkspaceOrTempPath(target, input.cwd));
+  const outside = input.targets.filter(
+    (target) => !isWorkspaceOrSessionTempPath(target, input.cwd, input.sessionTempRoot),
+  );
   if (outside.length === 0) return undefined;
-  return `Permission denied: agent:${input.agentId ?? "unknown"} cannot read outside the session workspace for the person who asked (${outside.join(", ")}); reading there needs execute:executable:* or admin:system:*`;
+  return `Permission denied: agent:${input.agentId ?? "unknown"} cannot read outside the session workspace for the person who asked (${outside.join(", ")}); reading there needs execute:executable:* or admin:system:*. The shared temp directory is not readable either: put the file in the session workspace${input.sessionTempRoot ? ` or ${input.sessionTempRoot}` : ""}`;
+}
+
+/**
+ * The per-session temp directory a held turn may read: `<tmpdir>/ravi-session-<hash of the session key>`. The name is
+ * derived from the authenticated session, never from anything the caller declares.
+ */
+export function sessionTempRoot(sessionKey: string | undefined | null): string | null {
+  if (!sessionKey) return null;
+  const base = physicalPathForPermissionCheck(tmpdir());
+  if (!base) return null;
+  return join(
+    canonicalCase(base),
+    `ravi-session-${createHash("sha256").update(sessionKey).digest("hex").slice(0, 16)}`,
+  );
 }
 
 /** Whether a turn is a person held below the agent's break-glass (metadata or inherited `deny_*`). */
@@ -274,6 +297,23 @@ export function isHardlinkedFile(path: string): boolean {
     // A file that does not exist yet has no other name; an unreadable one fails closed.
     return code !== "ENOENT" && code !== "ENOTDIR";
   }
+}
+
+/** The physical target is inside the session workspace or the session's own temp directory (symlinks followed). */
+function isWorkspaceOrSessionTempPath(target: string, cwd?: string, sessionTemp?: string | null): boolean {
+  if (!target) return false;
+  const expanded = target.replace(/^~(?=\/|$)/, homedir());
+  const resolved = physicalPathForPermissionCheck(expanded, cwd);
+  if (!resolved) return false;
+  const physical = canonicalCase(resolved);
+  if (isHardlinkedFile(physical)) return false;
+  if (alwaysDeniedRoots().some((root) => isUnder(physical, root))) return false;
+  const workspaceResolved = physicalPathForPermissionCheck(cwd ?? process.cwd());
+  const workspace = workspaceResolved ? canonicalCase(workspaceResolved) : null;
+  if (workspace && workspace !== parse(workspace).root && workspace !== homedir() && isUnder(physical, workspace)) {
+    return true;
+  }
+  return Boolean(sessionTemp) && isUnder(physical, sessionTemp as string);
 }
 
 /** The physical target is inside the session workspace or a temp directory (symlinks followed). */

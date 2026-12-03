@@ -1,3 +1,4 @@
+import { noOwnerNotice, observeNoOwner } from "./permissions/source/no-owner.js";
 import { assertRuntimeMaintenanceInactive } from "./runtime-maintenance.js";
 import { startEventLoopLagMonitor } from "./utils/event-loop-lag.js";
 import { stopRuntimeComponents } from "./runtime/shutdown.js";
@@ -511,6 +512,23 @@ function repairOrphanContactChatGrantsAtBoot(): void {
   }
 }
 
+/**
+ * An installation with no owner lets a direct message from anyone land in the operator's own agent session
+ * (spec permissions/owner-claim). Say it at every boot, with the way out and how long the grace period still runs,
+ * and keep the clock of that period. Never fatal and never changes how a message is handled.
+ */
+function noteOwnerPresenceAtBoot(): void {
+  try {
+    const state = observeNoOwner();
+    if (state.kind === "no_owner")
+      log.warn(noOwnerNotice(state), { since: state.since, graceEndsAt: state.graceEndsAt });
+    else if (state.kind === "unknown")
+      log.warn("The installation owner could not be read at boot", { cause: state.cause });
+  } catch (error) {
+    log.warn("Could not check the installation owner at boot", { error });
+  }
+}
+
 export async function startDaemon() {
   assertRuntimeMaintenanceInactive();
   acquireDaemonSchemaOwnership();
@@ -525,6 +543,7 @@ export async function startDaemon() {
   // Before the trigger runner loads: its subscriptions read the repaired owners.
   repairThreadBoundPageCommentFollowsAtBoot();
   repairOrphanContactChatGrantsAtBoot();
+  noteOwnerPresenceAtBoot();
 
   // Step 1: Connect to NATS (with retry for PM2 parallel startup)
   const natsUrl = process.env.NATS_URL || "nats://127.0.0.1:4222";

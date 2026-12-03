@@ -15,6 +15,7 @@ import { buildPermissionDataInventory } from "../../permissions/source/inventory
 import { scanPermissionCode } from "../../permissions/source/inventory-code.js";
 import { getLocalPermissionSource } from "../../permissions/source/local-default.js";
 import { PermissionSourceError } from "../../permissions/source/types.js";
+import { replayPermissionDecisions, type ReplayReport } from "../../permissions/source/replay.js";
 import { describePermissionDecision, type PermissionShowResult } from "../../permissions/source/show.js";
 import type { PermissionDataInventory } from "../../permissions/source/inventory-data.js";
 import type { PermissionCodeInventory } from "../../permissions/source/inventory-code.js";
@@ -460,6 +461,39 @@ const permissionsInventoryReturnSchema = z.object({
       ),
     })
     .nullable(),
+});
+
+const permissionsReplayRowShape = {
+  agentId: z.string(),
+  contactId: z.string(),
+  chatId: z.string(),
+  channel: z.string().nullable(),
+  accountId: z.string().nullable(),
+  turnId: z.string().nullable(),
+  recordedHash: z.string(),
+  recordedAt: z.number(),
+};
+
+const permissionsDiffReturnSchema = z.object({
+  days: z.number(),
+  sinceMs: z.number(),
+  compared: z.number(),
+  same: z.number(),
+  different: z.array(z.object({ ...permissionsReplayRowShape, currentHash: z.string() })),
+  unavailable: z.array(z.object({ ...permissionsReplayRowShape, code: z.string(), message: z.string() })),
+  missingDecision: z.array(
+    z.object({
+      agentId: z.string(),
+      contactId: z.string(),
+      chatId: z.string(),
+      turnId: z.string(),
+      startedAt: z.number(),
+    }),
+  ),
+  recordingStartedAt: z.number().nullable(),
+  coveredDays: z.number(),
+  windowCovered: z.boolean(),
+  truncated: z.boolean(),
 });
 
 const permissionsResolveReturnSchema = permissionsAllowReturnSchema.extend({
@@ -913,6 +947,31 @@ export class PermissionsCommands {
       return payload;
     }
     printPermissionInventory(payload);
+    return payload;
+  }
+
+  @Command({
+    name: "diff",
+    description:
+      "Replay the permission source over recent person turns and list the ones whose permission would change",
+  })
+  @CommandAccess({ kind: "read", resource: "permissions", action: "diff", risk: "low" })
+  @Returns(permissionsDiffReturnSchema)
+  diff(
+    @Option({
+      flags: "--replay",
+      description: "Compare what recent person turns ran with (the trace) against what the source decides now",
+    })
+    replay?: boolean,
+    @Option({ flags: "--days <n>", description: "Window in days (default: 30, max: 90)" }) days?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const payload = buildPermissionDiff({ replay: replay === true, days, asJson });
+    if (asJson) {
+      printJson(payload);
+      return payload;
+    }
+    printPermissionDiff(payload);
     return payload;
   }
 
@@ -3300,5 +3359,65 @@ function printPermissionInventory(payload: PermissionInventoryResult): void {
   console.log(`  counts: ${payload.code.method}`);
   for (const family of payload.code.families) {
     console.log(`  ${family.label}: ${family.files} files, ${family.lines} lines`);
+  }
+}
+
+function buildPermissionDiff(input: { replay: boolean; days?: string; asJson?: boolean }): ReplayReport {
+  const op = "permissions diff";
+  if (!input.replay) {
+    contractFail(op, "USAGE_ERROR", "Pass --replay: it is the only comparison this command makes today.", {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "Run `ravi permissions diff --replay [--days 30]`." },
+      diagnostic: errorDiagnostic("--replay is required.", { operation: op }),
+    });
+  }
+  const raw = cleanString(input.days);
+  const days = raw === null ? 30 : Number(raw);
+  if (!Number.isInteger(days) || days < 1 || days > 90) {
+    contractFail(op, "USAGE_ERROR", `--days must be a whole number from 1 to 90, got ${raw}.`, {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction: "Pass --days <1-90>." },
+      diagnostic: errorDiagnostic("--days out of range.", { operation: op }),
+    });
+  }
+  return replayPermissionDecisions({ source: getLocalPermissionSource(), days });
+}
+
+export function printPermissionDiff(report: ReplayReport): void {
+  console.log(
+    `replay of ${report.days} day(s): ${report.compared} person turn(s) compared, ${report.same} same, ` +
+      `${report.different.length} different, ${report.unavailable.length} unavailable, ${report.missingDecision.length} with no decision recorded${report.truncated ? " (window truncated: more events than the scan reads)" : ""}`,
+  );
+  for (const row of report.different.slice(0, 20)) {
+    console.log(
+      `  DIFFERENT agent ${row.agentId} person ${row.contactId} chat ${row.chatId}: ${row.recordedHash.slice(0, 12)} -> ${row.currentHash.slice(0, 12)}`,
+    );
+  }
+  for (const row of report.unavailable.slice(0, 20)) {
+    console.log(`  UNAVAILABLE agent ${row.agentId} person ${row.contactId} chat ${row.chatId}: ${row.code}`);
+  }
+  for (const row of report.missingDecision.slice(0, 20)) {
+    console.log(
+      `  NO DECISION RECORDED turn ${row.turnId} agent ${row.agentId} person ${row.contactId} chat ${row.chatId}`,
+    );
+  }
+  if (report.recordingStartedAt === null) {
+    console.log("  nothing is recorded in this window yet: no turn left a decision, so there is nothing to compare.");
+  } else if (!report.windowCovered) {
+    console.log(
+      `  the recording covers ${report.coveredDays} of ${report.days} day(s): too short to move an area; run it again when it covers the window.`,
+    );
+  }
+  if (
+    report.different.length === 0 &&
+    report.unavailable.length === 0 &&
+    report.missingDecision.length === 0 &&
+    report.recordingStartedAt !== null &&
+    report.windowCovered &&
+    !report.truncated
+  ) {
+    console.log("  zero difference: the source decides what these turns ran with.");
   }
 }

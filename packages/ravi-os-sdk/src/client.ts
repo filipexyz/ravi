@@ -560,6 +560,7 @@ import type {
   PermissionsAllowReturn,
   PermissionsCheckReturn,
   PermissionsDenyReturn,
+  PermissionsDiffReturn,
   PermissionsInventoryReturn,
   PermissionsListReturn,
   PermissionsMaterializeReturn,
@@ -4095,11 +4096,13 @@ export class RaviClient {
       });
     },
     /** Block a contact */
-    block: async (contact: string): Promise<ContactsBlockReturn> => {
+    block: async (contact: string, options?: {
+      dryRun?: boolean;
+    }): Promise<ContactsBlockReturn> => {
       return this.transport.call({
         groupSegments: ["contacts"],
         command: "block",
-        body: { contact },
+        body: { contact, ...(options ?? {}) },
       });
     },
     /** Check contact status (alias for info) */
@@ -8011,6 +8014,17 @@ export class RaviClient {
         groupSegments: ["permissions"],
         command: "deny",
         body: { profile, ...(options ?? {}) },
+      });
+    },
+    /** Replay the permission source over recent person turns and list the ones whose permission would change */
+    diff: async (options?: {
+      days?: string;
+      replay?: boolean;
+    }): Promise<PermissionsDiffReturn> => {
+      return this.transport.call({
+        groupSegments: ["permissions"],
+        command: "diff",
+        body: { ...(options ?? {}) },
       });
     },
     /** Count what this installation holds in permissions (data) and where code still decides (--code) */

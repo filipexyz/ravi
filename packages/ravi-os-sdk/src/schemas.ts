@@ -61122,6 +61122,10 @@ export const ContactsBlockInputSchema = {
     "contact": {
       "description": "Contact ID or identity",
       "type": "string"
+    },
+    "dryRun": {
+      "description": "Show the access the block takes away (with permissions.block.revokes on) and write nothing (exit 3)",
+      "type": "boolean"
     }
   },
   "required": [
@@ -103187,6 +103191,245 @@ export const PermissionsDenyReturnSchema = {
     "changedCount",
     "confirmation",
     "hints"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `permissions.diff`. */
+export const PermissionsDiffInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "days": {
+      "description": "Window in days (default: 30, max: 90)",
+      "type": "string"
+    },
+    "replay": {
+      "description": "Compare what recent person turns ran with (the trace) against what the source decides now",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `permissions.diff`. */
+export const PermissionsDiffReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "compared": {
+      "type": "number"
+    },
+    "coveredDays": {
+      "type": "number"
+    },
+    "days": {
+      "type": "number"
+    },
+    "different": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "accountId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chatId": {
+            "type": "string"
+          },
+          "contactId": {
+            "type": "string"
+          },
+          "currentHash": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "type": "number"
+          },
+          "recordedHash": {
+            "type": "string"
+          },
+          "turnId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "agentId",
+          "contactId",
+          "chatId",
+          "channel",
+          "accountId",
+          "turnId",
+          "recordedHash",
+          "recordedAt",
+          "currentHash"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "missingDecision": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "chatId": {
+            "type": "string"
+          },
+          "contactId": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "number"
+          },
+          "turnId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "contactId",
+          "chatId",
+          "turnId",
+          "startedAt"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "recordingStartedAt": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "same": {
+      "type": "number"
+    },
+    "sinceMs": {
+      "type": "number"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "unavailable": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "accountId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chatId": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "contactId": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "type": "number"
+          },
+          "recordedHash": {
+            "type": "string"
+          },
+          "turnId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "agentId",
+          "contactId",
+          "chatId",
+          "channel",
+          "accountId",
+          "turnId",
+          "recordedHash",
+          "recordedAt",
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "windowCovered": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "days",
+    "sinceMs",
+    "compared",
+    "same",
+    "different",
+    "unavailable",
+    "missingDecision",
+    "recordingStartedAt",
+    "coveredDays",
+    "windowCovered",
+    "truncated"
   ],
   "type": "object"
 } as const satisfies SdkJsonSchema;

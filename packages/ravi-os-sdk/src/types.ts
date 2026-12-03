@@ -11215,6 +11215,7 @@ export type ContactsBackfillReturn = Record<string, unknown>;
 /** Input shape for `contacts.block`. */
 export type ContactsBlockInput = {
   contact: string;
+  dryRun?: boolean;
 };
 
 /** Return shape for `contacts.block`. */
@@ -19502,6 +19503,54 @@ export type PermissionsDenyReturn = {
     id: string;
     type: string;
   }>;
+};
+
+/** Input shape for `permissions.diff`. */
+export type PermissionsDiffInput = {
+  days?: string;
+  replay?: boolean;
+};
+
+/** Return shape for `permissions.diff`. */
+export type PermissionsDiffReturn = {
+  compared: number;
+  coveredDays: number;
+  days: number;
+  different: Array<{
+    accountId: string | null;
+    agentId: string;
+    channel: string | null;
+    chatId: string;
+    contactId: string;
+    currentHash: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+  missingDecision: Array<{
+    agentId: string;
+    chatId: string;
+    contactId: string;
+    startedAt: number;
+    turnId: string;
+  }>;
+  recordingStartedAt: number | null;
+  same: number;
+  sinceMs: number;
+  truncated: boolean;
+  unavailable: Array<{
+    accountId: string | null;
+    agentId: string;
+    channel: string | null;
+    chatId: string;
+    code: string;
+    contactId: string;
+    message: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+  windowCovered: boolean;
 };
 
 /** Input shape for `permissions.inventory`. */

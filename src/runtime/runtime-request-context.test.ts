@@ -2556,6 +2556,52 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(runtimeEnv.RAVI_TURN_OWNER_AUTHORITY).toBeUndefined();
   });
 
+  it("stamps directHumanTurn only on a person typing on a verified surface, never on a turn something else produced", () => {
+    dbUpdateAgent(agent.id, {
+      defaults: { runtimePermissions: { capabilities: ["admin:system:*", "execute:executable:*"] } },
+    });
+    const chat = groupChat("120363400000000097@g.us");
+    const owner = createContact({
+      phone: "5511900000097",
+      name: "Owner",
+      tags: ["permission-owner"],
+      status: "allowed",
+    });
+    const sessionKey2 = `agent:provider-agent:chat:${chat.id}:direct-stamp`;
+    const sessionName2 = `direct-stamp-${chat.id}`;
+    getOrCreateSession(sessionKey2, agent.id, agent.cwd, { name: sessionName2 });
+    const stampOf = (prompt: RuntimeLaunchPrompt) =>
+      buildRuntimeRequestContext({
+        dbSessionKey: sessionKey2,
+        sessionName: sessionName2,
+        sessionCwd: agent.cwd,
+        agent,
+        prompt,
+        runtimeProviderId: "codex",
+        model: "gpt-5",
+        runtimeResolution,
+        resolvedSource: prompt.source,
+      }).runtimeContext.metadata?.directHumanTurn;
+    const direct = promptInChat(owner.id, chat);
+    expect(stampOf(direct)).toBe(true);
+    // The same sender, but the turn was produced by something else: none of them is the person typing.
+    expect(
+      stampOf({ ...direct, _turnOrigin: buildSessionRelayTurnOrigin("execute", { agentId: "origin-agent" }) }),
+    ).toBeUndefined();
+    expect(
+      stampOf({
+        ...direct,
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", {
+          type: "automation",
+          id: "channels:session.bootstrap",
+        }),
+      }),
+    ).toBeUndefined();
+    expect(stampOf({ ...direct, _turnOrigin: buildSignalTurnOrigin("sig_review") })).toBeUndefined();
+    expect(stampOf({ ...direct, _cron: true, _jobId: "job-daily" } as RuntimeLaunchPrompt)).toBeUndefined();
+    expect(stampOf({ ...direct, _trigger: true, _triggerId: "trg_1" } as RuntimeLaunchPrompt)).toBeUndefined();
+  });
+
   it("acts with the owner's own authority, not the agent's ceiling (owner authority)", () => {
     // An agent with a closed list of executables, like a client agent in a group, and an unrelated deny:
     // the agent's deny is part of its ceiling and must not drop the owner's admin (Devin on #1029).

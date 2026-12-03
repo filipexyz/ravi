@@ -1,4 +1,5 @@
 import { reassignContactChatGrantsOnMerge } from "./permissions/contact-merge-grants.js";
+import { assertBlockTransitionAllowed, assertIdentityNotOfBlockedContact } from "./permissions/source/block-policy.js";
 import { configureStateJournalMode, initializeStateSchema } from "./db/schema-owner.js";
 import { assertDatabaseTargetAllowed, openStateDatabase } from "./db/state-boundary.js";
 import { type Database, type SQLQueryBindings } from "bun:sqlite";
@@ -1313,6 +1314,23 @@ function contactPolicyBreakGlassReasons(
  * active). Reaches every activation path: approve, allow, add, instances
  * approve, platform-identity upserts, whichever contact the reference resolves to.
  */
+/** Spec permissions/block: a status write that blocks or leaves `blocked` is the owner's alone (behind `permissions.block.revokes`). */
+function assertContactBlockTransitionAllowed(
+  database: Database,
+  input: { contactId: string; status?: ContactStatus | null },
+): void {
+  if (input.status === undefined || input.status === null) return;
+  const previous = database.prepare("SELECT status FROM contact_policies WHERE contact_id = ?").get(input.contactId) as
+    | { status: string | null }
+    | undefined;
+  assertBlockTransitionAllowed({
+    contactId: input.contactId,
+    previousStatus: previous?.status ?? null,
+    nextStatus: input.status,
+    tags: currentContactPolicyTags(database, input.contactId),
+  });
+}
+
 function assertContactActivationAllowed(
   database: Database,
   input: { contactId: string; status?: ContactStatus | null; optOut?: boolean | null; tags?: string[] | null },
@@ -3253,6 +3271,7 @@ function upsertCanonicalContactPolicy(
   // here, before any write, whatever code path calls this.
   assertContactPolicyTagsAllowed(database, input.contactId, input.tags ?? []);
   assertContactActivationAllowed(database, input);
+  assertContactBlockTransitionAllowed(database, input);
   database
     .prepare(
       `
@@ -9592,6 +9611,8 @@ export function deleteContact(phone: string): boolean {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (!contact) return false;
+  // Spec permissions/block: removing a blocked contact would drop the block and its identities with it.
+  assertIdentityNotOfBlockedContact("contacts remove", contact.id, contact.status);
   executeWrite(
     database,
     () => {
@@ -10523,6 +10544,14 @@ export function unlinkContactIdentity(
   }
 
   const contactId = row.owner_id;
+  if (contactId) {
+    // Spec permissions/block: an identity owned by a blocked contact is not detached, or the next message would
+    // open a new, unblocked contact for the same person.
+    const ownerPolicy = database.prepare("SELECT status FROM contact_policies WHERE contact_id = ?").get(contactId) as
+      | { status: string | null }
+      | undefined;
+    assertIdentityNotOfBlockedContact("contacts unlink", contactId, ownerPolicy?.status ?? null);
+  }
 
   database.prepare("DELETE FROM platform_identities WHERE id = ?").run(row.id);
   // Derived identity copies must not keep resolving the identity to its former

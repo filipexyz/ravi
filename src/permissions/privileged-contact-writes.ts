@@ -24,6 +24,7 @@ import {
 import { dbListContactChatGrants, dbListContactChatGrantsCoveringChat } from "./contact-chat-grants.js";
 import { contactPermissionPolicyTags } from "./contact-policy-permissions-provider.js";
 import { isPermissionPolicyTag, normalizePermissionTag } from "./permission-tags.js";
+import "./source/owner-check.js";
 import { getScopeContext, isScopeEnforced } from "./scope.js";
 import { logger } from "../utils/logger.js";
 
