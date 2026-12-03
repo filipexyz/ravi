@@ -36,4 +36,9 @@
   closes. `src/channels/owner-dm-guard.test.ts`: closes with `NO_OWNER` (mutant: ignore the close decision), does not
   ask when an owner exists or for a DM that is not the shared session. `src/channels/slack/socket-mode.test.ts`:
   with the close on and the grace over a colleague is held and a live code still makes the sender the owner.
+- Cells {no route, `dmPolicy` open, pairing, closed} per adapter: `src/channels/slack/socket-mode.test.ts` ("in the cell",
+  real claim service: the code still makes a newcomer the owner where an ordinary DM is held; mutant: the claim moved
+  after the hold kills the pairing and no-route cells), `src/omni/consumer-context.test.ts` and
+  `src/channels/whatsapp/inbound.test.ts` (the claim before the policy, route and dispatcher in each cell). A media caption
+  with the code is never a claim on the Omni path.
 

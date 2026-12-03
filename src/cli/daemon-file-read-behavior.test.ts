@@ -6,8 +6,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createArtifact } from "../artifacts/store.js";
 import { getOrCreateSession } from "../router/index.js";
@@ -51,8 +51,10 @@ async function failure(run: () => unknown): Promise<{ code?: string; message: st
 
 describe("commands that read a caller-named file refuse before they read it (turn without Read)", () => {
   let stateDir: string;
-  const workspace = join(homedir(), `ravi-read-behavior-workspace-${process.pid}`);
-  const outside = join(homedir(), `ravi-read-behavior-operator-${process.pid}`);
+  // Temp directories, not the home folder: the test never writes outside its own temp roots.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ravi-read-behavior-")));
+  const workspace = join(root, "workspace");
+  const outside = join(root, "operator");
   const operatorFile = join(outside, "contrato.md");
   const missing = join(outside, "does-not-exist.md");
   const silent = console.log;
@@ -70,8 +72,7 @@ describe("commands that read a caller-named file refuse before they read it (tur
 
   afterAll(async () => {
     console.log = silent;
-    rmSync(workspace, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
     await cleanupIsolatedRaviState(stateDir);
   });
 
@@ -129,7 +130,7 @@ describe("commands that read a caller-named file refuse before they read it (tur
     expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED|use:tool:Read/);
   });
 
-  it("agenda briefing --file refuses an operator file before the briefing is read", async () => {
+  it("agenda briefing --file is refused to a held turn before the briefing is read (the turn check refuses first: it does not pin resolveCallerPath)", async () => {
     const error = await failure(() =>
       runWithContext(held(), () => new AgendaCommands().briefing("evt_1", undefined, operatorFile, undefined, true)),
     );
@@ -178,6 +179,111 @@ describe("commands that read a caller-named file refuse before they read it (tur
           undefined,
           true,
           true,
+        ),
+      ),
+    );
+    expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED|workspace|Read/i);
+  });
+
+  it("artifacts publish art_<id> of ANOTHER session is refused to a held turn that CAN read the file (only the session check refuses)", async () => {
+    // The file sits in the held turn's own workspace and the turn has Read: nothing but the session check refuses.
+    const mine = join(workspace, "foreign.md");
+    writeFileSync(mine, "# foreign\n");
+    const foreign = createArtifact({
+      kind: "markdown",
+      title: "someone else's",
+      filePath: mine,
+      sessionKey: "agent:support:someone-else",
+    } as never);
+    const base = heldContext(workspace);
+    const reader: ToolContext = {
+      ...base,
+      transport: "gateway",
+      context: {
+        ...(base.context as NonNullable<ToolContext["context"]>),
+        capabilities: [
+          { permission: "mutate", objectType: "media", objectId: "send" },
+          { permission: "use", objectType: "tool", objectId: "Read" },
+          { permission: "deny_execute", objectType: "executable", objectId: "*" },
+        ],
+      },
+    };
+    const publish = (execute: boolean) =>
+      runWithContext(reader, () =>
+        new ArtifactsCommands().publish(
+          foreign.id,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          execute,
+        ),
+      );
+    const dry = await failure(() => publish(false));
+    expect(`${dry.code ?? ""} ${dry.message}`).toMatch(/not made by this session/);
+    const executed = await failure(() => publish(true));
+    expect(`${executed.code ?? ""} ${executed.message}`).toMatch(/not made by this session/);
+  });
+
+  it("artifacts publish art_<id> of the turn's OWN artifact refuses a file link swapped to an operator file", async () => {
+    const link = join(workspace, "swapped-publish.md");
+    symlinkSync(operatorFile, link);
+    const own = createArtifact({
+      kind: "markdown",
+      title: "own swapped",
+      filePath: link,
+      sessionKey: SESSION,
+    } as never);
+    const base = heldContext(workspace);
+    const reader: ToolContext = {
+      ...base,
+      transport: "gateway",
+      context: {
+        ...(base.context as NonNullable<ToolContext["context"]>),
+        capabilities: [
+          { permission: "mutate", objectType: "media", objectId: "send" },
+          { permission: "use", objectType: "tool", objectId: "Read" },
+          { permission: "deny_execute", objectType: "executable", objectId: "*" },
+        ],
+      },
+    };
+    const error = await failure(() =>
+      runWithContext(reader, () =>
+        new ArtifactsCommands().publish(
+          own.id,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          false,
         ),
       ),
     );
