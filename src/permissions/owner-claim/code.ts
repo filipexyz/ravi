@@ -48,6 +48,9 @@ function matchCode(candidate: string): RegExpExecArray | null {
 
 export function extractOwnerClaimCode(text: string): string | null {
   const lines = text.trim().split("\n");
+  // The message is ONLY a code: any line before the last must be the channel's own header (`[channel ... mid:...]`),
+  // never the person's words. "Keep this for reference\n7KQ2-9XHM-4RTV" is a note with a code in it, not a claim.
+  for (const line of lines.slice(0, -1)) if (!/^\s*\[[^\]]*\]\s*$/.test(line)) return null;
   // The header is `[channel ... mid:...]`, then either the text (WhatsApp) or `name: text` (Slack).
   const afterHeader = (lines[lines.length - 1] ?? "").trim().replace(/^\[[^\]]*\]\s*/, "");
   const afterName = afterHeader.replace(/^[^:\n]{0,120}:\s*/, "");

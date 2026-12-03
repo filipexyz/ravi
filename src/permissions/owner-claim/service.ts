@@ -219,6 +219,19 @@ export function redeemOwnerClaimCode(
 
   if (currentOwnerContactIds().length > 0) return { kind: "refused", reason: "owner_exists", codeId: live.id };
 
+  if (live.boundContactId) {
+    // A code issued from a chat belongs to the person who asked for it. Check that BEFORE a contact is created for
+    // the sender: a stranger who sends a bound code is refused without leaving a pending contact behind.
+    const known = resolveVerifiedSenderOwner({
+      channel: input.sender.channel,
+      senderId: input.sender.senderId,
+      ...(input.sender.senderAliases?.length ? { senderAliases: input.sender.senderAliases } : {}),
+      ...(input.sender.accountId ? { accountId: input.sender.accountId } : {}),
+      ...(input.sender.instanceId ? { instanceId: input.sender.instanceId } : {}),
+    });
+    if (known?.ownerType !== "contact" || known.ownerId !== live.boundContactId) return fail("not_your_code");
+  }
+
   let owner = resolveVerifiedSenderOwner({
     channel: input.sender.channel,
     senderId: input.sender.senderId,

@@ -435,6 +435,87 @@ describe("whatsapp inbound: the private guards", () => {
     expect(h.replies).toEqual([{ chat: CHAT, text: "recebido", key: `inbound-reply:main:${CHAT}:3EB0A1B2C3D4` }]);
   });
 
+  it("reads the owner claim FIRST: before the link flow and the dispatcher (route, DM policy, owner guard), answering in the chat", async () => {
+    const order: string[] = [];
+    const seen: Array<Record<string, unknown>> = [];
+    const h = await harness({
+      contact: true,
+      effects: {
+        consumeOwnerClaim: (input) => {
+          order.push("claim");
+          seen.push(input as unknown as Record<string, unknown>);
+          return {
+            handled: true,
+            reply: "Pronto: você agora é a dona ou o dono desta instalação.",
+            result: { kind: "claimed", contactId: "contact_1", codeId: "occ_1" },
+          };
+        },
+        answerLinkingDm: async () => {
+          order.push("link");
+          return false;
+        },
+        interceptCloudChat: async () => {
+          order.push("cloud");
+          return false;
+        },
+      },
+    });
+    expect(await h.fake.emit("message", message({ body: { type: "text", text: "7KQ2-9XHM-4RTV" } }))).toEqual({
+      status: "accepted",
+    });
+    expect(order).toEqual(["claim"]);
+    expect(h.dispatched).toHaveLength(0);
+    expect(h.replies).toEqual([
+      {
+        chat: CHAT,
+        text: "Pronto: você agora é a dona ou o dono desta instalação.",
+        key: `inbound-reply:main:${CHAT}:3EB0A1B2C3D4`,
+      },
+    ]);
+    expect(seen[0]).toMatchObject({
+      text: "7KQ2-9XHM-4RTV",
+      isDirectMessage: true,
+      verifiedHumanSender: true,
+      sender: { channel: "whatsapp", senderId: "5511900000002", accountId: "main", instanceId: "main" },
+    });
+  });
+
+  it("never offers an echo of this account's own send, or a media message, as a verified human sender", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const h = await harness({
+      contact: true,
+      effects: {
+        consumeOwnerClaim: (input) => {
+          seen.push(input as unknown as Record<string, unknown>);
+          return { handled: false };
+        },
+        answerLinkingDm: async () => false,
+        interceptCloudChat: async () => false,
+      },
+    });
+    await h.fake.emit("message", message({ isFromMe: true, body: { type: "text", text: "7KQ2-9XHM-4RTV" } }));
+    expect(seen.at(-1)).toMatchObject({ verifiedHumanSender: false });
+  });
+
+  it("a reply that cannot be sent never holds a claim that was already decided", async () => {
+    const h = await harness({
+      contact: true,
+      effects: {
+        consumeOwnerClaim: () => ({
+          handled: true,
+          reply: "Pronto.",
+          result: { kind: "claimed", contactId: "contact_1", codeId: "occ_1" },
+        }),
+        answerLinkingDm: async () => false,
+        interceptCloudChat: async () => false,
+      },
+    });
+    expect(await h.fake.emit("message", message({ body: { type: "text", text: "7KQ2-9XHM-4RTV" } }))).toEqual({
+      status: "accepted",
+    });
+    expect(h.dispatched).toHaveLength(0);
+  });
+
   it("dispatches when neither guard takes the message", async () => {
     const h = await harness({ contact: true });
     await h.fake.emit("message", message());

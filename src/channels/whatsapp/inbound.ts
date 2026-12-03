@@ -1,3 +1,8 @@
+import {
+  consumeOwnerClaimAtIngress,
+  type OwnerClaimIngressInput,
+  type OwnerClaimIngressResult,
+} from "../../permissions/owner-claim/ingress.js";
 import { z } from "zod";
 import type { ContactIntakeMode } from "../../contacts.js";
 import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
@@ -247,6 +252,12 @@ async function awaitSentRecord(deps: WhatsAppInboundDeps, providerMessageId: str
  * message: the link flow answers `false` (the agent gets the message), as in the consumer.
  */
 export interface WhatsAppInboundGuardEffects {
+  /**
+   * The owner claim, read at the first point of the inbound path (spec permissions/owner-claim): before the link
+   * flow, the cloud chat, the route, `dmPolicy`, the "no route" discard and the owner guard, so a DM those would hold
+   * still reaches the code. Default: the neutral `consumeOwnerClaimAtIngress`.
+   */
+  consumeOwnerClaim?: (input: OwnerClaimIngressInput) => OwnerClaimIngressResult;
   answerLinkingDm?: (dm: NonNullable<ReturnType<typeof linkingDirectMessage>>) => Promise<boolean>;
   interceptCloudChat?: (
     input: NonNullable<ReturnType<typeof cloudChatInterceptInput>>,
@@ -255,6 +266,7 @@ export interface WhatsAppInboundGuardEffects {
 }
 
 const defaultGuardEffects: Required<WhatsAppInboundGuardEffects> = {
+  consumeOwnerClaim: (input) => consumeOwnerClaimAtIngress(input),
   async answerLinkingDm(dm) {
     try {
       if (!isLinkingDirectMessage(dm)) return false;
@@ -638,6 +650,39 @@ export function createWhatsAppInboundHandler(options: WhatsAppInboundHandlerOpti
           } catch (error) {
             announcementFailed(error);
           }
+        }
+
+        // The owner claim first, before anything that can hold or drop the message (the guards below, the route, the
+        // DM policy, the owner guard). Only a DM from a person this account did not write and no agent identity wrote:
+        // an echo of this account's own send, or an agent that repeated the code, never becomes the owner.
+        const claim = effects.consumeOwnerClaim({
+          text: text ?? "",
+          isDirectMessage: true,
+          verifiedHumanSender: !providerSelfEcho && actor.actorType !== "agent" && message.body.type === "text",
+          sender: {
+            channel: WHATSAPP_INBOUND_CHANNEL,
+            senderId: senderPhone,
+            senderAliases: [
+              ...new Set([normalizedSenderId, resolvedSenderPhone, from].filter((v): v is string => Boolean(v))),
+            ].filter((value) => value !== senderPhone),
+            accountId,
+            instanceId: instance,
+            ...(message.pushName ? { senderName: message.pushName } : {}),
+          },
+        });
+        if (claim.handled) {
+          try {
+            if (!options.sendReply) throw new Error("whatsapp_inbound_reply_unavailable");
+            await options.sendReply(chatJid, claim.reply, `inbound-reply:${instance}:${chatJid}:${message.messageId}`);
+          } catch (error) {
+            // The claim is already decided; a reply that did not go out never holds the message (a redelivery
+            // answers once: the reply carries an idempotency key).
+            log.warn("Owner claim reply did not go out", {
+              instance,
+              error: error instanceof Error ? error.name : "unknown",
+            });
+          }
+          return acceptEvent();
         }
 
         const linkingDm = linkingDirectMessage({
