@@ -10076,7 +10076,7 @@ export const AppsHooksListReturnSchema = {
       "type": "array"
     },
     "pagination": {
-      "additionalProperties": {},
+      "additionalProperties": false,
       "properties": {
         "hasMore": {
           "type": "boolean"
