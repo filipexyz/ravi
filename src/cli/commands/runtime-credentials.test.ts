@@ -335,6 +335,21 @@ describe("runtime credentials agent-first contract", () => {
     expect(missing.rejected[0]).toMatchObject({ label: "claude-opus-shared" });
     expect(missing.rejected[0]?.reason).toStartWith("missing_secret:");
     expect(missing.rejected[0]?.detail).toContain("is not set in the process that resolves the credential");
+    // Run in this test (a CLI process, not `daemon run`), the preview says whose
+    // environment it read: a secret only the daemon loads would be missing here.
+    expect(missing).toMatchObject({ secretEnvironment: "cli" });
+    expect(String((missing as unknown as Record<string, unknown>).secretEnvironmentNote)).toContain("not the daemon");
+  });
+
+  it("names the daemon as the secret environment only inside `daemon run`", async () => {
+    const { runtimeCredentialSecretEnvironment } = await import("./runtime-credentials.js");
+    expect(runtimeCredentialSecretEnvironment(["bun", "ravi", "daemon", "run"])).toEqual({
+      secretEnvironment: "daemon",
+      secretEnvironmentNote: null,
+    });
+    const cli = runtimeCredentialSecretEnvironment(["bun", "ravi", "runtime", "credentials", "select"]);
+    expect(cli.secretEnvironment).toBe("cli");
+    expect(cli.secretEnvironmentNote).toContain("~/.ravi/.env");
   });
 
   it("emits CREDENTIAL_NOT_FOUND envelope with suggestions on status --json (exit 1)", () => {
