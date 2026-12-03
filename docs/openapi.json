@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "16a2124e30b4b39e"
+    "version": "51109c19ece620f0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11273,12 +11273,16 @@
                           },
                           "hook": {
                             "type": "string"
+                          },
+                          "via": {
+                            "type": "string"
                           }
                         },
                         "required": [
                           "app",
                           "agent",
                           "hook",
+                          "via",
                           "enabledAt",
                           "enabledBy"
                         ],
@@ -11299,6 +11303,16 @@
                             },
                             "type": "array"
                           },
+                          "promptInterface": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "promptOperation": {
                             "anyOf": [
                               {
@@ -11309,6 +11323,9 @@
                               }
                             ]
                           },
+                          "store": {
+                            "type": "boolean"
+                          },
                           "valid": {
                             "type": "boolean"
                           }
@@ -11317,6 +11334,8 @@
                           "app",
                           "hooks",
                           "promptOperation",
+                          "promptInterface",
+                          "store",
                           "valid"
                         ],
                         "type": "object"
@@ -13787,6 +13806,16 @@
                                   },
                                   "type": "array"
                                 },
+                                "hooks": {
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  },
+                                  "default": {},
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "type": "object"
+                                },
                                 "hosts": {
                                   "default": [],
                                   "items": {
@@ -13828,7 +13857,8 @@
                                 "contextAllow",
                                 "operations",
                                 "hosts",
-                                "connections"
+                                "connections",
+                                "hooks"
                               ],
                               "type": "object"
                             },
@@ -13856,6 +13886,35 @@
                                       "required": [
                                         "added",
                                         "removed"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "hooks": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "added": {
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        },
+                                        "changed": {
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        },
+                                        "removed": {
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        }
+                                      },
+                                      "required": [
+                                        "added",
+                                        "removed",
+                                        "changed"
                                       ],
                                       "type": "object"
                                     },
@@ -13891,7 +13950,8 @@
                                   },
                                   "required": [
                                     "contextAllow",
-                                    "operations"
+                                    "operations",
+                                    "hooks"
                                   ],
                                   "type": "object"
                                 },
@@ -13976,6 +14036,16 @@
                                   },
                                   "type": "array"
                                 },
+                                "hooks": {
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  },
+                                  "default": {},
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "type": "object"
+                                },
                                 "hosts": {
                                   "default": [],
                                   "items": {
@@ -14017,7 +14087,8 @@
                                 "contextAllow",
                                 "operations",
                                 "hosts",
-                                "connections"
+                                "connections",
+                                "hooks"
                               ],
                               "type": "object"
                             },
@@ -15728,6 +15799,16 @@
                                   },
                                   "type": "array"
                                 },
+                                "hooks": {
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  },
+                                  "default": {},
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "type": "object"
+                                },
                                 "hosts": {
                                   "default": [],
                                   "items": {
@@ -15769,7 +15850,8 @@
                                 "contextAllow",
                                 "operations",
                                 "hosts",
-                                "connections"
+                                "connections",
+                                "hooks"
                               ],
                               "type": "object"
                             },
@@ -15797,6 +15879,35 @@
                                       "required": [
                                         "added",
                                         "removed"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "hooks": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "added": {
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        },
+                                        "changed": {
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        },
+                                        "removed": {
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        }
+                                      },
+                                      "required": [
+                                        "added",
+                                        "removed",
+                                        "changed"
                                       ],
                                       "type": "object"
                                     },
@@ -15832,7 +15943,8 @@
                                   },
                                   "required": [
                                     "contextAllow",
-                                    "operations"
+                                    "operations",
+                                    "hooks"
                                   ],
                                   "type": "object"
                                 },
@@ -15913,6 +16025,16 @@
                                   },
                                   "type": "array"
                                 },
+                                "hooks": {
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  },
+                                  "default": {},
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "type": "object"
+                                },
                                 "hosts": {
                                   "default": [],
                                   "items": {
@@ -15954,7 +16076,8 @@
                                 "contextAllow",
                                 "operations",
                                 "hosts",
-                                "connections"
+                                "connections",
+                                "hooks"
                               ],
                               "type": "object"
                             },

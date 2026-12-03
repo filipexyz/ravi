@@ -371,13 +371,12 @@ async function runScriptHook(
   try {
     source = readScriptSource(dirname(app.path), hook.script ?? "");
   } catch (error) {
-    return {
-      ok: false,
-      code: "APP_HOOK_SPAWN_FAILED",
-      cause: `cannot read the script of ${hook.operation}: ${appHookErrorCause(error, "apps.hooks.prompt.script")}`,
-      reason: "o script do gancho não pôde ser lido",
-      ms: elapsed(),
-    };
+    return appHookFailure(
+      "APP_HOOK_SPAWN_FAILED",
+      `cannot read the script of ${hook.operation}: ${appHookErrorCause(error, "apps.hooks.prompt.script")}`,
+      "o script do gancho não pôde ser lido",
+      elapsed(),
+    );
   }
   try {
     const output = await runAppScript(
@@ -391,13 +390,12 @@ async function runScriptHook(
     );
     const parsed = parsePromptHookValue(output.result, "result");
     if (!parsed.ok) {
-      return {
-        ok: false,
-        code: parsed.code,
-        cause: parsed.cause,
-        reason: parsed.code === "APP_HOOK_OUTPUT_TOO_LARGE" ? "resposta grande demais" : "resposta inválida",
-        ms: elapsed(),
-      };
+      return appHookFailure(
+        parsed.code,
+        parsed.cause,
+        parsed.code === "APP_HOOK_OUTPUT_TOO_LARGE" ? "resposta grande demais" : "resposta inválida",
+        elapsed(),
+      );
     }
     return { ok: true, blocks: parsed.blocks, ms: elapsed() };
   } catch (error) {
@@ -410,39 +408,35 @@ function scriptFailure(error: unknown, hook: AppPromptHookDeclaration, ms: numbe
   if (error instanceof AppScriptError) {
     const message = error.message;
     if (error.code === "APP_SCRIPT_LIMIT" && /ran longer than|did not return in time/i.test(message)) {
-      return {
-        ok: false,
-        code: "APP_HOOK_TIMEOUT",
-        cause: `no answer within ${hook.timeoutMs} ms of run time (plus up to ${APP_HOOK_SCRIPT_STARTUP_MS} ms to start the sandbox); the sandbox process was killed.`,
-        reason: `tempo esgotado em ${hook.timeoutMs} ms`,
+      return appHookFailure(
+        "APP_HOOK_TIMEOUT",
+        `no answer within ${hook.timeoutMs} ms of run time (plus up to ${APP_HOOK_SCRIPT_STARTUP_MS} ms to start the sandbox); the sandbox process was killed.`,
+        `tempo esgotado em ${hook.timeoutMs} ms`,
         ms,
-      };
+      );
     }
     if (error.code === "APP_SCRIPT_LIMIT" && /returned more than \d+ bytes/i.test(message)) {
-      return {
-        ok: false,
-        code: "APP_HOOK_OUTPUT_TOO_LARGE",
-        cause: `the script returned more than ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes; the whole answer was dropped.`,
-        reason: `resposta acima de ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes`,
+      return appHookFailure(
+        "APP_HOOK_OUTPUT_TOO_LARGE",
+        `the script returned more than ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes; the whole answer was dropped.`,
+        `resposta acima de ${APP_PROMPT_HOOK_MAX_APP_BYTES} bytes`,
         ms,
-      };
+      );
     }
     if (error.code === "APP_SCRIPT_OUTPUT_INVALID") {
-      return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: message, reason: "resposta inválida", ms };
+      return appHookFailure("APP_HOOK_OUTPUT_INVALID", message, "resposta inválida", ms);
     }
-    return {
-      ok: false,
-      code: "APP_HOOK_FAILED",
-      cause: `the script hook failed (${error.code}): ${message}`,
-      reason: "o gancho falhou",
+    return appHookFailure(
+      "APP_HOOK_FAILED",
+      `the script hook failed (${error.code}): ${message}`,
+      "o gancho falhou",
       ms,
-    };
+    );
   }
-  return {
-    ok: false,
-    code: "APP_HOOK_SPAWN_FAILED",
-    cause: `the sandbox could not run the script hook: ${appHookErrorCause(error, "apps.hooks.prompt.script")}`,
-    reason: "o gancho não pôde ser iniciado",
+  return appHookFailure(
+    "APP_HOOK_SPAWN_FAILED",
+    `the sandbox could not run the script hook: ${appHookErrorCause(error, "apps.hooks.prompt.script")}`,
+    "o gancho não pôde ser iniciado",
     ms,
-  };
+  );
 }

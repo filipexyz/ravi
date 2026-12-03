@@ -10000,12 +10000,16 @@ export const AppsHooksListReturnSchema = {
           },
           "hook": {
             "type": "string"
+          },
+          "via": {
+            "type": "string"
           }
         },
         "required": [
           "app",
           "agent",
           "hook",
+          "via",
           "enabledAt",
           "enabledBy"
         ],
@@ -10026,6 +10030,16 @@ export const AppsHooksListReturnSchema = {
             },
             "type": "array"
           },
+          "promptInterface": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "promptOperation": {
             "anyOf": [
               {
@@ -10036,6 +10050,9 @@ export const AppsHooksListReturnSchema = {
               }
             ]
           },
+          "store": {
+            "type": "boolean"
+          },
           "valid": {
             "type": "boolean"
           }
@@ -10044,6 +10061,8 @@ export const AppsHooksListReturnSchema = {
           "app",
           "hooks",
           "promptOperation",
+          "promptInterface",
+          "store",
           "valid"
         ],
         "type": "object"
@@ -12279,6 +12298,16 @@ export const AppsRollbackReturnSchema = {
                   },
                   "type": "array"
                 },
+                "hooks": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
                 "hosts": {
                   "default": [],
                   "items": {
@@ -12320,7 +12349,8 @@ export const AppsRollbackReturnSchema = {
                 "contextAllow",
                 "operations",
                 "hosts",
-                "connections"
+                "connections",
+                "hooks"
               ],
               "type": "object"
             },
@@ -12348,6 +12378,35 @@ export const AppsRollbackReturnSchema = {
                       "required": [
                         "added",
                         "removed"
+                      ],
+                      "type": "object"
+                    },
+                    "hooks": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "changed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed",
+                        "changed"
                       ],
                       "type": "object"
                     },
@@ -12383,7 +12442,8 @@ export const AppsRollbackReturnSchema = {
                   },
                   "required": [
                     "contextAllow",
-                    "operations"
+                    "operations",
+                    "hooks"
                   ],
                   "type": "object"
                 },
@@ -12468,6 +12528,16 @@ export const AppsRollbackReturnSchema = {
                   },
                   "type": "array"
                 },
+                "hooks": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
                 "hosts": {
                   "default": [],
                   "items": {
@@ -12509,7 +12579,8 @@ export const AppsRollbackReturnSchema = {
                 "contextAllow",
                 "operations",
                 "hosts",
-                "connections"
+                "connections",
+                "hooks"
               ],
               "type": "object"
             },
@@ -14029,6 +14100,16 @@ export const AppsUpdateReturnSchema = {
                   },
                   "type": "array"
                 },
+                "hooks": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
                 "hosts": {
                   "default": [],
                   "items": {
@@ -14070,7 +14151,8 @@ export const AppsUpdateReturnSchema = {
                 "contextAllow",
                 "operations",
                 "hosts",
-                "connections"
+                "connections",
+                "hooks"
               ],
               "type": "object"
             },
@@ -14098,6 +14180,35 @@ export const AppsUpdateReturnSchema = {
                       "required": [
                         "added",
                         "removed"
+                      ],
+                      "type": "object"
+                    },
+                    "hooks": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "changed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed",
+                        "changed"
                       ],
                       "type": "object"
                     },
@@ -14133,7 +14244,8 @@ export const AppsUpdateReturnSchema = {
                   },
                   "required": [
                     "contextAllow",
-                    "operations"
+                    "operations",
+                    "hooks"
                   ],
                   "type": "object"
                 },
@@ -14214,6 +14326,16 @@ export const AppsUpdateReturnSchema = {
                   },
                   "type": "array"
                 },
+                "hooks": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
                 "hosts": {
                   "default": [],
                   "items": {
@@ -14255,7 +14377,8 @@ export const AppsUpdateReturnSchema = {
                 "contextAllow",
                 "operations",
                 "hosts",
-                "connections"
+                "connections",
+                "hooks"
               ],
               "type": "object"
             },

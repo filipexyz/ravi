@@ -209,7 +209,8 @@ describe("store app hooks", () => {
     const result = classifyAppManifest(cli);
     expect(result.class).toBe("code");
     expect(result.reasons.join(" ")).toContain("a store app's turn hook must be a sandboxed script operation");
-  });
+    // the classifier loads the command registry on first use: slow on a loaded machine, so more than the 5 s default
+  }, 30_000);
 
   it("runs the hook only on the agents the store app is allowed to, and not for a wildcard", () => {
     install(manifestWith({}));

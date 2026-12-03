@@ -10074,12 +10074,16 @@ class RaviSchemas {
           },
           "hook": {
             "type": "string"
+          },
+          "via": {
+            "type": "string"
           }
         },
         "required": [
           "app",
           "agent",
           "hook",
+          "via",
           "enabledAt",
           "enabledBy"
         ],
@@ -10100,6 +10104,16 @@ class RaviSchemas {
             },
             "type": "array"
           },
+          "promptInterface": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "promptOperation": {
             "anyOf": [
               {
@@ -10110,6 +10124,9 @@ class RaviSchemas {
               }
             ]
           },
+          "store": {
+            "type": "boolean"
+          },
           "valid": {
             "type": "boolean"
           }
@@ -10118,6 +10135,8 @@ class RaviSchemas {
           "app",
           "hooks",
           "promptOperation",
+          "promptInterface",
+          "store",
           "valid"
         ],
         "type": "object"
@@ -12373,6 +12392,16 @@ class RaviSchemas {
                   },
                   "type": "array"
                 },
+                "hooks": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
                 "hosts": {
                   "default": [],
                   "items": {
@@ -12414,7 +12443,8 @@ class RaviSchemas {
                 "contextAllow",
                 "operations",
                 "hosts",
-                "connections"
+                "connections",
+                "hooks"
               ],
               "type": "object"
             },
@@ -12442,6 +12472,35 @@ class RaviSchemas {
                       "required": [
                         "added",
                         "removed"
+                      ],
+                      "type": "object"
+                    },
+                    "hooks": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "changed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed",
+                        "changed"
                       ],
                       "type": "object"
                     },
@@ -12477,7 +12536,8 @@ class RaviSchemas {
                   },
                   "required": [
                     "contextAllow",
-                    "operations"
+                    "operations",
+                    "hooks"
                   ],
                   "type": "object"
                 },
@@ -12562,6 +12622,16 @@ class RaviSchemas {
                   },
                   "type": "array"
                 },
+                "hooks": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
                 "hosts": {
                   "default": [],
                   "items": {
@@ -12603,7 +12673,8 @@ class RaviSchemas {
                 "contextAllow",
                 "operations",
                 "hosts",
-                "connections"
+                "connections",
+                "hooks"
               ],
               "type": "object"
             },
@@ -14139,6 +14210,16 @@ class RaviSchemas {
                   },
                   "type": "array"
                 },
+                "hooks": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
                 "hosts": {
                   "default": [],
                   "items": {
@@ -14180,7 +14261,8 @@ class RaviSchemas {
                 "contextAllow",
                 "operations",
                 "hosts",
-                "connections"
+                "connections",
+                "hooks"
               ],
               "type": "object"
             },
@@ -14208,6 +14290,35 @@ class RaviSchemas {
                       "required": [
                         "added",
                         "removed"
+                      ],
+                      "type": "object"
+                    },
+                    "hooks": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "added": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "changed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "removed": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "added",
+                        "removed",
+                        "changed"
                       ],
                       "type": "object"
                     },
@@ -14243,7 +14354,8 @@ class RaviSchemas {
                   },
                   "required": [
                     "contextAllow",
-                    "operations"
+                    "operations",
+                    "hooks"
                   ],
                   "type": "object"
                 },
@@ -14324,6 +14436,16 @@ class RaviSchemas {
                   },
                   "type": "array"
                 },
+                "hooks": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
                 "hosts": {
                   "default": [],
                   "items": {
@@ -14365,7 +14487,8 @@ class RaviSchemas {
                 "contextAllow",
                 "operations",
                 "hosts",
-                "connections"
+                "connections",
+                "hooks"
               ],
               "type": "object"
             },
