@@ -13,3 +13,7 @@
   terminal run `ravi owner claim --execute`, give the code to the future owner and have them send it to the bot in a
   direct message. The grace period (default 14 days, `permissions.no_owner.grace_days`) is only a clock for now:
   nothing closes the DM yet.
+- The code is read at the channel before the DM policy, the route and the owner guard, so it works even on a line
+  with DMs `closed` or `pairing`, or with no route for the sender. If the bot does not answer a correct code:
+  check that the message is only the code in a direct message and that a code is live (`ravi owner claim` issues one).
+

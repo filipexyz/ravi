@@ -68,6 +68,7 @@ import {
   SlackPresenceStack,
   SlackReactionPresence,
   SlackSocketModeService,
+  type SlackSocketModeServiceOptions,
   SlackTextDelivery,
   createSlackNativeRuntimesFromEnv,
   slackClientMessageId,
@@ -6462,6 +6463,7 @@ describe("Slack owner DM guard", () => {
       events?: Array<{ topic: string; payload: Record<string, unknown> }>;
       postMessage?: (input: Record<string, unknown>) => Promise<unknown>;
       authTest?: () => Promise<{ ok: boolean; bot_id?: string; user_id?: string; team_id?: string }>;
+      consumeOwnerClaim?: NonNullable<SlackSocketModeServiceOptions["consumeOwnerClaim"]>;
     } = {},
   ): SlackSocketModeService {
     return new SlackSocketModeService({
@@ -6469,6 +6471,7 @@ describe("Slack owner DM guard", () => {
       botToken: "xoxb-test",
       accountId,
       instanceId: accountId,
+      ...(options.consumeOwnerClaim ? { consumeOwnerClaim: options.consumeOwnerClaim } : {}),
       getRouterConfig: () => config,
       publishPrompt: async (sessionName) => {
         published.push({ sessionName });
@@ -6704,6 +6707,72 @@ describe("Slack owner DM guard", () => {
         },
       },
     ]);
+  });
+
+  it("reads the owner claim before the DM can be held: a colleague the owner guard holds still gets the code through", async () => {
+    seedContacts({ tagOwner: true });
+    const published: Array<{ sessionName: string }> = [];
+    const seen: Array<Record<string, unknown>> = [];
+    const postMessage = mock(async (_input: Record<string, unknown>) => ({ ok: true, ts: "1713000000.000999" }));
+    const slack = service(routerConfig(), published, {
+      postMessage,
+      consumeOwnerClaim: (input) => {
+        seen.push(input as unknown as Record<string, unknown>);
+        return {
+          handled: true,
+          reply: "Pronto: você agora é a dona ou o dono desta instalação.",
+          result: { kind: "claimed", contactId: "contact_x", codeId: "occ_1" },
+        };
+      },
+    });
+
+    await slack.handleEnvelope(dm("Ev-claim-first", "D0PEER", peerUser, "1713000000.000990"));
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      isDirectMessage: true,
+      verifiedHumanSender: true,
+      sender: { channel: "slack", senderId: peerUser, accountId },
+    });
+    expect(published).toHaveLength(0);
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage.mock.calls[0]?.[0]).toMatchObject({
+      channel: "D0PEER",
+      text: "Pronto: você agora é a dona ou o dono desta instalação.",
+    });
+    // It never reached the hold: no pending review was opened for that sender.
+    expect(listAccountPendingContacts(accountId)).toEqual([]);
+  });
+
+  it("does not offer a bot's message as a verified human sender of the owner claim", async () => {
+    seedContacts({ tagOwner: true });
+    const published: Array<{ sessionName: string }> = [];
+    const seen: Array<Record<string, unknown>> = [];
+    const slack = service(routerConfig(), published, {
+      consumeOwnerClaim: (input) => {
+        seen.push(input as unknown as Record<string, unknown>);
+        return { handled: false };
+      },
+    });
+    await slack.handleEnvelope({
+      ...dm("Ev-claim-bot", "D0PEER", peerUser, "1713000000.000991"),
+      payload: {
+        type: "event_callback",
+        team_id: "T123",
+        event_id: "Ev-claim-bot",
+        event_time: 1_713_000_000,
+        event: {
+          type: "message",
+          subtype: "bot_message",
+          bot_id: "B0OTHER",
+          channel: "D0PEER",
+          channel_type: "im",
+          text: "7KQ2-9XHM-4RTV",
+          ts: "1713000000.000991",
+        },
+      },
+    });
+    for (const input of seen) expect(input).toMatchObject({ verifiedHumanSender: false });
   });
 
   it("hands a held colleague's cloud approval reply to the run that asked", async () => {
