@@ -71648,6 +71648,144 @@ export const DaemonUpdateReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `db.prune`. */
+export const DbPruneInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "Run PRAGMA wal_checkpoint(PASSIVE) after pruning",
+      "type": "boolean"
+    },
+    "dryRun": {
+      "description": "Report row counts that WOULD be pruned, without writing",
+      "type": "boolean"
+    },
+    "execute": {
+      "description": "From a turn: send the request to the owner (default shows the plan and who would be asked)",
+      "type": "boolean"
+    },
+    "vacuum": {
+      "description": "Run VACUUM after pruning to reclaim file space (slow)",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `db.prune`. */
+export const DbPruneReturnSchema = {
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "auditLog": {
+          "type": "number"
+        },
+        "costEvents": {
+          "type": "number"
+        },
+        "expiredSessions": {
+          "type": "number"
+        },
+        "messageMetadata": {
+          "type": "number"
+        },
+        "sessionEvents": {
+          "type": "number"
+        },
+        "sessionTraceBlobs": {
+          "type": "number"
+        },
+        "vacuumed": {
+          "type": "boolean"
+        },
+        "vacuumedBytesReclaimed": {
+          "type": "number"
+        },
+        "walCheckpointed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "messageMetadata",
+        "sessionEvents",
+        "sessionTraceBlobs",
+        "auditLog",
+        "costEvents",
+        "expiredSessions",
+        "vacuumed",
+        "walCheckpointed"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "const": "owner-command",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "command",
+        "target",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
+    }
+  ]
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `decisions.answer`. */
 export const DecisionsAnswerInputSchema = {
   "additionalProperties": false,

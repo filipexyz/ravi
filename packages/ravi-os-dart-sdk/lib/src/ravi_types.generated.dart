@@ -14421,6 +14421,34 @@ class DaemonUpdateReturn {
 
 DaemonUpdateReturn daemonUpdateReturnFromJson(Object? json) => DaemonUpdateReturn.fromJsonValue(json);
 
+class DbPruneOptions {
+  const DbPruneOptions({this.checkpoint, this.dryRun, this.execute, this.vacuum});
+
+  final bool? checkpoint;
+  final bool? dryRun;
+  final bool? execute;
+  final bool? vacuum;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (checkpoint != null) {
+      into["checkpoint"] = RaviJson.from(checkpoint);
+    }
+    if (dryRun != null) {
+      into["dryRun"] = RaviJson.from(dryRun);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+    if (vacuum != null) {
+      into["vacuum"] = RaviJson.from(vacuum);
+    }
+  }
+}
+
+typedef DbPruneReturn = RaviJson;
+
+DbPruneReturn dbPruneReturnFromJson(Object? json) => RaviJson.from(json);
+
 class DecisionsAnswerOptions {
   const DecisionsAnswerOptions({this.by, this.execute, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
 

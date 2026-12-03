@@ -111,6 +111,10 @@ public final class RaviClient {
     DaemonNamespace(transport: transport)
   }
 
+  public var db: DbNamespace {
+    DbNamespace(transport: transport)
+  }
+
   public var decisions: DecisionsNamespace {
     DecisionsNamespace(transport: transport)
   }
@@ -3451,6 +3455,20 @@ public struct DaemonNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["daemon"], command: "update", body: requestBody, as: DaemonUpdateReturn.self)
+  }
+}
+
+public struct DbNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func prune(_ options: DbPruneOptions = .init()) async throws -> DbPruneReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["db"], command: "prune", body: requestBody, as: DbPruneReturn.self)
   }
 }
 
