@@ -15,7 +15,11 @@ import { buildPermissionDataInventory } from "../../permissions/source/inventory
 import { scanPermissionCode } from "../../permissions/source/inventory-code.js";
 import { getLocalPermissionSource } from "../../permissions/source/local-default.js";
 import { PermissionSourceError } from "../../permissions/source/types.js";
-import { replayPermissionDecisions, type ReplayReport } from "../../permissions/source/replay.js";
+import {
+  replayPermissionDecisions,
+  type ReplayMissingReason,
+  type ReplayReport,
+} from "../../permissions/source/replay.js";
 import { describePermissionDecision, type PermissionShowResult } from "../../permissions/source/show.js";
 import type { PermissionDataInventory } from "../../permissions/source/inventory-data.js";
 import type { PermissionCodeInventory } from "../../permissions/source/inventory-code.js";
@@ -488,6 +492,7 @@ const permissionsDiffReturnSchema = z.object({
       chatId: z.string(),
       turnId: z.string(),
       startedAt: z.number(),
+      reason: z.enum(["no_decision", "decision_without_hash", "decision_unreadable", "request_unreadable"]),
     }),
   ),
   recordingStartedAt: z.number().nullable(),
@@ -3385,6 +3390,13 @@ function buildPermissionDiff(input: { replay: boolean; days?: string; asJson?: b
   return replayPermissionDecisions({ source: getLocalPermissionSource(), days });
 }
 
+const MISSING_REASON_TEXT: Record<ReplayMissingReason, string> = {
+  no_decision: "none was recorded",
+  decision_without_hash: "the recorded decision has no hash",
+  decision_unreadable: "the recorded decision could not be read",
+  request_unreadable: "the turn's request could not be read, so its origin is unknown",
+};
+
 export function printPermissionDiff(report: ReplayReport): void {
   console.log(
     `replay of ${report.days} day(s): ${report.compared} person turn(s) compared, ${report.same} same, ` +
@@ -3400,7 +3412,7 @@ export function printPermissionDiff(report: ReplayReport): void {
   }
   for (const row of report.missingDecision.slice(0, 20)) {
     console.log(
-      `  NO DECISION RECORDED turn ${row.turnId} agent ${row.agentId} person ${row.contactId} chat ${row.chatId}`,
+      `  NO USABLE DECISION (${MISSING_REASON_TEXT[row.reason]}) turn ${row.turnId} agent ${row.agentId} person ${row.contactId} chat ${row.chatId}`,
     );
   }
   if (report.recordingStartedAt === null) {
