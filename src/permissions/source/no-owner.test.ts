@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { createLocalPermissionSource } from "./local.js";
 import {
   DEFAULT_NO_OWNER_GRACE_DAYS,
   NO_OWNER_GRACE_DAYS_SETTING,
@@ -9,6 +10,18 @@ import {
 } from "./no-owner.js";
 
 const DAY = 24 * 60 * 60 * 1000;
+type OwnerRow = { id: string; status?: string | null };
+
+/** A local permission source whose owner contacts are whatever the test says (or fail to read). */
+function sourceOf(contacts: () => OwnerRow[]) {
+  return {
+    source: createLocalPermissionSource({
+      turnAuthority: () => ({ today: [], ceiling: [] }),
+      ownerContacts: contacts,
+    }),
+  };
+}
+
 const NOW = Date.UTC(2026, 11, 3, 12, 0, 0);
 
 function memory(initial: Record<string, string> = {}) {
@@ -24,23 +37,26 @@ function memory(initial: Record<string, string> = {}) {
 
 describe("readOwnerPresence", () => {
   it("counts a pending owner: an owner who was not approved yet is never 'no owner'", () => {
-    const presence = readOwnerPresence({ ownerContacts: () => [{ id: "c1", status: "pending" }] });
-    expect(presence).toEqual({ kind: "owner", ownerContactIds: ["c1"] });
+    const presence = readOwnerPresence({ ...sourceOf(() => [{ id: "c1", status: "pending" }]) });
+    expect(presence).toEqual({ kind: "owner", ownerContactIds: ["c1"], blockedOwnerCount: 0 });
   });
 
   it("does not count a blocked owner", () => {
-    expect(readOwnerPresence({ ownerContacts: () => [{ id: "c1", status: "blocked" }] })).toEqual({ kind: "no_owner" });
+    expect(readOwnerPresence({ ...sourceOf(() => [{ id: "c1", status: "blocked" }]) })).toEqual({
+      kind: "no_owner",
+      blockedOwnerCount: 1,
+    });
   });
 
   it("no tagged contact is no owner", () => {
-    expect(readOwnerPresence({ ownerContacts: () => [] })).toEqual({ kind: "no_owner" });
+    expect(readOwnerPresence({ ...sourceOf(() => []) })).toEqual({ kind: "no_owner", blockedOwnerCount: 0 });
   });
 
   it("an unreadable owner set is unknown, never 'no owner' and never 'owner'", () => {
     const presence = readOwnerPresence({
-      ownerContacts: () => {
+      ...sourceOf(() => {
         throw new Error("db locked");
-      },
+      }),
     });
     expect(presence.kind).toBe("unreadable");
   });
@@ -49,11 +65,11 @@ describe("readOwnerPresence", () => {
 describe("observeNoOwner", () => {
   it("starts the clock the first time there is no owner and keeps the start on later readings", () => {
     const mem = memory();
-    const first = observeNoOwner({ ...mem, ownerContacts: () => [], now: () => NOW });
+    const first = observeNoOwner({ ...mem, ...sourceOf(() => []), now: () => NOW });
     expect(first.kind).toBe("no_owner");
     expect(mem.store.get(NO_OWNER_SINCE_SETTING)).toBe(String(NOW));
 
-    const later = observeNoOwner({ ...mem, ownerContacts: () => [], now: () => NOW + 3 * DAY });
+    const later = observeNoOwner({ ...mem, ...sourceOf(() => []), now: () => NOW + 3 * DAY });
     expect(later.kind === "no_owner" && later.since).toBe(NOW);
     expect(later.kind === "no_owner" && later.daysLeft).toBe(DEFAULT_NO_OWNER_GRACE_DAYS - 3);
     expect(later.kind === "no_owner" && later.graceExpired).toBe(false);
@@ -61,8 +77,8 @@ describe("observeNoOwner", () => {
 
   it("the grace period ends exactly at the configured number of days", () => {
     const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW), [NO_OWNER_GRACE_DAYS_SETTING]: "7" });
-    const before = observeNoOwner({ ...mem, ownerContacts: () => [], now: () => NOW + 7 * DAY - 1 });
-    const at = observeNoOwner({ ...mem, ownerContacts: () => [], now: () => NOW + 7 * DAY });
+    const before = observeNoOwner({ ...mem, ...sourceOf(() => []), now: () => NOW + 7 * DAY - 1 });
+    const at = observeNoOwner({ ...mem, ...sourceOf(() => []), now: () => NOW + 7 * DAY });
     expect(before.kind === "no_owner" && before.graceExpired).toBe(false);
     expect(at.kind === "no_owner" && at.graceExpired).toBe(true);
     expect(at.kind === "no_owner" && at.daysLeft).toBe(0);
@@ -71,7 +87,7 @@ describe("observeNoOwner", () => {
   it("a bad grace value is the default: a typo can neither close the door at once nor postpone it for good", () => {
     for (const bad of ["0", "-3", "abc", "", "1.5", "9999"]) {
       const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW), [NO_OWNER_GRACE_DAYS_SETTING]: bad });
-      const state = observeNoOwner({ ...mem, ownerContacts: () => [], now: () => NOW });
+      const state = observeNoOwner({ ...mem, ...sourceOf(() => []), now: () => NOW });
       expect(state.kind === "no_owner" && state.graceDays).toBe(DEFAULT_NO_OWNER_GRACE_DAYS);
     }
   });
@@ -80,13 +96,13 @@ describe("observeNoOwner", () => {
     const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW - 20 * DAY) });
     const withOwner = observeNoOwner({
       ...mem,
-      ownerContacts: () => [{ id: "c1", status: "allowed" }],
+      ...sourceOf(() => [{ id: "c1", status: "allowed" }]),
       now: () => NOW,
     });
     expect(withOwner.kind).toBe("owner");
     expect(mem.store.get(NO_OWNER_SINCE_SETTING)).toBe("");
 
-    const lost = observeNoOwner({ ...mem, ownerContacts: () => [], now: () => NOW + DAY });
+    const lost = observeNoOwner({ ...mem, ...sourceOf(() => []), now: () => NOW + DAY });
     expect(lost.kind === "no_owner" && lost.graceExpired).toBe(false);
     expect(lost.kind === "no_owner" && lost.since).toBe(NOW + DAY);
   });
@@ -95,9 +111,9 @@ describe("observeNoOwner", () => {
     const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW - DAY) });
     const state = observeNoOwner({
       ...mem,
-      ownerContacts: () => {
+      ...sourceOf(() => {
         throw new Error("db locked");
-      },
+      }),
       now: () => NOW,
     });
     expect(state.kind).toBe("unknown");
@@ -106,13 +122,13 @@ describe("observeNoOwner", () => {
 
   it("a clock in the future (a wrong host time) is ignored and restarted, never read as a short grace period", () => {
     const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW + 400 * DAY) });
-    const state = observeNoOwner({ ...mem, ownerContacts: () => [], now: () => NOW });
+    const state = observeNoOwner({ ...mem, ...sourceOf(() => []), now: () => NOW });
     expect(state.kind === "no_owner" && state.since).toBe(NOW);
   });
 
   it("a failed write does not throw: the reading still answers, with the longer grace period", () => {
     const state = observeNoOwner({
-      ownerContacts: () => [],
+      ...sourceOf(() => []),
       getSetting: () => null,
       setSetting: () => {
         throw new Error("read-only db");
@@ -126,7 +142,7 @@ describe("observeNoOwner", () => {
 
 describe("noOwnerNotice", () => {
   it("says what is wrong, how long it can wait and what to do", () => {
-    const state = observeNoOwner({ ...memory(), ownerContacts: () => [], now: () => NOW });
+    const state = observeNoOwner({ ...memory(), ...sourceOf(() => []), now: () => NOW });
     if (state.kind !== "no_owner") throw new Error("expected no_owner");
     const text = noOwnerNotice(state);
     expect(text).toContain("no owner");
@@ -136,8 +152,36 @@ describe("noOwnerNotice", () => {
 
   it("after the grace period it says it ended", () => {
     const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW - 20 * DAY) });
-    const state = observeNoOwner({ ...mem, ownerContacts: () => [], now: () => NOW });
+    const state = observeNoOwner({ ...mem, ...sourceOf(() => []), now: () => NOW });
     if (state.kind !== "no_owner") throw new Error("expected no_owner");
     expect(noOwnerNotice(state)).toContain("grace period ended");
+  });
+});
+
+describe("the owner question goes through the permission source", () => {
+  it("a source with no owner contacts wired says unknown, never 'no owner'", () => {
+    const bare = createLocalPermissionSource({ turnAuthority: () => ({ today: [], ceiling: [] }) });
+    expect(readOwnerPresence({ source: bare }).kind).toBe("unreadable");
+  });
+
+  it("with only blocked owners the notice says there is no USABLE owner and how to unblock, not that DMs land in the operator session", () => {
+    const mem = memory();
+    const state = observeNoOwner({ ...mem, ...sourceOf(() => [{ id: "c1", status: "blocked" }]), now: () => NOW });
+    if (state.kind !== "no_owner") throw new Error("expected no_owner");
+    expect(state.blockedOwnerCount).toBe(1);
+    const text = noOwnerNotice(state);
+    expect(text).toContain("no usable owner");
+    expect(text).toContain("blocked");
+    expect(text).not.toContain("lands in the operator's own agent session");
+  });
+
+  it("counts a pending owner next to blocked ones as an owner", () => {
+    const presence = readOwnerPresence({
+      ...sourceOf(() => [
+        { id: "c1", status: "blocked" },
+        { id: "c2", status: "pending" },
+      ]),
+    });
+    expect(presence).toEqual({ kind: "owner", ownerContactIds: ["c2"], blockedOwnerCount: 1 });
   });
 });
