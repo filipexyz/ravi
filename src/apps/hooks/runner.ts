@@ -7,8 +7,10 @@
 import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { resolveRaviAppCommand } from "../command.js";
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import {
+  type AppHookFailureCode,
   APP_HOOK_PROMPT_RESPONSE_SCHEMA,
   APP_HOOK_STDERR_TAIL_BYTES,
   APP_PROMPT_HOOK_BLOCK_NAME_PATTERN,
@@ -109,7 +111,7 @@ function spawnHook(
         stderr: "",
         timedOut: false,
         tooLarge: false,
-        spawnError: error instanceof Error ? error.message : String(error),
+        spawnError: appHookErrorCause(error, "apps.hooks.prompt.spawn"),
       });
       return;
     }
@@ -161,6 +163,25 @@ function tail(text: string): string {
   return buffer.subarray(buffer.length - APP_HOOK_STDERR_TAIL_BYTES).toString("utf8");
 }
 
+/** The failure outcome of a hook; built in one place so every failure carries the cause, the reason and the time. */
+export function appHookFailure(
+  code: AppHookFailureCode,
+  cause: string,
+  reason: string,
+  ms: number,
+): Extract<AppPromptHookOutcome, { ok: false }> {
+  return { ok: false, code, cause, reason, ms };
+}
+
+/** The cause of a thrown error, redacted the way every Ravi diagnostic is. */
+export function appHookErrorCause(error: unknown, operation: string): string {
+  return errorDiagnostic(error, { operation }).cause;
+}
+
+function invalidOutput(cause: string): { ok: false; code: "APP_HOOK_OUTPUT_INVALID"; cause: string } {
+  return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause };
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -178,11 +199,7 @@ export function parsePromptHookResponse(
   try {
     parsed = JSON.parse(trimmed);
   } catch (error) {
-    return {
-      ok: false,
-      code: "APP_HOOK_OUTPUT_INVALID",
-      cause: `stdout is not JSON (${error instanceof Error ? error.message : String(error)}).`,
-    };
+    return invalidOutput(`stdout is not JSON (${appHookErrorCause(error, "apps.hooks.prompt.parse")}).`);
   }
   if (!isObject(parsed)) return { ok: false, code: "APP_HOOK_OUTPUT_INVALID", cause: "stdout is not a JSON object." };
   if (parsed.schema !== APP_HOOK_PROMPT_RESPONSE_SCHEMA) {
@@ -285,13 +302,12 @@ export async function runAppPromptHook(
   try {
     invocation = resolveRaviAppCommand(command);
   } catch (error) {
-    return {
-      ok: false,
-      code: "APP_HOOK_SPAWN_FAILED",
-      cause: `cannot resolve the command of ${hook.operation}: ${error instanceof Error ? error.message : String(error)}`,
-      reason: "o comando do gancho não pôde ser resolvido",
-      ms: elapsed(),
-    };
+    return appHookFailure(
+      "APP_HOOK_SPAWN_FAILED",
+      `cannot resolve the command of ${hook.operation}: ${appHookErrorCause(error, "apps.hooks.prompt.resolve")}`,
+      "o comando do gancho não pôde ser resolvido",
+      elapsed(),
+    );
   }
   const run = await spawnHook(invocation.executable, invocation.argv, {
     cwd: dirname(app.path),
