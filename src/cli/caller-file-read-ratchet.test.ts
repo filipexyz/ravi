@@ -4,7 +4,7 @@
  * `resolveCallerPath` / `assertCallerFileAccess` (caller-cwd.ts). The scan is an AST scan that follows the VALUE inside
  * one function (see caller-file-read-scan.ts) and counts per READ, not per file: every uncovered read of a
  * caller-derived path is frozen in `caller-file-read-baseline.json` with the reason no turn reaches it, counted per
- * `<file>::<function>` (file relative to `src/`). Scope: `src/cli` (commands and their helpers) and `src/sdk` (gateway). A new uncovered read, more reads in a listed function, a stale entry (the baseline
+ * `<file>::<function>` (file relative to `src/`). Scope: `src/cli` (commands and their helpers), `src/sdk` (gateway), `src/apps` and `src/artifacts` (the helpers that handle a path a command resolved). A new uncovered read, more reads in a listed function, a stale entry (the baseline
  * must equal today's count: zero slack) or an entry without a reason fails. The baseline only goes down, with
  * `UPDATE_CALLER_READ_BASELINE=1 bun test src/cli/caller-file-read-ratchet.test.ts` (it refuses to raise a number).
  */
@@ -16,7 +16,7 @@ import { countUncovered, scanFileReads } from "./caller-file-read-scan.js";
 
 const SRC_DIR = join(import.meta.dir, "..");
 /** The directories scanned: the commands and their helpers, and the gateway that runs them in the daemon. */
-const SCAN_DIRS = ["cli", "sdk"];
+const SCAN_DIRS = ["cli", "sdk", "apps", "artifacts"];
 const BASELINE_PATH = join(import.meta.dir, "caller-file-read-baseline.json");
 
 interface Baseline {
@@ -370,5 +370,34 @@ describe("scanner (the blind spots a review listed are seen)", () => {
   it("a constant command or a constant module is still not a caller path", () => {
     expect(count(`function a() { return Bun.spawn(["sh", "-c", "git status"]); }`)).toEqual({});
     expect(count(`async function a() { const m = "node:path"; return import(m); }`)).toEqual({});
+  });
+});
+
+describe("scanner (the forms it does NOT see yet are pinned, so the SPEC stays true)", () => {
+  const head = `import fs from "node:fs";\nimport { readFileSync } from "node:fs";\nimport { promisify } from "node:util";\nimport { spawnSync } from "node:child_process";\nimport { $ } from "bun";\nimport * as B from "bun";\n`;
+  const count = (body: string) => countUncovered(scanFileReads("x.ts", `${head}${body}`));
+  // Each of these reads the caller's path and the scan returns nothing. When one becomes seen, move it to the test
+  // above, take it out of the "NOT see" list in the SPEC, and shrink the backlog item.
+  const blind: Record<string, string> = {
+    "bind with the path bound": `function a(p: string) { const r = readFileSync.bind(null, p); return r(); }`,
+    "bind, called later": `function a(p: string) { const r = readFileSync.bind(null); return r(p); }`,
+    promisify: `function a(p: string) { const r = promisify(fs.readFile); return r(p); }`,
+    "$ imported from bun": "async function a(p: string) { return await $`cat ${p}`.text(); }",
+    "$ destructured from Bun":
+      "async function a(p: string) { const { $: sh } = Bun; return await sh`cat ${p}`.text(); }",
+    "$ through a namespace import": "async function a(p: string) { return await B.$`cat ${p}`.text(); }",
+    "sh -c with a positional path": `function a(p: string) { return spawnSync("sh", ["-c", 'cat "$1"', "x", p]); }`,
+    "sh -ec": `function a(p: string) { return spawnSync("sh", ["-ec", "cat " + p]); }`,
+    "bash -xc": `function a(p: string) { return spawnSync("bash", ["-xc", "cat " + p]); }`,
+  };
+
+  for (const [name, body] of Object.entries(blind)) {
+    it(`does not see: ${name}`, () => {
+      expect(count(body)).toEqual({});
+    });
+  }
+
+  it("control: the same read with a plain sh -c is seen", () => {
+    expect(count(`function a(p: string) { return spawnSync("sh", ["-c", "cat " + p]); }`)).toEqual({ "x.ts::a": 1 });
   });
 });

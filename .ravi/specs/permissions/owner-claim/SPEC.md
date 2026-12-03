@@ -62,6 +62,13 @@ every access request reaches that person in the chat.
   same chat and acknowledges the message; a reply that does not go out never holds a claim already decided. The
   session dispatcher keeps reading the code as a reserve (`interceptOwnerClaimPrompt`): a code consumed at the channel
   is no longer live there. Anything else goes on untouched; a code-shaped message with no live code is not a claim.
+- There is no switch for this reading, on purpose: without a live code it is a no-op (nothing is read, no reply, no
+  attempt is spent), and a live code exists only for ten minutes after the operator asked for one. While one is live,
+  a code-shaped DM from any verified human is answered, even under `dmPolicy` `closed`: a stranger can spend attempts
+  (five per sender, fifty in total locks the code, and the operator issues another); a separate budget for senders
+  with no contact is a follow-up. "Verified" is the platform's identity of the sender, not the tenant's: a human of
+  another Slack workspace (Slack Connect) is a verified human sender, and the secret is the code. The Omni path offers
+  only `text` messages, like WhatsApp native.
 - **MUST** check, for a code bound to a contact, that the sender IS that contact BEFORE any contact is created for
   the sender: a stranger who sends a bound code is refused (`not_your_code`) and leaves no pending contact behind.
 - **MUST** take the claimant from the platform sender the channel verified

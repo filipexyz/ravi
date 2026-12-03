@@ -51,6 +51,7 @@ const handleSlashCommandMock = mock(async (_input: Record<string, unknown>) => f
 let stateDir: string | null = null;
 let agentCwd = "/tmp/ravi-agent";
 let contactIntakeMode: "off" | "discovered" | "pending" = "off";
+let dmPolicyForTest: "open" | "closed" | "pairing" = "open";
 let routeResult: Record<string, unknown> | null = null;
 let configuredAgentMode: "active" | "sentinel" = "active";
 let configuredRoutes: RouteConfig[] = [];
@@ -135,7 +136,7 @@ mock.module("../config-store.js", () => ({
           agent: "main",
           enabled: true,
           groupPolicy: "open",
-          dmPolicy: "open",
+          dmPolicy: dmPolicyForTest,
           contactIntakeMode,
         },
       },
@@ -344,6 +345,7 @@ describe("OmniConsumer channel context", () => {
     configuredAgentMode = "active";
     routeResult = defaultRouteResult();
     contactIntakeMode = "off";
+    dmPolicyForTest = "open";
     configuredRoutes = [];
     useAccountAgentFallback = true;
     commitMatchedRouteCalls.length = 0;
@@ -1869,6 +1871,87 @@ describe("OmniConsumer channel context", () => {
     // An echo of this account's own send is never a verified human sender.
     await send("claim-echo", { pushName: "Luis Filipe", isGroup: false, isFromMe: true });
     expect(seen.at(-1)).toMatchObject({ verifiedHumanSender: false });
+  });
+
+  // One cell per way a DM can be held or dropped before the dispatcher: the code is still read at the channel first.
+  for (const cell of [
+    { name: "dmPolicy open", policy: "open" as const, noRoute: false },
+    { name: "dmPolicy closed", policy: "closed" as const, noRoute: false },
+    { name: "dmPolicy pairing", policy: "pairing" as const, noRoute: false },
+    { name: "no route", policy: "open" as const, noRoute: true },
+  ]) {
+    it(`reads the owner claim at the channel in the cell "${cell.name}", before the policy, the route and any agent turn`, async () => {
+      dmPolicyForTest = cell.policy;
+      if (cell.noRoute) routeResult = null;
+      const seen: Array<Record<string, unknown>> = [];
+      const sender = {
+        send: mock(async () => {}),
+        sendTyping: mock(async () => {}),
+        markRead: mock(async () => {}),
+      };
+      const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+        resolveGroupMetadata: async () => null,
+        consumeOwnerClaim: (input) => {
+          seen.push(input as unknown as Record<string, unknown>);
+          return {
+            handled: true,
+            reply: "Pronto: você agora é a dona ou o dono desta instalação.",
+            result: { kind: "claimed", contactId: "contact_x", codeId: "occ_1" },
+          };
+        },
+        answerLinkingDm: async () => false,
+        interceptCloudChat: async () => false,
+      });
+      await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+        id: `evt-cell-${cell.name}`,
+        type: "message.received",
+        payload: {
+          externalId: `msg-cell-${cell.name}`,
+          chatId: "5511947879044@s.whatsapp.net",
+          from: "5511947879044@s.whatsapp.net",
+          content: { type: "text", text: "7KQ2-9XHM-4RTV" },
+          rawPayload: { pushName: "Luis Filipe", isGroup: false },
+        },
+        metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+        timestamp: Date.now(),
+      });
+      expect(seen).toHaveLength(1);
+      expect(sender.send).toHaveBeenCalledTimes(1);
+      expect(promptCalls).toHaveLength(0);
+      expect(commitMatchedRouteCalls).toHaveLength(0);
+    });
+  }
+
+  it("does not read a media caption as an owner claim: only a text message is offered as one (parity with WhatsApp native)", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      {
+        resolveGroupMetadata: async () => null,
+        consumeOwnerClaim: (input) => {
+          seen.push(input as unknown as Record<string, unknown>);
+          return { handled: false };
+        },
+        answerLinkingDm: async () => false,
+        interceptCloudChat: async () => false,
+      },
+    );
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-media-caption",
+      type: "message.received",
+      payload: {
+        externalId: "msg-media-caption",
+        chatId: "5511947879044@s.whatsapp.net",
+        from: "5511947879044@s.whatsapp.net",
+        content: { type: "image", text: "7KQ2-9XHM-4RTV" },
+        rawPayload: { pushName: "Luis Filipe", isGroup: false },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+    for (const input of seen) expect(input).toMatchObject({ verifiedHumanSender: false });
   });
 
   it("hands a cloud run's person's reply to the run, before any route or agent turn", async () => {
