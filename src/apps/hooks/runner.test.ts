@@ -65,7 +65,7 @@ const request: AppPromptHookRequest = {
   actor: { type: "contact", contactId: "c_1", agentId: null, displayName: "Júnior", operator: false },
 };
 
-const hook = (timeoutMs = 3_000) => ({ operation: "hookdemo.prompt", timeoutMs, order: 100 });
+const hook = (timeoutMs = 3_000) => ({ operation: "hookdemo.prompt", timeoutMs, order: 100, context: false });
 
 const ok = (blocks: unknown) =>
   `process.stdout.write(JSON.stringify({ schema: "${APP_HOOK_PROMPT_RESPONSE_SCHEMA}", blocks: ${JSON.stringify(blocks)} }));`;
