@@ -120,6 +120,12 @@ Canonical manifest schema: `ravi.app/v1`.
   discovery and operation execution.
 - CLI command declarations MUST be tokenizable into executable plus argv and
   MUST NOT require shell evaluation.
+- A manifest MAY declare `hooks` (today only `hooks.prompt`): a CLI operation of
+  the same manifest that Ravi runs on every turn of an agent the hook was
+  switched on for, putting named blocks in the turn. The hook operation is
+  reserved (it never runs as `ravi <app> <op>`), is validated by `apps check`
+  without running, and runs only after `ravi apps hooks on` (terminal or the
+  owner's approval), pinned to the manifest's sha256. Rules in `apps/hooks`.
 
 ## Manifest Shape
 

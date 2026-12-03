@@ -229,6 +229,42 @@ export async function ensureChannelOutboundInfrastructure(existingJsm?: JetStrea
   return channelOutboundInfrastructureInFlight;
 }
 
+/**
+ * True when JetStream says the CHANNEL_OUTBOUND stream or its durable consumer is gone: API error 404 or
+ * `err_code` 10059 (stream not found) / 10014 (consumer not found), the `stream not found` and `consumer not found`
+ * messages, or a `503` "no responders" on publish (no stream owns the subject any more). A missing resource is
+ * recoverable by recreating it; any other error is not, and must not be treated as one.
+ */
+export function isChannelOutboundMissingResourceError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { message?: unknown; code?: unknown; err_code?: unknown; api_error?: unknown };
+  const api = (typeof record.api_error === "object" && record.api_error ? record.api_error : {}) as {
+    code?: unknown;
+    err_code?: unknown;
+  };
+  const codes = [record.code, record.err_code, api.code, api.err_code].map((value) => String(value ?? ""));
+  if (codes.some((code) => code === "404" || code === "503" || code === "10059" || code === "10014")) return true;
+  const message = error instanceof Error ? error.message : String(record.message ?? "");
+  return /stream not found|consumer not found|no responders available|no stream matches subject/i.test(message);
+}
+
+/**
+ * Forgets that the stream and consumer exist so the next `ensureChannelOutboundInfrastructure()` checks again and
+ * recreates what is missing. The ready flag is a cache of "this process already checked"; a stream deleted while
+ * the process lives (restored or swapped NATS, wiped JetStream: the 31/10 incident) makes that cache wrong, and
+ * without this the consume loop retries `stream not found` forever while no reply is delivered.
+ */
+export function invalidateChannelOutboundInfrastructureCache(reason: { phase: string; error?: unknown }): void {
+  const wasReady = channelOutboundInfrastructureReady;
+  channelOutboundInfrastructureReady = false;
+  log.warn("CHANNEL_OUTBOUND stream or consumer is missing; will recreate it", {
+    phase: reason.phase,
+    wasReady,
+    error: reason.error === undefined ? undefined : formatErrorMessage(reason.error),
+    nextStep: "the infrastructure check runs again on the next attempt; no restart is needed",
+  });
+}
+
 export function resetChannelOutboundInfrastructureCacheForTests(): void {
   channelOutboundInfrastructureInFlight = null;
   channelOutboundInfrastructureReady = false;
@@ -260,6 +296,17 @@ export async function publishChannelOutboundJob(job: ChannelOutboundJob): Promis
       return;
     } catch (error) {
       lastError = error;
+      if (isChannelOutboundMissingResourceError(error) && attempt < PUBLISH_RETRY_ATTEMPTS) {
+        // The stream vanished under a live process: recreate it and publish again with the same idempotent msgID.
+        invalidateChannelOutboundInfrastructureCache({ phase: "publish", error });
+        try {
+          await ensureChannelOutboundInfrastructure();
+        } catch (recreateError) {
+          lastError = recreateError;
+          break;
+        }
+        continue;
+      }
       if (!isPublishAckTimeout(error) || attempt === PUBLISH_RETRY_ATTEMPTS) break;
       log.warn("CHANNEL_OUTBOUND publish ack timed out; retrying with idempotent msgID", {
         jobId: job.jobId,

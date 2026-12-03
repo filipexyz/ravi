@@ -1770,6 +1770,31 @@ process.exit(3);`,
     expect(raised.stdout.join("\n")).not.toContain("leaky-operator");
   });
 
+  it("does not run nor list the prompt hook operation as a direct app operation", async () => {
+    const root = makeRepo();
+    const base = manifest("khal-tasks");
+    writeManifest(root, "khal-tasks", {
+      ...base,
+      operations: {
+        ...(base.operations as Record<string, unknown>),
+        "khal-tasks.hooks.prompt": { interface: "cli", command: "bun hook.ts" },
+      },
+      hooks: { prompt: { operation: "khal-tasks.hooks.prompt" } },
+    });
+
+    const direct = await runWithContext(appToolContext([appCapability("use")]), () =>
+      runAppOperation({ appId: "khal-tasks", operation: "hooks.prompt", json: true }),
+    );
+    expect(direct).toMatchObject({ ok: false, errorCode: "APP_OPERATION_RESERVED" });
+    expect(String((direct as { error?: string }).error)).toContain("reserved for the app's turn hook");
+
+    const help = await runWithContext(appToolContext([appCapability("use")]), () =>
+      runAppOperation({ appId: "khal-tasks", operation: "help", json: true }),
+    );
+    expect(help.ok).toBe(true);
+    expect((help.result as { operations: string[] }).operations).not.toContain("khal-tasks.hooks.prompt");
+  });
+
   it("does not expose the provider operation as a direct app operation", async () => {
     const root = makeRepo();
     writeManifest(root, "khal-tasks", providerManifest(root, "khal-tasks"));

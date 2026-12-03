@@ -662,6 +662,10 @@ public struct AppsNamespace: Sendable {
     self.transport = transport
   }
 
+  public var hooks: AppsHooksNamespace {
+    AppsHooksNamespace(transport: transport)
+  }
+
   public var index: AppsIndexNamespace {
     AppsIndexNamespace(transport: transport)
   }
@@ -812,6 +816,34 @@ public struct AppsNamespace: Sendable {
       requestBody["id"] = try RaviJSON.fromEncodable(id)
     }
     return try await transport.call(groupSegments: ["apps"], command: "verify", body: requestBody, as: AppsVerifyReturn.self)
+  }
+}
+
+public struct AppsHooksNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ options: AppsHooksListOptions = .init()) async throws -> AppsHooksListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps","hooks"], command: "list", body: requestBody, as: AppsHooksListReturn.self)
+  }
+
+  public func off(_ app: String, _ options: AppsHooksOffOptions = .init()) async throws -> AppsHooksOffReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["app"] = try RaviJSON.fromEncodable(app)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps","hooks"], command: "off", body: requestBody, as: AppsHooksOffReturn.self)
+  }
+
+  public func on(_ app: String, _ options: AppsHooksOnOptions = .init()) async throws -> AppsHooksOnReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["app"] = try RaviJSON.fromEncodable(app)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps","hooks"], command: "on", body: requestBody, as: AppsHooksOnReturn.self)
   }
 }
 
