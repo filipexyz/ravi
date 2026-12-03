@@ -118,7 +118,7 @@ describe("scanner (self-tests: what covers a read and what evades it)", () => {
   });
 
   it("an alias of the check, an aliased read and a read in an arrow still count correctly", () => {
-    const aliasCheck = `import { resolveCallerPath as guard } from "../caller-cwd.js";\nfunction a(p: string) { guard(p); return readFileSync(p); }`;
+    const aliasCheck = `import { resolveCallerPath as guard } from "../caller-cwd.js";\nfunction a(p: string) { const r = guard(p); return readFileSync(r); }`;
     expect(countUncovered(scanFileReads("x.ts", `${imports}${aliasCheck}`))).toEqual({});
     const aliasRead = `import { readFileSync as rd } from "node:fs";\nfunction a(p: string) { return rd(p); }`;
     expect(countUncovered(scanFileReads("x.ts", aliasRead))).toEqual({ "x.ts::a": 1 });
@@ -215,5 +215,122 @@ describe("scanner (flow: the checked value is the value that is read)", () => {
         ),
       ),
     ).toEqual({});
+  });
+});
+
+describe("scanner (flow: the false greens a security review proved)", () => {
+  const imports = `import { readFileSync } from "node:fs";\nimport { resolve, join } from "node:path";\nimport { resolveCallerPath } from "../caller-cwd.js";\n`;
+  const uncovered = (body: string) => countUncovered(scanFileReads("x.ts", `${imports}${body}`));
+
+  it("a check of one property does not cover another property of the same options object", () => {
+    expect(
+      uncovered(
+        `function a(opts: { a: string; b: string }) { resolveCallerPath(opts.a); return readFileSync(opts.b); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(
+        `function a(opts: { a: string; b: string }) { const ok = resolveCallerPath(opts.a); return readFileSync(opts.b); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(
+        `function a(opts: { a: string; b: string }) { const r = resolveCallerPath(opts.a); return readFileSync(r) + readFileSync(opts.a); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("a checked property is its own value: opts.a checked does not cover opts.b, and does cover opts.a", () => {
+    const imp = `import { assertCallerFileAccess } from "../caller-cwd.js";\n`;
+    const count = (body: string) => countUncovered(scanFileReads("x.ts", `${imports}${imp}${body}`));
+    expect(
+      count(
+        `function a(opts: { a: string; b: string }) { opts.a = resolveCallerPath(opts.a); return readFileSync(opts.b); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      count(
+        `function a(opts: { a: string; b: string }) { opts.a = resolveCallerPath(opts.a); return readFileSync(opts.a); }`,
+      ),
+    ).toEqual({});
+    expect(
+      count(
+        `function a(opts: { a: string; b: string }) { assertCallerFileAccess(opts.a, "read"); return readFileSync(opts.b); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      count(
+        `function a(opts: { a: string; b: string }) { assertCallerFileAccess(opts.a, "read"); return readFileSync(opts.a); }`,
+      ),
+    ).toEqual({});
+  });
+
+  it("a conditional, comma or array that only CONTAINS the check does not make the other branch checked", () => {
+    expect(
+      uncovered(
+        `function a(p: string, flag: boolean) { const q = flag ? resolveCallerPath(p) : p; return readFileSync(q); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(
+        `function a(p: string, o: string) { const [x, y] = [resolveCallerPath(p), o]; return readFileSync(y); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(`function a(p: string, q: string) { const r = (resolveCallerPath(p), q); return readFileSync(r); }`),
+    ).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("a reassignment after the check forgets it", () => {
+    expect(uncovered(`function a(p: string) { let q = resolveCallerPath(p); q = p; return readFileSync(q); }`)).toEqual(
+      { "x.ts::a": 1 },
+    );
+  });
+
+  it("a check that does not dominate the read does not cover it (no braces, other branch, after the read)", () => {
+    expect(uncovered(`function a(p: string) { if (false) resolveCallerPath(p); return readFileSync(p); }`)).toEqual({
+      "x.ts::a": 1,
+    });
+    expect(
+      uncovered(
+        `function a(p: string, f: boolean) { let r = p; if (f) { r = resolveCallerPath(p); } return readFileSync(r); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
+    expect(
+      uncovered(`function a(p: string) { try { resolveCallerPath(p); } catch {} return readFileSync(p); }`),
+    ).toEqual({ "x.ts::a": 1 });
+  });
+
+  it("a bare resolveCallerPath(p) does not make a RAW read of p covered (the read resolves against the daemon's cwd)", () => {
+    expect(uncovered(`function a(p: string) { resolveCallerPath(p); return readFileSync(p); }`)).toEqual({
+      "x.ts::a": 1,
+    });
+  });
+
+  it("what is legitimate stays covered: the returned value, a pure path of it, a constant part, a null branch", () => {
+    expect(
+      uncovered(`function a(p: string) { const r = resolveCallerPath(p); return readFileSync(resolve(r)); }`),
+    ).toEqual({});
+    expect(
+      uncovered(
+        `function a(p: string) { const dir = resolve(resolveCallerPath(p)); return readFileSync(join(dir, "index.md")); }`,
+      ),
+    ).toEqual({});
+    expect(
+      uncovered(
+        `function a(p?: string) { const q = p ? resolveCallerPath(p) : undefined; return q ? readFileSync(q) : null; }`,
+      ),
+    ).toEqual({});
+    expect(
+      uncovered(
+        `function a(opts: { file: string }) { const f = resolveCallerPath(opts.file); return readFileSync(f); }`,
+      ),
+    ).toEqual({});
+    // a part that comes from the caller is not a constant: join(checked, rel) is a new value.
+    expect(
+      uncovered(
+        `function a(p: string, rel: string) { const dir = resolveCallerPath(p); return readFileSync(join(dir, rel)); }`,
+      ),
+    ).toEqual({ "x.ts::a": 1 });
   });
 });

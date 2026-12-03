@@ -299,20 +299,6 @@ function checkKind(node: ts.CallExpression, imports: ImportInfo): string {
   return RESOLVING_CHECK;
 }
 
-function containsCheck(node: ts.Node, imports: ImportInfo): boolean {
-  let found = false;
-  const visit = (n: ts.Node) => {
-    if (found) return;
-    if (isCheckCall(n, imports)) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(node);
-  return found;
-}
-
 /** Identifier names read by an expression (skips property names and object keys). */
 function identifiersOf(expr: ts.Node): Set<string> {
   const out = new Set<string>();
@@ -371,72 +357,252 @@ function isFunctionLike(node: ts.Node): node is FunctionLike {
   );
 }
 
+/** `opts.a`, `opts["a"]`, `p`: the access path a value is known by (a property is a different value from its parent). */
+function keyOf(expr: ts.Node): string | undefined {
+  if (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isAsExpression(expr)) {
+    return keyOf(expr.expression);
+  }
+  if (ts.isIdentifier(expr)) return expr.text;
+  if (ts.isPropertyAccessExpression(expr)) {
+    const base = keyOf(expr.expression);
+    return base ? `${base}.${expr.name.text}` : undefined;
+  }
+  if (ts.isElementAccessExpression(expr) && ts.isStringLiteralLike(expr.argumentExpression)) {
+    const base = keyOf(expr.expression);
+    return base ? `${base}.${expr.argumentExpression.text}` : undefined;
+  }
+  return undefined;
+}
+
+function rootOf(key: string): string {
+  const dot = key.indexOf(".");
+  return dot === -1 ? key : key.slice(0, dot);
+}
+
+function unwrap(expr: ts.Expression): ts.Expression {
+  let e = expr;
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isAwaitExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isTypeAssertionExpression(e)
+  ) {
+    e = e.expression;
+  }
+  return e;
+}
+
+/** Is a name or one of its parents in the set (`opts.a` is covered by a check of `opts.a`, not by one of `opts.b`). */
+function inSet(key: string, set: ReadonlySet<string>): boolean {
+  for (let k: string | undefined = key; k; k = k.includes(".") ? k.slice(0, k.lastIndexOf(".")) : undefined) {
+    if (set.has(k)) return true;
+  }
+  return false;
+}
+
 interface FlowState {
-  /** Names that carry a caller-derived value at the read. */
+  /** Roots that carry a caller-derived value at the read. */
   readonly tainted: Set<string>;
-  /** Names that carry a checked value at the read. */
+  /** Access paths that carry a checked value at the read (set only by statements that dominate the read). */
   readonly checked: Set<string>;
 }
 
 /**
- * The names tainted (derived from a parameter of an enclosing function) and checked (returned by the check, or the
- * argument of a check, or derived only from checked names) at `readPos`, following the declarations and the
- * assignments of the enclosing functions in source order.
+ * The value of an expression is CHECKED when it is what the resolving check returned, an alias of a checked value, or
+ * a conditional/`||`/`??` whose every branch is checked; a comma expression is its last operand. Anything built from
+ * a checked value (`join(checked, rel)`, a template) is not: the result is a new value.
  */
-function flowAt(stack: readonly ts.Node[], readPos: number, imports: ImportInfo): FlowState {
+function isCheckedValue(
+  expr: ts.Expression,
+  checked: ReadonlySet<string>,
+  tainted: ReadonlySet<string>,
+  imports: ImportInfo,
+): boolean {
+  const e = unwrap(expr);
+  if (isCheckCall(e, imports)) return checkKind(e, imports) === RESOLVING_CHECK;
+  // a value with no caller-derived name in it (a literal, `null`, a constant) carries nothing of the caller.
+  if (![...identifiersOf(e)].some((id) => tainted.has(id))) return true;
+  const key = keyOf(e);
+  if (key) return inSet(key, checked);
+  if (ts.isConditionalExpression(e)) {
+    return (
+      isCheckedValue(e.whenTrue, checked, tainted, imports) && isCheckedValue(e.whenFalse, checked, tainted, imports)
+    );
+  }
+  if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    if (op === ts.SyntaxKind.CommaToken) return isCheckedValue(e.right, checked, tainted, imports);
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+      return isCheckedValue(e.left, checked, tainted, imports) && isCheckedValue(e.right, checked, tainted, imports);
+    }
+  }
+  // `resolve(checked)`, `join(checked, "file.md")`: a pure path function of a checked value and parts that carry
+  // nothing of the caller is still the checked path (a caller-derived part, `join(checked, rel)`, is not).
+  if (ts.isCallExpression(e) && isPurePathCall(e)) {
+    const [first, ...rest] = e.arguments;
+    if (!first || !isCheckedValue(first, checked, tainted, imports)) return false;
+    return rest.every((arg) => ![...identifiersOf(arg)].some((id) => tainted.has(id)));
+  }
+  return false;
+}
+
+const PURE_PATH_FUNCTIONS = new Set(["resolve", "join", "normalize"]);
+
+function isPurePathCall(call: ts.CallExpression): boolean {
+  const callee = call.expression;
+  if (ts.isIdentifier(callee)) return PURE_PATH_FUNCTIONS.has(callee.text);
+  if (ts.isPropertyAccessExpression(callee)) {
+    const root = receiverName(callee.expression);
+    return PURE_PATH_FUNCTIONS.has(callee.name.text) && (root === "path" || root === "posix" || root === "nodePath");
+  }
+  return false;
+}
+
+/** The names a binding pattern declares, each paired with the element of an array-literal initializer it receives. */
+function bindTargets(name: ts.BindingName, init: ts.Expression): Array<{ name: string; value: ts.Expression }> {
+  if (ts.isIdentifier(name)) return [{ name: name.text, value: init }];
+  const e = unwrap(init);
+  const out: Array<{ name: string; value: ts.Expression }> = [];
+  if (ts.isArrayBindingPattern(name) && ts.isArrayLiteralExpression(e)) {
+    name.elements.forEach((el, i) => {
+      const value = e.elements[i];
+      if (ts.isBindingElement(el) && value) out.push(...bindTargets(el.name, value));
+    });
+    return out;
+  }
+  // an object or an unmatched array pattern: every name takes the whole initializer (conservative for "checked").
+  for (const n of boundNames(name)) out.push({ name: n, value: init });
+  return out;
+}
+
+/**
+ * The names tainted (derived from a parameter of an enclosing function) and the access paths checked at `readPos`.
+ * Taint over-approximates: every earlier declaration or assignment counts. Checked is exact: only a statement that
+ * DOMINATES the read counts (a statement of a block that encloses the read, before the statement that holds it, not
+ * a conditional one), the returned value of the check is the checked value, and a reassignment recomputes it.
+ */
+function flowAt(stack: readonly ts.Node[], read: ts.Node, imports: ImportInfo): FlowState {
+  const readPos = read.getStart();
   const tainted = new Set<string>();
   const checked = new Set<string>();
   for (const fn of stack) {
     if (!isFunctionLike(fn)) continue;
     for (const param of fn.parameters) for (const n of boundNames(param.name)) tainted.add(n);
   }
-  const apply = (name: string, init: ts.Node) => {
-    const ids = identifiersOf(init);
-    const hasCheck = containsCheck(init, imports);
-    const taintedIds = [...ids].filter((id) => tainted.has(id));
-    if (taintedIds.length > 0 || hasCheck) tainted.add(name);
-    if (hasCheck && taintedIds.every((id) => checked.has(id) || true)) {
-      // the value that the resolving check returned is checked.
-      let resolves = false;
-      const visit = (n: ts.Node) => {
-        if (isCheckCall(n, imports) && checkKind(n, imports) === RESOLVING_CHECK) resolves = true;
-        ts.forEachChild(n, visit);
-      };
-      visit(init);
-      if (resolves) checked.add(name);
-    } else if (!hasCheck && taintedIds.length > 0 && taintedIds.every((id) => checked.has(id))) {
-      checked.add(name);
-    }
-  };
+  const taintOf = (init: ts.Node): boolean => [...identifiersOf(init)].some((id) => tainted.has(id));
+  // taint: any earlier declaration or assignment inside the enclosing functions.
   for (const fn of stack) {
     if (!isFunctionLike(fn) || !fn.body) continue;
     const visit = (n: ts.Node) => {
       if (n.getStart() >= readPos) return;
-      if (isFunctionLike(n) && n !== fn) {
-        // a nested function declares its own scope; its parameters are tainted only when the read is inside it.
-        if (!stack.includes(n)) return;
+      if (isFunctionLike(n) && n !== fn && !stack.includes(n)) return;
+      if (ts.isVariableDeclaration(n) && n.initializer && taintOf(n.initializer)) {
+        for (const name of boundNames(n.name)) tainted.add(name);
       }
-      if (ts.isVariableDeclaration(n) && n.initializer) {
-        for (const name of boundNames(n.name)) apply(name, n.initializer);
-      }
-      if (
-        ts.isBinaryExpression(n) &&
-        n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        ts.isIdentifier(n.left) &&
-        n.getEnd() <= readPos
-      ) {
-        apply(n.left.text, n.right);
-      }
-      if (isCheckCall(n, imports) && n.getEnd() <= readPos) {
-        // the very name passed to the check is the name that was checked (`assert(p); read(p)`).
-        const arg = n.arguments[0];
-        if (arg) for (const id of identifiersOf(arg)) if (tainted.has(id)) checked.add(id);
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && taintOf(n.right)) {
+        const key = keyOf(n.left);
+        if (key) tainted.add(rootOf(key));
       }
       ts.forEachChild(n, visit);
     };
     visit(fn.body);
   }
+  const assign = (key: string, value: ts.Expression) => {
+    const covered = isCheckedValue(value, checked, tainted, imports);
+    // a reassignment forgets every checked path under the name first.
+    for (const k of [...checked]) if (k === key || k.startsWith(`${key}.`)) checked.delete(k);
+    if (covered) checked.add(key);
+  };
+  const applyStatement = (st: ts.Statement) => {
+    if (ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) {
+        if (!d.initializer) continue;
+        for (const t of bindTargets(d.name, d.initializer)) assign(t.name, t.value);
+      }
+      return;
+    }
+    if (!ts.isExpressionStatement(st)) return;
+    const e = unwrap(st.expression);
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const key = keyOf(e.left);
+      if (key) assign(key, e.right);
+      return;
+    }
+    // `assertCallerFileAccess(p, mode)` authorizes the exact value it was given; a bare `resolveCallerPath(p)` does not
+    // make `p` safe to read (it returns the path to read, resolved against the caller's cwd).
+    if (isCheckCall(e, imports) && checkKind(e, imports) !== RESOLVING_CHECK) {
+      const arg = e.arguments[0];
+      const key = arg ? keyOf(arg) : undefined;
+      if (key) checked.add(key);
+    }
+  };
+  // the statements that dominate the read, from the outermost enclosing block inward.
+  const chain: ts.Node[] = [];
+  for (let n: ts.Node | undefined = read; n; n = n.parent) chain.unshift(n);
+  for (let i = 0; i < chain.length - 1; i++) {
+    const node = chain[i] as ts.Node;
+    const child = chain[i + 1] as ts.Node;
+    let statements: readonly ts.Statement[] | undefined;
+    if (ts.isBlock(node) || ts.isSourceFile(node) || ts.isModuleBlock(node)) statements = node.statements;
+    else if (ts.isCaseClause(node) || ts.isDefaultClause(node)) statements = node.statements;
+    if (!statements) continue;
+    // a function boundary below the stack's innermost function is not entered; statements of outer functions are
+    // not dominating statements of an inner function's read either, but names they checked stay checked.
+    for (const st of statements) {
+      if (st === child || st.getStart() >= child.getStart()) break;
+      applyStatement(st);
+    }
+  }
   return { tainted, checked };
+}
+
+/**
+ * The caller-derived access paths of a path expression that were NOT checked. A check call inside the expression is a
+ * checked value (its arguments are not read as paths); any other call is read through its arguments.
+ */
+function uncheckedTainted(expr: ts.Node, flow: FlowState, imports: ImportInfo): string[] {
+  const out: string[] = [];
+  const visit = (n: ts.Node) => {
+    if (isCheckCall(n, imports) && checkKind(n, imports) === RESOLVING_CHECK) return;
+    const key =
+      ts.isIdentifier(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) ? keyOf(n) : undefined;
+    if (key) {
+      const isKeyName =
+        ts.isIdentifier(n) && n.parent && ts.isPropertyAccessExpression(n.parent) && n.parent.name === n;
+      if (!isKeyName && flow.tainted.has(rootOf(key)) && !inSet(key, flow.checked)) out.push(key);
+      if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) return;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(expr);
+  return out;
+}
+
+/** Every caller-derived access path in a path expression, a check call included as a checked value (not a path). */
+function taintedKeys(expr: ts.Node, flow: FlowState, imports: ImportInfo): string[] {
+  const out: string[] = [];
+  const visit = (n: ts.Node) => {
+    if (isCheckCall(n, imports) && checkKind(n, imports) === RESOLVING_CHECK) {
+      // the check's argument is the caller's value: the read is caller-derived (and covered by the check).
+      for (const arg of n.arguments.slice(0, 1)) {
+        const k = keyOf(arg);
+        if (k && flow.tainted.has(rootOf(k))) out.push(k);
+      }
+      return;
+    }
+    const key =
+      ts.isIdentifier(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) ? keyOf(n) : undefined;
+    if (key) {
+      const isKeyName =
+        ts.isIdentifier(n) && n.parent && ts.isPropertyAccessExpression(n.parent) && n.parent.name === n;
+      if (!isKeyName && flow.tainted.has(rootOf(key))) out.push(key);
+      if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) return;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(expr);
+  return out;
 }
 
 export function scanFileReads(file: string, source: string): FileRead[] {
@@ -459,21 +625,14 @@ export function scanFileReads(file: string, source: string): FileRead[] {
           }
         }
         if (name === "<module>" && stack.length > 0) name = "<anonymous>";
-        const flow = flowAt(stack, n.getStart(), imports);
-        const paths = read.paths.length > 0 ? read.paths : [n];
-        // a path argument that holds the check call itself is covered inline.
-        const pathIds = new Set<string>();
-        let inlineCovered = read.paths.length > 0;
-        for (const expr of paths) {
-          for (const id of identifiersOf(expr)) pathIds.add(id);
-          if (!containsCheck(expr, imports)) inlineCovered = false;
-        }
-        const taintedIds = [...pathIds].filter((id) => flow.tainted.has(id));
+        const flow = flowAt(stack, n, imports);
         const dynamicImport = read.paths.length === 0;
-        const callerDerived = dynamicImport || taintedIds.length > 0;
-        const covered =
-          !dynamicImport &&
-          (inlineCovered || (taintedIds.length > 0 && taintedIds.every((id) => flow.checked.has(id))));
+        const exprs = read.paths.length > 0 ? read.paths : [];
+        const unchecked = exprs.flatMap((expr) => uncheckedTainted(expr, flow, imports));
+        // caller-derived: some path argument names a value that comes from a parameter (checked or not).
+        const derivedKeys = exprs.flatMap((expr) => taintedKeys(expr, flow, imports));
+        const callerDerived = dynamicImport || derivedKeys.length > 0;
+        const covered = !dynamicImport && unchecked.length === 0 && derivedKeys.length > 0;
         reads.push({
           key: `${file}::${name}`,
           file,

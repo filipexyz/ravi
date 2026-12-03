@@ -160,12 +160,21 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   CALLER-DERIVED path and follows the VALUE, not the presence of a check:
   `src/cli/caller-file-read-scan.ts` is an AST scan of `src/cli/**` and `src/sdk/**`. A
   path is caller-derived when it comes from a function parameter or from a value built from
-  one; a read of a literal or of a module constant is not counted. A read is covered only
-  when every caller-derived name in its path argument was checked BEFORE the read, in the
-  same function: it is the name `resolveCallerPath` returned (or a value built only from
-  checked names), or the very name passed to `assertCallerFileAccess`. Checking `p` and
-  reading `q`, checking after the read, or a local function that only has the check's name
-  does NOT cover (the check counts only when imported from `caller-cwd`). Reads seen:
+  one; a read of a literal or of a module constant is not counted. A value is known by its
+  access path: `opts.a` and `opts.b` are different values, and a check of one does not cover
+  the other. A read is covered only when every caller-derived access path in its path
+  argument is CHECKED at the read: the value `resolveCallerPath` returned (inline, or
+  assigned to a name), an alias of it, a pure path of it (`resolve(checked)`,
+  `join(checked, "file.md")` with parts that carry nothing of the caller), a conditional or
+  `||`/`??` whose every branch is checked, or the very value passed to
+  `assertCallerFileAccess`. Only a statement that DOMINATES the read sets this state (a
+  statement of a block that encloses the read, before the statement that holds it: not a
+  branch of an `if`, not a `try` body, not after the read), and a reassignment forgets it.
+  A bare `resolveCallerPath(p)` does NOT make a raw read of `p` covered (the check resolves
+  against the caller's cwd, the read against the daemon's); a conditional with an unchecked
+  branch, a comma or array that only contains the check, checking `p` and reading `q`,
+  checking after the read, and a local function that only has the check's name (the check
+  counts only when imported from `caller-cwd`) do not cover either. Reads seen:
   `node:fs` and `fs/promises` by import, `require`, dynamic import, namespace or
   destructuring, `Bun.file` (also `import { file } from "bun"` and `const B = Bun`), and the
   spawn of a reader command (`cat`, `cp`, `head`, `tar`, ...; a spawn whose command is built
@@ -200,10 +209,13 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
 - What the ratchet does NOT see, on purpose: the flow is inside ONE function. A value that
   crosses a function or a module is not followed, so a read in a helper that every caller
   guards (`readDestinationSshConfig`, `checkLocalPath`) is frozen in the baseline with that
-  reason rather than proved; a path rebuilt from strings (`p + ".md"`, a template) counts as
-  derived from `p` and is covered only if `p` was checked, but a check of a DIFFERENT value
-  that happens to hold the same path is not seen; a read through a library that opens files
-  for you (a YAML or archive loader handed the path) is not a read of the scan; `src/apps`,
+  reason, which the scan does NOT prove (the behavior tests pin the callers instead); a
+  module variable assigned in another function, a class field set by the constructor and
+  `process.env` are not caller parameters and are not counted; WRITES of a caller path
+  (`writeFileSync`, `rm`, `mkdir`, `rename`, `--out`) are not seen (the behavior tests pin
+  `--out`); a path rebuilt from strings (`p + ".md"`, a template) counts as derived from `p`
+  and is covered only if `p` was checked; a read through a library that opens files for you
+  (a YAML or archive loader handed the path) is not a read of the scan; `src/apps`,
   `src/artifacts`, `src/pages` and the other directories outside `src/cli` and `src/sdk` are
   NOT scanned (their helpers receive a path the command layer resolved): that is an open
   gap, listed in the backlog. A call that only appears in a comment or a string does not
