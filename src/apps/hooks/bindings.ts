@@ -4,6 +4,7 @@
  * off only takes power away and applies at once.
  */
 import { getDb } from "../../router/router-db.js";
+import { invalidateAppHookCache } from "./hook-cache.js";
 import type { AppHookName } from "./types.js";
 
 export interface AppHookBinding {
@@ -64,6 +65,8 @@ export function enableAppHook(input: {
        ON CONFLICT (app_id, agent_id, hook) DO NOTHING`,
     )
     .run(input.appId, input.agentId, input.hook, input.now ?? Date.now(), input.enabledBy);
+  // Switching on starts from nothing: a cached answer of an earlier "on" never serves the new one.
+  invalidateAppHookCache(input.appId);
   return Number(result.changes) > 0;
 }
 
@@ -83,6 +86,8 @@ export function disableAppHooks(input: { appId: string; agentId?: string; hook?:
   const result = getDb()
     .prepare(`DELETE FROM app_hook_bindings WHERE ${where.join(" AND ")}`)
     .run(...params);
+  // Off applies at once and also drops what the core kept of the app: cached answers and remembered blocks.
+  invalidateAppHookCache(input.appId);
   return Number(result.changes);
 }
 

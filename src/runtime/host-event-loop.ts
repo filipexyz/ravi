@@ -3543,6 +3543,9 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       // watch cannot expire while handling the compaction-start event itself.
       const wasCompacting = streaming.compacting;
       if (event.type === "status") streaming.compacting = event.status === "compacting";
+      if (event.type === "status" && event.status === "compacting" && !wasCompacting) {
+        streaming.compactionEpoch = (streaming.compactionEpoch ?? 0) + 1;
+      }
 
       // Any event from the provider counts as activity — reset the inactivity watchdog.
       // The watchdog is armed after tool.result_delivered (Codex) or after

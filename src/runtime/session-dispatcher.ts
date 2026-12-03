@@ -1307,7 +1307,15 @@ export class RuntimeSessionDispatcher {
     // It never throws. Only a turn with a hook on yields here, and then the live runtime is read again: it may have
     // changed while the apps answered. A restart replay keeps the preamble it already carries.
     if (!prompt._daemonRestartResume && appPromptHooksOn(agent.id)) {
-      prompt = await withAppPromptHooks(prompt, { agentId: agent.id, sessionName });
+      prompt = await withAppPromptHooks(prompt, {
+        agentId: agent.id,
+        sessionName,
+        // Only a live runtime has read the earlier blocks; a start or a cold resume sends them whole.
+        continuity:
+          existing && !existing.done && existing.traceRunId
+            ? { runKey: existing.traceRunId, compactionEpoch: existing.compactionEpoch ?? 0 }
+            : null,
+      });
       existing = this.streamingSessions.get(sessionName);
     }
     const sessionRuntimeProviderOverride =

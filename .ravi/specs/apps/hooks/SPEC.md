@@ -70,12 +70,30 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   `[app <app> indisponível neste turno: <reason>]`. The codes are `APP_HOOK_TIMEOUT` (with the ms), `APP_HOOK_FAILED`
   (exit or signal and the end of stderr), `APP_HOOK_OUTPUT_INVALID` (field and reason), `APP_HOOK_OUTPUT_TOO_LARGE`
   (size and limit) and `APP_HOOK_SPAWN_FAILED` (the system's cause, a missing app or manifest).
+- Cache: the app MAY add `cache: { scope, ttlSec }` to its response. `scope` is `turn` (the default: no cache), `session`,
+  `chat`, `actor` or `agent`; `ttlSec` is an integer from 1 to 3600 and is required for every scope but `turn`. Anything
+  else (another field, another scope, a time out of range) MUST make the response `APP_HOOK_OUTPUT_INVALID`. The core
+  MUST keep the answer in memory only, under a key made of the app, a fingerprint of its manifest and version, the
+  scope's value (the session name, the chat's canonical id, the actor's contact or agent id, or the agent id) and whether
+  the actor is the operator, and MUST serve it without calling the app until the time runs out. When the turn cannot
+  name the scope's value (no chat, no actor) the core MUST NOT cache. An app update, `hooks on` and `hooks off` MUST
+  drop every cached answer of that app; a daemon restart drops them all. The last `cache` an app declared is what the
+  next lookup uses; an answer without one removes it. The core separates its own cache by scope; the app's own memory
+  is the app's to separate.
+- Same block as last turn: a block whose sha256 equals the one delivered on the previous turn of the same session, in
+  the same live runtime (`traceRunId`) and with no compaction since (`compactionEpoch`), MUST go as one line
+  `[app <app>/<block> <nonce>] (igual ao turno anterior)`. With no live runtime on the turn (it starts, resumes cold or
+  was replaced) nothing collapses and nothing is remembered, so the first turn that reaches a live runtime sends the
+  block whole and only the next one may collapse. A new runtime, a compaction, an app update and `hooks on/off` MUST make
+  the block go whole again. If the delivery ledger fails, every block MUST go whole. Known limit: the ledger records what
+  a turn was built with; a built turn that never reaches the model (interrupted before delivery) can leave the next turn
+  with the one-line form for a block the model did not read.
 - Every app run on a turn MUST be recorded in the session trace as `apps.prompt_hook` (group `apps`, `--only apps`):
-  app, version, ms, result, the code and cause on failure, and each delivered block with name, size, sha256 and full
-  text.
+  app, version, ms, result, the code and cause on failure, `cache` (`hit`, `miss` or `none`), the blocks that went as one
+  line (`collapsed`), and each delivered block with name, size, sha256 and full text.
 
 ## Not in this version
 
 - `interface: "script"` hooks (store apps), the `apps allow` preview of hooks and clearing exposure on a hooks change
-  (PR 2); `cache` and "same block as last turn" (PR 3); tool hooks (PR 4 and 5); a context key for the hook (PR 6).
-- When several messages join one turn, each keeps the app blocks it was given (one `[apps]` line per turn is PR 3).
+  (PR 2); tool hooks (PR 4 and 5); a context key for the hook (PR 6).
+- When several messages join one turn, each keeps the app blocks it was given; one `[apps]` line per joined turn is not done.
