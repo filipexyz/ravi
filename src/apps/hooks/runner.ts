@@ -383,7 +383,7 @@ function resolveHookInvocation(
     return { ok: true, invocation: resolveRaviAppCommand(command) };
   } catch (error) {
     return hookSpawnFailure(
-      `cannot resolve the command of ${operationId}: ${error instanceof Error ? error.message : String(error)}`,
+      `cannot resolve the command of ${operationId}: ${appHookErrorCause(error, "apps.hooks.tool-after.resolve")}`,
       elapsed(),
     );
   }

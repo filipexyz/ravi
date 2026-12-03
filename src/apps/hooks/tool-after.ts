@@ -16,7 +16,7 @@ import { getAppManifest } from "../service.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
 import { toolAfterHookOf, toolAfterMatches } from "./manifest.js";
-import { runAppToolAfterHook } from "./runner.js";
+import { appHookErrorCause, runAppToolAfterHook } from "./runner.js";
 import {
   APP_TOOL_AFTER_MAX_INPUT_BYTES,
   APP_TOOL_AFTER_MAX_OUTPUT_BYTES,
@@ -267,7 +267,7 @@ export async function runAppToolAfterHooks(call: AppToolAfterCall, deps: AppTool
           null,
           failure(
             "APP_HOOK_SPAWN_FAILED",
-            `the app is not available: ${error instanceof Error ? error.message : String(error)}`,
+            `the app is not available: ${appHookErrorCause(error, "apps.hooks.tool-after.manifest")}`,
             Math.max(0, now() - startedAt),
           ),
         );
@@ -294,7 +294,7 @@ export async function runAppToolAfterHooks(call: AppToolAfterCall, deps: AppTool
           app.version,
           failure(
             "APP_HOOK_FAILED",
-            `the runtime could not run the hook: ${error instanceof Error ? error.message : String(error)}`,
+            `the runtime could not run the hook: ${appHookErrorCause(error, "apps.hooks.tool-after.run")}`,
             Math.max(0, now() - startedAt),
           ),
         );
