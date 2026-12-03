@@ -1813,6 +1813,8 @@ export type AppsHooksListReturn = {
     promptOperation: string | null;
     store: boolean;
     toolAfterOperation: string | null;
+    toolBeforeOperation: string | null;
+    toolBeforeTools: string[] | null;
     valid: boolean;
   }>;
   pagination: {
@@ -1835,12 +1837,25 @@ export type AppsHooksOffInput = {
 };
 
 /** Return shape for `apps.hooks.off`. */
-export type AppsHooksOffReturn = {
+export type AppsHooksOffReturn = ({
   agent: string | null;
   app: string;
   hook: string | null;
   removed: number;
-};
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
 
 /** Input shape for `apps.hooks.on`. */
 export type AppsHooksOnInput = {

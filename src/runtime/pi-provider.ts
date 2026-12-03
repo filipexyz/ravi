@@ -2303,6 +2303,7 @@ async function answerPiExtensionUiRequest(
     approveRuntimeRequest: input.approveRuntimeRequest,
     allowedSkills: input.allowedSkills,
     agentId: input.agentId,
+    dynamicToolNames: new Set((input.dynamicTools ?? []).map((tool) => tool.name)),
   });
   if (!response) {
     return;

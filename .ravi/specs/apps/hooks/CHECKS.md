@@ -12,6 +12,7 @@ ravi specs get apps/permission-providers --mode rules --json
 
 ```bash
 bun test src/apps/hooks/
+bun test src/apps/hooks/tool-before-host.test.ts
 bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts and app-tool-after.test.ts: the hooks on a real turn
 ```
 
@@ -55,6 +56,16 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts and app-tool-after
   switch-off keeps the exposure and `on` lifts it; an update that changes a hook, or only the content of its script (same
   path, same manifest), clears the exposure and the hook stops, and one that only moves the version keeps it; a store app's tool-after switch runs only while the app is exposed to the agent, and removing the exposure, an update that clears it or an uninstall drops the switch (a new allow does not revive it); the whole turn through `withAppPromptHooks` with the exposed store app and `via` in the
   trace; the `app-allow` card lists the hooks (en and pt) and the card of a plan without hooks does not.
+- `tool-before.test.ts`: manifest (`toolBefore` keys, timeout cap, match patterns), canonical names, response parsing,
+  a real child that changes the input and one that times out, chain order, block ending the chain, a failing hook
+  skipped, match by tool.
+- `tool-before-host.test.ts`: a real app in the state dir and the real host services: continue, block, respond,
+  a change the guards allow, a change the guards refuse (the original does not run), a change the provider cannot run,
+  and Codex, Pi, Grok and Claude giving the same result. The provider parity lives in this file: a new provider
+  MUST add its real entry point here. Grok: an app's block holds under every alias of the table (one case per pair,
+  under the tool's name and the alias's). A host dynamic tool: `respond` is the result, marked with its origin. Mutants: no re-check on the tool path, no re-check on the
+  command path, a non-runnable change not refused, the chain without the `runAppHooks` gate, the Claude hook without
+  the re-check.
 - `app-prompt-hook.test.ts`: real dispatcher, real CLI child, deterministic provider: the block in the agent's prompt
   and `apps.prompt_hook` in the trace; `APP_HOOK_TIMEOUT` and the unavailable line; no call after `hooks off`.
 
@@ -78,5 +89,6 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts and app-tool-after
 
 - Switch a test app's hook on for a test agent from the terminal (`ravi apps hooks on <app> --agent <id> --execute`),
   send one real message and read `ravi sessions trace <session> --only apps`: the block and its text are there.
+- Same for `--hook tool-before` with an app that blocks `rm -rf`: ask the agent to run it and read `apps.tool_hook`.
 - Same for `--hook tool-after` with an app that declares `hooks.toolAfter`: make the agent run a Bash command and read the
   `apps.tool_after` event for it.

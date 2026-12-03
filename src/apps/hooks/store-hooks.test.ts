@@ -12,6 +12,8 @@ import { commitChange, prepareLocalInstall, setExposure, uninstallApp } from "..
 import { readReceipt } from "../store/receipts.js";
 import type { RaviAppManifest, RaviAppManifestRecord } from "../types.js";
 import { listActiveAppHooks, listAllActiveAppHooks, listRunnableBindings } from "./activation.js";
+import { appToolAfterHooksOn } from "./tool-after.js";
+import { appToolBeforeHooksOn } from "./tool-before.js";
 import {
   clearAppHookMutes,
   disableAppHooks,
@@ -305,22 +307,60 @@ describe("store app hooks", () => {
     expect(listActiveAppHooks("agent-x", "toolAfter", env).map((entry) => entry.appId)).toEqual(["hookstore"]);
   });
 
-  it("`hooks off --hook tool-after` drops that switch and does not mark the prompt hook off", () => {
-    // The command reads the store and the hook table from the process's own state, so the app goes in there.
-    const own = { ...process.env };
-    installToolAfterApp(own);
+  it("`hooks off --hook tool-after` drops that switch and does not mark the prompt hook off", async () => {
+    // The command reads the store and the hook table from the process's state: point it at this test's own folder.
+    const before = process.env.RAVI_STATE_DIR;
+    process.env.RAVI_STATE_DIR = state;
     try {
-      setExposure("hookstore", "agent-x", true, { env: own });
+      installToolAfterApp({ ...process.env });
+      setExposure("hookstore", "agent-x", true, { env: { ...process.env } });
       bindToolAfter();
       const commands = new AppsHooksCommands();
-      expect(commands.off("hookstore", "agent-x", "tool-after", true).removed).toBe(1);
+      expect(await commands.off("hookstore", "agent-x", "tool-after", true)).toMatchObject({ removed: 1 });
       expect(listAppHookBindings({ agentId: "agent-x" })).toEqual([]);
-      expect(listActiveAppHooks("agent-x", "prompt", own)).toHaveLength(1);
+      expect(listActiveAppHooks("agent-x", "prompt", env)).toHaveLength(1);
       // Without --hook the prompt hook is marked off too.
-      commands.off("hookstore", "agent-x", undefined, true);
-      expect(listActiveAppHooks("agent-x", "prompt", own)).toEqual([]);
+      await commands.off("hookstore", "agent-x", undefined, true);
+      expect(listActiveAppHooks("agent-x", "prompt", env)).toEqual([]);
     } finally {
-      uninstallApp("hookstore", { env: own });
+      if (before === undefined) delete process.env.RAVI_STATE_DIR;
+      else process.env.RAVI_STATE_DIR = before;
+    }
+  });
+
+  it("the tool-before and tool-after chains ask the same question: a store app's binding counts only while it is shown", () => {
+    const before = process.env.RAVI_STATE_DIR;
+    process.env.RAVI_STATE_DIR = state;
+    try {
+      installToolAfterApp({ ...process.env });
+      for (const hook of ["toolBefore", "toolAfter"] as const) {
+        enableAppHook({
+          appId: "hookstore",
+          agentId: "agent-x",
+          hook,
+          enabledBy: "owner",
+          manifestSha256: "sha",
+          command: "ravi apps list",
+        });
+      }
+      expect(appToolBeforeHooksOn("agent-x")).toBe(false);
+      expect(appToolAfterHooksOn("agent-x")).toBe(false);
+      setExposure("hookstore", "agent-x", true, { env: { ...process.env } });
+      for (const hook of ["toolBefore", "toolAfter"] as const) {
+        enableAppHook({
+          appId: "hookstore",
+          agentId: "agent-x",
+          hook,
+          enabledBy: "owner",
+          manifestSha256: "sha",
+          command: "ravi apps list",
+        });
+      }
+      expect(appToolBeforeHooksOn("agent-x")).toBe(true);
+      expect(appToolAfterHooksOn("agent-x")).toBe(true);
+    } finally {
+      if (before === undefined) delete process.env.RAVI_STATE_DIR;
+      else process.env.RAVI_STATE_DIR = before;
     }
   });
 
