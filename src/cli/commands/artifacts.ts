@@ -17,7 +17,8 @@ import {
   sanitizePublicContractMessage,
   suggestSimilar,
 } from "../agent-contract.js";
-import { resolveCallerPath } from "../caller-cwd.js";
+import { assertHeldTurnMayPublishArtifact } from "../../permissions/source/artifact-publish.js";
+import { assertCallerFileAccess, resolveCallerPath } from "../caller-cwd.js";
 import { fail, getContext } from "../context.js";
 import { CliExpectedError } from "../expected-error.js";
 import { buildCliOffsetPagination, parseCliListLimit, parseCliListOffset } from "../pagination.js";
@@ -443,6 +444,13 @@ function validateLocalPublishTarget(
     }
     if (artifactVersion !== undefined && inspection.versionExists !== true) {
       failArtifactVersionNotFound("artifacts publish", reference, artifactVersion, asJson);
+    }
+    // A turn held below the agent publishes only the artifacts its OWN session made: the ledger entry points at a
+    // file or a blob the daemon uploads with its own authority, so another session's artifact is another person's
+    // file. The path the entry points at is checked as it is now (a link swapped since the artifact was made).
+    if (inspection.artifact) {
+      assertHeldTurnMayPublishArtifact(inspection.artifact, getContext()?.context);
+      if (inspection.artifact.filePath) assertCallerFileAccess(inspection.artifact.filePath, "read");
     }
     return { kind: "artifact", artifactId: reference };
   }
