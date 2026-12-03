@@ -223,6 +223,18 @@ describe("session trace query", () => {
     ).toEqual(["adapter.raw"]);
   });
 
+  it("shows the app hook events with --only apps (or app)", () => {
+    recordTraceEvent("channel.message.received", "channel", 1000);
+    recordTraceEvent("apps.prompt_hook", "apps", 1100);
+    recordTraceEvent("response.emitted", "response", 1200);
+
+    for (const only of ["apps", "app"]) {
+      expect(querySessionTrace({ session: "trace-limit", only }).events.map((event) => event.eventType)).toEqual([
+        "apps.prompt_hook",
+      ]);
+    }
+  });
+
   it("records a gateway MCP server left out for a host name as a degraded runtime event", () => {
     const identity = {
       sessionKey: "agent:main:overlap",

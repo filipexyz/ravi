@@ -147,6 +147,8 @@ export interface SessionTraceSystemPromptSnapshot {
 
 const EVENT_GROUP_ALIASES: Record<string, string> = {
   adapters: "adapter",
+  app: "apps",
+  apps: "apps",
   adapter: "adapter",
   approvals: "approval",
   approval: "approval",
