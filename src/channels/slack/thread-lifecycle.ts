@@ -88,6 +88,8 @@ import {
   reviewThreadKind,
   type ReviewLivenessPorts,
 } from "../../handoffs/review-liveness.js";
+import { requestReply } from "../../utils/request-reply.js";
+import type { RuntimeControlResult } from "../../runtime/types.js";
 import { RUNTIME_NO_ACTIVE_TURN, RUNTIME_SESSION_NOT_ACTIVE } from "../../runtime/runtime-control-errors.js";
 import { readReviewHealth, readReviewLivenessMinutes, recordReviewHealth } from "../../handoffs/review-runtime.js";
 import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
@@ -464,8 +466,15 @@ function buildReviewLivenessPorts(
       // Only a turn still running needs an interrupt; asking the runtime about an idle session proves nothing.
       const turn = getLatestSessionTurn(child.sessionKey);
       if (!turn || turn.completedAt !== null) return;
-      const { interruptSessionTurn } = await import("../../chat-commands/engine.js");
-      const result = await interruptSessionTurn(child);
+      // The same request `stop` sends to the runtime (chat-commands/engine.ts).
+      const { CHAT_COMMAND_RUNTIME_CONTROL_TOPIC } = await import("../../chat-commands/engine.js");
+      const reply = await requestReply<{ result?: RuntimeControlResult }>(
+        CHAT_COMMAND_RUNTIME_CONTROL_TOPIC,
+        { sessionName: child.name, sessionKey: child.sessionKey, request: { operation: "turn.interrupt" } },
+        10_000,
+      );
+      const result = reply.result;
+      if (!result) throw new Error("the runtime control reply did not include a result");
       // Nothing running, or the session already gone, is the state we want.
       if (result.ok || result.code === RUNTIME_NO_ACTIVE_TURN || result.code === RUNTIME_SESSION_NOT_ACTIVE) return;
       throw new Error(`could not interrupt the replaced reviewer's turn: ${result.code ?? "RUNTIME_CONTROL_FAILED"}`);
