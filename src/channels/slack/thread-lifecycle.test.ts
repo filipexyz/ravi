@@ -227,6 +227,49 @@ describe("Slack thread lifecycle", () => {
     expect(handle).toHaveBeenCalledTimes(1);
   });
 
+  it("a review thread that never answers is retired, its parent told the real cause, and codex marked unhealthy", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const fixture = seedPendingCreation({
+      initialPrompt: "Revisão independente: filipexyz/ravi #1262 @ aaaaaaa\nVOCÊ É A REVISORA desta PR",
+    });
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const sent: Array<Record<string, unknown>> = [];
+    const publishPrompt = mock(async (_name: string, payload: Record<string, unknown>) => {
+      sent.push(payload);
+    });
+    const created = getSlackThreadLifecycle(fixture.requestId)!;
+    // Inside the limit nothing happens: the reviewer is only slow.
+    const early = await reconcileSlackThreadLifecycle({
+      ...deps,
+      publishPrompt,
+      now: () => created.createdAt + 3 * 60_000,
+    });
+    expect(early.failures).toBe(0);
+    expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("open");
+    expect(sent.filter((p) => String(p.prompt).includes("revisão substituída"))).toHaveLength(0);
+
+    const late = created.createdAt + 9 * 60_000;
+    await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => late });
+    const retired = getSlackThreadLifecycle(fixture.requestId)!;
+    expect(retired.status).toBe("closed");
+    expect(retired.closeResult).toContain("revisor substituído");
+    expect(retired.closeResult).toContain("no assistant message in 8 min");
+    const notice = sent.find((p) => String(p.prompt).includes("revisão substituída"));
+    expect(String(notice?.prompt)).toContain("[System] Inform");
+    expect(String(notice?.prompt)).toContain("no assistant message in 8 min");
+    // The author's model is unknown here, so the runtime says it chose nothing alone.
+    expect(String(notice?.prompt)).toContain("modelo do autor");
+    const { readReviewHealth } = await import("../../handoffs/review-runtime.js");
+    expect(readReviewHealth("codex")).toMatchObject({ ok: false });
+
+    // Once retired it is not judged again: no second notice on the next tick.
+    const before = sent.length;
+    await reconcileSlackThreadLifecycle({ ...deps, publishPrompt, now: () => late + 30_000 });
+    expect(sent.filter((p) => String(p.prompt).includes("revisão substituída"))).toHaveLength(1);
+    expect(sent.length).toBeGreaterThanOrEqual(before);
+  });
+
   it.each(["name", "key", "pruned"])(
     "refuses close with active subscribers addressed by %s, then closes after handoff",
     async (address) => {
@@ -1848,6 +1891,7 @@ function seedPendingCreation(
     teamId?: string;
     requestedBy?: string;
     initiatorContextId?: string;
+    initialPrompt?: string;
     origin?: Parameters<typeof createSlackThreadLifecycle>[0]["origin"];
   } = {},
 ): {
@@ -1880,7 +1924,7 @@ function seedPendingCreation(
     instanceId: "slack-instance-1",
     platformChatId: channelId,
     rootCanonicalChatId: rootChat.id,
-    initialPrompt: "Investigate the branch",
+    initialPrompt: input.initialPrompt ?? "Investigate the branch",
     initiatorContextId: input.initiatorContextId,
     ...(input.origin ? { origin: input.origin } : {}),
     ...(input.requestedBy ? { requestedBy: input.requestedBy } : {}),

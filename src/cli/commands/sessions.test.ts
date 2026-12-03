@@ -3918,6 +3918,87 @@ describe("SessionCommands attach hints", () => {
       expect(blind.reviewDispatch.riskReasons[0]).toContain("file list not read");
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeBlind + 2);
 
+      // The reviewer runtime is configurable and opt-in: codex is chosen only while its last smoke or review finished.
+      {
+        const { dbSetSetting, dbDeleteSetting } = await import("../../router/router-db.js");
+        const { recordReviewHealth } = await import("../../handoffs/review-runtime.js");
+        const { reviewFallbackKey } = await import("../../handoffs/review-liveness.js");
+        const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
+        const normalFiles = [{ filename: "src/handoffs/service.ts", status: "modified", patch: "@@\n+x" }];
+        const dispatchFor = async (shaForPr: string) => {
+          headSha = shaForPr;
+          pull = { state: "open", head: { sha: shaForPr } };
+          changedFiles = normalFiles;
+          return (await new SessionCommands().report(
+            "PR pronta",
+            undefined,
+            true,
+            "review",
+            shaForPr,
+            "filipexyz/ravi#938",
+          )) as Record<string, any>;
+        };
+        dbSetSetting("handoffs.review.provider", "codex");
+        dbSetSetting("handoffs.review.model", "gpt-6-astra");
+        try {
+          // No smoke or review of codex on record: the default stays Claude and the report says why.
+          const unproven = await dispatchFor("e".repeat(40));
+          expect(unproven.reviewDispatch).toMatchObject({ status: "dispatched", provider: "claude", model: "sonnet" });
+          expect(unproven.reviewDispatch.runtimeNote).toContain("no smoke or review on record");
+          expect(reportedSlackThreads.at(-1)?.message).toContain("Revisor no padrão Claude:");
+
+          // A healthy codex reviews, with the model the setting names.
+          recordReviewHealth("codex", true, "smoke", Date.now());
+          const healthy = await dispatchFor("f".repeat(40));
+          expect(healthy.reviewDispatch).toMatchObject({
+            status: "dispatched",
+            provider: "codex",
+            model: "gpt-6-astra",
+          });
+          expect(healthy.reviewDispatch.runtimeNote).toBeUndefined();
+          expect(createdSlackThreadLifecycles.at(-1)).toMatchObject({
+            providerOverride: "codex",
+            modelOverride: "gpt-6-astra",
+          });
+
+          // A codex that failed is not used again until a smoke or review of it finishes.
+          recordReviewHealth("codex", false, "review: stalled", Date.now());
+          const failed = await dispatchFor("1".repeat(40));
+          expect(failed.reviewDispatch).toMatchObject({ provider: "claude" });
+
+          // When the runtime reopened a dead review on the fallback runtime, the repeat report finds the fallback.
+          const original = storedSlackThreadRequests.get(healthy.reviewDispatch.requestId)!;
+          original.status = "failed";
+          const lostRepeat = await dispatchFor("f".repeat(40));
+          expect(lostRepeat.reviewDispatch).toMatchObject({
+            status: "skipped",
+            reason: expect.stringContaining("failed"),
+          });
+          storedSlackThreadRequests.set(
+            slackThreadRequestIdForKey(parentKey, reviewFallbackKey(String(original.requestId))),
+            {
+              ...original,
+              requestId: "slack-thread:fallback",
+              status: "open",
+              providerOverride: "claude",
+              modelOverride: "sonnet",
+            },
+          );
+          const found = await dispatchFor("f".repeat(40));
+          expect(found.reviewDispatch).toMatchObject({
+            status: "dispatched",
+            replayed: true,
+            requestId: "slack-thread:fallback",
+            provider: "claude",
+            model: "sonnet",
+          });
+        } finally {
+          dbDeleteSetting("handoffs.review.provider");
+          dbDeleteSetting("handoffs.review.model");
+          dbDeleteSetting("handoffs.review.health.codex");
+        }
+      }
+
       // The first PR head keeps its single review: one is opened for a normal PR, never two.
       headSha = sha;
       pull = { state: "open", head: { sha } };
