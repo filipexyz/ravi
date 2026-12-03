@@ -164,6 +164,20 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - Next in the area: `mailbox/access` and `calendar/access` (they ask "can this context do X on this resource", which
   reads the agent's grants), each in its own PR.
 
+## Resource checks (area `gateway`, PR 1c-b: mailbox)
+
+- A third question, `resource-access`: "may this subject (the local operator, an agent by its own grants, or an issued
+  context) do `permission` on this object?". The local source answers it with the functions the checks call today
+  (`localOperatorCan`, `agentCan`, `canWithCapabilityContext`), wired in `local-default.ts`; a source with no such
+  calculation, or whose calculation throws, raises `AUTHORITY_UNAVAILABLE`, never a yes.
+- `askResourceSource("gateway", subject, ...)` is the seam, like `askSnapshotSource`: with `permissions.source.gateway`
+  at `legacy` (the default) it returns `null` and the caller's own code decides, untouched; with `source` it asks the
+  source, and a source that cannot answer refuses (a NO, logged).
+- The first caller is `mailbox/access` (`scopeCan`, which every mailbox and mail-provider check goes through).
+  Equivalence is by construction (the same functions) and by `mailbox/access.test.ts`, which runs the operator, an agent
+  and ten issued snapshots through every check with the flag off, on and off again, and proves the source was asked only
+  when the flag is on. Like the snapshot checks, the parity replay does not measure this area.
+
 ## Not in this version
 
 The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving any caller. Each is a later PR of the same design, behind the flag of its area.

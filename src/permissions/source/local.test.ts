@@ -225,4 +225,59 @@ describe("LocalPermissionSource, snapshot-any questions", () => {
     expect(caught).toBeInstanceOf(PermissionSourceError);
     expect((caught as PermissionSourceError).code).toBe("AUTHORITY_UNAVAILABLE");
   });
+
+  it("answers a resource question with the injected calculation, and fails closed when it is missing or throws", () => {
+    const asked: unknown[] = [];
+    const wired = createLocalPermissionSource({
+      resourceAccess(q) {
+        asked.push(q);
+        return q.objectId === "yes";
+      },
+    });
+    const ask = (objectId: string) =>
+      wired.decide({
+        kind: "resource-access",
+        subject: { kind: "local-operator" },
+        permission: "read",
+        objectType: "mailbox",
+        objectId,
+      }).allowed;
+    expect(ask("yes")).toBe(true);
+    expect(ask("no")).toBe(false);
+    expect(asked).toHaveLength(2);
+
+    const resourceQuery = {
+      kind: "resource-access" as const,
+      subject: { kind: "local-operator" as const },
+      permission: "read",
+      objectType: "mailbox",
+      objectId: "m1",
+    };
+    const codeOf = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (error) {
+        return (error as PermissionSourceError).code;
+      }
+      return null;
+    };
+    // Not wired: a source that cannot answer never answers yes.
+    expect(codeOf(() => source.decide(resourceQuery))).toBe("AUTHORITY_UNAVAILABLE");
+    // The calculation throws: neither allowed nor denied.
+    const broken = createLocalPermissionSource({
+      resourceAccess() {
+        throw new Error("database is locked");
+      },
+    });
+    expect(codeOf(() => broken.decide(resourceQuery))).toBe("AUTHORITY_UNAVAILABLE");
+    expect(broken.status().failures).toBe(1);
+    // Malformed questions are refused, not answered.
+    for (const bad of [
+      { ...resourceQuery, objectId: "" },
+      { ...resourceQuery, subject: { kind: "agent" as const, agentId: "" } },
+      { ...resourceQuery, subject: { kind: "nobody" } as never },
+    ]) {
+      expect(codeOf(() => wired.decide(bad))).toBe("ACCESS_QUERY_INVALID");
+    }
+  });
 });
