@@ -294,12 +294,18 @@ and agents may run, so it follows the same owner request as raising an agent:
 - A definition whose work is asynchronous returns a promise from `apply`. The
   approval is recorded at once with no outcome; the adapters say the work
   started (the definition's `running` text), and the outcome (`applied`, or
-  `failed` with its cause) is recorded when the promise settles. A daemon that
-  stops before that leaves the request approved without an outcome.
+  `failed` with its cause) is recorded when the promise settles. While it
+  runs, the request carries the pid of the process running it; every sweep and
+  status read marks `failed` ("interrupted; run it again") an approved request
+  whose process is gone, so a restart never leaves it waiting forever.
 - `db prune` from a turn is an owner request: the card shows the rows a dry
   run counts per table when asked, and that it cannot be undone; the approval
   deletes what is past retention at that moment, in batches that yield to the
-  daemon, then runs the WAL checkpoint and VACUUM the request named. `db prune
+  daemon, then runs the WAL checkpoint and VACUUM the request named. The plan
+  pins a ceiling (twice the rows shown plus 1000): if more rows are past
+  retention at approval, nothing is deleted and the request must be asked
+  again. One prune runs at a time per process; a second approval while one runs
+  is recorded `failed` with the reason. `db prune
   --dry-run` from a turn only counts and asks nobody.
 - Not covered here (follow-ups, design in the PR): ending `CLI_ONLY_COMMAND`
   for every other command.

@@ -1,3 +1,4 @@
+import { spawn } from "bun";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { APPROVAL_TEST_SLACK_OWNER_PHONE, seedApprovalContact } from "../../approval/test-support.js";
 import { addContactTag } from "../../contacts.js";
@@ -6,10 +7,11 @@ import { describeOwnerPlan, ownerOutcomeText } from "./describe-app.js";
 import {
   GRANT_REQUEST_TTL_MS,
   decideGrantRequest,
+  getGrantRequestStatus,
   requestGrant,
   type GrantRequestServiceDependencies,
 } from "./service.js";
-import { getGrantRequest } from "./store.js";
+import { getGrantRequest, markGrantRequestRunning } from "./store.js";
 import type { GrantApprovalChannelAdapter, GrantRequestRecord } from "./types.js";
 import type { DbPruneResult } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -113,7 +115,14 @@ describe("db prune asked from a turn is approved by the owner and runs in the ba
     expect(decided.request.status).toBe("approved");
     expect(decided.request.outcome).toBeNull();
     expect(ownerOutcomeText(describeOwnerPlan(plan, requester, "pt"), decided.request.outcome)).toContain("começou");
-    expect(calls.at(-1)).toEqual({ vacuum: true, walCheckpoint: false, dryRun: false });
+    // The approval counts again (the ceiling check), then deletes with the pinned options.
+    for (let attempt = 0; attempt < 200 && calls.at(-1)?.dryRun !== false; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(calls.slice(-2)).toEqual([
+      { vacuum: false, walCheckpoint: false, dryRun: true },
+      { vacuum: true, walCheckpoint: false, dryRun: false },
+    ]);
 
     finish(counts(3));
     const done = await settled(request.id);
@@ -132,6 +141,87 @@ describe("db prune asked from a turn is approved by the owner and runs in the ba
     const done = await settled(request.id);
     expect(done.outcome).toBe("failed");
     expect(done.reason).toContain("SQLITE_BUSY");
+  });
+
+  it("review N3 of #1253: more rows past retention at approval than the request covers deletes nothing", async () => {
+    let real = 0;
+    let dryRuns = 0;
+    setDbPruneRunnerForTest((options) => {
+      if (!options.dryRun) real += 1;
+      else dryRuns += 1;
+      // When asked: 5 rows. At approval: far more.
+      return Promise.resolve(counts(options.dryRun && dryRuns === 1 ? 5 : 5000));
+    });
+    const plan = await buildDbPrunePlan({ vacuum: false, checkpoint: false });
+    expect(plan.pins.ceiling).toBe(1020);
+    expect(describeOwnerPlan(plan, requester, "pt").lines.join("\n")).toContain("até 1020");
+    const { request } = await requestGrant({ plan, requester }, deps());
+    approve(request.id);
+    const done = await settled(request.id);
+    expect(done.outcome).toBe("failed");
+    expect(done.reason).toContain("The database changed after the request");
+    expect(real).toBe(0);
+  });
+
+  it("review N2 of #1253: a second approved prune while the first runs is refused", async () => {
+    let finish: () => void = () => {};
+    setDbPruneRunnerForTest((options) =>
+      options.dryRun
+        ? Promise.resolve(counts(1))
+        : new Promise((resolve) => {
+            finish = () => resolve(counts(1));
+          }),
+    );
+    const first = await requestGrant(
+      { plan: await buildDbPrunePlan({ vacuum: false, checkpoint: false }), requester },
+      deps(),
+    );
+    const second = await requestGrant(
+      { plan: await buildDbPrunePlan({ vacuum: true, checkpoint: false }), requester },
+      deps(),
+    );
+    approve(first.request.id);
+    approve(second.request.id);
+    const refused = await settled(second.request.id);
+    expect(refused.outcome).toBe("failed");
+    expect(refused.reason).toContain("Another approved database prune is still running");
+    for (let attempt = 0; attempt < 200 && getGrantRequest(first.request.id)?.outcome === null; attempt += 1) {
+      finish();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect((await settled(first.request.id)).outcome).toBe("applied");
+  });
+
+  it("review N1 of #1253: a prune whose process stopped is marked failed as interrupted; a live one is left alone", async () => {
+    let finish: () => void = () => {};
+    setDbPruneRunnerForTest((options) =>
+      options.dryRun
+        ? Promise.resolve(counts(1))
+        : new Promise((resolve) => {
+            finish = () => resolve(counts(1));
+          }),
+    );
+    const { request } = await requestGrant(
+      { plan: await buildDbPrunePlan({ vacuum: false, checkpoint: false }), requester },
+      deps(),
+    );
+    approve(request.id);
+    // Running in this process: the reconciliation leaves it alone.
+    expect(getGrantRequest(request.id)?.reason).toContain(`running in process ${process.pid}`);
+    expect(getGrantRequestStatus(request.id)?.request.status).toBe("approved");
+    // The same request as if a process that has exited (a restart) had been running it.
+    const gone = spawn(["true"]);
+    await gone.exited;
+    markGrantRequestRunning(request.id, gone.pid, nowMs);
+    const status = getGrantRequestStatus(request.id)?.request;
+    expect(status?.status).toBe("failed");
+    expect(status?.outcome).toBe("failed");
+    expect(status?.reason).toContain("Interrupted");
+    expect(status?.reason).toContain("run it again");
+    // The work that was really running here finishes later and cannot overwrite the recorded outcome.
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(getGrantRequest(request.id)?.outcome).toBe("failed");
   });
 
   it("the real prune runs against the isolated state database", async () => {

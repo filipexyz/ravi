@@ -31,7 +31,10 @@ import {
   failGrantRequest,
   findOpenGrantRequest,
   findRecentlyRejectedGrantRequest,
+  failInterruptedGrantRequests,
   getGrantRequest,
+  markGrantRequestRunning,
+  settleBackgroundGrantRequest,
   listGrantRequestDeliveries,
   recordGrantRequestDelivery,
   recordGrantRequestOutcome,
@@ -735,10 +738,9 @@ async function settleBackgroundOwnerCommand(
   }
   try {
     emitOwnerRequestAudit(request, plan, actor, approverContactId, changed, errorText, Date.now());
-    recordGrantRequestOutcome(
+    settleBackgroundGrantRequest(
       request.id,
       errorText === undefined ? "applied" : "failed",
-      errorText === undefined ? undefined : "failed",
       errorText === undefined ? undefined : errorText.slice(0, 500),
     );
   } catch (error) {
@@ -762,7 +764,9 @@ function applyApprovedAppPlan(
     if (isOwnerCommandGrantPlan(plan)) {
       const result = ownerCommandDefinition(plan.command).apply(plan);
       if (result instanceof Promise) {
-        // Background work: the approval stands now; the outcome is recorded when it settles.
+        // Background work: the approval stands now, marked with the process that runs it;
+        // the outcome is recorded when it settles (or as interrupted if this process goes away).
+        markGrantRequestRunning(request.id, process.pid, now);
         void settleBackgroundOwnerCommand(request, plan, actor, approverContactId, result);
         return getGrantRequest(request.id) ?? request;
       }
@@ -792,11 +796,30 @@ function applyApprovedAppPlan(
 // Status
 // ---------------------------------------------------------------------------
 
+/** Is the process with this pid still running on this host? */
+export function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: it exists but belongs to someone else. Only "no such process" means it is gone.
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** Background work whose process stopped is marked failed ("interrupted"); run on every sweep and status read. */
+export function reconcileInterruptedGrantRequests(
+  isAlive: (pid: number) => boolean = processIsAlive,
+): GrantRequestRecord[] {
+  return failInterruptedGrantRequests(isAlive);
+}
+
 export function getGrantRequestStatus(
   requestId: string,
   dependencies: GrantRequestServiceDependencies = defaultDependencies,
 ): { readonly request: GrantRequestRecord; readonly deliveries: readonly GrantRequestDelivery[] } | null {
   expireGrantRequests(dependencies.now());
+  reconcileInterruptedGrantRequests();
   const request = getGrantRequest(requestId);
   return request ? { request, deliveries: listGrantRequestDeliveries(requestId) } : null;
 }
@@ -805,5 +828,6 @@ export function getGrantRequestStatus(
 export function sweepExpiredGrantRequests(
   dependencies: GrantRequestServiceDependencies = defaultDependencies,
 ): GrantRequestRecord[] {
+  reconcileInterruptedGrantRequests();
   return expireGrantRequests(dependencies.now());
 }
