@@ -302,18 +302,27 @@ import {
   replayedReviewDecision,
   isFullSha,
   parsePullRequestRef,
-  pickReviewerRuntime,
   pickReviewerWorkspace,
   pullRequestFollowedHere,
   readPullClosure,
   readReviewEvidence,
+  readReviewRisk,
+  REVIEW_LENSES,
   reviewAutoDispatchEnabled,
   reviewGateCheckName,
   reviewGithubRead,
+  reviewMergeReportProblem,
   reviewThreadKey,
+  type ReviewLens,
   type ReviewTarget,
 } from "../../handoffs/review-dispatch.js";
 import { describeHandoff } from "../../handoffs/reconcile.js";
+import { isRuntimeReviewRecord, reviewFallbackKey } from "../../handoffs/review-liveness.js";
+import {
+  pickConfiguredReviewerRuntime,
+  readReviewHealth,
+  readReviewRuntimeConfig,
+} from "../../handoffs/review-runtime.js";
 import {
   buildThreadHandoffPrompt,
   markThreadHandoffDelivered,
@@ -592,6 +601,21 @@ export const sessionCloneReturnSchema = z
   .strict();
 
 /**
+ * Where a reviewer's thread starts: never with the parent agent's workspace instructions, where reviewers
+ * read themselves as the orchestrator and stopped (#1205, #1209). The configured reviewer agent's minimal
+ * workspace when it exists and is visible (`--workspace-from`), otherwise a clean context. Every review
+ * thread the runtime opens uses it: the single review, each lens of a high-risk review and the fallback.
+ */
+function reviewerWorkspaceThreadOptions(): { workspaceFrom: string } | { cleanContext: true } {
+  const picked = pickReviewerWorkspace((agentId) => {
+    if (!(getAgent(agentId) ?? loadRouterConfig().agents[agentId])) return false;
+    const scope = getScopeContext();
+    return !isScopeEnforced(scope) || canViewAgent(scope, agentId);
+  });
+  return "workspaceAgentId" in picked ? { workspaceFrom: picked.workspaceAgentId } : { cleanContext: true };
+}
+
+/**
  * Validates `--workspace-from`: the agent must exist and the caller must be able to see it. Only the
  * child's working directory comes from that agent; its permissions never do, so seeing it is enough.
  */
@@ -814,6 +838,25 @@ const slackThreadReportReturnSchema = z
             gate: z
               .object({ name: z.string(), checkRunId: z.number().nullable(), completedAt: z.string().nullable() })
               .strict(),
+            // A high-risk PR is reviewed through two lenses at once, one reviewer each, on the same SHA.
+            lenses: z
+              .array(
+                z
+                  .object({
+                    lens: z.enum(["security", "correctness"]),
+                    requestId: z.string(),
+                    replayed: z.boolean(),
+                    provider: z.string(),
+                    model: z.string(),
+                    publishPending: z.boolean(),
+                  })
+                  .strict(),
+              )
+              .optional(),
+            // Why the PR is high risk: the paths or removed checks that made two lenses open (at most 8).
+            riskReasons: z.array(z.string()).optional(),
+            // Why the configured reviewer runtime was not used and the Claude default ran instead.
+            runtimeNote: z.string().optional(),
           })
           .strict(),
         z.object({ status: z.literal("skipped"), reason: z.string() }).strict(),
@@ -8251,6 +8294,8 @@ export class SessionCommands {
     from,
     cleanContext,
     workspaceFrom,
+    initiatorContextId,
+    requestedBy: requestedByOverride,
   }: {
     message: string;
     model?: string;
@@ -8265,6 +8310,9 @@ export class SessionCommands {
     cleanContext?: boolean;
     /** Agent whose workspace the child runs in (`--workspace-from`); the child keeps the parent's agent. */
     workspaceFrom?: string;
+    /** A thread reopened by the daemon carries the origin of the one it replaces (no turn is running to ask). */
+    initiatorContextId?: string;
+    requestedBy?: string;
   }) {
     let initialMessage = decodeLiteralLineBreaks(message).trim();
     if (!initialMessage) {
@@ -8342,7 +8390,7 @@ export class SessionCommands {
     // agent default while `--model` was measured against a different runtime.
     const inheritedProvider = creationTarget.parentSession.runtimeProviderOverride?.trim() || undefined;
     const resolvedProvider = normalizedProvider ?? inheritedProvider;
-    const requestedBy = resolveSlackThreadRequester();
+    const requestedBy = requestedByOverride ?? resolveSlackThreadRequester();
     const workspaceAgentId = resolveThreadWorkspaceAgent(workspaceFrom, scopeCtx);
 
     // A call whose outcome the caller lost (a timeout, an interrupted turn, a retry after an error) repeats
@@ -8423,7 +8471,7 @@ export class SessionCommands {
       rootCanonicalChatId: creationTarget.rootCanonicalChatId,
       initialPrompt: initialMessage,
       requestedBy,
-      initiatorContextId: getContext()?.contextId,
+      initiatorContextId: initiatorContextId ?? getContext()?.contextId,
       ...(creationTarget.origin ? { origin: creationTarget.origin } : {}),
       modelOverride: normalizedModel,
       providerOverride: resolvedProvider,
@@ -8912,6 +8960,19 @@ export class SessionCommands {
     if (awaitingKind !== undefined && !reportText.trim()) {
       throw new CliExpectedError("Report message is required", "USAGE_ERROR", 2);
     }
+    // A reviewer the runtime opened says "merge" only with a verdict in the lens format for the SHA the parent will
+    // merge, and with the record line the parent copies into the PR body. A review opened in the old format does not
+    // count. This is the flow's discipline, not a gate: nothing here is a CI check.
+    if (awaitingKind === "merge") {
+      // Only a review the runtime itself opened is checked: its request id is the one derived from its own brief. A review
+      // a person opened by hand (the lens model main uses while the dispatch is still the old one) carries a title and
+      // nothing else, and is not refused.
+      const reviewRecord = findSlackThreadLifecycleByChildSession(session.sessionKey);
+      if (reviewRecord && isRuntimeReviewRecord(reviewRecord, slackThreadRequestIdForKey)) {
+        const problem = reviewMergeReportProblem(reviewRecord.initialPrompt ?? "", reportText, ref ?? null);
+        if (problem) throw new CliExpectedError(problem, "REVIEW_RECORD_REQUIRED", 2);
+      }
+    }
     // The wait is written only after the report reached the parent: a report that fails to
     // publish leaves the previous wait (if any) open and untouched.
     let pendingHandoff: Parameters<typeof declareHandoff>[0] | null = null;
@@ -8975,10 +9036,19 @@ export class SessionCommands {
       // A repeat report on the same head: the review exists already and no gate was read now, so the
       // parent is told it is the same review, not shown a second dispatch with a gate it never had.
       reportText = `${reportText}\nRevisão deste head já tinha sido aberta pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}); nada novo despachado.`;
+    } else if (reviewDispatch?.status === "dispatched" && reviewDispatch.lenses) {
+      const parts = reviewDispatch.lenses.map(
+        (entry) =>
+          `${entry.lens === "security" ? "segurança" : "correção e spec"}: ${entry.requestId} (${entry.provider}/${entry.model})`,
+      );
+      reportText = `${reportText}\nRisco ALTO (${(reviewDispatch.riskReasons ?? []).slice(0, 3).join("; ")}): duas revisões despachadas pelo runtime no mesmo SHA, ${parts.join(" e ")}, ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
     } else if (reviewDispatch?.status === "dispatched") {
       reportText = `${reportText}\nRevisão despachada pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}), ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
     } else if (reviewDispatch) {
       reportText = `${reportText}\nRevisão não despachada pelo runtime: ${reviewDispatch.reason}.`;
+    }
+    if (reviewDispatch?.status === "dispatched" && reviewDispatch.runtimeNote) {
+      reportText = `${reportText}\nRevisor no padrão Claude: ${reviewDispatch.runtimeNote}.`;
     }
     try {
       result = await reportSlackThreadProgress(session, reportText, undefined, { awaiting: Boolean(awaitingKind) });
@@ -9072,6 +9142,16 @@ export class SessionCommands {
         model: string;
         publishPending: boolean;
         gate: { name: string; checkRunId: number | null; completedAt: string | null };
+        lenses?: Array<{
+          lens: ReviewLens;
+          requestId: string;
+          replayed: boolean;
+          provider: string;
+          model: string;
+          publishPending: boolean;
+        }>;
+        riskReasons?: string[];
+        runtimeNote?: string;
       }
     | { status: "skipped"; reason: string }
   > {
@@ -9098,8 +9178,18 @@ export class SessionCommands {
         };
       }
       const key = reviewThreadKey(target);
-      const existing = getSlackThreadLifecycle(
-        slackThreadRequestIdForKey(slackThreadParentSessionKey(session.sessionKey), key),
+      // A review the runtime reopened on the fallback runtime stands in for the original that never answered.
+      const effectiveRow = (row: ReturnType<typeof getSlackThreadLifecycle>) =>
+        row
+          ? (getSlackThreadLifecycle(
+              slackThreadRequestIdForKey(
+                slackThreadParentSessionKey(session.sessionKey),
+                reviewFallbackKey(row.requestId),
+              ),
+            ) ?? row)
+          : row;
+      const existing = effectiveRow(
+        getSlackThreadLifecycle(slackThreadRequestIdForKey(slackThreadParentSessionKey(session.sessionKey), key)),
       );
       if (existing) {
         const replay = replayedReviewDecision(existing.status);
@@ -9116,6 +9206,39 @@ export class SessionCommands {
           gate: { name: reviewGateCheckName(), checkRunId: null, completedAt: null },
         };
       }
+      // A high-risk PR has one review per lens. When both already exist for this head (the same report sent again),
+      // it is the same review: nothing is read and nothing is opened.
+      const parentKey = slackThreadParentSessionKey(session.sessionKey);
+      const lensRows = REVIEW_LENSES.map((lens) => ({
+        lens,
+        row: effectiveRow(
+          getSlackThreadLifecycle(slackThreadRequestIdForKey(parentKey, reviewThreadKey(target, lens))),
+        ),
+      }));
+      if (lensRows.every((entry) => entry.row)) {
+        for (const entry of lensRows) {
+          const replay = replayedReviewDecision(entry.row!.status);
+          if (!replay.usable) return { status: "skipped", reason: replay.reason };
+        }
+        const first = lensRows[0]!.row!;
+        return {
+          status: "dispatched",
+          requestId: first.requestId,
+          replayed: true,
+          provider: first.providerOverride ?? "claude",
+          model: first.modelOverride ?? "unknown",
+          publishPending: false,
+          gate: { name: reviewGateCheckName(), checkRunId: null, completedAt: null },
+          lenses: lensRows.map((entry) => ({
+            lens: entry.lens,
+            requestId: entry.row!.requestId,
+            replayed: true,
+            provider: entry.row!.providerOverride ?? "claude",
+            model: entry.row!.modelOverride ?? "unknown",
+            publishPending: false,
+          })),
+        };
+      }
       const evidence = await readReviewEvidence(target, reviewGithubRead());
       const decision = decideReviewDispatch(target, evidence);
       if (!decision.dispatch) return { status: "skipped", reason: decision.reason };
@@ -9123,14 +9246,100 @@ export class SessionCommands {
       const author = resolveSessionRuntimeOptions(session);
       // A runtime default is not the author's model: nothing says which model actually wrote the change.
       const authorModel = author.model.source === "runtime_default" ? null : author.model.value;
-      const reviewer = pickReviewerRuntime({ provider: author.provider.value, model: authorModel });
+      // A PR that touches permissions, credentials, approvals, context, hooks, the network edge or signing, or that
+      // removes a check, is read through two lenses by two reviewers on the same SHA. A file list that cannot be
+      // read counts as high: the cost is one more review, the alternative is to review the riskiest change once.
+      const reviewConfig = readReviewRuntimeConfig();
+      const reviewHealth =
+        reviewConfig.provider && reviewConfig.provider !== "claude" ? readReviewHealth(reviewConfig.provider) : null;
+      const runtimeNotes = new Set<string>();
+      const risk = await readReviewRisk(target, reviewGithubRead()).catch((error) => ({
+        level: "high" as const,
+        reasons: [`file list not read (${error instanceof Error ? error.message : String(error)}); both lenses open`],
+      }));
+      if (risk.level === "high") {
+        if (!authorModel)
+          return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
+        const lenses: Array<{
+          lens: ReviewLens;
+          requestId: string;
+          replayed: boolean;
+          provider: string;
+          model: string;
+          publishPending: boolean;
+        }> = [];
+        for (const entry of lensRows) {
+          if (entry.row) {
+            const replay = replayedReviewDecision(entry.row.status);
+            if (!replay.usable) return { status: "skipped", reason: replay.reason };
+            lenses.push({
+              lens: entry.lens,
+              requestId: entry.row.requestId,
+              replayed: true,
+              provider: entry.row.providerOverride ?? "claude",
+              model: entry.row.modelOverride ?? "unknown",
+              publishPending: false,
+            });
+            continue;
+          }
+          const lensReviewer = pickConfiguredReviewerRuntime({
+            author: { provider: author.provider.value, model: authorModel },
+            lens: entry.lens,
+            config: reviewConfig,
+            health: reviewHealth,
+            now: Date.now(),
+          });
+          if (!lensReviewer)
+            return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
+          const queuedLens = await this.queueThread({
+            message: buildReviewerBrief({
+              target,
+              gate,
+              authorSessionName: sessionDisplayName(session.sessionKey),
+              authorModel,
+              note: decodeLiteralLineBreaks(note).split("\n")[0]?.trim() || null,
+              lens: entry.lens,
+            }),
+            model: lensReviewer.model,
+            provider: lensReviewer.provider,
+            effort: lensReviewer.effort,
+            sessionOverride: session.sessionKey,
+            idempotencyKey: reviewThreadKey(target, entry.lens),
+            ...reviewerWorkspaceThreadOptions(),
+          });
+          if (!queuedLens) return { status: "skipped", reason: "the review thread could not be queued" };
+          lenses.push({
+            lens: entry.lens,
+            requestId: queuedLens.payload.requestId,
+            replayed: queuedLens.payload.replayed,
+            provider: lensReviewer.provider,
+            model: lensReviewer.model,
+            publishPending: queuedLens.payload.publishPending,
+          });
+          if (lensReviewer.reason) runtimeNotes.add(lensReviewer.reason);
+        }
+        const first = lenses[0]!;
+        return {
+          status: "dispatched",
+          requestId: first.requestId,
+          replayed: lenses.every((entry) => entry.replayed),
+          provider: first.provider,
+          model: first.model,
+          publishPending: lenses.some((entry) => entry.publishPending),
+          gate: { name: gate.name, checkRunId: gate.checkRunId, completedAt: gate.completedAt },
+          lenses,
+          riskReasons: risk.reasons,
+          ...(runtimeNotes.size ? { runtimeNote: [...runtimeNotes].join("; ") } : {}),
+        };
+      }
+      const reviewer = pickConfiguredReviewerRuntime({
+        author: { provider: author.provider.value, model: authorModel },
+        config: reviewConfig,
+        health: reviewHealth,
+        now: Date.now(),
+      });
       if (!reviewer)
         return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
-      const reviewerWorkspace = pickReviewerWorkspace((agentId) => {
-        if (!(getAgent(agentId) ?? loadRouterConfig().agents[agentId])) return false;
-        const scope = getScopeContext();
-        return !isScopeEnforced(scope) || canViewAgent(scope, agentId);
-      });
       const queued = await this.queueThread({
         message: buildReviewerBrief({
           target,
@@ -9145,12 +9354,7 @@ export class SessionCommands {
         // From the author's session, whatever session runs this command (`report --session`).
         sessionOverride: session.sessionKey,
         idempotencyKey: key,
-        // The reviewer never starts with the parent agent's workspace instructions, where it read
-        // itself as the orchestrator and stopped (#1205, #1209): it runs in the reviewer agent's
-        // minimal workspace, or with a clean context when that agent is not available.
-        ...("workspaceAgentId" in reviewerWorkspace
-          ? { workspaceFrom: reviewerWorkspace.workspaceAgentId }
-          : { cleanContext: true }),
+        ...reviewerWorkspaceThreadOptions(),
       });
       if (!queued) return { status: "skipped", reason: "the review thread could not be queued" };
       return {
@@ -9161,6 +9365,7 @@ export class SessionCommands {
         model: reviewer.model,
         publishPending: queued.payload.publishPending,
         gate: { name: gate.name, checkRunId: gate.checkRunId, completedAt: gate.completedAt },
+        ...(reviewer.reason ? { runtimeNote: reviewer.reason } : {}),
       };
     } catch (error) {
       return { status: "skipped", reason: error instanceof Error ? error.message : String(error) };
@@ -9237,6 +9442,36 @@ export class SessionCommands {
         console.log(handoff.status === "open" ? line : `${line} — ${handoff.status}: ${handoff.ackReason ?? ""}`);
       }
     return payload;
+  }
+
+  /**
+   * Opens the thread of a review the runtime reopens on the fallback runtime (no command: the daemon's review
+   * liveness rule calls it). Same machinery as `create-thread`, from the author's session, with a key that makes
+   * the reopening happen once however many ticks see the failure.
+   */
+  async openReviewFallbackThread(input: {
+    authorSessionKey: string;
+    message: string;
+    provider: string;
+    model: string;
+    effort: string;
+    idempotencyKey: string;
+    /** The original review's own origin: the reopened review never has more authority than the one it replaces. */
+    initiatorContextId?: string;
+    requestedBy?: string;
+  }): Promise<{ requestId: string } | null> {
+    const queued = await this.queueThread({
+      initiatorContextId: input.initiatorContextId,
+      requestedBy: input.requestedBy,
+      message: input.message,
+      provider: input.provider,
+      model: input.model,
+      effort: input.effort,
+      sessionOverride: input.authorSessionKey,
+      idempotencyKey: input.idempotencyKey,
+      ...reviewerWorkspaceThreadOptions(),
+    });
+    return queued ? { requestId: queued.payload.requestId } : null;
   }
 
   @Command({

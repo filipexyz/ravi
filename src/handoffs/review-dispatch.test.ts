@@ -1,6 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import {
   buildReviewerBrief,
+  classifyReviewRisk,
+  HIGH_RISK_PATH_PATTERNS,
+  isRuntimeReviewBrief,
+  reviewMergeReportProblem,
+  pickLensReviewerRuntime,
+  readReviewRisk,
+  REVIEW_LENSES,
   REVIEWER_ROLE_ANCHOR,
   decideReviewDispatch,
   followsPullRequest,
@@ -205,5 +212,217 @@ describe("pickReviewerWorkspace", () => {
         () => "off",
       ),
     ).toEqual({ cleanContext: true });
+  });
+});
+
+describe("review by lenses", () => {
+  it("classifies a PR as high risk by the paths it touches, one list for all", () => {
+    const high = (...names: string[]) => classifyReviewRisk(names.map((filename) => ({ filename })));
+    for (const name of [
+      "src/permissions/break-glass.ts",
+      "src/cloud-auth/refresh.ts",
+      "src/apps/hooks/runner.ts",
+      "src/sdk/gateway/server.ts",
+      "src/apps/store/trust.ts",
+      "src/runtime/context-keys.ts",
+      "src/cli/commands/owner-claim.ts",
+      "src/channels/slack/credential-intake.ts",
+      "src/permissions/grant-requests/service.ts",
+      "src/apps/sandbox/quickjs.ts",
+      ".github/workflows/ci.yml",
+      ".githooks/pre-commit",
+      "src/webhooks/http-server.ts",
+      "package.json",
+      "bun.lock",
+      "src/runtime/context-registry.ts",
+      "src/runtime/context-revocation.ts",
+      "src/security/redact.ts",
+      "src/policy/engine.ts",
+      "src/nats-auth.ts",
+      "packages/ravi-os-sdk/package.json",
+      "src/handoffs/review-dispatch.ts",
+      "src/handoffs/review-liveness.ts",
+    ])
+      expect(high(name).level, name).toBe("high");
+    // Text, tests, specs and docs are not high risk even on a high-risk path.
+    for (const name of [
+      "src/permissions/break-glass.test.ts",
+      ".ravi/specs/permissions/break-glass/SPEC.md",
+      "docs/channels/slack.mdx",
+      "src/cli/commands/sessions.ts",
+      "src/handoffs/service.ts",
+    ])
+      expect(high(name).level, name).toBe("normal");
+    // A file moved out of a high-risk path is judged by where it came from too, and a change GitHub did not show
+    // (no patch although lines changed) is not shown to be safe; a file with no change to show stays normal.
+    const moved = classifyReviewRisk([
+      { filename: "src/util/core.ts", previousFilename: "src/permissions/core.ts", status: "renamed" },
+    ]);
+    expect(moved.level).toBe("high");
+    expect(moved.reasons[0]).toContain("moved to src/util/core.ts");
+    const hidden = classifyReviewRisk([
+      { filename: "src/util/big.ts", status: "modified", patch: null, changes: 4000 },
+    ]);
+    expect(hidden).toMatchObject({ level: "high", reasons: ["diff not shown: src/util/big.ts"] });
+    expect(classifyReviewRisk([{ filename: "src/util/img.png", status: "added", changes: 0 }]).level).toBe("normal");
+    expect(classifyReviewRisk([{ filename: "src/util/small.ts", patch: "@@\n+x", changes: 1 }]).level).toBe("normal");
+    expect(classifyReviewRisk([]).level).toBe("normal");
+    expect(HIGH_RISK_PATH_PATTERNS.length).toBeGreaterThan(10);
+  });
+
+  it("is high when a production file drops a check, not when a test or doc does", () => {
+    const drops = (filename: string, patch: string) => classifyReviewRisk([{ filename, patch }]);
+    expect(drops("src/handoffs/service.ts", "@@\n-  if (!allowed) throw new Error('no');\n+  return;").level).toBe(
+      "high",
+    );
+    expect(drops("src/handoffs/service.ts", "@@\n-  validate(input);\n+  const x = 1;").level).toBe("high");
+    for (const removed of [
+      "-  validateInput(input);",
+      "-  assertOwner(actor);",
+      "-  denyUnlessAdmin(ctx);",
+      "-  requireOperatorActor(ctx);",
+      "-  throw cliError('no');",
+      "-  ensureScope(ctx);",
+    ])
+      expect(drops("src/handoffs/service.ts", `@@\n${removed}\n+  return;`).level, removed).toBe("high");
+    expect(drops("src/handoffs/service.test.ts", "@@\n-  throw new Error('no');").level).toBe("normal");
+    expect(drops("src/handoffs/service.ts", "@@\n+  throw new Error('new check');").level).toBe("normal");
+    expect(drops("src/handoffs/service.ts", "@@\n-  const total = 1;\n+  const total = 2;").level).toBe("normal");
+  });
+
+  it("is high when the file list is longer than GitHub shows, and says why", () => {
+    const risk = classifyReviewRisk([{ filename: "src/a.ts" }], { truncated: true });
+    expect(risk.level).toBe("high");
+    expect(risk.reasons).toEqual(["more files than the list shows"]);
+    const many = classifyReviewRisk(
+      Array.from({ length: 30 }, (_, index) => ({ filename: `src/permissions/p${index}.ts` })),
+    );
+    expect(many.reasons.length).toBeLessThanOrEqual(8);
+  });
+
+  it("reads the file list of the PR and flags a full page as truncated", async () => {
+    const calls: string[] = [];
+    const page = Array.from({ length: 100 }, (_, index) => ({ filename: `docs/n${index}.md` }));
+    const risk = await readReviewRisk(TARGET, async (endpoint) => {
+      calls.push(endpoint);
+      return page;
+    });
+    expect(calls).toEqual(["repos/filipexyz/ravi/pulls/938/files?per_page=100"]);
+    expect(risk).toEqual({ level: "high", reasons: ["more files than the list shows"] });
+    // The API's own field names reach the classifier: a rename from a high-risk path and a diff GitHub did not show.
+    const fromApi = await readReviewRisk(TARGET, async () => [
+      { filename: "src/util/core.ts", previous_filename: "src/permissions/core.ts", status: "renamed", changes: 0 },
+    ]);
+    expect(fromApi.level).toBe("high");
+    const unseen = await readReviewRisk(TARGET, async () => [
+      { filename: "src/util/big.ts", status: "modified", changes: 900 },
+    ]);
+    expect(unseen.reasons).toEqual(["diff not shown: src/util/big.ts"]);
+    expect((await readReviewRisk(TARGET, async () => [{ filename: "docs/a.md" }])).level).toBe("normal");
+    // An odd payload is the caller's to handle: it must not read as a clean PR.
+    await expect(readReviewRisk(TARGET, async () => ({ message: "Not Found" }))).rejects.toThrow();
+  });
+
+  it("gives each lens its own runtime and its own thread key", () => {
+    expect(REVIEW_LENSES).toEqual(["security", "correctness"]);
+    // Security is always Opus; correctness and spec is Sonnet, or Opus when the author is Sonnet.
+    expect(pickLensReviewerRuntime({ model: "opus" }, "security")?.model).toBe("opus");
+    expect(pickLensReviewerRuntime({ model: "opus" }, "correctness")?.model).toBe("sonnet");
+    expect(pickLensReviewerRuntime({ model: "sonnet" }, "correctness")?.model).toBe("opus");
+    expect(pickLensReviewerRuntime({ model: "claude-sonnet-5-5" }, "correctness")?.model).toBe("opus");
+    expect(pickLensReviewerRuntime({ model: "gpt-6-astra" }, "correctness")?.model).toBe("sonnet");
+    expect(pickLensReviewerRuntime({ model: null }, "security")).toBeNull();
+    expect(pickLensReviewerRuntime({ model: "opus" }, "security")).toEqual({
+      provider: "claude",
+      model: "opus",
+      effort: "high",
+    });
+    const base = reviewThreadKey(TARGET);
+    expect(reviewThreadKey(TARGET, "security")).toBe(`${base}:security`);
+    expect(reviewThreadKey(TARGET, "correctness")).toBe(`${base}:correctness`);
+    expect(new Set([base, reviewThreadKey(TARGET, "security"), reviewThreadKey(TARGET, "correctness")]).size).toBe(3);
+  });
+
+  it("writes each lens its own brief and keeps the title and the role on the first two lines", () => {
+    const brief = (lens?: "security" | "correctness") =>
+      buildReviewerBrief({
+        target: TARGET,
+        gate: GREEN.gate!,
+        authorSessionName: "main-t-1",
+        authorModel: "opus",
+        note: null,
+        lens,
+      });
+    for (const lens of [undefined, "security", "correctness"] as const) {
+      const [title, roleLine] = brief(lens).split("\n");
+      expect(title).toBe(`Revisão independente: filipexyz/ravi #938 @ ${SHA.slice(0, 7)}`);
+      expect(roleLine).toBe(REVIEWER_ROLE_ANCHOR);
+      for (const common of [
+        "L1. TRIAGEM",
+        "L3. PORTÃO DE CONFIANÇA",
+        "L5. DEIXEI DE JULGAR",
+        "git worktree add /tmp/review-",
+      ])
+        expect(brief(lens)).toContain(common);
+    }
+    expect(brief()).not.toContain("Risco ALTO");
+    expect(brief()).not.toContain("L2. ADVERSARIAL");
+    expect(brief()).not.toContain("L4. DOIS EIXOS");
+    expect(brief("security")).toContain("Risco ALTO");
+    expect(brief("security")).toContain("lente de SEGURANÇA");
+    expect(brief("security")).toContain("L2. ADVERSARIAL");
+    expect(brief("security")).not.toContain("L4. DOIS EIXOS");
+    expect(brief("correctness")).toContain("lente de CORREÇÃO E SPEC");
+    expect(brief("correctness")).toContain("L4. DOIS EIXOS");
+    expect(brief("correctness")).not.toContain("L2. ADVERSARIAL");
+  });
+});
+
+describe("review record before a merge", () => {
+  const brief = (lens?: "security" | "correctness") =>
+    buildReviewerBrief({
+      target: TARGET,
+      gate: GREEN.gate!,
+      authorSessionName: "main-t-1",
+      authorModel: "opus",
+      note: null,
+      lens,
+    });
+  const record = (lens: string, sha = SHA) =>
+    `MERGEÁVEL em ${sha.slice(0, 7)}.\nREGISTRO: revisor=sonnet lente=${lens} sha=${sha} achados=/tmp/review-ravi-938-${sha.slice(0, 7)}.md`;
+
+  it("tells the reviewer the exact record line and what the parent does with it", () => {
+    expect(brief()).toContain(`REGISTRO: revisor=<seu modelo> lente=única sha=${SHA} achados=/tmp/review-<repo>-938-`);
+    expect(brief("security")).toContain("lente=segurança sha=");
+    expect(brief("correctness")).toContain("lente=correção e spec sha=");
+    expect(brief()).toContain("o main a copia para o corpo da PR");
+    expect(isRuntimeReviewBrief(brief())).toBe(true);
+    expect(isRuntimeReviewBrief("Qualquer outra thread")).toBe(false);
+    expect(isRuntimeReviewBrief(null)).toBe(false);
+  });
+
+  it("delivers a merge wait only with a verdict in the lens format, for the SHA, with its record line", () => {
+    // Accepted: each lens declares its own label and the SHA the report waits on.
+    expect(reviewMergeReportProblem(brief(), record("única"), SHA)).toBeNull();
+    expect(reviewMergeReportProblem(brief("security"), record("segurança"), SHA)).toBeNull();
+    expect(reviewMergeReportProblem(brief("correctness"), record("correção e spec"), SHA)).toBeNull();
+    // The old brief (no lenses) never counts, even with a perfect record line.
+    const oldBrief = brief().replace("L1. TRIAGEM", "L1. triagem");
+    expect(reviewMergeReportProblem(oldBrief, record("única"), SHA)).toContain("old format");
+    // Without the record line, with another lens, another SHA, a path outside /tmp/review- or a short SHA.
+    expect(reviewMergeReportProblem(brief(), "MERGEÁVEL", SHA)).toContain("REGISTRO:");
+    expect(reviewMergeReportProblem(brief("security"), record("correção e spec"), SHA)).toContain('"segurança" lens');
+    expect(reviewMergeReportProblem(brief(), record("única", "b".repeat(40)), SHA)).toContain("different SHA");
+    expect(reviewMergeReportProblem(brief(), record("única"), null)).toContain("different SHA");
+    expect(
+      reviewMergeReportProblem(brief(), `REGISTRO: revisor=sonnet lente=única sha=${SHA} achados=/etc/passwd`, SHA),
+    ).toContain("REGISTRO:");
+    expect(
+      reviewMergeReportProblem(
+        brief(),
+        `REGISTRO: revisor=sonnet lente=única sha=${SHA.slice(0, 7)} achados=/tmp/review-x.md`,
+        SHA,
+      ),
+    ).toContain("REGISTRO:");
   });
 });
