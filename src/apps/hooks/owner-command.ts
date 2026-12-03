@@ -13,7 +13,7 @@ import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
 import { enableAppHook, isAppHookEnabled } from "./bindings.js";
 import { promptHookOf, toolBeforeHookOf } from "./manifest.js";
-import type { AppHookName, AppToolBeforeHookDeclaration } from "./types.js";
+import { APP_TOOL_MATCH_PATTERN, type AppHookName, type AppToolBeforeHookDeclaration } from "./types.js";
 
 export const APPS_HOOKS_ON_COMMAND = "apps.hooks.on";
 
@@ -112,6 +112,27 @@ function hookOfPlan(plan: OwnerCommandGrantPlan): AppHookName {
   return plan.pins.hook === "toolBefore" ? "toolBefore" : "prompt";
 }
 
+/**
+ * The tools a tool-before hook sees, as the owner reads them. `shown` turns `_` and `*` into `?` (markup in some
+ * channel), which made `mcp__crm__*` unreadable. A name that passes the manifest's pattern holds only letters, digits,
+ * `_ . : -` and a final `*`, so it carries no link, mention or line break: it is kept, with `*` said in words.
+ * Anything else still goes through `shown`.
+ */
+function toolsShown(pinned: string, pt: boolean): string {
+  return pinned
+    .split(",")
+    .filter(Boolean)
+    .slice(0, 24)
+    .map((name) => {
+      if (!APP_TOOL_MATCH_PATTERN.test(name)) return shown(name, 60);
+      if (name === "*") return pt ? "todas" : "all";
+      if (name.endsWith("*"))
+        return pt ? `as que começam com ${name.slice(0, -1)}` : `those starting with ${name.slice(0, -1)}`;
+      return name;
+    })
+    .join(", ");
+}
+
 registerOwnerCommand({
   command: APPS_HOOKS_ON_COMMAND,
   describe(plan, who, language) {
@@ -121,7 +142,7 @@ registerOwnerCommand({
     const command = shown(String(pins.command ?? ""), 160);
     const sha = String(pins.manifestSha256 ?? "");
     if (pins.hook === "toolBefore") {
-      const tools = String(pins.tools ?? "") ? shown(String(pins.tools), 200) : null;
+      const tools = String(pins.tools ?? "") ? toolsShown(String(pins.tools), language === "pt") : null;
       return language === "pt"
         ? {
             title: "Pedido para ligar o gancho de ferramenta (antes) de um app",

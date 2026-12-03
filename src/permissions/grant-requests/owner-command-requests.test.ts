@@ -7,6 +7,8 @@ import {
   APPROVAL_TEST_SUPERADMIN_PHONE,
   seedApprovalContact,
 } from "../../approval/test-support.js";
+import { isAppHookEnabled } from "../../apps/hooks/bindings.js";
+import { buildAppHooksOnPlan } from "../../apps/hooks/owner-command.js";
 import { addBlock } from "../../apps/store/index-build.js";
 import { APP_INDEX_SCHEMA } from "../../apps/store/types.js";
 import { applyAppsIndexSign, buildAppsIndexSignPlan } from "../../apps/store/sign-owner-command.js";
@@ -20,6 +22,7 @@ import {
 } from "../../bridge/owner-commands.js";
 import { bridgeStateDir, getBridgeStore } from "../../bridge/store.js";
 import { addContactTag } from "../../contacts.js";
+import { dbCreateAgent } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { setPermissionAuditPublisherForTest } from "../denials.js";
 import { describeOwnerPlan } from "./describe-app.js";
@@ -478,5 +481,67 @@ describe("operator commands a turn asks the owner to run", () => {
     // The registry is consulted when deciding whether the plan is already in place, so the ask itself fails closed.
     await expect(requestGrant({ plan, requester }, deps([adapter]))).rejects.toThrow(/No owner-approved command/);
     expect(adapter.delivered).toEqual([]);
+  });
+
+  describe("apps hooks on --hook tool-before", () => {
+    function writeToolApp(tools: string[], command = "bun ./tool-hook.ts"): void {
+      const dir = join(stateDir, "apps", "toolguard");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, "ravi.app.json"),
+        JSON.stringify({
+          schema: "ravi.app/v1",
+          id: "toolguard",
+          name: "Tool guard",
+          version: "1.0.0",
+          description: "test",
+          interfaces: { cli: { command } },
+          context: { allow: [] },
+          permissions: { required: [], optional: [], mutating: [] },
+          operations: { "toolguard.hooks.tool-before": { interface: "cli", command } },
+          hooks: { toolBefore: { operation: "toolguard.hooks.tool-before", match: { tools } } },
+          health: {},
+        }),
+      );
+    }
+
+    beforeEach(() => {
+      dbCreateAgent({ id: "nba", cwd: stateDir });
+    });
+
+    it("shows the owner the tools the app will see and that it may change or block them, then switches only toolBefore on", async () => {
+      writeToolApp(["Bash", "mcp__crm__*"]);
+      const plan = buildAppHooksOnPlan("toolguard", "nba", "toolBefore");
+      expect(plan.pins.hook).toBe("toolBefore");
+      expect(plan.pins.tools).toBe("Bash,mcp__crm__*");
+      const card = describeOwnerPlan(plan, requester, "pt").lines.join("\n");
+      expect(card).toContain("app toolguard");
+      expect(card).toContain("agente nba");
+      expect(card).toContain("Bash, as que começam com mcp__crm__");
+      expect(card).toContain("bun ./tool-hook.ts");
+      expect(card).toContain(String(plan.pins.manifestSha256));
+
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      expect(approve(request.id).outcome).toBe("applied");
+      expect(isAppHookEnabled("toolguard", "nba", "toolBefore")).toBe(true);
+      expect(isAppHookEnabled("toolguard", "nba", "prompt")).toBe(false);
+    });
+
+    it("switches nothing on when the tools the app sees changed after the request", async () => {
+      writeToolApp(["Read"]);
+      const { request } = await requestGrant(
+        { plan: buildAppHooksOnPlan("toolguard", "nba", "toolBefore"), requester },
+        deps([adapter]),
+      );
+      writeToolApp(["*"]);
+      const decided = approve(request.id);
+      expect(decided.outcome).toBe("failed");
+      expect(isAppHookEnabled("toolguard", "nba", "toolBefore")).toBe(false);
+    });
+
+    it("refuses a tool-before request for an app that declares no tool-before hook", () => {
+      writeToolApp(["Bash"]);
+      expect(() => buildAppHooksOnPlan("toolguard", "nba", "prompt")).toThrow();
+    });
   });
 });
