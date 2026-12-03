@@ -22,6 +22,7 @@
  * - `RAVI_JOBS_PROMOTE=0`: não mexe em nada.
  */
 
+import { appToolBeforeHookWants } from "../apps/hooks/tool-before.js";
 import type { HookCallbackMatcher } from "../bash/hook.js";
 import { resolveDeclaredToolTimeoutMs } from "../runtime/tool-liveness.js";
 import { logger } from "../utils/logger.js";
@@ -50,6 +51,8 @@ export interface JobPromotionHookOptions {
   enabled?: boolean;
   /** Injetável no teste: evita materializar o script no estado real. */
   scriptPath?: string | null;
+  /** Run inside the app tool-before hook (runtime/app-tool-before-hook.ts), after the app: never stands down. */
+  composedByAppHook?: boolean;
 }
 
 export function createJobPromotionHook(options: JobPromotionHookOptions = {}): HookCallbackMatcher {
@@ -66,6 +69,12 @@ export function createJobPromotionHook(options: JobPromotionHookOptions = {}): H
             | undefined;
           const command = toolInput?.command;
           if (!command) return {};
+          // While an app's tool-before hook wants Bash for this agent, this rewrite runs inside that hook instead, over
+          // the command the app left, so the turn-bound hold and the job wrapper apply to what actually runs
+          // (two hooks' rewrites of one call do not compose; spec apps/hooks). It never goes off.
+          if (!options.composedByAppHook && options.agentId && appToolBeforeHookWants(options.agentId, "Bash")) {
+            return {};
+          }
           const runInBackground = toolInput?.run_in_background === true;
 
           // Preso ao turno (`ravi pr publish`): nem job, nem background do provider.

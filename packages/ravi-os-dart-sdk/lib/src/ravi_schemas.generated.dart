@@ -10120,6 +10120,29 @@ class RaviSchemas {
               }
             ]
           },
+          "toolBeforeOperation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "toolBeforeTools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "valid": {
             "type": "boolean"
           }
@@ -10128,6 +10151,8 @@ class RaviSchemas {
           "app",
           "hooks",
           "promptOperation",
+          "toolBeforeOperation",
+          "toolBeforeTools",
           "toolAfterOperation",
           "valid"
         ],
@@ -10222,42 +10247,111 @@ class RaviSchemas {
 
   static const appsHooksOffReturnSchema = r'''
 {
-  "additionalProperties": false,
-  "properties": {
-    "agent": {
-      "anyOf": [
-        {
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "app": {
           "type": "string"
         },
-        {
-          "type": "null"
+        "hook": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "removed": {
+          "type": "number"
         }
-      ]
+      },
+      "required": [
+        "app",
+        "agent",
+        "hook",
+        "removed"
+      ],
+      "type": "object"
     },
-    "app": {
-      "type": "string"
-    },
-    "hook": {
-      "anyOf": [
-        {
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
           "type": "string"
         },
-        {
-          "type": "null"
+        "deliveries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "contactId",
+              "channel"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "type": "number"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "const": "owner-command",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "const": "pending",
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
         }
-      ]
-    },
-    "removed": {
-      "type": "number"
+      },
+      "required": [
+        "status",
+        "requestId",
+        "reused",
+        "expiresAt",
+        "profile",
+        "command",
+        "target",
+        "deliveries",
+        "hints"
+      ],
+      "type": "object"
     }
-  },
-  "required": [
-    "app",
-    "agent",
-    "hook",
-    "removed"
-  ],
-  "type": "object"
+  ]
 }
 ''';
 
@@ -10278,7 +10372,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "hook": {
-      "description": "Hook to switch on: prompt (default) or tool-after",
+      "description": "Hook to switch on: prompt (default), tool-before or tool-after",
       "type": "string"
     }
   },

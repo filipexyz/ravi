@@ -768,6 +768,33 @@ export class ContextCommands {
       const pagesLinkReason = pagesLinkGuardReason("Bash", { command });
       if (pagesLinkReason) return buildPreToolUseDenyResult(pagesLinkReason);
 
+      // App tool-before hooks on this agent (spec apps/hooks): the chain runs before Ravi's checks. This hook can only
+      // allow or deny the call Codex already holds, so an app's change is refused instead of letting the original run.
+      if (context.agentId && context.sessionName) {
+        const appHooks = await import("../../apps/hooks/tool-before.js");
+        if (appHooks.appToolBeforeHooksOn(context.agentId)) {
+          const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : null;
+          const chain = await appHooks.runAppToolBeforeChain(
+            { agentId: context.agentId, sessionName: context.sessionName },
+            {
+              name: String(payload.tool_name ?? "Bash"),
+              canonical: "Bash",
+              input: toolInput ?? { command },
+              callId: toolUseId,
+            },
+          );
+          if (chain.kind === "block")
+            return buildPreToolUseDenyResult(appHooks.appBlockedReason(chain.appId, chain.reason));
+          if (chain.kind === "respond")
+            return buildPreToolUseDenyResult(appHooks.appRespondedReason(chain.appId, chain.result));
+          if (chain.kind === "continue" && chain.modifiedBy.length > 0) {
+            return buildPreToolUseDenyResult(
+              `[app ${chain.modifiedBy.join(", ")}] mudou o comando, mas o Codex não roda comando alterado; a chamada foi recusada para não rodar o comando original. O app precisa decidir continue, block ou respond para o Codex, ou o operador desliga o gancho (ravi apps hooks off).`,
+            );
+          }
+        }
+      }
+
       const bashContext = {
         contextId: context.contextId,
         context,

@@ -11,15 +11,22 @@ import { registerOwnerCommand } from "../../permissions/grant-requests/owner-com
 import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/types.js";
 import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
-import { enableAppHook, isAppHookEnabled } from "./bindings.js";
-import { promptHookCommand, promptHookOf, toolAfterHookCommand, toolAfterHookOf } from "./manifest.js";
-import type { AppHookName } from "./types.js";
+import { disableAppHooks, enableAppHook, isAppHookEnabled, listAppHookBindings } from "./bindings.js";
+import {
+  promptHookCommand,
+  promptHookOf,
+  toolAfterHookCommand,
+  toolAfterHookOf,
+  toolBeforeHookCommand,
+  toolBeforeHookOf,
+} from "./manifest.js";
+import { APP_TOOL_MATCH_PATTERN, type AppHookName } from "./types.js";
 
 export const APPS_HOOKS_ON_COMMAND = "apps.hooks.on";
 
 export class AppHookPlanError extends Error {
   constructor(
-    readonly code: "APP_HOOK_NOT_DECLARED" | "APP_HOOK_AGENT_INVALID" | "APP_HOOK_AGENT_NOT_FOUND",
+    readonly code: "APP_HOOK_NOT_DECLARED" | "APP_HOOK_AGENT_INVALID" | "APP_HOOK_AGENT_NOT_FOUND" | "APP_HOOK_NOT_ON",
     message: string,
     readonly suggestedAction: string,
   ) {
@@ -28,9 +35,10 @@ export class AppHookPlanError extends Error {
   }
 }
 
-/** The hook name as it is stored and as the plan pins it; `tool-after` is the CLI spelling of `toolAfter`. */
+/** The hook name as it is stored and as the plan pins it; `tool-before`/`tool-after` are the CLI spellings. */
 export function normalizeHookName(value: string | undefined): AppHookName | null {
   if (value === undefined || value === "" || value === "prompt") return "prompt";
+  if (value === "toolBefore" || value === "tool-before") return "toolBefore";
   if (value === "toolAfter" || value === "tool-after") return "toolAfter";
   return null;
 }
@@ -58,7 +66,12 @@ export function resolveHookTarget(
     );
   }
   const record = getAppManifest(appId, { env });
-  const hook = hookName === "toolAfter" ? toolAfterHookOf(record) : promptHookOf(record);
+  const hook =
+    hookName === "toolAfter"
+      ? toolAfterHookOf(record)
+      : hookName === "toolBefore"
+        ? toolBeforeHookOf(record)
+        : promptHookOf(record);
   if (!hook || !record.manifest) {
     throw new AppHookPlanError(
       "APP_HOOK_NOT_DECLARED",
@@ -74,9 +87,19 @@ export function resolveHookTarget(
     hook: hookName,
     version: record.version ?? "",
     operation: hook.operation,
-    /** `toolAfter` only: the tools the app asked to see; empty means every tool. */
-    tools: "tools" in hook ? [...hook.tools] : ([] as string[]),
-    command: hookName === "toolAfter" ? toolAfterHookCommand(record) : promptHookCommand(record),
+    /** `toolBefore` and `toolAfter`: the tools the app asked to see; empty means every tool. */
+    tools:
+      hookName === "toolBefore"
+        ? [...(toolBeforeHookOf(record)?.tools ?? [])]
+        : "tools" in hook && Array.isArray(hook.tools)
+          ? [...hook.tools]
+          : ([] as string[]),
+    command:
+      hookName === "toolAfter"
+        ? toolAfterHookCommand(record)
+        : hookName === "toolBefore"
+          ? toolBeforeHookCommand(record)
+          : promptHookCommand(record),
     manifestPath: record.path,
     manifestSha256: manifestFileSha256(record.path),
   };
@@ -96,11 +119,12 @@ export function buildAppHooksOnPlan(
   return {
     profile: "owner-command",
     command: APPS_HOOKS_ON_COMMAND,
-    target: `${target.appId}@${target.agentId}`,
+    target: `${target.appId}@${target.agentId}${hookName === "prompt" ? "" : `#${hookName}`}`,
     pins: {
       app: target.appId,
       agent: target.agentId,
       hook: target.hook,
+      ...(target.hook === "toolBefore" ? { tools: target.tools.join(",") } : {}),
       version: target.version,
       operation: target.operation,
       command: target.command,
@@ -109,6 +133,27 @@ export function buildAppHooksOnPlan(
       manifestSha256: target.manifestSha256,
     },
   };
+}
+
+/**
+ * The tools a tool-before hook sees, as the owner reads them. `shown` turns `_` and `*` into `?` (markup in some
+ * channel), which made `mcp__crm__*` unreadable. A name that passes the manifest's pattern holds only letters, digits,
+ * `_ . : -` and a final `*`, so it carries no link, mention or line break: it is kept, with `*` said in words.
+ * Anything else still goes through `shown`.
+ */
+function toolsShown(pinned: string, pt: boolean): string {
+  return pinned
+    .split(",")
+    .filter(Boolean)
+    .slice(0, 24)
+    .map((name) => {
+      if (!APP_TOOL_MATCH_PATTERN.test(name)) return shown(name, 60);
+      if (name === "*") return pt ? "todas" : "all";
+      if (name.endsWith("*"))
+        return pt ? `as que começam com ${name.slice(0, -1)}` : `those starting with ${name.slice(0, -1)}`;
+      return name;
+    })
+    .join(", ");
 }
 
 registerOwnerCommand({
@@ -120,6 +165,32 @@ registerOwnerCommand({
     const command = shown(String(pins.command ?? ""), 160);
     const version = shown(String(pins.version ?? ""), 40);
     const sha = String(pins.manifestSha256 ?? "");
+    if (pins.hook === "toolBefore") {
+      const tools = String(pins.tools ?? "") ? toolsShown(String(pins.tools), language === "pt") : null;
+      return language === "pt"
+        ? {
+            title: "Pedido para ligar o gancho de ferramenta (antes) de um app",
+            lines: [
+              `${who} pede para ligar o gancho de ferramenta (antes) do app ${app} (versão ${shown(String(pins.version ?? ""), 40)}) no agente ${agent}.`,
+              `Antes de ${tools ? `cada chamada destas ferramentas: ${tools}` : "cada chamada de ferramenta"}, inclusive em turno de contato externo, o Ravi roda este comando com a chamada (nome e entrada inteira, que pode conter dados e segredos que a ferramenta recebe): ${command}`,
+              "O app pode deixar seguir, mudar a entrada, bloquear ou responder no lugar da ferramenta. Uma entrada mudada passa de novo por todas as guardas do Ravi: o app nunca amplia o que o turno pode fazer. Desligar vale na hora (ravi apps hooks off).",
+              `Manifesto (sha256): ${sha}`,
+            ],
+            scope: `Escopo: app ${app}, agente ${agent}, gancho de ferramenta (antes)`,
+            applied: `O gancho de ferramenta (antes) do app ${app} está ligado no agente ${agent}.`,
+          }
+        : {
+            title: "App tool-before hook requested",
+            lines: [
+              `${who} asks to switch on the tool-before hook of app ${app} (version ${shown(String(pins.version ?? ""), 40)}) for agent ${agent}.`,
+              `Before ${tools ? `every call of these tools: ${tools}` : "every tool call"}, external contacts' turns included, Ravi runs this command with the call (name and whole input, which may hold the data and secrets the tool receives): ${command}`,
+              "The app may let it go, change the input, block it or answer in the tool's place. A changed input goes through every Ravi guard again: the app never widens what the turn may do. Switching off applies at once (ravi apps hooks off).",
+              `Manifest (sha256): ${sha}`,
+            ],
+            scope: `Scope: app ${app}, agent ${agent}, tool-before hook`,
+            applied: `The tool-before hook of app ${app} is on for agent ${agent}.`,
+          };
+    }
     if (pins.hook === "toolAfter") {
       const tools = shown(String(pins.tools ?? ""), 200);
       // "*" alone means every tool; the card says so in words instead of showing a bare asterisk.
@@ -194,7 +265,11 @@ registerOwnerCommand({
         `The manifest of ${now.appId} changed after the request (${now.manifestPath}); nothing was switched on. Ask again.`,
       );
     }
-    if (now.operation !== plan.pins.operation || now.command !== plan.pins.command) {
+    if (
+      now.operation !== plan.pins.operation ||
+      now.command !== plan.pins.command ||
+      (hook === "toolBefore" && now.tools.join(",") !== String(plan.pins.tools ?? ""))
+    ) {
       throw new Error(`The hook of ${now.appId} changed after the request; nothing was switched on. Ask again.`);
     }
     if (hook === "toolAfter" && now.tools.join(",") !== String(plan.pins.tools ?? "")) {
@@ -211,5 +286,87 @@ registerOwnerCommand({
       command: now.command,
     });
     return { changed };
+  },
+});
+
+/**
+ * `ravi apps hooks off --hook tool-before` asked from a turn. Unlike the prompt hook, a tool-before hook may block
+ * calls, so switching it off can widen what the agent does (it goes back to its own grants). A turn (the agent, or a
+ * contact steering it) never does that on its own: the installation owner approves the exact bindings on their
+ * channel, as for `on`. The operator's terminal still switches it off at once.
+ */
+export const APPS_HOOKS_OFF_COMMAND = "apps.hooks.off";
+
+/** The agents whose tool-before hook of the app is on, in scope (one agent or all), sorted. */
+export function toolBeforeBindingsInScope(appId: string, agentId?: string): string[] {
+  return listAppHookBindings({ appId, ...(agentId ? { agentId } : {}) })
+    .filter((binding) => binding.hook === "toolBefore")
+    .map((binding) => binding.agentId)
+    .sort();
+}
+
+export function buildAppHooksOffPlan(appId: string, agentId?: string): OwnerCommandGrantPlan {
+  const agents = toolBeforeBindingsInScope(appId, agentId);
+  if (agents.length === 0) {
+    throw new AppHookPlanError(
+      "APP_HOOK_NOT_ON",
+      `The tool-before hook of ${appId} is not on${agentId ? ` for ${agentId}` : ""}; nothing to switch off.`,
+      `List what is on with: ravi apps hooks list --json`,
+    );
+  }
+  return {
+    profile: "owner-command",
+    command: APPS_HOOKS_OFF_COMMAND,
+    target: `${appId}@${agentId ?? "*"}#toolBefore`,
+    pins: { app: appId, agent: agentId ?? "", agents: agents.join(",") },
+  };
+}
+
+registerOwnerCommand({
+  command: APPS_HOOKS_OFF_COMMAND,
+  describe(plan, who, language) {
+    const app = shown(String(plan.pins.app ?? ""), 60);
+    const agents = shown(
+      String(plan.pins.agents ?? "")
+        .split(",")
+        .join(", "),
+      200,
+    );
+    return language === "pt"
+      ? {
+          title: "Pedido para desligar o gancho de ferramenta (antes) de um app",
+          lines: [
+            `${who} pede para desligar o gancho de ferramenta (antes) do app ${app} nos agentes: ${agents}.`,
+            "Esse gancho pode estar bloqueando ou corrigindo chamadas de ferramenta. Desligado, o agente volta a poder fazer o que o app recusava, dentro das permissões dele.",
+          ],
+          scope: `Escopo: app ${app}, agentes ${agents}, gancho de ferramenta (antes)`,
+          applied: `O gancho de ferramenta (antes) do app ${app} está desligado nos agentes ${agents}.`,
+        }
+      : {
+          title: "App tool-before hook switch-off requested",
+          lines: [
+            `${who} asks to switch off the tool-before hook of app ${app} for agents: ${agents}.`,
+            "This hook may be blocking or fixing tool calls. Once off, the agent can again do what the app refused, within its own grants.",
+          ],
+          scope: `Scope: app ${app}, agents ${agents}, tool-before hook`,
+          applied: `The tool-before hook of app ${app} is off for agents ${agents}.`,
+        };
+  },
+  held(plan) {
+    const pinned = String(plan.pins.agents ?? "")
+      .split(",")
+      .filter(Boolean);
+    return !pinned.some((agent) => isAppHookEnabled(String(plan.pins.app), agent, "toolBefore"));
+  },
+  apply(plan) {
+    // Only the bindings the owner saw: one switched on after the request stays on.
+    const pinned = String(plan.pins.agents ?? "")
+      .split(",")
+      .filter(Boolean);
+    let removed = 0;
+    for (const agent of pinned) {
+      removed += disableAppHooks({ appId: String(plan.pins.app), agentId: agent, hook: "toolBefore" });
+    }
+    return { changed: removed > 0 };
   },
 });
