@@ -29,6 +29,15 @@ export interface ReplayUnavailable extends ReplayRow {
   readonly message: string;
 }
 
+/** A direct person turn that has no `permissions.decision` event: unknown, never counted as the same. */
+export interface ReplayMissing {
+  readonly agentId: string;
+  readonly contactId: string;
+  readonly chatId: string;
+  readonly turnId: string;
+  readonly startedAt: number;
+}
+
 export interface ReplayReport {
   readonly sinceMs: number;
   readonly days: number;
@@ -37,6 +46,13 @@ export interface ReplayReport {
   readonly same: number;
   readonly different: readonly ReplayDifference[];
   readonly unavailable: readonly ReplayUnavailable[];
+  /**
+   * Direct person turns after the first recorded decision that have no decision event (the write failed, or the summary
+   * did): their permission is unknown, so they are listed apart and never count as parity.
+   */
+  readonly missingDecision: readonly ReplayMissing[];
+  /** When the first decision event in the window was written: turns before it were never recorded and are not counted. */
+  readonly recordingStartedAt: number | null;
   /** True when the window held more events than the scan reads: say so, never pretend it was all. */
   readonly truncated: boolean;
 }
@@ -96,6 +112,65 @@ export function listReplayRows(
   return { rows: [...latest.values()], truncated };
 }
 
+interface MissingRow {
+  turn_id: string;
+  agent_id: string | null;
+  contact_id: string | null;
+  canonical_chat_id: string | null;
+  created_at: number;
+  payload_json: string | null;
+}
+
+/**
+ * Direct person turns (an `adapter.request` with a person and a chat whose origin is `human`) that started at or after
+ * the first decision event of the window and have none of their own. Before that first event nothing was recording.
+ */
+export function listMissingDecisions(
+  sinceMs: number,
+  maxEvents = REPLAY_MAX_EVENTS,
+): { missing: ReplayMissing[]; recordingStartedAt: number | null } {
+  const db = getDb();
+  const first = db
+    .prepare("SELECT MIN(created_at) AS at FROM session_events WHERE event_type = ? AND created_at >= ?")
+    .get(TURN_PERMISSION_DECISION_EVENT, sinceMs) as { at: number | null } | undefined;
+  const recordingStartedAt = first?.at ?? null;
+  if (recordingStartedAt === null) return { missing: [], recordingStartedAt };
+  const rows = db
+    .prepare(
+      `SELECT a.turn_id, a.agent_id, a.contact_id, a.canonical_chat_id, a.created_at, a.payload_json
+       FROM session_events a
+       WHERE a.event_type = 'adapter.request' AND a.created_at >= ? AND a.turn_id IS NOT NULL
+         AND a.contact_id IS NOT NULL AND a.canonical_chat_id IS NOT NULL AND a.agent_id IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM session_events d WHERE d.turn_id = a.turn_id AND d.event_type = ?
+         )
+       ORDER BY a.created_at DESC
+       LIMIT ?`,
+    )
+    .all(recordingStartedAt, TURN_PERMISSION_DECISION_EVENT, maxEvents) as MissingRow[];
+  const missing: ReplayMissing[] = [];
+  for (const row of rows) {
+    let origin: unknown;
+    try {
+      const payload = row.payload_json
+        ? (JSON.parse(row.payload_json) as { turn_provenance?: { origin?: unknown } })
+        : null;
+      origin = payload?.turn_provenance?.origin;
+    } catch (error) {
+      throw new Error(`An adapter.request payload could not be read (turn ${row.turn_id}).`, { cause: error });
+    }
+    if (origin !== "human") continue;
+    missing.push({
+      agentId: row.agent_id!,
+      contactId: row.contact_id!,
+      chatId: row.canonical_chat_id!,
+      turnId: row.turn_id,
+      startedAt: row.created_at,
+    });
+  }
+  return { missing, recordingStartedAt };
+}
+
 export function replayPermissionDecisions(input: {
   source: PermissionSource;
   days: number;
@@ -105,6 +180,7 @@ export function replayPermissionDecisions(input: {
   const now = input.now ?? Date.now();
   const sinceMs = now - input.days * DAY_MS;
   const { rows, truncated } = listReplayRows(sinceMs, input.maxEvents);
+  const { missing, recordingStartedAt } = listMissingDecisions(sinceMs, input.maxEvents);
   const different: ReplayDifference[] = [];
   const unavailable: ReplayUnavailable[] = [];
   let same = 0;
@@ -128,5 +204,15 @@ export function replayPermissionDecisions(input: {
       });
     }
   }
-  return { sinceMs, days: input.days, compared: rows.length, same, different, unavailable, truncated };
+  return {
+    sinceMs,
+    days: input.days,
+    compared: rows.length,
+    same,
+    different,
+    unavailable,
+    missingDecision: missing,
+    recordingStartedAt,
+    truncated,
+  };
 }

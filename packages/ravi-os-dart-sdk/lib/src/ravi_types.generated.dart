@@ -22460,11 +22460,13 @@ class PermissionsDiffOptions {
 }
 
 class PermissionsDiffReturn {
-  const PermissionsDiffReturn({required this.compared, required this.days, required this.different, required this.same, required this.sinceMs, required this.truncated, required this.unavailable});
+  const PermissionsDiffReturn({required this.compared, required this.days, required this.different, required this.missingDecision, required this.recordingStartedAt, required this.same, required this.sinceMs, required this.truncated, required this.unavailable});
 
   final double compared;
   final double days;
   final List<RaviJson> different;
+  final List<RaviJson> missingDecision;
+  final RaviJson recordingStartedAt;
   final double same;
   final double sinceMs;
   final bool truncated;
@@ -22475,6 +22477,8 @@ class PermissionsDiffReturn {
       compared: raviJsonAsDouble(json["compared"]),
       days: raviJsonAsDouble(json["days"]),
       different: raviJsonAsList(json["different"], RaviJson.from),
+      missingDecision: raviJsonAsList(json["missingDecision"], RaviJson.from),
+      recordingStartedAt: RaviJson.from(json["recordingStartedAt"]),
       same: raviJsonAsDouble(json["same"]),
       sinceMs: raviJsonAsDouble(json["sinceMs"]),
       truncated: raviJsonAsBool(json["truncated"]),

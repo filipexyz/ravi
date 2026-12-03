@@ -142,7 +142,14 @@ describe("ravi permissions show and inventory", () => {
     const commands = new PermissionsCommands();
 
     const empty = commands.diff(true, undefined, true);
-    expect(empty).toMatchObject({ days: 30, compared: 0, same: 0, truncated: false });
+    expect(empty).toMatchObject({
+      days: 30,
+      compared: 0,
+      same: 0,
+      truncated: false,
+      recordingStartedAt: null,
+      missingDecision: [],
+    });
 
     const hash = getLocalPermissionSource().decide({
       kind: "person-turn",

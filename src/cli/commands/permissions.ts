@@ -479,6 +479,16 @@ const permissionsDiffReturnSchema = z.object({
   same: z.number(),
   different: z.array(z.object({ ...permissionsReplayRowShape, currentHash: z.string() })),
   unavailable: z.array(z.object({ ...permissionsReplayRowShape, code: z.string(), message: z.string() })),
+  missingDecision: z.array(
+    z.object({
+      agentId: z.string(),
+      contactId: z.string(),
+      chatId: z.string(),
+      turnId: z.string(),
+      startedAt: z.number(),
+    }),
+  ),
+  recordingStartedAt: z.number().nullable(),
   truncated: z.boolean(),
 });
 
@@ -3374,7 +3384,7 @@ function buildPermissionDiff(input: { replay: boolean; days?: string; asJson?: b
 function printPermissionDiff(report: ReplayReport): void {
   console.log(
     `replay of ${report.days} day(s): ${report.compared} person turn(s) compared, ${report.same} same, ` +
-      `${report.different.length} different, ${report.unavailable.length} unavailable${report.truncated ? " (window truncated: more events than the scan reads)" : ""}`,
+      `${report.different.length} different, ${report.unavailable.length} unavailable, ${report.missingDecision.length} with no decision recorded${report.truncated ? " (window truncated: more events than the scan reads)" : ""}`,
   );
   for (const row of report.different.slice(0, 20)) {
     console.log(
@@ -3384,7 +3394,21 @@ function printPermissionDiff(report: ReplayReport): void {
   for (const row of report.unavailable.slice(0, 20)) {
     console.log(`  UNAVAILABLE agent ${row.agentId} person ${row.contactId} chat ${row.chatId}: ${row.code}`);
   }
-  if (report.different.length === 0 && report.unavailable.length === 0 && !report.truncated) {
+  for (const row of report.missingDecision.slice(0, 20)) {
+    console.log(
+      `  NO DECISION RECORDED turn ${row.turnId} agent ${row.agentId} person ${row.contactId} chat ${row.chatId}`,
+    );
+  }
+  if (report.recordingStartedAt === null) {
+    console.log("  nothing is recorded in this window yet: no turn left a decision, so there is nothing to compare.");
+  }
+  if (
+    report.different.length === 0 &&
+    report.unavailable.length === 0 &&
+    report.missingDecision.length === 0 &&
+    report.recordingStartedAt !== null &&
+    !report.truncated
+  ) {
     console.log("  zero difference: the source decides what these turns ran with.");
   }
 }

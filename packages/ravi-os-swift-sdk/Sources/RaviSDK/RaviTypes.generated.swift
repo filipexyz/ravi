@@ -26432,15 +26432,19 @@ public struct PermissionsDiffReturn: Codable, Sendable {
   public var compared: Double
   public var days: Double
   public var different: [RaviJSON]
+  public var missingDecision: [RaviJSON]
+  public var recordingStartedAt: RaviJSON
   public var same: Double
   public var sinceMs: Double
   public var truncated: Bool
   public var unavailable: [RaviJSON]
 
-  public init(compared: Double, days: Double, different: [RaviJSON], same: Double, sinceMs: Double, truncated: Bool, unavailable: [RaviJSON]) {
+  public init(compared: Double, days: Double, different: [RaviJSON], missingDecision: [RaviJSON], recordingStartedAt: RaviJSON, same: Double, sinceMs: Double, truncated: Bool, unavailable: [RaviJSON]) {
     self.compared = compared
     self.days = days
     self.different = different
+    self.missingDecision = missingDecision
+    self.recordingStartedAt = recordingStartedAt
     self.same = same
     self.sinceMs = sinceMs
     self.truncated = truncated
@@ -26451,6 +26455,8 @@ public struct PermissionsDiffReturn: Codable, Sendable {
     case compared = "compared"
     case days = "days"
     case different = "different"
+    case missingDecision = "missingDecision"
+    case recordingStartedAt = "recordingStartedAt"
     case same = "same"
     case sinceMs = "sinceMs"
     case truncated = "truncated"

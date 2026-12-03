@@ -103263,6 +103263,47 @@ export const PermissionsDiffReturnSchema = {
       },
       "type": "array"
     },
+    "missingDecision": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "chatId": {
+            "type": "string"
+          },
+          "contactId": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "number"
+          },
+          "turnId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "contactId",
+          "chatId",
+          "turnId",
+          "startedAt"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "recordingStartedAt": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "same": {
       "type": "number"
     },
@@ -103330,6 +103371,8 @@ export const PermissionsDiffReturnSchema = {
     "same",
     "different",
     "unavailable",
+    "missingDecision",
+    "recordingStartedAt",
     "truncated"
   ],
   "type": "object"

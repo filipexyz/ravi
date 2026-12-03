@@ -102,9 +102,12 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 
 ## The decision in the trace
 
-- Every turn writes one `permissions.decision` event (group `runtime`) tied to its `turnId` and `runId`, from the
+- Every turn writes at most one `permissions.decision` event (group `runtime`) tied to its `turnId` and `runId`, from the
   context the turn was issued: the hash of the canonical capability set, the number of grants and of `deny_*` entries,
   the sources, whether break-glass is held, withheld or absent, the authority mode and the actor resolution.
+- The decision is the one the turn started with (the context issued before the turn ran); a grant or revocation during
+  the turn does not write a second event. The hash is not a secret: the capability vocabulary is small and
+  `ravi permissions show` gives the same to anyone who may read permissions.
 - The event keeps the hash and the sources, never the capability list (rebuild it with `ravi permissions show`). The
   parity replay and the shadow compare by this hash.
 - The event carries the person and the canonical chat of the turn (the trace columns) and the turn origin
@@ -117,8 +120,14 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - `ravi permissions diff --replay [--days N]` (1 to 90, default 30) takes, for each (agent, person, chat) seen in the
   window, the most recent `permissions.decision` of a direct person turn (`turnOrigin: human`), asks the permission
   source what it decides NOW for the same person, agent and chat, and compares the hash with the recorded one.
-- The report has `compared`, `same`, `different` (ids and the two hashes, never a capability list), `unavailable` and
-  `truncated`. Zero `different` and zero `unavailable` is the criterion to move an area behind the source (PRs 1b to 1g).
+- The report has `compared`, `same`, `different` (ids and the two hashes, never a capability list), `unavailable`,
+  `missingDecision`, `recordingStartedAt` and `truncated`. Zero `different`, zero `unavailable` and zero
+  `missingDecision` is the criterion to move an area behind the source (PRs 1b to 1g).
+- The decision event is "at most one per turn": a turn whose summary or write failed has none, and that is unknown, not
+  parity. `missingDecision` lists the direct person turns (`adapter.request`, origin `human`, with a person and a chat)
+  that started at or after the first recorded decision of the window and have no decision of their own. Turns before
+  `recordingStartedAt` were never recorded and are not counted; with no decision at all in the window the report says
+  nothing was recorded yet (`recordingStartedAt: null`), and the command does not print "zero difference".
 - A read that fails is `unavailable` with its code, never `same` and never `different`. A window with more events than
   the scan reads (20 000) says `truncated`. A payload that cannot be parsed raises. Turns of a job, a relay or an
   overlay are not compared (their marks are not built by the person-turn calculation).

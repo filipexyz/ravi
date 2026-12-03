@@ -19523,6 +19523,14 @@ export type PermissionsDiffReturn = {
     recordedHash: string;
     turnId: string | null;
   }>;
+  missingDecision: Array<{
+    agentId: string;
+    chatId: string;
+    contactId: string;
+    startedAt: number;
+    turnId: string;
+  }>;
+  recordingStartedAt: number | null;
   same: number;
   sinceMs: number;
   truncated: boolean;

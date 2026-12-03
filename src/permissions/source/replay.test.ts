@@ -5,7 +5,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { createLocalPermissionSource } from "./local.js";
 
-import { listReplayRows, replayPermissionDecisions } from "./replay.js";
+import { listMissingDecisions, listReplayRows, replayPermissionDecisions } from "./replay.js";
 import { TURN_PERMISSION_DECISION_EVENT } from "./turn-decision-trace.js";
 import { PermissionSourceError, type PermissionSource } from "./types.js";
 
@@ -139,6 +139,56 @@ describe("the parity replay", () => {
     const db = require("../../router/router-db.js").getDb();
     db.prepare("UPDATE session_events SET payload_json = ? WHERE turn_id = ?").run("{not json", "bad");
     expect(() => listReplayRows(NOW - DAY)).toThrow("could not be read");
+  });
+
+  function adapterRequest(input: {
+    turnId: string;
+    contactId: string | null;
+    at: number;
+    origin?: string | null;
+  }): void {
+    recordSessionEvent({
+      sessionKey: "agent:a:chat:chat_1",
+      sessionName: "replay-test",
+      agentId: "a",
+      turnId: input.turnId,
+      eventType: "adapter.request",
+      eventGroup: "adapter",
+      status: "ok",
+      contactId: input.contactId,
+      canonicalChatId: "chat_1",
+      payloadJson: { turn_provenance: { origin: input.origin === undefined ? "human" : input.origin } },
+      timestamp: input.at,
+      createdAt: input.at,
+    });
+  }
+
+  it("lists a direct person turn that has no decision event apart, and never counts it as parity", () => {
+    const source = sourceWithHash();
+    const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+    adapterRequest({ turnId: "before", contactId: "c1", at: NOW - 3000 });
+    adapterRequest({ turnId: "recorded", contactId: "c1", at: NOW - 2000 });
+    record({ agentId: "a", contactId: "c1", chatId: "chat_1", hash, at: NOW - 2000, turnId: "recorded" });
+    adapterRequest({ turnId: "lost", contactId: "c2", at: NOW - 1000 });
+    adapterRequest({ turnId: "cron-turn", contactId: "c3", at: NOW - 900, origin: "cron" });
+    adapterRequest({ turnId: "no-person", contactId: null, at: NOW - 800 });
+
+    const report = replayPermissionDecisions({ source, days: 30, now: NOW });
+    expect(report.recordingStartedAt).toBe(NOW - 2000);
+    expect(report.compared).toBe(1);
+    expect(report.same).toBe(1);
+    // Only the turn after the first recorded decision, from a person, of origin human, with no decision of its own.
+    expect(report.missingDecision.map((row) => row.turnId)).toEqual(["lost"]);
+    expect(report.missingDecision[0]).toMatchObject({ contactId: "c2", chatId: "chat_1", agentId: "a" });
+  });
+
+  it("before anything was recorded the window has nothing to compare and says so, instead of listing every turn as missing", () => {
+    adapterRequest({ turnId: "old", contactId: "c1", at: NOW - 1000 });
+    const { missing, recordingStartedAt } = listMissingDecisions(NOW - DAY);
+    expect(recordingStartedAt).toBeNull();
+    expect(missing).toEqual([]);
+    const report = replayPermissionDecisions({ source: sourceWithHash(), days: 30, now: NOW });
+    expect(report).toMatchObject({ compared: 0, recordingStartedAt: null, missingDecision: [] });
   });
 
   it("with the real local source and a real person, the hash the source decides now is what a replay compares to", () => {
