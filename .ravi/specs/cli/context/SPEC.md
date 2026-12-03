@@ -158,7 +158,7 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   check on break-glass limits alone let it read outside the session workspace.
   Both stay in the session workspace and temp. The ratchet counts per READ of a
   CALLER-DERIVED path and follows the VALUE, not the presence of a check:
-  `src/cli/caller-file-read-scan.ts` is an AST scan of `src/cli/**` and `src/sdk/**`. A
+  `src/cli/caller-file-read-scan.ts` is an AST scan of `src/cli/**`, `src/sdk/**`, `src/apps/**` and `src/artifacts/**`. A
   path is caller-derived when it comes from a function parameter or from a value built from
   one; a read of a literal or of a module constant is not counted. A value is known by its
   access path: `opts.a` and `opts.b` are different values, and a check of one does not cover
@@ -219,10 +219,11 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   `--out`); an fs namespace handed to another function (`helper(fs)`), `eval`, `new Function`,
   `process.binding("fs")` and a read hidden behind a getter are not seen; a path rebuilt from strings (`p + ".md"`, a template) counts as derived from `p`
   and is covered only if `p` was checked; a read through a library that opens files for you
-  (a YAML or archive loader handed the path) is not a read of the scan; `src/apps`,
-  `src/artifacts`, `src/pages` and the other directories outside `src/cli` and `src/sdk` are
-  NOT scanned (their helpers receive a path the command layer resolved): that is an open
-  gap, listed in the backlog. A call that only appears in a comment or a string does not
+  (a YAML or archive loader handed the path) is not a read of the scan; `src/pages`
+  and the other directories outside `src/cli`, `src/sdk`, `src/apps` and
+  `src/artifacts` are NOT scanned (their helpers receive a path the command layer resolved):
+  that is an open gap, listed in the backlog; the entries of `src/apps` and `src/artifacts`
+  in the baseline are helpers below the command layer, with the reason stated per entry. A call that only appears in a comment or a string does not
   count. The behavior tests in `daemon-file-read-access.test.ts` (media, audio, apps install and
   sign, bridge enroll, slack canvas, sdk check, credential destinations) are what pin each
   command. Reads by reference that only the operator's terminal reaches

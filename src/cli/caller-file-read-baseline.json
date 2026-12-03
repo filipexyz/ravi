@@ -1,7 +1,247 @@
 {
   "version": 1,
-  "method": "AST flow scan of src/cli and src/sdk: per read of a caller-derived path, not per file; covered only when the same value passed through resolveCallerPath (or assertCallerFileAccess on the same name) before the read; see caller-file-read-scan.ts",
+  "method": "AST flow scan of src/cli, src/sdk, src/apps and src/artifacts: per read of a caller-derived path, not per file; covered only when the same value passed through resolveCallerPath (or assertCallerFileAccess on the same name) before the read; see caller-file-read-scan.ts",
   "reads": {
+    "apps/contract-eval.ts::readContractFile": {
+      "count": 1,
+      "reason": "reads the contract files of the Ravi repo from a cwd the caller of the evaluator picks; the evaluator has no caller in the command layer (a test and the module export only)"
+    },
+    "apps/hooks/runner.ts::spawnHook": {
+      "count": 1,
+      "reason": "spawns the executable of an approved app (the manifest command, pinned by its sha for hooks, trusted for operations) with the argv the router builds; it is the access gate of `apps run` and the hook approval, not the file check, that decides who may run it"
+    },
+    "apps/import-cli.ts::metadataFromSelfDescription": {
+      "count": 1,
+      "reason": "spawns the CLI named by `apps import-cli <command>` (command access: mutate, risk high) to read its self-description; the ratchet counts the spawn as a read, and the access gate, not the file check, decides who may run it"
+    },
+    "apps/omie-orders/ledger.ts::<anonymous>": {
+      "count": 1,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/restricted-turn.ts::resolveShellRaviPath": {
+      "count": 1,
+      "reason": "resolves the real path of the app binary and of `ravi` (shell `command -v ravi`) to authorize a literal call from a restricted turn: the paths come from the app manifest and the daemon's shell, not from the caller"
+    },
+    "apps/restricted-turn.ts::restrictedAppArgv": {
+      "count": 1,
+      "reason": "resolves the real path of the app binary and of `ravi` (shell `command -v ravi`) to authorize a literal call from a restricted turn: the paths come from the app manifest and the daemon's shell, not from the caller"
+    },
+    "apps/restricted-turn.ts::restrictedRaviCliArgv": {
+      "count": 2,
+      "reason": "resolves the real path of the app binary and of `ravi` (shell `command -v ravi`) to authorize a literal call from a restricted turn: the paths come from the app manifest and the daemon's shell, not from the caller"
+    },
+    "apps/router.ts::spawnExecutable": {
+      "count": 1,
+      "reason": "spawns the executable of an approved app (the manifest command, pinned by its sha for hooks, trusted for operations) with the argv the router builds; it is the access gate of `apps run` and the hook approval, not the file check, that decides who may run it"
+    },
+    "apps/scaffold.ts::deleteApp": {
+      "count": 2,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/scaffold.ts::findRepoRoot": {
+      "count": 2,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/scaffold.ts::isEmptyDir": {
+      "count": 1,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/scaffold.ts::scaffoldApp": {
+      "count": 2,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/script-operation.ts::collectScriptInput": {
+      "count": 3,
+      "reason": "walks the input folder the script operation asked for: the folder is realpath'd inside the caller's cwd and checked with assertCallerFileAccess(real, \"read\") right before the walk (script-operation.ts), symbolic links are refused, and the base is the caller's own cwd"
+    },
+    "apps/script-operation.ts::readRegularFile": {
+      "count": 1,
+      "reason": "reads the script of an installed app from its app root with O_NOFOLLOW (the root comes from the manifest record, the script name is validated); no caller path is named"
+    },
+    "apps/script-operation.ts::readScriptSource": {
+      "count": 4,
+      "reason": "reads the script of an installed app from its app root with O_NOFOLLOW (the root comes from the manifest record, the script name is validated); no caller path is named"
+    },
+    "apps/script-operation.ts::visit": {
+      "count": 2,
+      "reason": "walks the input folder the script operation asked for: the folder is realpath'd inside the caller's cwd and checked with assertCallerFileAccess(real, \"read\") right before the walk (script-operation.ts), symbolic links are refused, and the base is the caller's own cwd"
+    },
+    "apps/service.ts::childDirectories": {
+      "count": 2,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/service.ts::discoverAppRoots": {
+      "count": 1,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/service.ts::findRepoRoot": {
+      "count": 2,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/service.ts::readManifestRecord": {
+      "count": 1,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/service.ts::visit": {
+      "count": 1,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/store/index-build.ts::findAppDirs": {
+      "count": 1,
+      "reason": "`ravi apps index build|verify|sign` (terminal branch) are CLI-only operator commands (`requireOperatorTerminal`), no turn reaches them; the turn branch of `apps index sign` goes through sign-owner-command with resolveCallerPath on the file and the key (apps-store.ts:847)"
+    },
+    "apps/store/index-build.ts::read": {
+      "count": 4,
+      "reason": "`ravi apps index build|verify|sign` (terminal branch) are CLI-only operator commands (`requireOperatorTerminal`), no turn reaches them; the turn branch of `apps index sign` goes through sign-owner-command with resolveCallerPath on the file and the key (apps-store.ts:847)"
+    },
+    "apps/store/index-build.ts::readJson": {
+      "count": 2,
+      "reason": "`ravi apps index build|verify|sign` (terminal branch) are CLI-only operator commands (`requireOperatorTerminal`), no turn reaches them; the turn branch of `apps index sign` goes through sign-owner-command with resolveCallerPath on the file and the key (apps-store.ts:847)"
+    },
+    "apps/store/index-build.ts::signFile": {
+      "count": 1,
+      "reason": "`ravi apps index build|verify|sign` (terminal branch) are CLI-only operator commands (`requireOperatorTerminal`), no turn reaches them; the turn branch of `apps index sign` goes through sign-owner-command with resolveCallerPath on the file and the key (apps-store.ts:847)"
+    },
+    "apps/store/index-build.ts::verifyRepo": {
+      "count": 2,
+      "reason": "`ravi apps index build|verify|sign` (terminal branch) are CLI-only operator commands (`requireOperatorTerminal`), no turn reaches them; the turn branch of `apps index sign` goes through sign-owner-command with resolveCallerPath on the file and the key (apps-store.ts:847)"
+    },
+    "apps/store/index-build.ts::visit": {
+      "count": 3,
+      "reason": "`ravi apps index build|verify|sign` (terminal branch) are CLI-only operator commands (`requireOperatorTerminal`), no turn reaches them; the turn branch of `apps index sign` goes through sign-owner-command with resolveCallerPath on the file and the key (apps-store.ts:847)"
+    },
+    "apps/store/install.ts::activate": {
+      "count": 2,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/install.ts::checkReceiptTree": {
+      "count": 1,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/install.ts::planRollback": {
+      "count": 1,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/install.ts::prepareStagedOfficialChange": {
+      "count": 1,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/install.ts::pruneOldPackages": {
+      "count": 2,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/install.ts::pruneStagedChanges": {
+      "count": 3,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/install.ts::stageOfficialChange": {
+      "count": 1,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/install.ts::storePackage": {
+      "count": 1,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/install.ts::uninstallApp": {
+      "count": 1,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/package.ts::visit": {
+      "count": 3,
+      "reason": "walks a package folder the install already prepared: `apps install --from` passes the folder through resolveCallerPath first (apps-store.ts:420, :436)"
+    },
+    "apps/store/paths.ts::readFileIfExists": {
+      "count": 2,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/receipts.ts::isStoreInitialized": {
+      "count": 1,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/receipts.ts::listReceipts": {
+      "count": 2,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/receipts.ts::readReceipt": {
+      "count": 2,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/receipts.ts::readSideloaded": {
+      "count": 2,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/store/sign-owner-command.ts::applyAppsIndexSign": {
+      "count": 3,
+      "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
+    },
+    "apps/store/sign-owner-command.ts::buildAppsIndexSignPlan": {
+      "count": 3,
+      "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
+    },
+    "apps/store/sign-owner-command.ts::held": {
+      "count": 4,
+      "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
+    },
+    "apps/store/sign-owner-command.ts::insideKeysDir": {
+      "count": 2,
+      "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
+    },
+    "apps/store/sign-owner-command.ts::publicKeyOf": {
+      "count": 1,
+      "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
+    },
+    "apps/store/sign-owner-command.ts::readBytes": {
+      "count": 1,
+      "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
+    },
+    "apps/store/source.ts::withSourceLock": {
+      "count": 1,
+      "reason": "walks the app store layout (receipts, packages, staging, trash) built from the store root and an app id; no caller path is named"
+    },
+    "apps/trust.ts::manifestFileSha256": {
+      "count": 1,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "apps/trust.ts::readAppTrust": {
+      "count": 1,
+      "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
+    },
+    "artifacts/publish-client.ts::buildArtifactPackageManifest": {
+      "count": 1,
+      "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
+    },
+    "artifacts/publish-client.ts::listPublishSourceEntries": {
+      "count": 3,
+      "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
+    },
+    "artifacts/publish-client.ts::preparePublishTarget": {
+      "count": 3,
+      "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
+    },
+    "artifacts/publish-client.ts::sha256File": {
+      "count": 1,
+      "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
+    },
+    "artifacts/publish-client.ts::visit": {
+      "count": 2,
+      "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
+    },
+    "artifacts/store.ts::createArtifactPackage": {
+      "count": 4,
+      "reason": "ingests the file or folder an artifact points at: `ravi artifacts create --path` passes it through resolveCallerPath (resolveArtifactSourcePath, artifacts.ts:329) and the other creators (image, devin, meetings) pass a file the command itself wrote; the ledger helpers only hash and walk it"
+    },
+    "artifacts/store.ts::hashFile": {
+      "count": 1,
+      "reason": "ingests the file or folder an artifact points at: `ravi artifacts create --path` passes it through resolveCallerPath (resolveArtifactSourcePath, artifacts.ts:329) and the other creators (image, devin, meetings) pass a file the command itself wrote; the ledger helpers only hash and walk it"
+    },
+    "artifacts/store.ts::ingestFile": {
+      "count": 4,
+      "reason": "ingests the file or folder an artifact points at: `ravi artifacts create --path` passes it through resolveCallerPath (resolveArtifactSourcePath, artifacts.ts:329) and the other creators (image, devin, meetings) pass a file the command itself wrote; the ledger helpers only hash and walk it"
+    },
+    "artifacts/store.ts::visit": {
+      "count": 2,
+      "reason": "ingests the file or folder an artifact points at: `ravi artifacts create --path` passes it through resolveCallerPath (resolveArtifactSourcePath, artifacts.ts:329) and the other creators (image, devin, meetings) pass a file the command itself wrote; the ledger helpers only hash and walk it"
+    },
     "cli/commands/agents.ts::debug": {
       "count": 1,
       "reason": "the provider transcript path from the session store; not a caller path argument"

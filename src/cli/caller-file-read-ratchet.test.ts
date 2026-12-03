@@ -4,7 +4,7 @@
  * `resolveCallerPath` / `assertCallerFileAccess` (caller-cwd.ts). The scan is an AST scan that follows the VALUE inside
  * one function (see caller-file-read-scan.ts) and counts per READ, not per file: every uncovered read of a
  * caller-derived path is frozen in `caller-file-read-baseline.json` with the reason no turn reaches it, counted per
- * `<file>::<function>` (file relative to `src/`). Scope: `src/cli` (commands and their helpers) and `src/sdk` (gateway). A new uncovered read, more reads in a listed function, a stale entry (the baseline
+ * `<file>::<function>` (file relative to `src/`). Scope: `src/cli` (commands and their helpers), `src/sdk` (gateway), `src/apps` and `src/artifacts` (the helpers that handle a path a command resolved). A new uncovered read, more reads in a listed function, a stale entry (the baseline
  * must equal today's count: zero slack) or an entry without a reason fails. The baseline only goes down, with
  * `UPDATE_CALLER_READ_BASELINE=1 bun test src/cli/caller-file-read-ratchet.test.ts` (it refuses to raise a number).
  */
@@ -16,7 +16,7 @@ import { countUncovered, scanFileReads } from "./caller-file-read-scan.js";
 
 const SRC_DIR = join(import.meta.dir, "..");
 /** The directories scanned: the commands and their helpers, and the gateway that runs them in the daemon. */
-const SCAN_DIRS = ["cli", "sdk"];
+const SCAN_DIRS = ["cli", "sdk", "apps", "artifacts"];
 const BASELINE_PATH = join(import.meta.dir, "caller-file-read-baseline.json");
 
 interface Baseline {
