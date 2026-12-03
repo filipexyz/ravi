@@ -182,9 +182,8 @@ describe("app prompt hooks pinned to what was approved", () => {
     };
     await withAppPromptHooks(prompt(), { agentId: "agent-x", sessionName: "s" }, changedCommand);
     expect(t.calls).toHaveLength(0);
-    expect(String(t.traces.at(-1)?.outcome.ok === false && t.traces.at(-1)?.outcome.cause)).toContain(
-      "command changed",
-    );
+    const last = t.traces.at(-1)?.outcome;
+    expect(last?.ok === false ? last.cause : "").toContain("command changed");
 
     // What was approved still matches: it runs.
     await withAppPromptHooks(prompt(), { agentId: "agent-x", sessionName: "s" }, t.deps);
