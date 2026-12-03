@@ -250,6 +250,8 @@ function makeHealthyDeps() {
     tempDir: () => tempDir,
     statDisk: () => ({ totalBytes: 500 * 1024 ** 3, freeBytes: 200 * 1024 ** 3, deviceId: 66 }),
     probeDir: () => ({ ok: true }),
+    diskThresholds: () => ({ warnFreeBytes: 15 * 1024 ** 3, criticalFreeBytes: 5 * 1024 ** 3 }),
+    measureStorage: async () => ({ areas: [], retentionCandidates: [] }),
     probeNatsExposure: async () => natsReport(),
     probeOmniDatabaseAuth: async () => omniDbReport(),
     inspectStateDirPermissions: (path: string) => stateDirPermissions(path),
@@ -426,9 +428,9 @@ describe("inspectDoctor", () => {
     const check = report.checks.find((item) => item.id === "runtime.disk_space_low");
     expect(check?.status).toBe("pass");
     expect(check?.domain).toBe("runtime");
-    expect(check?.data?.thresholds).toMatchObject({
-      criticalFreeBytes: 1 * 1024 ** 3,
-      warnFreeBytes: 5 * 1024 ** 3,
+    expect(check?.data?.thresholds).toEqual({
+      criticalFreeBytes: 5 * 1024 ** 3,
+      warnFreeBytes: 15 * 1024 ** 3,
     });
     const targets = (check?.data?.targets ?? []) as Array<{ label: string; writeProbeOk: boolean }>;
     expect(targets.map((t) => t.label).sort()).toEqual(["cwd", "state", "temp"]);
@@ -439,11 +441,126 @@ describe("inspectDoctor", () => {
     const deps = makeHealthyDeps();
     const report = inspectDoctor({
       ...deps,
-      statDisk: () => ({ totalBytes: 100 * 1024 ** 3, freeBytes: 4 * 1024 ** 3, deviceId: 66 }),
+      statDisk: () => ({ totalBytes: 100 * 1024 ** 3, freeBytes: 10 * 1024 ** 3, deviceId: 66 }),
     });
     const check = report.checks.find((item) => item.id === "runtime.disk_space_low");
     expect(check?.status).toBe("fail");
     expect(check?.severity).toBe("warn");
+  });
+
+  it("judges free space in absolute GiB, not percent: 14 GiB free on a 460 GiB disk is a warning", () => {
+    const deps = makeHealthyDeps();
+    const report = inspectDoctor({
+      ...deps,
+      statDisk: () => ({ totalBytes: 460 * 1024 ** 3, freeBytes: 14 * 1024 ** 3, deviceId: 66 }),
+    });
+    const check = report.checks.find((item) => item.id === "runtime.disk_space_low");
+    expect(check?.severity).toBe("warn");
+    const healthy = inspectDoctor({
+      ...deps,
+      statDisk: () => ({ totalBytes: 460 * 1024 ** 3, freeBytes: 30 * 1024 ** 3, deviceId: 66 }),
+    });
+    // 93% used, 30 GiB free: above the warn band, so no warning.
+    expect(healthy.checks.find((item) => item.id === "runtime.disk_space_low")?.status).toBe("pass");
+  });
+
+  it("uses the configured bands", () => {
+    const deps = makeHealthyDeps();
+    const report = inspectDoctor({
+      ...deps,
+      diskThresholds: () => ({ warnFreeBytes: 50 * 1024 ** 3, criticalFreeBytes: 20 * 1024 ** 3 }),
+      statDisk: () => ({ totalBytes: 460 * 1024 ** 3, freeBytes: 30 * 1024 ** 3, deviceId: 66 }),
+    });
+    const check = report.checks.find((item) => item.id === "runtime.disk_space_low");
+    expect(check?.severity).toBe("warn");
+    expect(check?.data?.thresholds).toEqual({ warnFreeBytes: 50 * 1024 ** 3, criticalFreeBytes: 20 * 1024 ** 3 });
+  });
+
+  it("names what uses the disk and the dry-run retention candidates when the disk is short", () => {
+    const deps = makeHealthyDeps();
+    const report = inspectDoctor(
+      {
+        ...deps,
+        statDisk: () => ({ totalBytes: 460 * 1024 ** 3, freeBytes: 2 * 1024 ** 3, deviceId: 66 }),
+      },
+      {
+        storage: {
+          areas: [
+            { id: "updates", path: `${deps.homeDir()}/.ravi/updates`, kind: "retention", bytes: 4 * 1024 ** 3 },
+            {
+              id: "jetstream",
+              path: `${deps.homeDir()}/.ravi/jetstream`,
+              kind: "state",
+              bytes: 1024 ** 3,
+              note: "message queue; never delete",
+            },
+          ],
+          retentionCandidates: [
+            {
+              area: "tasks",
+              path: `${deps.homeDir()}/.ravi/tasks`,
+              count: 12,
+              olderThanDays: 30,
+              oldest: "2026-09-01",
+            },
+          ],
+        },
+      },
+    );
+    const check = report.checks.find((item) => item.id === "runtime.disk_space_low");
+    const storage = check?.data?.storage as {
+      areas: Array<{ id: string; path: string; kind: string }>;
+      retentionCandidates: Array<{ area: string; count: number }>;
+      deletes: string;
+    };
+    expect(storage.areas.map((area) => area.id)).toEqual(["updates", "jetstream"]);
+    expect(storage.areas[0]?.path.startsWith("~/")).toBe(true);
+    expect(storage.retentionCandidates[0]).toMatchObject({ area: "tasks", count: 12 });
+    expect(storage.deletes).toContain("nothing");
+    const finding = report.findings.find((item) => item.id === "runtime.disk_space_low");
+    expect(JSON.stringify(finding?.evidence)).toContain("dry-run, nothing deleted");
+  });
+
+  it("keeps every retention count in the evidence when many areas are measured", () => {
+    const deps = makeHealthyDeps();
+    const areas = Array.from({ length: 8 }, (_, index) => ({
+      id: `area-${index}`,
+      path: `${deps.homeDir()}/.ravi/area-${index}`,
+      kind: "retention" as const,
+      bytes: (10 - index) * 1024 ** 3,
+    }));
+    const report = inspectDoctor(
+      {
+        ...deps,
+        statDisk: () => ({ totalBytes: 460 * 1024 ** 3, freeBytes: 2 * 1024 ** 3, deviceId: 66 }),
+      },
+      {
+        storage: {
+          areas,
+          retentionCandidates: [
+            { area: "tasks", path: `${deps.homeDir()}/.ravi/tasks`, count: 12, olderThanDays: 30 },
+            { area: "jobs", path: `${deps.homeDir()}/.ravi/jobs/runs`, count: 7, olderThanDays: 14 },
+            {
+              area: "artifacts",
+              path: `${deps.homeDir()}/.ravi/artifacts/blobs`,
+              count: 5000,
+              olderThanDays: 90,
+              partial: true,
+            },
+          ],
+        },
+      },
+    );
+    const finding = report.findings.find((item) => item.id === "runtime.disk_space_low");
+    const evidence = JSON.stringify(finding?.evidence);
+    expect(finding?.evidence?.length).toBe(12);
+    expect(evidence).toContain("tasks: 12 entries");
+    expect(evidence).toContain("jobs: 7 entries");
+    expect(evidence).toContain("artifacts: at least 5000 entries");
+    expect(evidence).toContain("scan stopped early");
+    expect(evidence).toContain("area-0");
+    const check = report.checks.find((item) => item.id === "runtime.disk_space_low");
+    expect((check?.data?.storage as { areas: unknown[] } | undefined)?.areas).toHaveLength(8);
   });
 
   it("errors the disk/temp pressure check when free space is critically low", () => {

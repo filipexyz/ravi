@@ -42,6 +42,22 @@ deletes, prunes, vacuums, or cleans anything. When it reports `warn`/`error`,
 free space with an operator-approved cleanup — no automated cleanup daemon or
 self-pruning is added by this check.
 
+The bands are absolute free space on the disk that holds `~/.ravi`:
+`disk.warn_free_gib` (default 15) and `disk.critical_free_gib` (default 5),
+both set with `ravi settings set`. The same bands drive:
+
+- the owner notice (`signals.watch.disk.owner`): one direct message when the
+  disk drops into a band, another when it gets worse, and one a day while it
+  stays short; it names what uses the disk and which areas must never be
+  deleted. Marker: `signals.disk.owner_alert_at` (`{"band","day","at"}`).
+- the heavy-command guard: in the critical band, commands that write a lot
+  (`bun install`, `bun test`, `bun run test|build`, `npm|pnpm|yarn install`,
+  `git clone`, `git worktree add`, `docker build|pull`, `terraform init`,
+  `go build|test|mod download`, `cargo build`, `brew install`, `pip install`)
+  are refused in agent turns before any approval, with the free space in the
+  reason. Every other command runs as before.
+- a line in the daemon log at boot when the state disk is not `ok`.
+
 Inspect the finding first:
 
 ```bash
@@ -80,6 +96,13 @@ before and after):
 Never in scope for automated or routine cleanup: `~/.ravi/ravi.db`,
 `insights.db`, JetStream storage, artifacts, attachments, models, and agent
 working directories. Removing these loses durable operational state.
+
+Notes from 02/12/2026: `du` overstates `~/.ravi/updates/snapshots` on APFS,
+where the rollback snapshot is a clone that shares blocks with the live
+stores; removing it frees little and loses `ravi update --rollback`. Loose
+`backup-*.db` copies at the top of `~/.ravi` are state: they stay until the
+owner sets a discard date. Caches outside `~/.ravi` (bun, Homebrew, Go) are the
+first, safe place to free space.
 
 After an approved cleanup, re-run `ravi doctor --domain runtime --json` to
 confirm the finding cleared.
