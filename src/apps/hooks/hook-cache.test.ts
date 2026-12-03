@@ -297,8 +297,8 @@ describe("blocks the live runtime already read", () => {
       );
     }
     expect(sizes[0]).toBeGreaterThan(4000);
-    for (const size of sizes.slice(1)) expect(size).toBeLessThan(200);
-    expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(sizes[0]! + 9 * 200);
+    for (const size of sizes.slice(1)) expect(size).toBeLessThan(300);
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(sizes[0]! + 9 * 300);
   });
 
   it("collapses nothing and remembers nothing without a live runtime", () => {
