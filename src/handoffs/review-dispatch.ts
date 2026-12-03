@@ -285,7 +285,7 @@ export const HIGH_RISK_PATH_PATTERNS: readonly RegExp[] = [
   /nats[-_]?auth/i,
   // The review flow itself: the dispatch, the lenses, the record line, the liveness and the runtime choice.
   /(^|\/)review-[a-z-]+\.ts$/i,
-  /^(package\.json|bun\.lockb?)$/,
+  /(^|\/)(package\.json|bun\.lockb?)$/,
 ];
 
 /** A removed line that looks like a check: the PR may be taking a validation away. */
@@ -295,8 +295,12 @@ const NOT_PRODUCTION_CODE = /(\.test\.|\.spec\.|\/__tests__\/|\.md$|^docs\/|^\.r
 
 export interface ReviewedFile {
   filename: string;
+  /** Where a renamed file came from: moving a file out of a high-risk path must not make it normal. */
+  previousFilename?: string;
   status?: string;
   patch?: string | null;
+  /** Lines GitHub counts as changed; with no `patch` it says the diff exists but was not shown. */
+  changes?: number;
 }
 
 export type ReviewRisk = { level: "high" | "normal"; reasons: string[] };
@@ -315,6 +319,16 @@ export function classifyReviewRisk(files: readonly ReviewedFile[], opts: { trunc
       reasons.push(`path: ${name}`);
       continue;
     }
+    const from = file.previousFilename;
+    if (from && HIGH_RISK_PATH_PATTERNS.some((pattern) => pattern.test(from))) {
+      reasons.push(`path: ${from} (moved to ${name})`);
+      continue;
+    }
+    // GitHub leaves the patch out of a large or binary diff: a change nobody can read here is not shown to be safe.
+    if (!file.patch && (file.changes ?? 0) > 0) {
+      reasons.push(`diff not shown: ${name}`);
+      continue;
+    }
     const removed = (file.patch ?? "").split("\n").some((line) => REMOVED_VALIDATION.test(line));
     if (removed) reasons.push(`validation removed: ${name}`);
   }
@@ -323,13 +337,25 @@ export function classifyReviewRisk(files: readonly ReviewedFile[], opts: { trunc
 }
 
 const pullFilesSchema = z.array(
-  z.object({ filename: z.string(), status: z.string().optional(), patch: z.string().nullable().optional() }),
+  z.object({
+    filename: z.string(),
+    previous_filename: z.string().optional(),
+    status: z.string().optional(),
+    patch: z.string().nullable().optional(),
+    changes: z.number().optional(),
+  }),
 );
 
 /** Reads the changed files of the PR (first 100) and classifies it. A failed read is the caller's to decide. */
 export async function readReviewRisk(target: ReviewTarget, read: GithubRead): Promise<ReviewRisk> {
   const files = pullFilesSchema.parse(await read(`repos/${target.repo}/pulls/${target.pr}/files?per_page=100`));
-  return classifyReviewRisk(files, { truncated: files.length >= 100 });
+  return classifyReviewRisk(
+    files.map(({ previous_filename, ...file }) => ({
+      ...file,
+      ...(previous_filename ? { previousFilename: previous_filename } : {}),
+    })),
+    { truncated: files.length >= 100 },
+  );
 }
 
 /**

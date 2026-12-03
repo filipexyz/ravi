@@ -181,6 +181,27 @@ export interface ReviewLivenessResult {
   failures: number;
 }
 
+/** Ticks in a row a reviewer's turn could not be interrupted, per thread; the parent hears of it once. */
+const stopFailures = new Map<string, number>();
+export const REVIEW_STOP_FAILURES_BEFORE_NOTICE = 3;
+
+async function stopReplaced<R extends ReviewThreadRecord>(ports: ReviewLivenessPorts<R>, record: R): Promise<void> {
+  try {
+    await ports.stop(record);
+    stopFailures.delete(record.requestId);
+  } catch (error) {
+    const count = (stopFailures.get(record.requestId) ?? 0) + 1;
+    stopFailures.set(record.requestId, count);
+    if (count === REVIEW_STOP_FAILURES_BEFORE_NOTICE) {
+      await ports.notifyParent(
+        record,
+        `A revisão ${reviewIdentity(record.initialPrompt) ?? record.requestId} não responde e não consegui interromper o turno dela em ${count} tentativas seguidas (${error instanceof Error ? error.message : String(error)}). Não abri outra para não rodar duas; decida: interrompa a thread à mão ou despache outra revisão.`,
+      );
+    }
+    throw error;
+  }
+}
+
 export function buildFallbackBrief(
   prompt: string,
   input: { cause: string; from: string; to: string; origin: string },
@@ -228,7 +249,7 @@ export async function reconcileReviewLiveness<R extends ReviewThreadRecord>(
       if (provider && provider !== "claude") ports.recordHealth(provider, false, `${kind}: ${liveness.cause}`, now);
       // The replaced reviewer stops first: a thread closed while its turn still runs would work beside its replacement.
       // A stop that fails leaves everything as it is for the next tick; nothing is reopened beside a live turn.
-      await ports.stop(record);
+      await stopReplaced(ports, record);
 
       const from = `${provider ?? "claude"}/${record.modelOverride ?? "default"}`;
       if (kind === "smoke") {

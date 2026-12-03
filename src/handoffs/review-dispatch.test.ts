@@ -206,6 +206,7 @@ describe("review by lenses", () => {
       "src/security/redact.ts",
       "src/policy/engine.ts",
       "src/nats-auth.ts",
+      "packages/ravi-os-sdk/package.json",
       "src/handoffs/review-dispatch.ts",
       "src/handoffs/review-liveness.ts",
     ])
@@ -219,6 +220,19 @@ describe("review by lenses", () => {
       "src/handoffs/service.ts",
     ])
       expect(high(name).level, name).toBe("normal");
+    // A file moved out of a high-risk path is judged by where it came from too, and a change GitHub did not show
+    // (no patch although lines changed) is not shown to be safe; a file with no change to show stays normal.
+    const moved = classifyReviewRisk([
+      { filename: "src/util/core.ts", previousFilename: "src/permissions/core.ts", status: "renamed" },
+    ]);
+    expect(moved.level).toBe("high");
+    expect(moved.reasons[0]).toContain("moved to src/util/core.ts");
+    const hidden = classifyReviewRisk([
+      { filename: "src/util/big.ts", status: "modified", patch: null, changes: 4000 },
+    ]);
+    expect(hidden).toMatchObject({ level: "high", reasons: ["diff not shown: src/util/big.ts"] });
+    expect(classifyReviewRisk([{ filename: "src/util/img.png", status: "added", changes: 0 }]).level).toBe("normal");
+    expect(classifyReviewRisk([{ filename: "src/util/small.ts", patch: "@@\n+x", changes: 1 }]).level).toBe("normal");
     expect(classifyReviewRisk([]).level).toBe("normal");
     expect(HIGH_RISK_PATH_PATTERNS.length).toBeGreaterThan(10);
   });
@@ -262,6 +276,15 @@ describe("review by lenses", () => {
     });
     expect(calls).toEqual(["repos/filipexyz/ravi/pulls/938/files?per_page=100"]);
     expect(risk).toEqual({ level: "high", reasons: ["more files than the list shows"] });
+    // The API's own field names reach the classifier: a rename from a high-risk path and a diff GitHub did not show.
+    const fromApi = await readReviewRisk(TARGET, async () => [
+      { filename: "src/util/core.ts", previous_filename: "src/permissions/core.ts", status: "renamed", changes: 0 },
+    ]);
+    expect(fromApi.level).toBe("high");
+    const unseen = await readReviewRisk(TARGET, async () => [
+      { filename: "src/util/big.ts", status: "modified", changes: 900 },
+    ]);
+    expect(unseen.reasons).toEqual(["diff not shown: src/util/big.ts"]);
     expect((await readReviewRisk(TARGET, async () => [{ filename: "docs/a.md" }])).level).toBe("normal");
     // An odd payload is the caller's to handle: it must not read as a clean PR.
     await expect(readReviewRisk(TARGET, async () => ({ message: "Not Found" }))).rejects.toThrow();

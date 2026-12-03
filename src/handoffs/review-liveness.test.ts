@@ -466,6 +466,34 @@ describe("review liveness reconciliation (full cycle with a fake provider)", () 
     expect(w.log.order).toEqual([]);
   });
 
+  it("a reviewer that cannot be stopped for three ticks in a row is reported to the parent once, never reopened", async () => {
+    const stuck = record();
+    const w = world([stuck], { [stuck.requestId]: evidence() });
+    let attempts = 0;
+    w.ports.stop = async () => {
+      attempts++;
+      throw new Error("RUNTIME_CONTROL_FAILED");
+    };
+    for (let tick = 0; tick < 5; tick++) await reconcileReviewLiveness(w.ports);
+    expect(attempts).toBe(5);
+    expect(w.log.notices).toHaveLength(1);
+    expect(w.log.notices[0]).toContain("3 tentativas");
+    expect(w.log.notices[0]).toContain("RUNTIME_CONTROL_FAILED");
+    expect(w.log.opened).toHaveLength(0);
+  });
+
+  it("a stop that works resets the count: two failures, a success and two more failures notify nobody", async () => {
+    const flaky = record();
+    const w = world([flaky], { [flaky.requestId]: evidence() });
+    w.ports.listLive = () => [flaky];
+    const outcomes = [false, false, true, false, false];
+    w.ports.stop = async () => {
+      if (!outcomes.shift()) throw new Error("RUNTIME_CONTROL_FAILED");
+    };
+    for (let tick = 0; tick < 5; tick++) await reconcileReviewLiveness(w.ports);
+    expect(w.log.notices.filter((n) => n.includes("3 tentativas"))).toHaveLength(0);
+  });
+
   it("one broken thread does not stop the pass", async () => {
     const a = record();
     const b = record({ initialPrompt: prompt("SEGURANÇA") });
