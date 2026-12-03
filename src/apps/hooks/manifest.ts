@@ -166,6 +166,24 @@ export function toolAfterMatches(hook: AppToolAfterHookDeclaration, names: reado
   );
 }
 
+/** The command the prompt hook runs, as written in the manifest (trimmed), or "" when it declares none. */
+export function promptHookCommand(record: RaviAppManifestRecord): string {
+  const hook = promptHookOf(record);
+  const operations = record.manifest?.operations;
+  if (!hook || !isObject(operations)) return "";
+  const operation = operations[hook.operation];
+  return isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
+}
+
+/** The command the toolAfter hook runs, as written in the manifest (trimmed), or "" when it declares none. */
+export function toolAfterHookCommand(record: RaviAppManifestRecord): string {
+  const hook = toolAfterHookOf(record);
+  const operations = record.manifest?.operations;
+  if (!hook || !isObject(operations)) return "";
+  const operation = operations[hook.operation];
+  return isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
+}
+
 /** Whether `operationId` is reserved for one of the app's hooks: it never runs as `ravi <app> <op>`. */
 export function isAppHookOperation(record: RaviAppManifestRecord, operationId: string): boolean {
   const hooks = record.manifest?.hooks;

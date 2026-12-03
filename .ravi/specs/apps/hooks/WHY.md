@@ -6,7 +6,8 @@ the app write those rules from code and live state, per turn, in any context whe
 
 The operator decided (02/12/2026, 17:44Z) that apps are trusted and may inject anything, external contacts included;
 the rules live in the app. The core therefore does not filter the text. It only bounds time and size so a hook never
-takes a turn down, marks the real blocks with a per-turn nonce so a person cannot impersonate an app, and keeps every
+takes a turn down, marks the real blocks with a per-turn nonce (8 random bytes, never sent to the app nor shown before the turn) so a
+person or an app cannot impersonate a block or close one early, and keeps every
 block in the trace so the operator can see what the app did.
 
 Switching a hook on hands every conversation of that agent to the app's code, so it is the operator's call: the

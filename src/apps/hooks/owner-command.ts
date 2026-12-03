@@ -12,7 +12,7 @@ import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/typ
 import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
 import { enableAppHook, isAppHookEnabled } from "./bindings.js";
-import { promptHookOf, toolAfterHookOf } from "./manifest.js";
+import { promptHookCommand, promptHookOf, toolAfterHookCommand, toolAfterHookOf } from "./manifest.js";
 import type { AppHookName } from "./types.js";
 
 export const APPS_HOOKS_ON_COMMAND = "apps.hooks.on";
@@ -68,7 +68,6 @@ export function resolveHookTarget(
       `Declare hooks.${hookName} in ${record.path} and check it with: ravi apps check ${record.id}`,
     );
   }
-  const operations = record.manifest.operations as Record<string, { command?: string }> | undefined;
   return {
     appId: record.manifest.id,
     agentId: agent,
@@ -77,7 +76,7 @@ export function resolveHookTarget(
     operation: hook.operation,
     /** `toolAfter` only: the tools the app asked to see; empty means every tool. */
     tools: "tools" in hook ? [...hook.tools] : ([] as string[]),
-    command: operations?.[hook.operation]?.command?.trim() ?? "",
+    command: hookName === "toolAfter" ? toolAfterHookCommand(record) : promptHookCommand(record),
     manifestPath: record.path,
     manifestSha256: manifestFileSha256(record.path),
   };
@@ -180,7 +179,10 @@ registerOwnerCommand({
   },
   held(plan) {
     const hook = normalizeHookName(typeof plan.pins.hook === "string" ? plan.pins.hook : undefined) ?? "prompt";
-    return isAppHookEnabled(String(plan.pins.app), String(plan.pins.agent), hook);
+    return isAppHookEnabled(String(plan.pins.app), String(plan.pins.agent), hook, {
+      manifestSha256: String(plan.pins.manifestSha256 ?? ""),
+      command: String(plan.pins.command ?? ""),
+    });
   },
   apply(plan) {
     const hook = normalizeHookName(typeof plan.pins.hook === "string" ? plan.pins.hook : undefined);
@@ -206,6 +208,7 @@ registerOwnerCommand({
       hook,
       enabledBy: "owner",
       manifestSha256: now.manifestSha256,
+      command: now.command,
     });
     return { changed };
   },

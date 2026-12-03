@@ -52,7 +52,7 @@ export type AppHookFailureCode =
   | "APP_HOOK_OUTPUT_INVALID"
   | "APP_HOOK_OUTPUT_TOO_LARGE"
   | "APP_HOOK_SPAWN_FAILED"
-  /** `toolAfter`: the manifest on disk is not the one the owner approved; nothing ran. */
+  /** The manifest or the hook's command changed after the hook was switched on: it waits for a new approval. */
   | "APP_HOOK_MANIFEST_CHANGED"
   /** `toolAfter`: too many runs of this app were still going; this call was not handed over. */
   | "APP_HOOK_DROPPED";

@@ -11,10 +11,14 @@ export interface AppHookBinding {
   readonly agentId: string;
   readonly hook: AppHookName;
   readonly enabledAt: number;
-  /** Who switched it on: `operator` (terminal) or `owner:<contact id>` (approved request). */
+  /** Who switched it on: `operator` (the operator's terminal) or `owner` (a request the installation owner approved). */
   readonly enabledBy: string;
-  /** sha256 of the manifest file the operator or owner approved; null on a binding made before the pin existed. */
-  readonly manifestSha256: string | null;
+  /**
+   * What was approved: the sha256 of the manifest file and the hook's command at that moment. The turn runs the hook
+   * only while both still match; any edit of the manifest or of the command waits for a new approval.
+   */
+  readonly manifestSha256: string;
+  readonly command: string;
 }
 
 interface BindingRow {
@@ -23,7 +27,8 @@ interface BindingRow {
   hook: string;
   enabled_at: number;
   enabled_by: string;
-  manifest_sha256: string | null;
+  manifest_sha256: string;
+  command: string;
 }
 
 function ensureTable(): void {
@@ -35,13 +40,18 @@ function ensureTable(): void {
         hook TEXT NOT NULL,
         enabled_at INTEGER NOT NULL,
         enabled_by TEXT NOT NULL,
+        manifest_sha256 TEXT NOT NULL DEFAULT '',
+        command TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (app_id, agent_id, hook)
       )`,
     )
     .run();
+  // A table from before the pins: a row with no pins matches no manifest, so it waits for a new approval.
   const columns = getDb().prepare("PRAGMA table_info(app_hook_bindings)").all() as Array<{ name: string }>;
-  if (!columns.some((column) => column.name === "manifest_sha256")) {
-    getDb().prepare("ALTER TABLE app_hook_bindings ADD COLUMN manifest_sha256 TEXT").run();
+  for (const column of ["manifest_sha256", "command"]) {
+    if (!columns.some((existing) => existing.name === column)) {
+      getDb().prepare(`ALTER TABLE app_hook_bindings ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`).run();
+    }
   }
 }
 
@@ -52,35 +62,46 @@ function toBinding(row: BindingRow): AppHookBinding {
     hook: row.hook as AppHookName,
     enabledAt: row.enabled_at,
     enabledBy: row.enabled_by,
-    manifestSha256: row.manifest_sha256 ?? null,
+    manifestSha256: row.manifest_sha256,
+    command: row.command,
   };
 }
 
 /**
- * Switches the hook on; true when it was off. `manifestSha256` is the manifest the approval was given for: a hook that
- * reads it at run time (`toolAfter`) runs only while the file on disk still has this hash. Switching on again over a
- * hook that is already on re-pins it to the manifest approved now.
+ * Switches the hook on, pinned to the manifest's sha256 and the hook's command; true when it was off or pinned to
+ * something else (a new approval after the app changed).
  */
 export function enableAppHook(input: {
   appId: string;
   agentId: string;
   hook: AppHookName;
   enabledBy: string;
-  manifestSha256?: string;
+  manifestSha256: string;
+  command: string;
   now?: number;
 }): boolean {
   ensureTable();
-  const pin = input.manifestSha256 ?? null;
-  const wasOn = isAppHookEnabled(input.appId, input.agentId, input.hook);
-  getDb()
+  const result = getDb()
     .prepare(
-      `INSERT INTO app_hook_bindings (app_id, agent_id, hook, enabled_at, enabled_by, manifest_sha256)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (app_id, agent_id, hook) DO UPDATE SET manifest_sha256 = excluded.manifest_sha256
-       WHERE excluded.manifest_sha256 IS NOT NULL`,
+      `INSERT INTO app_hook_bindings (app_id, agent_id, hook, enabled_at, enabled_by, manifest_sha256, command)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (app_id, agent_id, hook) DO UPDATE SET
+         enabled_at = excluded.enabled_at,
+         enabled_by = excluded.enabled_by,
+         manifest_sha256 = excluded.manifest_sha256,
+         command = excluded.command
+       WHERE manifest_sha256 <> excluded.manifest_sha256 OR command <> excluded.command`,
     )
-    .run(input.appId, input.agentId, input.hook, input.now ?? Date.now(), input.enabledBy, pin);
-  return !wasOn;
+    .run(
+      input.appId,
+      input.agentId,
+      input.hook,
+      input.now ?? Date.now(),
+      input.enabledBy,
+      input.manifestSha256,
+      input.command,
+    );
+  return Number(result.changes) > 0;
 }
 
 /** Switches hooks off: one agent or every agent, one hook or all of them. Returns how many were on. */
@@ -102,13 +123,19 @@ export function disableAppHooks(input: { appId: string; agentId?: string; hook?:
   return Number(result.changes);
 }
 
-export function isAppHookEnabled(appId: string, agentId: string, hook: AppHookName): boolean {
+/** Whether the hook is on; with `pins`, only when it is on for exactly that manifest and command. */
+export function isAppHookEnabled(
+  appId: string,
+  agentId: string,
+  hook: AppHookName,
+  pins?: { manifestSha256: string; command: string },
+): boolean {
   ensureTable();
-  return Boolean(
-    getDb()
-      .prepare("SELECT 1 FROM app_hook_bindings WHERE app_id = ? AND agent_id = ? AND hook = ?")
-      .get(appId, agentId, hook),
-  );
+  const row = getDb()
+    .prepare("SELECT manifest_sha256, command FROM app_hook_bindings WHERE app_id = ? AND agent_id = ? AND hook = ?")
+    .get(appId, agentId, hook) as Pick<BindingRow, "manifest_sha256" | "command"> | undefined;
+  if (!row) return false;
+  return !pins || (row.manifest_sha256 === pins.manifestSha256 && row.command === pins.command);
 }
 
 /** The hooks on for one agent, or every binding. */
@@ -126,7 +153,7 @@ export function listAppHookBindings(filter: { agentId?: string; appId?: string }
   }
   const rows = getDb()
     .prepare(
-      `SELECT app_id, agent_id, hook, enabled_at, enabled_by, manifest_sha256 FROM app_hook_bindings
+      `SELECT app_id, agent_id, hook, enabled_at, enabled_by, manifest_sha256, command FROM app_hook_bindings
        ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
        ORDER BY app_id, agent_id, hook`,
     )

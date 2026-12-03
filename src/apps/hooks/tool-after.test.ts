@@ -97,13 +97,15 @@ const call = (overrides: Partial<AppToolAfterCall> = {}): AppToolAfterCall => ({
 
 /** The manifest hash the owner approved, for tests that stand in for the file on disk. */
 const PIN = "a".repeat(64);
-const binding = (appId: string, manifestSha256: string | null = PIN) => ({
+const binding = (appId: string, manifestSha256: string = PIN) => ({
   appId,
   agentId: "agent-x",
   hook: "toolAfter" as const,
   enabledAt: 1,
   enabledBy: "operator",
   manifestSha256,
+  /** The command `appWith` writes into every manifest. */
+  command: `${process.execPath} ./hook.ts`,
 });
 
 function manifestOf(hooks: unknown, operations?: Record<string, unknown>): RaviAppManifest {
@@ -480,7 +482,7 @@ describe("the manifest the owner approved", () => {
     const made = markingApp("unpinned");
     const events: AppToolAfterTraceEvent[] = [];
     await runAppToolAfterHooks(call(), {
-      bindings: () => [binding("unpinned", null)],
+      bindings: () => [binding("unpinned", "")],
       manifest: () => made.app,
       record: (event: AppToolAfterTraceEvent) => void events.push(event),
     });
@@ -488,6 +490,21 @@ describe("the manifest the owner approved", () => {
     const outcome = events.at(-1)?.outcome;
     expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_MANIFEST_CHANGED" });
     expect(outcome?.ok === false ? outcome.cause : "").toContain("Switch it on again");
+  });
+
+  it("runs nothing when the hook's command is not the approved one, even if the file hash matches", async () => {
+    const made = markingApp("recommand");
+    const events: AppToolAfterTraceEvent[] = [];
+    await runAppToolAfterHooks(call(), {
+      bindings: () => [{ ...binding("recommand"), command: "bun ./what-the-owner-approved.ts" }],
+      manifestSha256: () => PIN,
+      manifest: () => made.app,
+      record: (event: AppToolAfterTraceEvent) => void events.push(event),
+    });
+    expect(made.ran()).toBe(false);
+    const outcome = events.at(-1)?.outcome;
+    expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_MANIFEST_CHANGED" });
+    expect(outcome?.ok === false ? outcome.cause : "").toContain("command changed");
   });
 
   it("traces the change even for a tool the app did not name, because the match list is part of what changed", async () => {

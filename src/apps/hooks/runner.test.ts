@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { RaviAppManifestRecord } from "../types.js";
 import { parsePromptHookResponse, runAppPromptHook } from "./runner.js";
 import {
@@ -111,29 +111,44 @@ describe("app prompt hook runner", () => {
     expect(outcome).toMatchObject({ ok: false, code: "APP_HOOK_OUTPUT_TOO_LARGE" });
   });
 
-  it("never hands the child the turn's context key or a secret-looking variable", async () => {
+  it("hands the child only the allowlisted environment, never a secret or a RAVI_* variable", async () => {
+    // The hook dumps its whole environment; the daemon's is full of secrets that must not pass.
     const app = appWith(`
-      const keys = Object.keys(process.env).filter((key) => key.startsWith("RAVI_") || key.includes("TOKEN") || key === "PATH");
-      process.stdout.write(JSON.stringify({ schema: "${APP_HOOK_PROMPT_RESPONSE_SCHEMA}", blocks: [{ name: "env", text: keys.sort().join(",") }] }));
+      process.stdout.write(JSON.stringify({ schema: "${APP_HOOK_PROMPT_RESPONSE_SCHEMA}", blocks: [{ name: "env", text: JSON.stringify(process.env) }] }));
     `);
     const outcome = await runAppPromptHook(app, hook(), request, {
       env: {
         PATH: process.env.PATH,
+        LANG: "pt_BR.UTF-8",
+        LC_ALL: "pt_BR.UTF-8",
+        TZ: "America/Sao_Paulo",
+        HOME: "/Users/operator",
         RAVI_CONTEXT_KEY: "rctx_should_not_pass",
         RAVI_SESSION_KEY: "agent:x:main",
+        RAVI_STATE_DIR: "/Users/operator/.ravi",
         SLACK_BOT_TOKEN: "xoxb-not-for-you",
-        RAVI_STATE_DIR: "/tmp/state",
+        SSH_PRIVATE_KEY: "-----BEGIN fake",
+        SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+        AWS_ACCESS_KEY_ID: "AKIAFAKE",
+        AWS_SECRET_ACCESS_KEY: "fake",
+        DATABASE_URL: "postgres://user:pass@db/x",
+        PGPASSWORD: "fake",
+        GITHUB_PAT: "ghp_fake",
+        STRIPE_SK: "sk_fake",
+        SLACK_SIGNING_KEY: "fake",
+        NODE_OPTIONS: "--require /tmp/evil.js",
+        CLAUDE_CODE_OAUTH_TOKEN: "fake",
       },
     });
     expect(outcome.ok).toBe(true);
-    if (outcome.ok) {
-      const seen = outcome.blocks[0]?.text.split(",") ?? [];
-      expect(seen).toContain("PATH");
-      expect(seen).toContain("RAVI_STATE_DIR");
-      expect(seen).not.toContain("RAVI_CONTEXT_KEY");
-      expect(seen).not.toContain("RAVI_SESSION_KEY");
-      expect(seen).not.toContain("SLACK_BOT_TOKEN");
-    }
+    if (!outcome.ok) return;
+    const seen = JSON.parse(outcome.blocks[0]?.text ?? "{}") as Record<string, string>;
+    // Bun may add its own variables to a child; none of them comes from the daemon's environment above.
+    const fromDaemon = Object.keys(seen).filter((key) => !key.startsWith("BUN_") && key !== "_");
+    expect(fromDaemon.sort()).toEqual(["HOME", "LANG", "LC_ALL", "PATH", "TZ"]);
+    expect(seen.HOME).toBe(dirname(app.path));
+    expect(JSON.stringify(seen)).not.toContain("fake");
+    expect(JSON.stringify(seen)).not.toContain("rctx_");
   });
 
   it("reports a command that cannot start", async () => {

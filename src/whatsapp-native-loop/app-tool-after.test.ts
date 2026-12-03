@@ -134,6 +134,7 @@ beforeAll(async () => {
       hook: "toolAfter",
       enabledBy: "operator",
       manifestSha256: manifestFileSha256(join(appDir, "ravi.app.json")),
+      command: `${process.execPath} ./hook.ts`,
     });
     booted.agent.steps.push({
       marker: "RODA-A-FERRAMENTA",

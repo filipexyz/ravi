@@ -16,7 +16,7 @@ import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
-import { toolAfterHookOf, toolAfterMatches } from "./manifest.js";
+import { toolAfterHookCommand, toolAfterHookOf, toolAfterMatches } from "./manifest.js";
 import { appHookErrorCause, runAppToolAfterHook } from "./runner.js";
 import {
   APP_TOOL_AFTER_MAX_IN_FLIGHT,
@@ -295,7 +295,8 @@ export async function runAppToolAfterHooks(call: AppToolAfterCall, deps: AppTool
       // The owner approved one manifest; what runs is whatever the file says now. A hook runs only while the file is the
       // approved one (the sha256 pinned when it was switched on), whichever tool this is: a changed `match` or `command`
       // is exactly what the approval did not cover.
-      const pinned = bindings.find((binding) => binding.appId === appId)?.manifestSha256 ?? null;
+      const binding = bindings.find((candidate) => candidate.appId === appId);
+      const pinned = binding?.manifestSha256 || null;
       let live: string | null = null;
       try {
         live = (deps.manifestSha256 ?? ((record: RaviAppManifestRecord) => manifestFileSha256(record.path)))(app);
@@ -305,6 +306,17 @@ export async function runAppToolAfterHooks(call: AppToolAfterCall, deps: AppTool
           failure(
             "APP_HOOK_MANIFEST_CHANGED",
             `the manifest could not be read to compare it with the approved one (${appHookErrorCause(error, "apps.hooks.tool-after.pin")}); nothing ran. Ask again: ravi apps hooks on ${appId} --agent ${call.agentId} --hook tool-after.`,
+            Math.max(0, now() - startedAt),
+          ),
+        );
+        return;
+      }
+      if (pinned && pinned === live && binding && toolAfterHookCommand(app) !== binding.command) {
+        emit(
+          app.version,
+          failure(
+            "APP_HOOK_MANIFEST_CHANGED",
+            `the hook's command changed after the hook was switched on; nothing ran. Ask again so the owner sees the current one: ravi apps hooks on ${appId} --agent ${call.agentId} --hook tool-after.`,
             Math.max(0, now() - startedAt),
           ),
         );
