@@ -59,6 +59,8 @@ export interface AppToolCall {
   readonly canonical: string;
   readonly input: Record<string, unknown>;
   readonly callId?: string | null;
+  /** Other names of the same tool (Grok's aliases): an app that matches any of them sees the call. */
+  readonly aliases?: readonly string[];
 }
 
 /** What the chain decided for one call. `modify` carries the final input and the apps that changed it. */
@@ -185,7 +187,12 @@ function recordTrace(event: AppToolHookTraceEvent): void {
 }
 
 /** The apps whose tool-before hook is on for the agent and wants `canonical`, in chain order. */
-function chainFor(agentId: string, canonical: string, deps: AppToolBeforeDeps): ChainEntry[] {
+function chainFor(
+  agentId: string,
+  canonical: string,
+  deps: AppToolBeforeDeps,
+  aliases: readonly string[] = [],
+): ChainEntry[] {
   let bindings: AppHookBinding[];
   try {
     bindings = (deps.bindings ?? ((id: string) => listAppHookBindings({ agentId: id })))(agentId).filter(
@@ -207,7 +214,7 @@ function chainFor(agentId: string, canonical: string, deps: AppToolBeforeDeps): 
       continue;
     }
     const hook = toolBeforeHookOf(app);
-    if (!hook || !toolBeforeMatches(hook, canonical)) continue;
+    if (!hook || ![canonical, ...aliases].some((name) => toolBeforeMatches(hook, name))) continue;
     entries.push({
       appId,
       app,
@@ -246,7 +253,7 @@ export async function runAppToolBeforeChain(
   call: AppToolCall,
   deps: AppToolBeforeDeps = {},
 ): Promise<AppToolChainResult> {
-  const chain = chainFor(ctx.agentId, call.canonical, deps);
+  const chain = chainFor(ctx.agentId, call.canonical, deps, call.aliases ?? []);
   if (chain.length === 0) return { kind: "none" };
 
   let sessionKey: string | null = null;

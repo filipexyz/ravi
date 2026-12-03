@@ -355,6 +355,20 @@ describe("tool-before chain", () => {
     }
   });
 
+  it("an app that names another name of the same tool (an alias) sees the call", async () => {
+    const run = deps(["onlyread"], { onlyread: { ok: true, decision: { decision: "block", reason: "x" }, ms: 1 } });
+    const call = { name: "ListDir", canonical: "ListDir", input: { path: "." } };
+    expect(await runAppToolBeforeChain({ agentId: "agent-x", sessionName: "s" }, call, run.deps)).toEqual({
+      kind: "none",
+    });
+    const result = await runAppToolBeforeChain(
+      { agentId: "agent-x", sessionName: "s" },
+      { ...call, aliases: ["Read"] },
+      run.deps,
+    );
+    expect(result).toMatchObject({ kind: "block", appId: "onlyread" });
+  });
+
   it("an app whose match does not want the tool is not called; none when nobody wants it", async () => {
     const run = deps(["onlyread"], { onlyread: { ok: true, decision: { decision: "block", reason: "x" }, ms: 1 } });
     const result = await runAppToolBeforeChain(

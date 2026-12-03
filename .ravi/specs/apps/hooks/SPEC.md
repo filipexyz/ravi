@@ -54,7 +54,13 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   string, not the contents of the script it runs: an edit of that script is the app's, which is trusted). On every turn the
   runtime MUST compare both with the app on disk; if either changed, the hook MUST NOT run (`APP_HOOK_MANIFEST_CHANGED`,
   with the unavailable line and the trace) until it is switched on again. A new approval re-pins the binding.
-- `ravi apps hooks off` only takes power away: it MUST apply at once, from anywhere, without approval.
+- `ravi apps hooks off` of a prompt hook only takes power away: it MUST apply at once, from anywhere, without approval.
+  A tool-before hook may be blocking calls, so switching it off can give the agent back what the app refused: from the
+  operator's terminal it applies at once; from a turn (the agent, or a contact steering it) it MUST NOT remove the
+  binding: `--hook tool-before --execute` asks the installation owner (`owner-command` `apps.hooks.off`, card naming
+  the app and the agents, and saying the agent goes back to what the app refused); approving removes only the agents
+  shown. Without `--hook` from a turn, while a tool-before binding is in scope, it is refused with
+  `APP_HOOK_OFF_NEEDS_OWNER`.
 - The runtime MUST run the prompt hook once per prompt in the session dispatcher, right after the Knowledge preamble,
   with every app on for the agent in parallel. A restart replay (`_daemonRestartResume`) and a stash drain
   (`_resumeStashedMessages`) MUST NOT run the hooks again; `_appHookPreamble` marks a prompt whose hooks already ran.
@@ -127,7 +133,9 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   cannot run a changed input on that call MUST refuse it with a text saying so, never run the original.
 - Per provider: Claude runs the chain in a PreToolUse hook after Ravi's own and returns `updatedInput` (a change to
   `AskUserQuestion` or `ExitPlanMode`, whose input Ravi rewrites itself, is refused); Pi rewrites a shell command and
-  refuses a change to any other field of the call; Codex and Grok refuse a change; host dynamic tools (`mcp_call` of Codex, Pi and Grok) rewrite the arguments.
+  refuses a change to any other field of the call; Codex and Grok refuse a change; host dynamic tools (`mcp_call` of Codex, Pi and Grok) rewrite the arguments; the chain runs for them once, in the
+  host's executor (Pi's permission check of a dynamic tool does not run it). Grok asks under several names: the chain
+  runs once, and an app whose `match.tools` names any alias of the tool sees the call.
 - An app hook MUST NOT turn off any of Ravi's own checks or rewrites. On Claude the checks (Pages link guard, tool
   permission, shell guard) run in their own hooks over the model's input and again over an input the app changed.
   Hooks' `updatedInput` do not compose, so while an app wants a tool Ravi's rewrites of it run inside the app hook:

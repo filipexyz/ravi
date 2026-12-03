@@ -3,7 +3,13 @@ import { z } from "zod";
 import { throwRaviAppContractError } from "../../apps/error-contract.js";
 import { disableAppHooks, enableAppHook, listAppHookBindings } from "../../apps/hooks/bindings.js";
 import { declaredHookNames, promptHookOf, toolBeforeHookOf } from "../../apps/hooks/manifest.js";
-import { AppHookPlanError, buildAppHooksOnPlan, resolveAppHookTarget } from "../../apps/hooks/owner-command.js";
+import {
+  AppHookPlanError,
+  buildAppHooksOffPlan,
+  buildAppHooksOnPlan,
+  resolveAppHookTarget,
+  toolBeforeBindingsInScope,
+} from "../../apps/hooks/owner-command.js";
 import { APP_HOOK_NAMES, type AppHookName } from "../../apps/hooks/types.js";
 import { discoverAppManifests, normalizeAppId } from "../../apps/service.js";
 import { RaviAppError } from "../../apps/types.js";
@@ -232,22 +238,56 @@ export class AppsHooksCommands {
   @Command({
     name: "off",
     description:
-      "Switch an app's hooks off (one agent or all). It only takes power away, so it applies at once from anywhere",
+      "Switch an app's hooks off (one agent or all). A prompt hook only takes power away and goes off at once from anywhere; a tool-before hook may be blocking calls, so from a turn it asks the installation owner",
   })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "hooks.off", risk: "low" })
   @Returns(
-    z.object({ app: z.string(), agent: z.string().nullable(), hook: z.string().nullable(), removed: z.number() }),
+    z.union([
+      z.object({ app: z.string(), agent: z.string().nullable(), hook: z.string().nullable(), removed: z.number() }),
+      ownerCommandRequestReturnSchema,
+    ]),
   )
-  off(
+  async off(
     @Arg("app", { description: "App id" }) appId: string,
     @Option({ flags: "--agent <id>", description: "Only this agent (default: every agent)" }) agent?: string,
     @Option({ flags: "--hook <name>", description: "Only this hook (default: every hook)" }) hook?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({
+      flags: "--execute",
+      description:
+        "From a turn, send the request to switch a tool-before hook off to the owner. Without it, prints the plan and exits 3",
+    })
+    execute?: boolean,
   ) {
     const op = "apps hooks off";
     const hookName = parseHook(op, hook, asJson);
     const id = normalizeAppId(appId);
     const agentId = agent?.trim() || undefined;
+    if (hasRuntimeInvocationContext() && hookName !== "prompt" && toolBeforeBindingsInScope(id, agentId).length > 0) {
+      // A tool-before hook may be blocking calls: from a turn, switching it off is the owner's call (spec apps/hooks).
+      if (hookName === undefined) {
+        contractFail(
+          op,
+          "APP_HOOK_OFF_NEEDS_OWNER",
+          `The tool-before hook of ${id} is on${agentId ? ` for ${agentId}` : ""}; from a turn it is not switched off together with the prompt hook.`,
+          {
+            asJson,
+            exitCode: CONTRACT_EXIT_POLICY,
+            diagnostic: errorDiagnostic("tool-before off from a turn needs the owner", { operation: op }),
+            details: {
+              suggestedAction: `Pass --hook prompt to switch the prompt hook off now, or --hook tool-before --execute to ask the installation owner on their channel.`,
+            },
+          },
+        );
+      }
+      let plan: ReturnType<typeof buildAppHooksOffPlan>;
+      try {
+        plan = buildAppHooksOffPlan(id, agentId);
+      } catch (error) {
+        failHook(op, error, asJson);
+      }
+      return sendOwnerRequest(op, plan, { asJson, execute: execute === true });
+    }
     const removed = disableAppHooks({ appId: id, agentId, hook: hookName });
     const result = { app: id, agent: agentId ?? null, hook: hookName ?? null, removed };
     if (asJson) printJson(result);

@@ -864,7 +864,13 @@ async function authorizeToolUseWithAppHooks(
   const canonical = canonicalAppHookToolName(request.toolName, request.input ?? {});
   const chain = await runAppToolBeforeChain(
     { agentId: options.agentId, sessionName: options.sessionName },
-    { name: request.toolName, canonical, input: request.input ?? {}, callId: request.callId ?? null },
+    {
+      name: request.toolName,
+      canonical,
+      input: request.input ?? {},
+      callId: request.callId ?? null,
+      aliases: request.toolAliases ?? [],
+    },
   );
   if (chain.kind === "block" || chain.kind === "respond") {
     const reason =

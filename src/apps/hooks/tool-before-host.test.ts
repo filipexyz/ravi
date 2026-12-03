@@ -30,7 +30,7 @@ const SESSION = "atb-agent-main";
 const APP = "toolguard";
 let appDir = "";
 
-function writeApp(): string {
+function writeApp(tools?: string[]): string {
   const dir = join(getRaviStateDir(), "apps", APP);
   mkdirSync(dir, { recursive: true });
   writeFileSync(
@@ -39,6 +39,7 @@ function writeApp(): string {
 import { appendFileSync, readFileSync } from "node:fs";
 const input = JSON.parse(await Bun.stdin.text());
 appendFileSync(new URL("./calls.log", import.meta.url), input.tool.canonical + " " + JSON.stringify(input.tool.input) + "\\n");
+appendFileSync(new URL("./env.log", import.meta.url), JSON.stringify({ hook: process.env.RAVI_APP_HOOK ?? null, key: process.env.RAVI_CONTEXT_KEY ?? null, home: process.env.HOME ?? null }) + "\\n");
 const mode = readFileSync(new URL("./mode", import.meta.url), "utf8").trim();
 const out = (body) => process.stdout.write(JSON.stringify({ schema: "${APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA}", ...body }));
 if (mode === "continue") out({ decision: "continue" });
@@ -62,10 +63,25 @@ else if (mode === "modify-extra") out({ decision: "modify", input: { ...input.to
       context: { allow: [] },
       permissions: { required: [], optional: [], mutating: [] },
       operations: { [`${APP}.hooks.tool-before`]: { interface: "cli", command: `${process.execPath} ./hook.ts` } },
-      hooks: { toolBefore: { operation: `${APP}.hooks.tool-before`, timeoutMs: 2000 } },
+      hooks: {
+        toolBefore: { operation: `${APP}.hooks.tool-before`, timeoutMs: 2000, ...(tools ? { match: { tools } } : {}) },
+      },
     }),
   );
   return dir;
+}
+
+/** Switches the test app on for the agent, pinned to the manifest on disk now (as `apps hooks on` does). */
+function switchOn(): void {
+  disableAppHooks({ appId: APP });
+  enableAppHook({
+    appId: APP,
+    agentId: AGENT,
+    hook: "toolBefore",
+    enabledBy: "operator",
+    manifestSha256: manifestFileSha256(join(appDir, "ravi.app.json")),
+    command: `${process.execPath} ./hook.ts`,
+  });
 }
 
 function setMode(mode: string): void {
@@ -107,15 +123,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  disableAppHooks({ appId: APP });
-  enableAppHook({
-    appId: APP,
-    agentId: AGENT,
-    hook: "toolBefore",
-    enabledBy: "operator",
-    manifestSha256: manifestFileSha256(join(appDir, "ravi.app.json")),
-    command: `${process.execPath} ./hook.ts`,
-  });
+  switchOn();
 });
 
 afterAll(() => {
@@ -124,6 +132,24 @@ afterAll(() => {
 });
 
 describe("tool-before chain at the host's authorization points", () => {
+  it("runs the app as a hook child: RAVI_APP_HOOK=1, no context key, HOME in the app's folder", async () => {
+    setMode("continue");
+    writeFileSync(join(appDir, "env.log"), "");
+    const saved = process.env.RAVI_CONTEXT_KEY;
+    process.env.RAVI_CONTEXT_KEY = "rctx_should_not_reach_the_hook";
+    try {
+      await services().authorizeCommandExecution({ command: "ls", runAppHooks: true });
+    } finally {
+      if (saved === undefined) delete process.env.RAVI_CONTEXT_KEY;
+      else process.env.RAVI_CONTEXT_KEY = saved;
+    }
+    const seen = readFileSync(join(appDir, "env.log"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(seen).toEqual([{ hook: "1", key: null, home: appDir }]);
+  });
+
   it("does not run without a call the model made (no runAppHooks), nor when the hook is off", async () => {
     setMode("block");
     const host = services();
@@ -333,6 +359,46 @@ describe("tool-before parity: every provider's real call reaches the chain", () 
       }
     }
   }, 60_000);
+
+  it("Grok: an app that names only an alias of the tool still sees the call", async () => {
+    writeApp(["Write"]);
+    switchOn();
+    try {
+      const host = services();
+      const handlers = {
+        canUseTool: canUseToolOf(host),
+        approveRuntimeRequest: createGrokRuntimeStartRequest(host).approveRuntimeRequest,
+      };
+      setMode("block");
+      const outcome = await authorizeGrokAcpPermission(
+        {
+          toolCall: { toolName: "Edit", rawInput: { path: "a.md" } },
+          options: [
+            { optionId: "allow", kind: "allow_once" },
+            { optionId: "reject", kind: "reject_once" },
+          ],
+        },
+        handlers,
+      );
+      expect(outcome).toEqual({ outcome: "selected", optionId: "reject" });
+      expect(calls()).toHaveLength(1);
+    } finally {
+      writeApp();
+      switchOn();
+    }
+  }, 60_000);
+
+  it("Pi: a host dynamic tool's permission does not run the chain; the host's executor does, once", async () => {
+    const canUseTool = canUseToolOf(services());
+    setMode("block");
+    const dynamic = await authorizePiToolCall(
+      "mcp_call",
+      { server: "s", tool: "t" },
+      { canUseTool, dynamicToolNames: new Set(["mcp_call"]) },
+    );
+    expect(dynamic.allowed).toBe(true);
+    expect(calls()).toEqual([]);
+  });
 
   it("Claude: Ravi's rewrites run inside the app hook, the app sees the first's result and the last applies to its own", async () => {
     const rewrite = (map: (command: string) => string): RuntimeHookMatcher => ({

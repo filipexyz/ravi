@@ -257,6 +257,11 @@ export interface PiToolPermissionHandlers {
   /** Executor agent — used to authorize official gated skills from capabilities. */
   agentId?: string;
   capabilities?: readonly ContextCapability[];
+  /**
+   * The host dynamic tools registered in Pi. Their call reaches the host's own executor, which runs the app
+   * tool-before chain itself (and applies a changed input there): this permission check must not run it a second time.
+   */
+  dynamicToolNames?: ReadonlySet<string>;
 }
 
 export interface PiToolPermissionDecision {
@@ -480,11 +485,19 @@ export async function authorizePiToolCall(
   try {
     // A call the model made: the app tool-before chain runs here, once (spec apps/hooks). Pi applies a changed shell
     // command (the decision's `command`) and nothing else, so only a shell call's input may change.
-    toolResult = await handlers.canUseTool(mapped, input, {
-      runAppHooks: true,
-      inputRewritable: mapped === "Bash" || Boolean(originalCommand),
-      ...(toolCallId ? { callId: toolCallId } : {}),
-    });
+    // A host dynamic tool runs the chain in the host's executor, where a changed input applies: not here too.
+    const hostRunsChain = handlers.dynamicToolNames?.has(toolName) === true;
+    toolResult = await handlers.canUseTool(
+      mapped,
+      input,
+      hostRunsChain
+        ? {}
+        : {
+            runAppHooks: true,
+            inputRewritable: mapped === "Bash" || Boolean(originalCommand),
+            ...(toolCallId ? { callId: toolCallId } : {}),
+          },
+    );
   } catch (error) {
     return {
       allowed: false,

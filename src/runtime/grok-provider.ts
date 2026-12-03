@@ -1666,7 +1666,8 @@ async function isGrokToolAllowedByHost(
     const result = await handlers.canUseTool(
       name,
       input,
-      index === 0 && options.runAppHooks ? { runAppHooks: true } : {},
+      // The chain runs once, on the first name, and an app that names any alias of the tool sees it (spec apps/hooks).
+      index === 0 && options.runAppHooks ? { runAppHooks: true, toolAliases: names.slice(1) } : {},
     );
     if (result.behavior === "allow") {
       return true;

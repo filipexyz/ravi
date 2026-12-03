@@ -186,6 +186,11 @@ export interface RuntimeAppHookCallOptions {
   inputRewritable?: boolean;
   /** The provider's id for the call, repeated to the hook and kept in the trace. */
   callId?: string;
+  /**
+   * Other names the provider gives the same tool (Grok's aliases). An app whose `match.tools` names any of them sees
+   * the call, so an app cannot miss a call because the provider asked under another name.
+   */
+  toolAliases?: readonly string[];
 }
 
 export interface RuntimeCommandAuthorizationRequest extends RuntimeAppHookCallOptions {

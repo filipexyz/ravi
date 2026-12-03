@@ -7,8 +7,9 @@ import {
   APPROVAL_TEST_SUPERADMIN_PHONE,
   seedApprovalContact,
 } from "../../approval/test-support.js";
-import { isAppHookEnabled } from "../../apps/hooks/bindings.js";
-import { buildAppHooksOnPlan } from "../../apps/hooks/owner-command.js";
+import { enableAppHook, isAppHookEnabled } from "../../apps/hooks/bindings.js";
+import { buildAppHooksOffPlan, buildAppHooksOnPlan } from "../../apps/hooks/owner-command.js";
+import { AppsHooksCommands } from "../../cli/commands/apps-hooks.js";
 import { addBlock } from "../../apps/store/index-build.js";
 import { APP_INDEX_SCHEMA } from "../../apps/store/types.js";
 import { applyAppsIndexSign, buildAppsIndexSignPlan } from "../../apps/store/sign-owner-command.js";
@@ -507,6 +508,57 @@ describe("operator commands a turn asks the owner to run", () => {
 
     beforeEach(() => {
       dbCreateAgent({ id: "nba", cwd: stateDir });
+    });
+
+    function switchOnFor(agentId: string): void {
+      enableAppHook({
+        appId: "toolguard",
+        agentId,
+        hook: "toolBefore",
+        enabledBy: "operator",
+        manifestSha256: "sha",
+        command: "bun ./tool-hook.ts",
+      });
+    }
+
+    async function asTurn<T>(run: () => Promise<T>): Promise<T> {
+      const saved = process.env.RAVI_SESSION_NAME;
+      process.env.RAVI_SESSION_NAME = "nba-dm";
+      try {
+        return await run();
+      } finally {
+        if (saved === undefined) delete process.env.RAVI_SESSION_NAME;
+        else process.env.RAVI_SESSION_NAME = saved;
+      }
+    }
+
+    it("switching a tool-before hook off from a turn asks the owner and removes nothing on its own", async () => {
+      writeToolApp(["Bash"]);
+      switchOnFor("nba");
+      const cli = new AppsHooksCommands();
+      // Every hook at once: refused with the cause, nothing removed.
+      await expect(asTurn(() => cli.off("toolguard", "nba", undefined, true))).rejects.toThrow();
+      // The tool-before hook without --execute: only the plan.
+      await expect(asTurn(() => cli.off("toolguard", "nba", "tool-before", true))).rejects.toThrow();
+      expect(isAppHookEnabled("toolguard", "nba", "toolBefore")).toBe(true);
+      // The operator's terminal still switches it off at once.
+      expect(await cli.off("toolguard", "nba", "tool-before", true)).toMatchObject({ removed: 1 });
+    });
+
+    it("the owner's card says the agent goes back to what the app refused; approving switches off only the agents shown", async () => {
+      writeToolApp(["Bash"]);
+      dbCreateAgent({ id: "ops", cwd: stateDir });
+      switchOnFor("nba");
+      const plan = buildAppHooksOffPlan("toolguard");
+      expect(plan.pins.agents).toBe("nba");
+      const card = describeOwnerPlan(plan, requester, "pt").lines.join("\n");
+      expect(card).toContain("desligar o gancho de ferramenta (antes) do app toolguard");
+      expect(card).toContain("volta a poder fazer o que o app recusava");
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+      switchOnFor("ops"); // switched on after the request: the owner never saw it
+      expect(approve(request.id).outcome).toBe("applied");
+      expect(isAppHookEnabled("toolguard", "nba", "toolBefore")).toBe(false);
+      expect(isAppHookEnabled("toolguard", "ops", "toolBefore")).toBe(true);
     });
 
     it("shows the owner the tools the app will see and that it may change or block them, then switches only toolBefore on", async () => {

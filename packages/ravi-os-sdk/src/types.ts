@@ -1829,16 +1829,30 @@ export type AppsHooksListReturn = {
 export type AppsHooksOffInput = {
   agent?: string;
   app: string;
+  execute?: boolean;
   hook?: string;
 };
 
 /** Return shape for `apps.hooks.off`. */
-export type AppsHooksOffReturn = {
+export type AppsHooksOffReturn = ({
   agent: string | null;
   app: string;
   hook: string | null;
   removed: number;
-};
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+  target: string;
+});
 
 /** Input shape for `apps.hooks.on`. */
 export type AppsHooksOnInput = {

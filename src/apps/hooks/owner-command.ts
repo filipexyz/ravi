@@ -11,7 +11,7 @@ import { registerOwnerCommand } from "../../permissions/grant-requests/owner-com
 import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/types.js";
 import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
-import { enableAppHook, isAppHookEnabled } from "./bindings.js";
+import { disableAppHooks, enableAppHook, isAppHookEnabled, listAppHookBindings } from "./bindings.js";
 import { promptHookCommand, promptHookOf, toolBeforeHookCommand, toolBeforeHookOf } from "./manifest.js";
 import { APP_TOOL_MATCH_PATTERN, type AppHookName, type AppToolBeforeHookDeclaration } from "./types.js";
 
@@ -19,7 +19,7 @@ export const APPS_HOOKS_ON_COMMAND = "apps.hooks.on";
 
 export class AppHookPlanError extends Error {
   constructor(
-    readonly code: "APP_HOOK_NOT_DECLARED" | "APP_HOOK_AGENT_INVALID" | "APP_HOOK_AGENT_NOT_FOUND",
+    readonly code: "APP_HOOK_NOT_DECLARED" | "APP_HOOK_AGENT_INVALID" | "APP_HOOK_AGENT_NOT_FOUND" | "APP_HOOK_NOT_ON",
     message: string,
     readonly suggestedAction: string,
   ) {
@@ -221,5 +221,87 @@ registerOwnerCommand({
       command: now.command,
     });
     return { changed };
+  },
+});
+
+/**
+ * `ravi apps hooks off --hook tool-before` asked from a turn. Unlike the prompt hook, a tool-before hook may block
+ * calls, so switching it off can widen what the agent does (it goes back to its own grants). A turn (the agent, or a
+ * contact steering it) never does that on its own: the installation owner approves the exact bindings on their
+ * channel, as for `on`. The operator's terminal still switches it off at once.
+ */
+export const APPS_HOOKS_OFF_COMMAND = "apps.hooks.off";
+
+/** The agents whose tool-before hook of the app is on, in scope (one agent or all), sorted. */
+export function toolBeforeBindingsInScope(appId: string, agentId?: string): string[] {
+  return listAppHookBindings({ appId, ...(agentId ? { agentId } : {}) })
+    .filter((binding) => binding.hook === "toolBefore")
+    .map((binding) => binding.agentId)
+    .sort();
+}
+
+export function buildAppHooksOffPlan(appId: string, agentId?: string): OwnerCommandGrantPlan {
+  const agents = toolBeforeBindingsInScope(appId, agentId);
+  if (agents.length === 0) {
+    throw new AppHookPlanError(
+      "APP_HOOK_NOT_ON",
+      `The tool-before hook of ${appId} is not on${agentId ? ` for ${agentId}` : ""}; nothing to switch off.`,
+      `List what is on with: ravi apps hooks list --json`,
+    );
+  }
+  return {
+    profile: "owner-command",
+    command: APPS_HOOKS_OFF_COMMAND,
+    target: `${appId}@${agentId ?? "*"}#toolBefore`,
+    pins: { app: appId, agent: agentId ?? "", agents: agents.join(",") },
+  };
+}
+
+registerOwnerCommand({
+  command: APPS_HOOKS_OFF_COMMAND,
+  describe(plan, who, language) {
+    const app = shown(String(plan.pins.app ?? ""), 60);
+    const agents = shown(
+      String(plan.pins.agents ?? "")
+        .split(",")
+        .join(", "),
+      200,
+    );
+    return language === "pt"
+      ? {
+          title: "Pedido para desligar o gancho de ferramenta (antes) de um app",
+          lines: [
+            `${who} pede para desligar o gancho de ferramenta (antes) do app ${app} nos agentes: ${agents}.`,
+            "Esse gancho pode estar bloqueando ou corrigindo chamadas de ferramenta. Desligado, o agente volta a poder fazer o que o app recusava, dentro das permissões dele.",
+          ],
+          scope: `Escopo: app ${app}, agentes ${agents}, gancho de ferramenta (antes)`,
+          applied: `O gancho de ferramenta (antes) do app ${app} está desligado nos agentes ${agents}.`,
+        }
+      : {
+          title: "App tool-before hook switch-off requested",
+          lines: [
+            `${who} asks to switch off the tool-before hook of app ${app} for agents: ${agents}.`,
+            "This hook may be blocking or fixing tool calls. Once off, the agent can again do what the app refused, within its own grants.",
+          ],
+          scope: `Scope: app ${app}, agents ${agents}, tool-before hook`,
+          applied: `The tool-before hook of app ${app} is off for agents ${agents}.`,
+        };
+  },
+  held(plan) {
+    const pinned = String(plan.pins.agents ?? "")
+      .split(",")
+      .filter(Boolean);
+    return !pinned.some((agent) => isAppHookEnabled(String(plan.pins.app), agent, "toolBefore"));
+  },
+  apply(plan) {
+    // Only the bindings the owner saw: one switched on after the request stays on.
+    const pinned = String(plan.pins.agents ?? "")
+      .split(",")
+      .filter(Boolean);
+    let removed = 0;
+    for (const agent of pinned) {
+      removed += disableAppHooks({ appId: String(plan.pins.app), agentId: agent, hook: "toolBefore" });
+    }
+    return { changed: removed > 0 };
   },
 });
