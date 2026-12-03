@@ -1,37 +1,52 @@
 import { findSlackThreadLifecycleByChildSession } from "../channels/slack/thread-lifecycle-store.js";
+import { expandHome, getAgent, loadRouterConfig } from "../router/index.js";
 import { logger } from "../utils/logger.js";
 
 const log = logger.child("runtime:workspace-instructions");
 
-export type WorkspaceInstructionsMode = "load" | "skip";
+/**
+ * Where a session's workspace instructions come from.
+ * - `load`: the session's own working directory, as always.
+ * - `skip`: none (`create-thread --clean-context`).
+ * - `agent`: another agent's workspace, read only for instructions (`create-thread --workspace-from`). The
+ *   session's working directory, and so the file boundary of a limited person, stays its own.
+ */
+export type WorkspaceInstructionsSource =
+  | { mode: "load" }
+  | { mode: "skip" }
+  | { mode: "agent"; agentId: string; cwd: string };
+
+/** The provider-facing switch: any source other than the session's own directory turns native discovery off. */
+export function providerWorkspaceInstructions(source: WorkspaceInstructionsSource): "load" | "skip" {
+  return source.mode === "load" ? "load" : "skip";
+}
 
 /**
- * Whether a session's runtime loads the workspace's instruction files. `skip` only for a
- * thread child asked for with `create-thread --clean-context`; every other session loads
- * them as before. The mode lives on the thread request, which outlives a session reset.
+ * The workspace-instruction source of a session. Only a thread child asked for with `--clean-context` or
+ * `--workspace-from` differs from `load`; the choice lives on the thread request, which outlives a reset.
  */
-export function resolveSessionWorkspaceInstructions(sessionKey: string): WorkspaceInstructionsMode {
-  if (!sessionKey.includes(":thread:")) return "load";
+export function resolveSessionWorkspaceInstructions(sessionKey: string): WorkspaceInstructionsSource {
+  if (!sessionKey.includes(":thread:")) return { mode: "load" };
+  let record: ReturnType<typeof findSlackThreadLifecycleByChildSession>;
   try {
-    return findSlackThreadLifecycleByChildSession(sessionKey)?.workspaceInstructions === "skip" ? "skip" : "load";
+    record = findSlackThreadLifecycleByChildSession(sessionKey);
   } catch (error) {
     // The thread request could not be read: the session keeps the normal behavior, and the log says why.
     log.warn("Could not read the thread request; loading the workspace instructions", {
       sessionKey,
       error: error instanceof Error ? error.message : String(error),
     });
-    return "load";
+    return { mode: "load" };
   }
-}
-
-/**
- * The Claude setting sources of a session: a clean-context session drops `project`, which is
- * where Claude reads the workspace's CLAUDE.md and project settings from.
- */
-export function settingSourcesForWorkspaceInstructions(
-  sources: ("user" | "project")[] | undefined,
-  mode: WorkspaceInstructionsMode,
-): ("user" | "project")[] {
-  const resolved = sources ?? ["project"];
-  return mode === "skip" ? resolved.filter((source) => source !== "project") : resolved;
+  if (record?.workspaceAgentId) {
+    const agent = getAgent(record.workspaceAgentId) ?? loadRouterConfig().agents[record.workspaceAgentId] ?? null;
+    if (agent?.cwd) return { mode: "agent", agentId: record.workspaceAgentId, cwd: expandHome(agent.cwd) };
+    // The chosen agent is gone: no instructions, never the parent's workspace the caller asked to avoid.
+    log.warn("The workspace agent of this thread no longer exists; starting without workspace instructions", {
+      sessionKey,
+      workspaceAgentId: record.workspaceAgentId,
+    });
+    return { mode: "skip" };
+  }
+  return record?.workspaceInstructions === "skip" ? { mode: "skip" } : { mode: "load" };
 }

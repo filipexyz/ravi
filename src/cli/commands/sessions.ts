@@ -270,12 +270,13 @@ import {
   isScopeEnforced,
   canAccessSession,
   canModifySession,
-  canViewAgent,
   canAccessResource,
   filterAccessibleSessions,
   type ScopeContext,
 } from "../../permissions/scope.js";
 import { formatInspectionSection, printInspectionBlock, printInspectionField } from "../inspection-output.js";
+import { isActorBreakGlassLimited } from "../../permissions/provider-config-paths.js";
+import { isRelayHeldBelowAgent } from "../../permissions/actor-limit.js";
 import { requestReply } from "../../utils/request-reply.js";
 import { parseSessionTraceTime, querySessionTrace, type SessionTraceQueryResult } from "../../session-trace/query.js";
 import { explainSessionTrace, type SessionTraceExplanation } from "../../session-trace/explain.js";
@@ -609,20 +610,18 @@ export const sessionCloneReturnSchema = z
 function reviewerWorkspaceThreadOptions(): { workspaceFrom: string } | { cleanContext: true } {
   const picked = pickReviewerWorkspace((agentId) => {
     if (!(getAgent(agentId) ?? loadRouterConfig().agents[agentId])) return false;
-    const scope = getScopeContext();
-    return !isScopeEnforced(scope) || canViewAgent(scope, agentId);
+    return threadWorkspaceAgentRefusal(agentId, getScopeContext()) === null;
   });
   return "workspaceAgentId" in picked ? { workspaceFrom: picked.workspaceAgentId } : { cleanContext: true };
 }
 
 /**
- * Validates `--workspace-from`: the agent must exist and the caller must be able to see it. Only the
- * child's working directory comes from that agent; its permissions never do, so seeing it is enough.
+ * Validates `--workspace-from`. The chosen workspace is read for instructions only: the child keeps the
+ * parent's agent, permissions and working directory (the file boundary of a limited person). Still, its
+ * instructions steer the child, so the caller must be able to use that agent: `modify agent:<id>` (or own it,
+ * or be the operator), and never from a turn held below the agent (a limited person or a held relay).
  */
-function resolveThreadWorkspaceAgent(
-  workspaceFrom: string | undefined,
-  scopeCtx: ReturnType<typeof getScopeContext>,
-): string | undefined {
+function resolveThreadWorkspaceAgent(workspaceFrom: string | undefined, scopeCtx: ScopeContext): string | undefined {
   const agentId = workspaceFrom?.trim();
   if (!agentId) return undefined;
   const agent = getAgent(agentId) ?? loadRouterConfig().agents[agentId] ?? null;
@@ -633,14 +632,31 @@ function resolveThreadWorkspaceAgent(
       "List the agents with: ravi agents list",
     );
   }
-  if (isScopeEnforced(scopeCtx) && !canViewAgent(scopeCtx, agentId)) {
-    throw slackThreadError(
-      "THREAD_WORKSPACE_AGENT_NOT_ALLOWED",
-      `--workspace-from: this session cannot use the workspace of agent ${agentId}`,
-      "Ask the owner for view access to that agent, or pick an agent this session can see: ravi agents list",
-    );
-  }
+  const refusal = threadWorkspaceAgentRefusal(agentId, scopeCtx);
+  if (refusal) throw slackThreadError("THREAD_WORKSPACE_AGENT_NOT_ALLOWED", refusal.message, refusal.next);
   return agent.id ?? agentId;
+}
+
+/** Why this caller may not start a thread in that agent's workspace, or null when it may. */
+function threadWorkspaceAgentRefusal(
+  agentId: string,
+  scopeCtx: ScopeContext | undefined,
+): { message: string; next: string } | null {
+  if (!scopeCtx) return null;
+  const context = scopeCtx.context;
+  if (isActorBreakGlassLimited(context) || isRelayHeldBelowAgent(context?.metadata)) {
+    return {
+      message: `--workspace-from: this turn is held below its agent (a person without operator power), so it cannot choose another agent's workspace (${agentId})`,
+      next: "Ask the operator to open the thread, or open it without --workspace-from",
+    };
+  }
+  if (isScopeEnforced(scopeCtx) && !canAccessResource(scopeCtx, agentId, "mutate")) {
+    return {
+      message: `--workspace-from: this session cannot use agent ${agentId}: it needs modify agent:${agentId}`,
+      next: `Ask the owner for modify agent:${agentId}, or pick an agent this session owns`,
+    };
+  }
+  return null;
 }
 
 /**

@@ -41,24 +41,28 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
 
 ## Rules
 
-### `--workspace-from <agent>`: another agent's workspace
+### `--workspace-from <agent>`: another agent's instructions
 
-- `ravi sessions create-thread --workspace-from <agent>` runs the child in that agent's workspace: the child
-  session's working directory is the agent's `cwd`, so the runtime prompt and every provider's own discovery
-  (Claude CLAUDE.md, Codex AGENTS.md, Pi context files) and `.ravi/rules` load that workspace, not the parent's.
-- Only the directory changes. The child stays the parent's agent, with the parent's permissions and the
-  initiator's turn ceiling; it never gains the chosen agent's permissions.
-- The agent must exist (`THREAD_WORKSPACE_AGENT_NOT_FOUND`) and the caller must be able to see it
-  (`canViewAgent`, `THREAD_WORKSPACE_AGENT_NOT_ALLOWED`). Nothing is created on a refusal.
-- The request stores it (`slack_thread_lifecycle.workspace_agent_id`, additive and nullable); materialization,
-  including a reconcile after a restart, sets the child's `agent_cwd` from it. An agent removed after the
-  request fails the creation; it never falls back to the parent's workspace.
-- A thread in another workspace is another request: the repeat window and an `--idempotency-key` match only
-  the same workspace agent.
-- The automatic review dispatch runs the reviewer in the agent named by `handoffs.review.workspaceAgent`
+- `ravi sessions create-thread --workspace-from <agent>` starts the child with that agent's workspace
+  instructions: the runtime reads AGENTS.md / CLAUDE.md and `.ravi/rules` from that agent's `cwd` into the
+  prompt, and every provider's own discovery of instruction files is turned off (as for `--clean-context`).
+- The child's working directory does NOT change: it stays the parent's. The working directory is also the file
+  boundary of a person held below the agent (`restrictToWorkspace`), so moving it would let that person write
+  into the other agent's workspace (its AGENTS.md, memory, rules). The child stays the parent's agent, with the
+  parent's permissions and the initiator's turn ceiling.
+- Choosing a workspace steers the child, so it needs use of the agent, not sight of it: `modify agent:<id>`
+  (or owning it, or the operator). A turn held below its agent (a limited person, a held relay) is refused
+  whatever its grants. Codes: `THREAD_WORKSPACE_AGENT_NOT_FOUND`, `THREAD_WORKSPACE_AGENT_NOT_ALLOWED`; nothing
+  is created on a refusal.
+- The request stores it (`slack_thread_lifecycle.workspace_agent_id`, additive and nullable). The runtime
+  resolves the agent's directory on every runtime start; an agent removed since then starts the child with no
+  workspace instructions, never the parent's.
+- A thread with another workspace is another request: the repeat window and an `--idempotency-key` match
+  only the same workspace agent.
+- The automatic review dispatch runs every review thread it opens (the single review, each lens of a
+  high-risk review, the fallback) with the instructions of the agent named by `handoffs.review.workspaceAgent`
   (default `reviewer`, whose AGENTS.md says "you are an independent reviewer; follow the brief"), when it
-  exists and the author's session can see it; otherwise, or with the setting `off`, the reviewer starts with
-  a clean context.
+  exists and the author's turn may use it; otherwise, or with the setting `off`, with a clean context.
 
 ### `--clean-context`: no workspace instructions
 
@@ -66,18 +70,21 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
   workspace's instruction files. The thread request stores it (`slack_thread_lifecycle.workspace_instructions = 'skip'`,
   additive and nullable); the child's runtime reads it from the request by the child's session key, so a
   session reset keeps it. A session that is not such a thread child behaves exactly as before.
-- For a clean-context session the runtime leaves out of the system prompt the workspace instructions
-  (AGENTS.md / CLAUDE.md), the workspace's `.ravi/rules` and the agent's own appended instructions, and
-  mounts a short `Clean Context` section in their place. The runtime's own sections (identity, operational
-  context, decisions, knowledge, thread and output rules) stay: they are the minimal contract.
+- For a clean-context session the runtime leaves out of the system prompt exactly the workspace instructions
+  (AGENTS.md / CLAUDE.md of the working directory) and the workspace's `.ravi/rules`, and mounts a short
+  `Clean Context` section in their place. What stays: the runtime's own sections (identity, operational
+  context, decisions, knowledge, thread and output rules) and the agent's own appended instructions, which are
+  the agent's contract (conduct rules of a client agent must not be droppable by whoever opens a thread).
 - Each provider is kept from loading the same files on its own:
-  - Claude: `settingSources` loses `project` (the source of the workspace CLAUDE.md and project settings);
-    `user` stays when the agent had it.
+  - Claude: the setting sources stay as they are, so project settings (permission denies, hooks) still apply;
+    the flag settings add `claudeMdExcludes` for CLAUDE.md, CLAUDE.local.md, AGENTS.md, MEMORY.md and
+    `.claude/rules/**`.
   - Codex: `-c project_doc_max_bytes=0` turns off Codex's AGENTS.md discovery, and the Codex prompt
     composer does not add back the workspace instructions or rules the runtime prompt left out.
   - Pi: `--no-context-files`.
-- The request record of each turn traces it: `workspace_instructions` (`load`|`skip`) and the effective
-  `settings_sources` in the adapter request, and the stored system prompt shows what was loaded.
+- The request record of each turn traces it: `workspace_instructions` (`load`|`skip`|`agent`),
+  `workspace_agent_id`, `cwd` and `settings_sources` in the adapter request; the stored system prompt shows
+  what was loaded.
 - A clean request and a normal one with the same message are different requests: the repeat window and an
   `--idempotency-key` match only the same mode (a key reused across modes is `THREAD_IDEMPOTENCY_KEY_REUSED`).
 - The role anchor in the reviewer brief stays, for a runtime that loads the files anyway.

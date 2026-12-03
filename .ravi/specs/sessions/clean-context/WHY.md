@@ -19,5 +19,7 @@ Luís asked on 03/12 for threads without previous context (11:26Z) and then for 
 agent's workspace (11:27Z): a reviewer runs in a reviewer agent whose AGENTS.md says only "you are an
 independent reviewer, follow the brief", and a blank thread is just a minimal workspace.
 
-Only the directory changes, never the agent: switching the child's agent would hand it that agent's
-permissions, and a thread must stay within the ceiling of whoever asked for it.
+Neither the agent nor the directory changes, only where the instructions are read from. Switching the agent would
+hand the child that agent's permissions. Switching the directory was the first version and the security review of
+03/12 refused it: the working directory is also the file boundary of a person held below the agent, so a contact
+could have opened a thread "in main's workspace" and written into main's AGENTS.md.

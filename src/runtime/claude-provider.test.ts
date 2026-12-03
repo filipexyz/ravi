@@ -1293,6 +1293,21 @@ describe("registered-only MCP loading", () => {
     expect(options.settings).toEqual({ disableClaudeAiConnectors: true, model: "keep-me" });
   });
 
+  it("keeps the setting sources and excludes only the memory files for a session whose instructions Ravi chose", () => {
+    const chosen = buildClaudeQueryOptions(
+      makeStartRequest(oneTurn(), { workspaceInstructions: "skip", settingSources: ["project"] }),
+      {},
+      {},
+    );
+    // Project settings (permission denies, hooks) still load; CLAUDE.md and the other instruction files do not.
+    expect(chosen.settingSources).toEqual(["project"]);
+    expect((chosen.settings as Record<string, unknown>).claudeMdExcludes).toEqual(
+      expect.arrayContaining(["**/CLAUDE.md", "**/AGENTS.md", "**/MEMORY.md"]),
+    );
+    const normal = buildClaudeQueryOptions(makeStartRequest(oneTurn(), { settingSources: ["project"] }), {}, {});
+    expect(normal.settings).toEqual({ disableClaudeAiConnectors: true });
+  });
+
   it("passes the three settings on every query of a session", async () => {
     await runTurn([result]);
     const options = queryCalls[0]?.options as Record<string, any>;

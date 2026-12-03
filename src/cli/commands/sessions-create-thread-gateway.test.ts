@@ -45,8 +45,9 @@ const context = {
     { permission: "modify", objectType: "session", objectId: "main-slack", source: "test" },
     { permission: "access", objectType: "session", objectId: "main-renamed", source: "test" },
     { permission: "modify", objectType: "session", objectId: "main-renamed", source: "test" },
-    // `--workspace-from` needs to see the agent: this caller sees `reviewer`, not `hidden`.
-    { permission: "view", objectType: "agent", objectId: "reviewer", source: "test" },
+    // `--workspace-from` needs to use the agent: modify on `reviewer`; only view on `viewonly`.
+    { permission: "modify", objectType: "agent", objectId: "reviewer", source: "test" },
+    { permission: "view", objectType: "agent", objectId: "viewonly", source: "test" },
   ],
   metadata: { authorityMode: "delegated" },
   createdAt: Date.now(),
@@ -78,13 +79,13 @@ afterEach(async () => {
 });
 
 /** What the gateway answers to `ravi sessions create-thread` when the CLI runs inside an agent turn. */
-async function createThread(body: Record<string, unknown>) {
+async function createThread(body: Record<string, unknown>, contextRecord: Record<string, unknown> = context) {
   const result = await dispatch(
     command!,
     { session: "main-slack", ...body },
     {},
     {
-      contextRecord: context,
+      contextRecord: contextRecord as typeof context,
       emitAudit: () => {},
     },
   );
@@ -297,7 +298,7 @@ describe("the thread commands that follow create-thread", () => {
 });
 
 describe("create-thread --workspace-from", () => {
-  it("runs the child in the chosen agent's workspace, as the parent's agent", async () => {
+  it("reads the chosen agent's instructions, but the child stays the parent's agent in the parent's directory", async () => {
     dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
     const created = await createThread({ message: "Review the PR", workspaceFrom: "reviewer" });
     expect(created.status).toBe(200);
@@ -311,20 +312,49 @@ describe("create-thread --workspace-from", () => {
       publishOutbound: async () => {},
     });
     const child = getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000200");
-    // The working directory is the reviewer's; the agent, and so its permissions, stay the parent's.
-    expect(child).toMatchObject({ agentId: "ravi", agentCwd: "/tmp/reviewer-workspace" });
+    // Agent, permissions and working directory (the file boundary of a limited person) stay the parent's;
+    // the request carries the workspace whose instructions the runtime reads.
+    expect(child).toMatchObject({ agentId: "ravi", agentCwd: "/tmp/ravi" });
+    expect(
+      (
+        getDb()
+          .prepare("SELECT workspace_agent_id FROM slack_thread_lifecycle WHERE request_id = ?")
+          .get(requestId) as {
+          workspace_agent_id: string | null;
+        }
+      ).workspace_agent_id,
+    ).toBe("reviewer");
     // A thread in another workspace is another request, not a repeat of the same message.
     const plain = await createThread({ message: "Review the PR" });
     expect(plain.body.replayed).toBe(false);
     expect(plain.body.child.workspaceAgentId).toBeNull();
   });
 
-  it("refuses an agent that does not exist, or one the caller cannot see, and creates nothing", async () => {
+  it("refuses an agent that does not exist, one the caller can only see, or any agent from a limited turn", async () => {
     dbCreateAgent({ id: "hidden", cwd: "/tmp/hidden" });
+    dbCreateAgent({ id: "viewonly", cwd: "/tmp/viewonly" });
+    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
     const missing = await createThread({ message: "Review the PR", workspaceFrom: "ghost" });
     const hidden = await createThread({ message: "Review the PR", workspaceFrom: "hidden" });
+    const viewOnly = await createThread({ message: "Review the PR", workspaceFrom: "viewonly" });
+    // A person held below the agent (deny_admin / deny_execute) cannot choose another workspace, even one the
+    // agent may use: a contact must not steer a thread with the instructions of an agent above it.
+    const limited = await createThread(
+      { message: "Review the PR", workspaceFrom: "reviewer" },
+      {
+        ...context,
+        capabilities: [
+          ...context.capabilities,
+          { permission: "deny_admin", objectType: "system", objectId: "*", source: "test" },
+          { permission: "deny_execute", objectType: "executable", objectId: "*", source: "test" },
+        ],
+      },
+    );
     expect(missing.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_FOUND" } });
-    expect(hidden.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_ALLOWED" } });
+    for (const refused of [hidden, viewOnly, limited]) {
+      expect(refused.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_ALLOWED" } });
+    }
+    expect(limited.body.error.message).toContain("held below its agent");
     expect(count("slack_thread_lifecycle")).toBe(0);
   });
 });

@@ -392,7 +392,7 @@ export function buildClaudeQueryOptions(
     // plugins or claude.ai connectors. Set after the caller's options so
     // nothing above can turn it off.
     strictMcpConfig: true,
-    settings: buildClaudeFlagSettings(input.permissionOptions?.settings),
+    settings: buildClaudeFlagSettings(input.permissionOptions?.settings, input.workspaceInstructions),
     ...(input.canUseTool
       ? {
           canUseTool: async (toolName: string, toolInput: Record<string, unknown>): Promise<PermissionResult> => {
@@ -466,12 +466,29 @@ export function mergeClaudeMcpServers(
  * claude.ai cloud connectors out of the session; a caller's inline settings
  * object is kept, but cannot turn it back on.
  */
-function buildClaudeFlagSettings(callerSettings: unknown): Settings {
+/**
+ * Instruction files Claude Code must not load for a session whose workspace instructions Ravi chose
+ * (`--clean-context`, `--workspace-from`). The setting sources stay as they are, so project settings
+ * (permission denies, hooks) still apply; only the memory files are excluded.
+ */
+export const CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES = [
+  "**/CLAUDE.md",
+  "**/CLAUDE.local.md",
+  "**/AGENTS.md",
+  "**/MEMORY.md",
+  "**/.claude/rules/**",
+];
+
+export function buildClaudeFlagSettings(callerSettings: unknown, workspaceInstructions?: "load" | "skip"): Settings {
   const base =
     callerSettings && typeof callerSettings === "object" && !Array.isArray(callerSettings)
       ? (callerSettings as Settings)
       : {};
-  return { ...base, disableClaudeAiConnectors: true };
+  return {
+    ...base,
+    disableClaudeAiConnectors: true,
+    ...(workspaceInstructions === "skip" ? { claudeMdExcludes: [...CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES] } : {}),
+  };
 }
 
 /** An MCP server Claude Code reported in `system/init`. Name and source are untrusted text. */

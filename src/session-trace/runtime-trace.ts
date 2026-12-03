@@ -67,8 +67,10 @@ export interface RuntimeTraceAdapterRequestInput extends RuntimeTraceIdentity {
   deliveryBarrierSource?: DeliveryBarrierSource | null;
   taskBarrierTaskId?: string | null;
   settingSources?: string[];
-  /** `skip` for a clean-context thread: the workspace's instruction files were not loaded. */
-  workspaceInstructions?: "load" | "skip";
+  /** Where the workspace instructions came from: `load` (own directory), `skip` (none) or `agent` (another agent's). */
+  workspaceInstructions?: "load" | "skip" | "agent";
+  /** The agent whose workspace instructions were read, for `agent`. */
+  workspaceAgentId?: string;
   hasHooks: boolean;
   pluginNames: string[];
   mcpServerNames: string[];
@@ -282,6 +284,7 @@ export function recordAdapterRequestTrace(input: RuntimeTraceAdapterRequestInput
       user_prompt_chars: input.prompt.length,
       settings_sources: input.settingSources ?? [],
       workspace_instructions: input.workspaceInstructions ?? "load",
+      workspace_agent_id: input.workspaceAgentId ?? null,
       has_hooks: input.hasHooks,
       plugin_count: input.pluginNames.length,
       plugin_names: input.pluginNames,

@@ -27,7 +27,6 @@ import {
   getAgent,
   getOrCreateSession,
   getSession,
-  expandHome,
   loadRouterConfig,
   updateSessionContext,
   updateSessionEffortOverride,
@@ -2064,29 +2063,6 @@ export function splitSlackThreadPlatformChatId(
   return root && thread ? { platformChatId: root, providerThreadId: thread } : null;
 }
 
-/**
- * The working directory of a thread child: the parent's, or, for `--workspace-from <agent>`, that
- * agent's workspace, so the runtime and every provider load that workspace's AGENTS.md / CLAUDE.md.
- * Only the directory changes: the child stays the parent's agent, with the parent's permissions.
- * An agent removed since the request was accepted fails the creation, never falls back to the
- * parent's workspace (whose instructions the caller asked to avoid).
- */
-export function resolveSlackThreadChildCwd(
-  record: Pick<SlackThreadLifecycleRecord, "workspaceAgentId" | "requestId">,
-  parentCwd: string,
-): string {
-  if (!record.workspaceAgentId) return parentCwd;
-  const agent = getAgent(record.workspaceAgentId) ?? loadRouterConfig().agents[record.workspaceAgentId] ?? null;
-  if (!agent?.cwd) {
-    throw slackThreadError(
-      "THREAD_WORKSPACE_AGENT_NOT_FOUND",
-      `The workspace agent of thread ${record.requestId} no longer exists: ${record.workspaceAgentId}`,
-      "Create the thread again with an existing agent in --workspace-from: ravi agents list",
-    );
-  }
-  return expandHome(agent.cwd);
-}
-
 function materializeSlackThreadChild(record: SlackThreadLifecycleRecord): {
   childSessionKey: string;
   childSessionName: string;
@@ -2104,8 +2080,7 @@ function materializeSlackThreadChild(record: SlackThreadLifecycleRecord): {
     existingChild?.name ??
     ensureUniqueName(generateThreadForkSessionName(parent.name ?? parent.sessionKey, record.providerThreadId));
   const isGroup = !record.platformChatId.startsWith("D");
-  const childCwd = resolveSlackThreadChildCwd(record, parent.agentCwd);
-  const child = getOrCreateSession(childSessionKey, parent.agentId, childCwd, {
+  const child = getOrCreateSession(childSessionKey, parent.agentId, parent.agentCwd, {
     name: childSessionName,
     chatType: parent.chatType,
     channel: "slack",

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRecentHistory, saveMessage, getChatDbPath } from "../db.js";
 import { Database } from "bun:sqlite";
@@ -34,13 +34,13 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getSessionTraceBlob, getSessionTurn } from "../session-trace/session-trace-db.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
+import { providerConfigWriteDenial } from "../permissions/provider-config-paths.js";
 import {
   claimSlackThreadCreation,
   completeSlackThreadCreation,
   createSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "../channels/slack/thread-lifecycle-store.js";
-import { resolveSlackThreadChildCwd } from "../channels/slack/thread-lifecycle.js";
 import {
   bindRuntimeCredentialAttemptTurn,
   createRuntimeCredential,
@@ -1178,13 +1178,15 @@ describe("runtime session trace instrumentation", () => {
       });
 
       // What the provider is told: Claude drops `project`, Codex and Pi read `workspaceInstructions`.
-      expect(runtimeRequest.settingSources).toEqual(clean ? ["user"] : ["user", "project"]);
+      // Setting sources stay (project denies and hooks still apply); Claude excludes the memory files instead.
+      expect(runtimeRequest.settingSources).toEqual(["user", "project"]);
       expect(runtimeRequest.workspaceInstructions).toBe(clean ? "skip" : undefined);
       if (clean) {
         expect(runtimeRequest.systemPromptAppend).not.toContain("You orchestrate");
         expect(runtimeRequest.systemPromptAppend).not.toContain("## Workspace Instructions");
         expect(runtimeRequest.systemPromptAppend).not.toContain("Clean ctx Ravi rule.");
-        expect(runtimeRequest.systemPromptAppend).not.toContain("Clean ctx agent instruction.");
+        // The agent's own instructions are its contract and stay.
+        expect(runtimeRequest.systemPromptAppend).toContain("Clean ctx agent instruction.");
         expect(runtimeRequest.systemPromptAppend).toContain("## Clean Context");
       } else {
         expect(runtimeRequest.systemPromptAppend).toContain("You orchestrate");
@@ -1200,79 +1202,112 @@ describe("runtime session trace instrumentation", () => {
       expect(systemPrompt.includes("You orchestrate")).toBe(!clean);
       expect(getSessionTraceBlob(turn?.requestBlobSha256 ?? "")?.contentJson).toMatchObject({
         workspace_instructions: clean ? "skip" : "load",
-        settings_sources: clean ? ["user"] : ["user", "project"],
+        settings_sources: ["user", "project"],
       });
     });
   }
 
-  it("a thread asked for with --workspace-from runs in that agent's workspace and loads its instructions", async () => {
+  it("a thread asked for with --workspace-from reads that agent's instructions and keeps its own working directory", async () => {
     const parentCwd = stateDir ?? "/tmp";
     writeFileSync(
       join(parentCwd, "AGENTS.md"),
       "# Orchestration\n\nYou orchestrate: open threads, never do the work.\n",
     );
-    const reviewerCwd = join(parentCwd, "reviewer-workspace");
-    mkdirSync(reviewerCwd, { recursive: true });
+    // Another agent's workspace, outside the parent's directory and outside the temp directory (always writable).
+    const reviewerCwd = mkdtempSync(join(process.cwd(), ".ravi-reviewer-workspace-"));
     writeFileSync(join(reviewerCwd, "AGENTS.md"), "# Reviewer\n\nYou are an independent reviewer: follow the brief.\n");
     dbCreateAgent({ id: "reviewer", cwd: reviewerCwd });
+    try {
+      const threadKey = `${SESSION_KEY}:thread:1796297000.000300`;
+      const childName = `${SESSION_NAME}-review`;
+      const lifecycle = createSlackThreadLifecycle({
+        parentSessionKey: SESSION_KEY,
+        parentSessionName: SESSION_NAME,
+        accountId: "ravi-slack",
+        instanceId: "instance-1",
+        platformChatId: "D0TEST",
+        initialPrompt: "review",
+        workspaceAgentId: "reviewer",
+      });
+      markSlackThreadRootDelivered({ requestId: lifecycle.requestId, providerThreadId: "1796297000.000300" });
+      const claim = claimSlackThreadCreation({ requestId: lifecycle.requestId });
+      completeSlackThreadCreation({
+        requestId: lifecycle.requestId,
+        claimId: claim!.creationClaimId!,
+        childSessionKey: threadKey,
+        childSessionName: childName,
+        threadCanonicalChatId: "chat_thread_3",
+      });
+      // The child is the parent's agent in the parent's directory, as the lifecycle materializes it.
+      getOrCreateSession(threadKey, AGENT_ID, parentCwd, { name: childName });
+      const identity = resolveRuntimeSessionIdentity({ sessionName: childName, prompt: { prompt: "review", source } });
+      expect(identity).toMatchObject({ agentId: AGENT_ID, sessionCwd: parentCwd, dbSessionKey: threadKey });
 
-    // The child is materialized as the thread lifecycle does it: the parent's agent, the reviewer's directory.
-    const threadKey = `${SESSION_KEY}:thread:1796297000.000300`;
-    const childName = `${SESSION_NAME}-review`;
-    const childCwd = resolveSlackThreadChildCwd(
-      { requestId: "slack-thread:wf", workspaceAgentId: "reviewer" },
-      parentCwd,
-    );
-    getOrCreateSession(threadKey, AGENT_ID, childCwd, { name: childName });
-    const identity = resolveRuntimeSessionIdentity({ sessionName: childName, prompt: { prompt: "review", source } });
-    expect(identity).toMatchObject({ agentId: AGENT_ID, sessionCwd: reviewerCwd, dbSessionKey: threadKey });
+      const streaming = makeStreamingSession({
+        sessionKey: threadKey,
+        pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "review", source })],
+      });
+      const provider: SessionRuntimeProvider = {
+        id: PROVIDER,
+        getCapabilities: () => capabilities,
+        startSession: () => makeRuntimeSession([]),
+      };
+      const { runtimeRequest } = await buildRuntimeStartRequest({
+        runId: "run-workspace-from",
+        sessionName: childName,
+        prompt: { prompt: "review", source },
+        session: identity!.session,
+        agent: makeAgent({ systemPromptAppend: "Agent contract line." }),
+        runtimeProviderId: PROVIDER,
+        runtimeProvider: provider,
+        runtimeCapabilities: capabilities,
+        sessionCwd: identity!.sessionCwd,
+        dbSessionKey: threadKey,
+        model: MODEL,
+        configModel: MODEL,
+        runtimeResolution: {
+          options: { model: MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: source,
+        streamingSession: streaming,
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
 
-    const streaming = makeStreamingSession({
-      sessionKey: threadKey,
-      pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "review", source })],
-    });
-    const provider: SessionRuntimeProvider = {
-      id: PROVIDER,
-      getCapabilities: () => capabilities,
-      startSession: () => makeRuntimeSession([]),
-    };
-    const { runtimeRequest } = await buildRuntimeStartRequest({
-      runId: "run-workspace-from",
-      sessionName: childName,
-      prompt: { prompt: "review", source },
-      session: identity!.session,
-      agent: makeAgent(),
-      runtimeProviderId: PROVIDER,
-      runtimeProvider: provider,
-      runtimeCapabilities: capabilities,
-      sessionCwd: identity!.sessionCwd,
-      dbSessionKey: threadKey,
-      model: MODEL,
-      configModel: MODEL,
-      runtimeResolution: {
-        options: { model: MODEL },
-        sources: { model: "agent_default", effort: null, thinking: null },
-        hasTaskRuntimeContext: false,
-      },
-      storedRuntimeSessionParams: undefined,
-      canResumeStoredSession: false,
-      resolvedSource: source,
-      streamingSession: streaming,
-      stashedMessages: new Map(),
-      defaultRuntimeProviderId: "claude",
-      crashRecovery,
-    });
+      // The reviewer's instructions are read; the parent's are not, and providers do not load them on their own.
+      expect(runtimeRequest.systemPromptAppend).toContain("You are an independent reviewer");
+      expect(runtimeRequest.systemPromptAppend).not.toContain("You orchestrate");
+      expect(runtimeRequest.systemPromptAppend).toContain("Agent contract line.");
+      expect(runtimeRequest.workspaceInstructions).toBe("skip");
+      // The working directory, and so the file boundary of a limited person, stays the parent's.
+      expect(runtimeRequest.cwd).toBe(parentCwd);
+      const limitedWrite = providerConfigWriteDenial({
+        can: () => false,
+        agentId: AGENT_ID,
+        targets: [join(reviewerCwd, "AGENTS.md")],
+        cwd: runtimeRequest.cwd,
+        restrictToWorkspace: true,
+      });
+      expect(limitedWrite).toContain("cannot write outside the session workspace");
 
-    // Every provider is started in the reviewer's directory, where its own discovery finds the reviewer's files.
-    expect(runtimeRequest.cwd).toBe(reviewerCwd);
-    expect(runtimeRequest.systemPromptAppend).toContain("You are an independent reviewer");
-    expect(runtimeRequest.systemPromptAppend).not.toContain("You orchestrate");
-    await runtimeRequest.prompt.next();
-    const turn = getSessionTurn(streaming.currentTraceTurnId ?? "");
-    const systemPrompt = getSessionTraceBlob(turn?.systemPromptSha256 ?? "")?.contentText ?? "";
-    expect(systemPrompt).toContain("You are an independent reviewer");
-    expect(systemPrompt).not.toContain("You orchestrate");
-    expect(getSessionTraceBlob(turn?.requestBlobSha256 ?? "")?.contentJson).toMatchObject({ cwd: reviewerCwd });
+      await runtimeRequest.prompt.next();
+      const turn = getSessionTurn(streaming.currentTraceTurnId ?? "");
+      const systemPrompt = getSessionTraceBlob(turn?.systemPromptSha256 ?? "")?.contentText ?? "";
+      expect(systemPrompt).toContain("You are an independent reviewer");
+      expect(systemPrompt).not.toContain("You orchestrate");
+      expect(getSessionTraceBlob(turn?.requestBlobSha256 ?? "")?.contentJson).toMatchObject({
+        cwd: parentCwd,
+        workspace_instructions: "agent",
+        workspace_agent_id: "reviewer",
+      });
+    } finally {
+      rmSync(reviewerCwd, { recursive: true, force: true });
+    }
   });
 
   it("records adapter.request with prompt blobs when the runtime prompt generator yields", async () => {
