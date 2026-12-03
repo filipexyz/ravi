@@ -1,23 +1,46 @@
 import { dbGetSetting, dbSetSetting } from "../../router/router-db.js";
 import type { OwnerDirectTarget } from "../../knowledge/owner.js";
+import {
+  type DiskBand,
+  type DiskThresholds,
+  classifyDiskFree,
+  diskBandRank,
+  formatGib,
+  resolveDiskThresholds,
+} from "../../runtime/disk-space.js";
+import {
+  type MeasuredStorageArea,
+  type StorageAreaKind,
+  measureStorageAreas,
+  storageAreas,
+} from "../../runtime/storage-usage.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { logger } from "../../utils/logger.js";
+import { getRaviStateDir } from "../../utils/paths.js";
 import type { SignalProbeResult } from "../probes.js";
 import { probeSignal } from "../probes.js";
-import { DISK_CLEAR_AT_OR_ABOVE_PCT, DISK_OPEN_BELOW_PCT } from "./disk.js";
 
 const log = logger.child("signals:disk-owner-alert");
 
 /**
- * Set when the owner was told the disk crossed below the threshold; cleared once
- * free space recovers. One notice per crossing, durable across restarts.
+ * The last notice the owner got about disk space: `{"band","day","at"}`.
+ * Cleared once free space is back above the warn band. Durable across restarts.
+ * A bare timestamp (the format before bands) reads as a warn notice.
  */
 export const DISK_OWNER_ALERT_SETTING = "signals.disk.owner_alert_at";
+
+export interface DiskOwnerNoticeState {
+  band: Exclude<DiskBand, "ok">;
+  /** UTC day (YYYY-MM-DD) of the notice. */
+  day: string;
+  at: number;
+}
 
 export interface DiskOwnerAlertResult {
   id: "signals.watch.disk.owner";
   notified: boolean;
   value?: number;
+  band?: DiskBand;
   skipped?: "above_threshold" | "already_notified" | "no_owner_target" | "dry_run";
   error?: string;
 }
@@ -26,6 +49,9 @@ export interface DiskOwnerAlertInput {
   now?: number;
   execute?: boolean;
   probe?: (probeId: string) => SignalProbeResult & { error?: string };
+  thresholds?: DiskThresholds;
+  /** What uses the disk, for the notice. Default: measures the areas of the state dir and the caches. */
+  measureUsage?: () => Promise<MeasuredStorageArea[]>;
   /** Sends the text to the owner. True only when a delivery was confirmed. */
   notifyOwner?: (text: string) => Promise<boolean>;
   /** The owner's direct chats, best first. Default: `resolveOwnerDirectTargets`. */
@@ -34,15 +60,73 @@ export interface DiskOwnerAlertInput {
   deliver?: (target: OwnerDirectTarget, text: string) => Promise<void>;
 }
 
-export function diskOwnerAlertText(fields: Record<string, unknown>): string {
-  const freePct = Number(fields.free_pct);
-  const freeGb = Number(fields.free_bytes ?? 0) / 1_000_000_000;
-  const totalGb = Number(fields.total_bytes ?? 0) / 1_000_000_000;
-  return [
-    `Disco quase cheio: ${freePct}% livre (${freeGb.toFixed(1)} GB de ${totalGb.toFixed(1)} GB) em ${String(fields.path ?? "state volume")}.`,
-    "Com o disco cheio o Ravi para de responder (turnos travam e mensagens ficam sem resposta).",
-    "Libere espaço com uma limpeza aprovada; detalhes em `ravi doctor --domain runtime`.",
-  ].join("\n");
+export function utcDay(now: number): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+export function readDiskOwnerNoticeState(raw: string | null | undefined): DiskOwnerNoticeState | null {
+  if (!raw || raw.trim() === "") return null;
+  const trimmed = raw.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const at = Number(trimmed);
+    return { band: "warn", day: utcDay(at), at };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as Partial<DiskOwnerNoticeState>;
+    if ((parsed.band === "warn" || parsed.band === "critical") && typeof parsed.day === "string") {
+      return { band: parsed.band, day: parsed.day, at: Number(parsed.at ?? 0) };
+    }
+  } catch {
+    // no-cause: An unreadable marker is treated as "never told", so the owner gets the notice again.
+  }
+  return null;
+}
+
+/**
+ * Whether the owner hears about this band now: the first notice of an episode,
+ * a worse band than the last notice, or a new day still out of the ok band.
+ */
+export function shouldNotifyDiskBand(band: DiskBand, last: DiskOwnerNoticeState | null, today: string): boolean {
+  if (band === "ok") return false;
+  if (!last) return true;
+  if (diskBandRank(band) > diskBandRank(last.band)) return true;
+  return last.day !== today;
+}
+
+const KIND_LABEL: Record<StorageAreaKind, string> = {
+  state: "estado, não apagar",
+  retention: "tem retenção própria",
+  cache: "cache, pode limpar",
+};
+
+export function diskOwnerAlertText(
+  fields: Record<string, unknown>,
+  band: Exclude<DiskBand, "ok">,
+  thresholds: DiskThresholds,
+  usage: MeasuredStorageArea[] = [],
+): string {
+  const freeBytes = Number(fields.free_bytes ?? 0);
+  const totalBytes = Number(fields.total_bytes ?? 0);
+  const where = String(fields.path ?? "disco do estado");
+  const lines =
+    band === "critical"
+      ? [
+          `Disco CRÍTICO: ${formatGib(freeBytes)} livres de ${formatGib(totalBytes)} em ${where} (crítico abaixo de ${formatGib(thresholds.criticalFreeBytes)}).`,
+          "Com o disco cheio o banco e a fila de mensagens param de gravar, e o Ravi para de responder. Comandos que gravam muito (`bun install`, `bun test`, `git worktree add`) estão recusados até liberar espaço.",
+        ]
+      : [
+          `Disco baixo: ${formatGib(freeBytes)} livres de ${formatGib(totalBytes)} em ${where} (aviso abaixo de ${formatGib(thresholds.warnFreeBytes)}, crítico abaixo de ${formatGib(thresholds.criticalFreeBytes)}).`,
+          "Libere espaço antes que chegue ao crítico: com o disco cheio o Ravi para de responder.",
+        ];
+  const top = usage.slice(0, 6);
+  if (top.length > 0) {
+    lines.push("O que mais ocupa:");
+    for (const area of top) lines.push(`• ${area.id}: ${formatGib(area.bytes)} (${KIND_LABEL[area.kind]})`);
+  }
+  lines.push(
+    "Nunca apague `~/.ravi/jetstream`, bancos `.db` nem backups para liberar espaço. Detalhes em `ravi doctor --domain runtime`.",
+  );
+  return lines.join("\n");
 }
 
 /**
@@ -85,39 +169,52 @@ async function defaultDeliver(target: OwnerDirectTarget, text: string): Promise<
   await deliverToChat(target, { text });
 }
 
+async function defaultMeasureUsage(): Promise<MeasuredStorageArea[]> {
+  try {
+    return await measureStorageAreas(storageAreas(getRaviStateDir()), { timeoutMs: 15_000 });
+  } catch (error) {
+    log.warn("Could not measure what uses the disk; the notice goes without it", { error: errorDiagnostic(error) });
+    return [];
+  }
+}
+
 /**
  * Disk-full is the one condition that must reach a person even when the
  * signals system is off: a full disk stalls every turn and the owner hears
- * nothing. With `signals.enabled` unset, the sweep calls this instead of the
- * signal watcher and tells the owner directly, once per crossing below the threshold, no model
- * in the path.
+ * nothing. The bands are absolute free space (`disk.warn_free_gib`, default
+ * 15; `disk.critical_free_gib`, default 5). The owner hears once per band per
+ * day: the first time it drops into a band, again when it gets worse, and
+ * once a day while it stays out of the ok band. No model in the path.
  */
 export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promise<DiskOwnerAlertResult> {
   const now = input.now ?? Date.now();
   const probe = input.probe ?? ((probeId: string) => probeSignal(probeId));
   const result = probe("host.disk");
   if (result.error) return { id: "signals.watch.disk.owner", notified: false, error: result.error };
+  const freeBytes = Number(result.fields.free_bytes);
   const freePct = Number(result.fields.free_pct);
-  if (!Number.isFinite(freePct)) {
-    return { id: "signals.watch.disk.owner", notified: false, error: "disk probe missing free_pct" };
+  if (!Number.isFinite(freeBytes)) {
+    return { id: "signals.watch.disk.owner", notified: false, error: "disk probe missing free_bytes" };
   }
-  const alerted = Boolean(dbGetSetting(DISK_OWNER_ALERT_SETTING));
-  if (freePct >= DISK_CLEAR_AT_OR_ABOVE_PCT) {
-    // Recovered: the next crossing below the threshold is a new episode.
-    if (alerted && input.execute) dbSetSetting(DISK_OWNER_ALERT_SETTING, "");
-    return { id: "signals.watch.disk.owner", notified: false, value: freePct, skipped: "above_threshold" };
+  const thresholds = input.thresholds ?? resolveDiskThresholds();
+  const band = classifyDiskFree(freeBytes, thresholds);
+  const value = Number.isFinite(freePct) ? freePct : undefined;
+  const base = { id: "signals.watch.disk.owner" as const, ...(value !== undefined ? { value } : {}), band };
+  const last = readDiskOwnerNoticeState(dbGetSetting(DISK_OWNER_ALERT_SETTING));
+  if (band === "ok") {
+    // Recovered: the next drop out of the ok band is a new episode.
+    if (last && input.execute) dbSetSetting(DISK_OWNER_ALERT_SETTING, "");
+    return { ...base, notified: false, skipped: "above_threshold" };
   }
-  if (freePct >= DISK_OPEN_BELOW_PCT) {
-    // Between the open and clear thresholds: no new episode, and an open one stays open.
-    return { id: "signals.watch.disk.owner", notified: false, value: freePct, skipped: "above_threshold" };
-  }
-  if (alerted) {
-    return { id: "signals.watch.disk.owner", notified: false, value: freePct, skipped: "already_notified" };
+  const today = utcDay(now);
+  if (!shouldNotifyDiskBand(band, last, today)) {
+    return { ...base, notified: false, skipped: "already_notified" };
   }
   if (!input.execute) {
-    return { id: "signals.watch.disk.owner", notified: false, value: freePct, skipped: "dry_run" };
+    return { ...base, notified: false, skipped: "dry_run" };
   }
-  const text = diskOwnerAlertText(result.fields);
+  const usage = await (input.measureUsage ?? defaultMeasureUsage)();
+  const text = diskOwnerAlertText(result.fields, band, thresholds, usage);
   let sent = false;
   let failures: string[] = [];
   if (input.notifyOwner) {
@@ -125,7 +222,7 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
       sent = await input.notifyOwner(text);
     } catch (error) {
       const diagnostic = errorDiagnostic(error);
-      log.warn("Disk notice to the owner failed", { freePct, error: diagnostic });
+      log.warn("Disk notice to the owner failed", { freeBytes, band, error: diagnostic });
       failures = [diagnostic.cause];
     }
   } else {
@@ -133,29 +230,35 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
     ({ sent, failures } = await notifyOwnerTargets(text, () => targets, input.deliver ?? defaultDeliver));
   }
   if (!sent) {
-    // No marker: the next sweep tries again. The episode counts as warned only
+    // No marker: the next sweep tries again. The band counts as told only
     // once a notice reached the owner.
     if (failures.length === 0) {
-      log.warn("Disk is almost full and the owner has no direct chat to warn", { freePct });
-      return { id: "signals.watch.disk.owner", notified: false, value: freePct, skipped: "no_owner_target" };
+      log.warn("Disk is short and the owner has no direct chat to warn", { freeBytes, band });
+      return { ...base, notified: false, skipped: "no_owner_target" };
     }
-    log.error("Could not warn the owner that the disk is almost full", { freePct, failures });
-    return { id: "signals.watch.disk.owner", notified: false, value: freePct, error: failures.join("; ") };
+    log.error("Could not warn the owner that the disk is short", { freeBytes, band, failures });
+    return { ...base, notified: false, error: failures.join("; ") };
   }
-  dbSetSetting(DISK_OWNER_ALERT_SETTING, String(now));
-  return { id: "signals.watch.disk.owner", notified: true, value: freePct };
+  const state: DiskOwnerNoticeState = { band, day: today, at: now };
+  dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(state));
+  return { ...base, notified: true };
 }
 
 /**
  * With signals on, the signal watcher owns the warning, but the owner-notice
  * episode must still end when free space recovers; otherwise turning signals
- * off later would skip the next crossing as "already notified".
+ * off later would skip the next drop as "already notified".
  */
-export function clearDiskOwnerAlertOnRecovery(input: Pick<DiskOwnerAlertInput, "execute" | "probe"> = {}): void {
+export function clearDiskOwnerAlertOnRecovery(
+  input: Pick<DiskOwnerAlertInput, "execute" | "probe" | "thresholds"> = {},
+): void {
   if (!input.execute || !dbGetSetting(DISK_OWNER_ALERT_SETTING)) return;
   const probe = input.probe ?? ((probeId: string) => probeSignal(probeId));
   const result = probe("host.disk");
   if (result.error) return;
-  const freePct = Number(result.fields.free_pct);
-  if (Number.isFinite(freePct) && freePct >= DISK_CLEAR_AT_OR_ABOVE_PCT) dbSetSetting(DISK_OWNER_ALERT_SETTING, "");
+  const freeBytes = Number(result.fields.free_bytes);
+  if (!Number.isFinite(freeBytes)) return;
+  if (classifyDiskFree(freeBytes, input.thresholds ?? resolveDiskThresholds()) === "ok") {
+    dbSetSetting(DISK_OWNER_ALERT_SETTING, "");
+  }
 }

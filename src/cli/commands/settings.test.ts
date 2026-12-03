@@ -140,7 +140,7 @@ describe("SettingsCommands", () => {
       new SettingsCommands().list(true);
     });
 
-    expect(output).toContain("Settings (29 returned of 29, limit 50, offset 0):");
+    expect(output).toContain("Settings (31 returned of 31, limit 50, offset 0):");
     expect(output).toContain("account.main.dmPolicy: pairing");
     expect(output).toContain("section: legacy");
   });
@@ -175,6 +175,16 @@ describe("SettingsCommands", () => {
       commands.get("runtime.defaultModel");
     });
     expect(output).toContain("runtime.defaultModel: opus");
+  });
+
+  it("registers the disk bands and refuses a value that is not a positive number of GiB", () => {
+    const output = captureLogs(() => {
+      new SettingsCommands().list(true);
+    });
+    expect(output).toContain("disk.warn_free_gib");
+    expect(output).toContain("disk.critical_free_gib");
+    expect(() => new SettingsCommands().set("disk.warn_free_gib", "abc")).toThrow("positive number of GiB");
+    expect(() => new SettingsCommands().set("disk.critical_free_gib", "0")).toThrow("positive number of GiB");
   });
 
   it("registers a strict global model-broker-required switch", () => {
