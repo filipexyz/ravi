@@ -58,7 +58,7 @@ Toda task cujo profile tem `observer.enabled: true` (os built-ins `default` e
 rule id `builtin:task-observer`, profile `task-observer`, o agent do worker num
 modelo leve, eventos de tool, pulso de 5 min e grant `none` (nenhuma tool). Ele
 responde um bloco `<task-verdict>` e o runtime aplica o status. Ele aparece em
-`ravi observers bindings` como qualquer binding.
+`ravi observers list` como qualquer binding.
 
 Não crie rule para tasks desses profiles: já existe observer. Uma rule própria
 em modo `report` na mesma sessão substitui o embutido (ele fica desligado), para
