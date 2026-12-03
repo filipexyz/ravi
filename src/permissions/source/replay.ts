@@ -67,6 +67,15 @@ export interface ReplayReport {
 export const REPLAY_MAX_EVENTS = 20_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * How late after the window start the first recorded decision may be and still count as covering it: a day, but never
+ * more than a tenth of the window. The first decision is the first turn after recording began, so a quiet stretch must
+ * not fail a 30-day window, and a one-day window must not pass on a recording that began an hour ago.
+ */
+function coverageTolerance(days: number): number {
+  return Math.min(DAY_MS, (days * DAY_MS) / 10);
+}
+
 interface EventRow {
   agent_id: string | null;
   contact_id: string | null;
@@ -240,7 +249,8 @@ export function replayPermissionDecisions(input: {
     missingDecision: absent.missing,
     recordingStartedAt: absent.recordingStartedAt,
     coveredDays: Math.round(Math.min(coveredMs, input.days * DAY_MS) / (DAY_MS / 10)) / 10,
-    windowCovered: absent.recordingStartedAt !== null && absent.recordingStartedAt <= sinceMs + DAY_MS,
+    windowCovered:
+      absent.recordingStartedAt !== null && absent.recordingStartedAt <= sinceMs + coverageTolerance(input.days),
     truncated: decisions.truncated || absent.truncated,
   };
 }

@@ -3385,7 +3385,7 @@ function buildPermissionDiff(input: { replay: boolean; days?: string; asJson?: b
   return replayPermissionDecisions({ source: getLocalPermissionSource(), days });
 }
 
-function printPermissionDiff(report: ReplayReport): void {
+export function printPermissionDiff(report: ReplayReport): void {
   console.log(
     `replay of ${report.days} day(s): ${report.compared} person turn(s) compared, ${report.same} same, ` +
       `${report.different.length} different, ${report.unavailable.length} unavailable, ${report.missingDecision.length} with no decision recorded${report.truncated ? " (window truncated: more events than the scan reads)" : ""}`,

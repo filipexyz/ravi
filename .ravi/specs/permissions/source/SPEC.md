@@ -127,8 +127,8 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   parity. `missingDecision` lists the direct person turns (`adapter.request`, origin `human`, with a person and a chat)
   that started at or after the first recorded decision of the window and have no decision of their own. Turns before
   `recordingStartedAt` were never recorded and are not counted; with no decision at all in the window the report says
-  nothing was recorded yet (`recordingStartedAt: null`). `windowCovered` is true only when the recording starts within a
-  day of the window start: a recording of 2 days proves nothing about 30, and the command does not print "zero
+  nothing was recorded yet (`recordingStartedAt: null`). `windowCovered` is true only when the recording starts within
+  `min(1 day, a tenth of the window)` of the window start: a recording of 2 days proves nothing about 30 and one of 1 hour nothing about 1 day, and the command does not print "zero
   difference" unless the window is covered. A human turn whose decision event says another origin counts as missing.
 - The turn's channel and account are handed to the source (a chat that resolves only with them is not a false
   `different`). Only the latest decision per (agent, person, chat) is compared, and its hash is the one computed when

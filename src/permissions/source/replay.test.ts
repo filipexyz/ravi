@@ -146,6 +146,22 @@ describe("the parity replay", () => {
     expect(plan).toContain("idx_session_events_permission_replay (event_type=? AND timestamp>?)");
   });
 
+  it("a short window is not covered by a recording that began inside it: the tolerance is a tenth of the window, at most a day", () => {
+    const source = sourceWithHash();
+    const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+    const HOUR = DAY / 24;
+    record({ agentId: "a", contactId: "c1", chatId: "chat_1", hash, at: NOW - HOUR });
+    // One hour of recording says nothing about one day.
+    expect(replayPermissionDecisions({ source, days: 1, now: NOW }).windowCovered).toBe(false);
+    // A first decision 2 hours after the window start (inside a tenth of a day) still covers it.
+    record({ agentId: "a", contactId: "c2", chatId: "chat_1", hash, at: NOW - 22 * HOUR });
+    expect(replayPermissionDecisions({ source, days: 1, now: NOW }).windowCovered).toBe(true);
+    // 7 days: a tenth is 16.8 h, so a recording that began 2 days ago does not cover it and one from 6.9 days ago does.
+    expect(replayPermissionDecisions({ source, days: 7, now: NOW }).windowCovered).toBe(false);
+    record({ agentId: "a", contactId: "c3", chatId: "chat_1", hash, at: NOW - 6.9 * DAY });
+    expect(replayPermissionDecisions({ source, days: 7, now: NOW }).windowCovered).toBe(true);
+  });
+
   it("raises on a payload it cannot read instead of skipping it", () => {
     recordSessionEvent({
       sessionKey: "agent:a:chat:chat_1",
