@@ -56,7 +56,7 @@ import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorato
 import { CONTRACT_EXIT_USAGE, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail, getContext } from "../context.js";
 import { assertChannelAgentRequest, ensureChannelAgent, routeChatToAgent } from "../channel-agent.js";
-import { resolveCallerPath } from "../caller-cwd.js";
+import { assertCallerFileAccess, resolveCallerPath } from "../caller-cwd.js";
 import { CliExpectedError } from "../expected-error.js";
 import { assertHeldTurnMayPublishArtifact } from "../../permissions/source/artifact-publish.js";
 import { CloudAuthError, isCloudAuthError } from "../../cloud-auth/errors.js";
@@ -1003,6 +1003,11 @@ function resolveSlackCanvasArtifactSource(input: {
   const inspection = inspectArtifactPublishStateReadOnly(value);
   if (!inspection.artifact) failSlackArtifactNotFound(value, input.contract, inspection.candidates);
   assertHeldTurnMayPublishArtifact(inspection.artifact, getContext()?.context);
+  // The artifact is the turn's own, but the file it points at may have been swapped since (a symlink to another
+  // person's file): the daemon re-reads that path (hash, refresh, markdown), so the caller's file authority covers
+  // the path as it is NOW, resolved through links.
+
+  if (inspection.artifact.filePath) assertCallerFileAccess(inspection.artifact.filePath, "read");
   let artifact = inspection.artifact;
   let version = inspection.version;
   let refreshed = false;
