@@ -327,6 +327,8 @@ interface ArtifactVersionAssetRow {
 export interface ListArtifactsOptions {
   kind?: string;
   session?: string;
+  /** Exact `session_key` (a held turn lists only its own session's artifacts); `null` matches nothing. */
+  sessionKey?: string | null;
   taskId?: string;
   agentId?: string;
   lifecycle?: string;
@@ -1448,6 +1450,12 @@ function artifactWhere(options: ListArtifactsOptions): { where: string[]; params
   if (options.kind) {
     where.push("kind = ?");
     params.push(options.kind);
+  }
+  if (options.sessionKey === null) {
+    where.push("1 = 0");
+  } else if (options.sessionKey) {
+    where.push("session_key = ?");
+    params.push(options.sessionKey);
   }
   if (options.session) {
     where.push("(session_key = ? OR session_name = ?)");

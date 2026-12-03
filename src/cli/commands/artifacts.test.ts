@@ -152,6 +152,7 @@ mock.module("../../artifacts/store.js", () => ({
     requireKnownArtifact(id);
     return versionNumber === undefined || versionNumber === 1 ? { ...versionFixture, artifactId: id } : null;
   },
+  getArtifact: (id: string) => knownArtifacts.find((entry) => entry.id === id) ?? null,
   getArtifactDetails: (id: string) => {
     schemaInitializingStoreCalls.push("getArtifactDetails");
     const artifact = knownArtifacts.find((entry) => entry.id === id);
