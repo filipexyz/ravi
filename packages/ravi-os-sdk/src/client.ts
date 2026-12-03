@@ -560,11 +560,13 @@ import type {
   PermissionsAllowReturn,
   PermissionsCheckReturn,
   PermissionsDenyReturn,
+  PermissionsInventoryReturn,
   PermissionsListReturn,
   PermissionsMaterializeReturn,
   PermissionsRequestReturn,
   PermissionsRequestStatusReturn,
   PermissionsResolveReturn,
+  PermissionsShowReturn,
   PermissionsStatusReturn,
   PrPublishReturn,
   ProjectsCreateReturn,
@@ -8011,6 +8013,17 @@ export class RaviClient {
         body: { profile, ...(options ?? {}) },
       });
     },
+    /** Count what this installation holds in permissions (data) and where code still decides (--code) */
+    inventory: async (options?: {
+      code?: boolean;
+      root?: string;
+    }): Promise<PermissionsInventoryReturn> => {
+      return this.transport.call({
+        groupSegments: ["permissions"],
+        command: "inventory",
+        body: { ...(options ?? {}) },
+      });
+    },
     /** List contact permission profile grants in a chat scope */
     list: async (options?: {
       chat?: string;
@@ -8082,6 +8095,17 @@ export class RaviClient {
         groupSegments: ["permissions"],
         command: "resolve",
         body: { denialId, ...(options ?? {}) },
+      });
+    },
+    /** Say what a person gets in a chat with an agent, in one sentence, with where it comes from */
+    show: async (contact: string, options?: {
+      agent?: string;
+      chat?: string;
+    }): Promise<PermissionsShowReturn> => {
+      return this.transport.call({
+        groupSegments: ["permissions"],
+        command: "show",
+        body: { contact, ...(options ?? {}) },
       });
     },
     /** Show the active provider-runtime permission chain */

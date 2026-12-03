@@ -22443,6 +22443,42 @@ class PermissionsDenyReturn {
 
 PermissionsDenyReturn permissionsDenyReturnFromJson(Object? json) => PermissionsDenyReturn.fromJsonValue(json);
 
+class PermissionsInventoryOptions {
+  const PermissionsInventoryOptions({this.code, this.root});
+
+  final bool? code;
+  final String? root;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (code != null) {
+      into["code"] = RaviJson.from(code);
+    }
+    if (root != null) {
+      into["root"] = RaviJson.from(root);
+    }
+  }
+}
+
+class PermissionsInventoryReturn {
+  const PermissionsInventoryReturn({required this.code, required this.data});
+
+  final RaviJson code;
+  final RaviJson data;
+
+  factory PermissionsInventoryReturn.fromJson(Map<String, Object?> json) {
+    return PermissionsInventoryReturn(
+      code: RaviJson.from(json["code"]),
+      data: RaviJson.from(json["data"]),
+    );
+  }
+
+  static PermissionsInventoryReturn fromJsonValue(Object? json) {
+    return PermissionsInventoryReturn.fromJson(raviJsonObject(json, "PermissionsInventoryReturn"));
+  }
+}
+
+PermissionsInventoryReturn permissionsInventoryReturnFromJson(Object? json) => PermissionsInventoryReturn.fromJsonValue(json);
+
 class PermissionsListOptions {
   const PermissionsListOptions({this.chat, this.chatTag, this.force, this.limit, this.offset, this.profile, this.to});
 
@@ -22748,6 +22784,64 @@ class PermissionsResolveReturn {
 }
 
 PermissionsResolveReturn permissionsResolveReturnFromJson(Object? json) => PermissionsResolveReturn.fromJsonValue(json);
+
+class PermissionsShowOptions {
+  const PermissionsShowOptions({this.agent, this.chat});
+
+  final String? agent;
+  final String? chat;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (agent != null) {
+      into["agent"] = RaviJson.from(agent);
+    }
+    if (chat != null) {
+      into["chat"] = RaviJson.from(chat);
+    }
+  }
+}
+
+class PermissionsShowReturn {
+  const PermissionsShowReturn({required this.agentId, required this.breakGlass, required this.capabilityCount, required this.ceilingCount, required this.chatId, required this.chatLabel, required this.contactId, required this.contactName, required this.denied, required this.hash, required this.sentence, required this.source, required this.sources});
+
+  final String agentId;
+  final String breakGlass;
+  final double capabilityCount;
+  final double ceilingCount;
+  final String chatId;
+  final String chatLabel;
+  final String contactId;
+  final RaviJson contactName;
+  final List<String> denied;
+  final String hash;
+  final String sentence;
+  final String source;
+  final List<String> sources;
+
+  factory PermissionsShowReturn.fromJson(Map<String, Object?> json) {
+    return PermissionsShowReturn(
+      agentId: raviJsonAsString(json["agentId"]),
+      breakGlass: raviJsonAsString(json["breakGlass"]),
+      capabilityCount: raviJsonAsDouble(json["capabilityCount"]),
+      ceilingCount: raviJsonAsDouble(json["ceilingCount"]),
+      chatId: raviJsonAsString(json["chatId"]),
+      chatLabel: raviJsonAsString(json["chatLabel"]),
+      contactId: raviJsonAsString(json["contactId"]),
+      contactName: RaviJson.from(json["contactName"]),
+      denied: raviJsonAsList(json["denied"], raviJsonAsString),
+      hash: raviJsonAsString(json["hash"]),
+      sentence: raviJsonAsString(json["sentence"]),
+      source: raviJsonAsString(json["source"]),
+      sources: raviJsonAsList(json["sources"], raviJsonAsString),
+    );
+  }
+
+  static PermissionsShowReturn fromJsonValue(Object? json) {
+    return PermissionsShowReturn.fromJson(raviJsonObject(json, "PermissionsShowReturn"));
+  }
+}
+
+PermissionsShowReturn permissionsShowReturnFromJson(Object? json) => PermissionsShowReturn.fromJsonValue(json);
 
 class PermissionsStatusReturn {
   const PermissionsStatusReturn({required this.authorizationProviders, required this.capabilityMaterializers, required this.guidance, required this.mutationCommands, required this.status});

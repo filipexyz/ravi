@@ -7478,6 +7478,17 @@ class PermissionsNamespace {
     );
   }
 
+  Future<PermissionsInventoryReturn> inventory([PermissionsInventoryOptions options = const PermissionsInventoryOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["permissions"],
+      command: "inventory",
+      body: requestBody,
+      decode: permissionsInventoryReturnFromJson,
+    );
+  }
+
   Future<PermissionsListReturn> list([PermissionsListOptions options = const PermissionsListOptions()]) async {
     final requestBody = <String, RaviJson>{};
     options.encodeBody(requestBody);
@@ -7532,6 +7543,18 @@ class PermissionsNamespace {
       command: "resolve",
       body: requestBody,
       decode: permissionsResolveReturnFromJson,
+    );
+  }
+
+  Future<PermissionsShowReturn> show(String contact, [PermissionsShowOptions options = const PermissionsShowOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["contact"] = RaviJson.from(contact);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["permissions"],
+      command: "show",
+      body: requestBody,
+      decode: permissionsShowReturnFromJson,
     );
   }
 
