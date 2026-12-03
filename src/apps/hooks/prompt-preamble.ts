@@ -18,8 +18,8 @@ import { getAppManifest } from "../service.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
 import { promptHookOf } from "./manifest.js";
-import { runAppPromptHook } from "./runner.js";
 import { type AppHookContextKeyResult, issueAppHookContextKey, isAppHookLoopTurn } from "./context-key.js";
+import { appHookErrorCause, appHookFailure, runAppPromptHook } from "./runner.js";
 import {
   APP_HOOK_PROMPT_REQUEST_SCHEMA,
   APP_PROMPT_HOOK_MAX_TURN_BYTES,
@@ -317,13 +317,12 @@ export async function withAppPromptHooks(
           appId,
           version: null,
           order: Number.MAX_SAFE_INTEGER,
-          outcome: {
-            ok: false,
-            code: "APP_HOOK_SPAWN_FAILED",
-            cause: `the app is not available: ${error instanceof Error ? error.message : String(error)}`,
-            reason: "o app não foi encontrado",
-            ms: Math.max(0, now() - startedAt),
-          },
+          outcome: appHookFailure(
+            "APP_HOOK_SPAWN_FAILED",
+            `the app is not available: ${appHookErrorCause(error, "apps.hooks.prompt.manifest")}`,
+            "o app não foi encontrado",
+            Math.max(0, now() - startedAt),
+          ),
         };
       }
       if (!hook) {
@@ -365,7 +364,7 @@ export async function withAppPromptHooks(
           timeoutMs: hook.timeoutMs,
         });
       } catch (error) {
-        issued = { ok: false, reason: error instanceof Error ? error.message : String(error) };
+        issued = { ok: false, reason: appHookErrorCause(error, "apps.hooks.context.issue") };
       }
       try {
         const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, {

@@ -20,6 +20,7 @@ import { resolveRuntimeTurnOrigin } from "../../runtime/turn-origin.js";
 import { canWithCapabilityContext } from "../../permissions/capability-context.js";
 import { tryParseRaviAppCapability } from "../command.js";
 import type { RaviAppManifestRecord } from "../types.js";
+import { appHookErrorCause } from "./runner.js";
 
 /** The kind of the context a hook gets. A turn whose caller has this kind in its lineage is a hook loop. */
 export const APP_HOOK_CONTEXT_KIND = "app-hook";
@@ -49,6 +50,11 @@ export interface AppHookContextKeyDeps {
   resolveSource?: typeof resolveRuntimePromptSource;
 }
 
+/** A hook run without a key, and why: the one way this module says no. */
+function noKey(reason: string): AppHookContextKeyResult {
+  return { ok: false, reason };
+}
+
 function formatCapability(capability: ContextCapability): string {
   return `${capability.permission}:${capability.objectType}:${capability.objectId}`;
 }
@@ -70,9 +76,9 @@ export function issueAppHookContextKey(
 ): AppHookContextKeyResult {
   const declared = input.app.manifest?.context?.allow;
   const allow = Array.isArray(declared) ? declared.filter((entry): entry is string => typeof entry === "string") : [];
-  if (allow.length === 0) return { ok: false, reason: "the app declares no context.allow" };
+  if (allow.length === 0) return noKey("the app declares no context.allow");
   const session = (deps.session ?? getSessionByName)(input.sessionName);
-  if (!session) return { ok: false, reason: `session ${input.sessionName} not found` };
+  if (!session) return noKey(`session ${input.sessionName} not found`);
 
   let authority: ContextRecord;
   try {
@@ -85,10 +91,9 @@ export function issueAppHookContextKey(
       appId: input.appId,
     });
   } catch (error) {
-    return {
-      ok: false,
-      reason: `the turn's authority could not be derived: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return noKey(
+      `the turn's authority could not be derived: ${appHookErrorCause(error, "apps.hooks.context.authority")}`,
+    );
   }
   const revoke = deps.revoke ?? revokeRuntimeContext;
   const revokeAuthority = () => {
@@ -116,7 +121,7 @@ export function issueAppHookContextKey(
   }
   if (granted.length === 0) {
     revokeAuthority();
-    return { ok: false, reason: `this turn grants none of the app's context.allow (${dropped.join(", ")})` };
+    return noKey(`this turn grants none of the app's context.allow (${dropped.join(", ")})`);
   }
 
   let child: ContextRecord;
@@ -133,10 +138,7 @@ export function issueAppHookContextKey(
     });
   } catch (error) {
     revokeAuthority();
-    return {
-      ok: false,
-      reason: `the hook key could not be issued: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return noKey(`the hook key could not be issued: ${appHookErrorCause(error, "apps.hooks.context.issue")}`);
   }
 
   return {
