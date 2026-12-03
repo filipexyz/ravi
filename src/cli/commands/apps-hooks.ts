@@ -196,6 +196,8 @@ export class AppsHooksCommands {
       agentId: target.agentId,
       hook: "prompt",
       enabledBy: "operator",
+      manifestSha256: target.manifestSha256,
+      command: target.command,
     });
     const result = { app: target.appId, agent: target.agentId, hook: "prompt", changed };
     if (asJson) printJson(result);

@@ -53,6 +53,8 @@ const binding = (appId: string): AppHookBinding => ({
   hook: "prompt",
   enabledAt: 1,
   enabledBy: "operator",
+  manifestSha256: `sha-${appId}`,
+  command: "x",
 });
 
 /** One app, "crm", whose answer is whatever `answer()` says, counted. */
@@ -61,6 +63,7 @@ function rig(answer: () => { blocks: AppPromptHookBlock[]; cache?: AppPromptHook
   let clock = 1_000_000;
   const traces: AppPromptHookTraceEvent[] = [];
   let version = "1.0.0";
+  let fileSha: string | null = null;
   return {
     get calls() {
       return calls;
@@ -72,9 +75,14 @@ function rig(answer: () => { blocks: AppPromptHookBlock[]; cache?: AppPromptHook
     setVersion(next: string) {
       version = next;
     },
+    /** The sha256 the manifest file has on disk now; null means the approved one. */
+    setFileSha(next: string | null) {
+      fileSha = next;
+    },
     deps: {
       bindings: () => [binding("crm")],
       manifest: () => record("crm", version),
+      manifestSha256: (path: string) => fileSha ?? `sha-${path.split("/")[2]}`,
       run: async (): Promise<AppPromptHookOutcome> => {
         calls += 1;
         const out = answer();
@@ -159,6 +167,19 @@ describe("answer cache of the prompt hook", () => {
     expect(appHookEpoch("crm")).toBe(before + 1);
     await withAppPromptHooks(prompt(), ctx, r.deps);
     expect(r.calls).toBe(3);
+  });
+
+  it("does not serve a cached answer once the manifest on disk is not the approved one", async () => {
+    const r = rig(() => ({ blocks: [BLOCK], cache: { ttlSec: 60, scope: "agent" } }));
+    await withAppPromptHooks(prompt(), ctx, r.deps);
+    const cached = await withAppPromptHooks(prompt(), ctx, r.deps);
+    expect(cached._runtimePrompt).toContain("Cliente VIP.");
+    expect(r.calls).toBe(1);
+    r.setFileSha("sha-edited");
+    const edited = await withAppPromptHooks(prompt(), ctx, r.deps);
+    expect(r.calls).toBe(1);
+    expect(edited._runtimePrompt).not.toContain("Cliente VIP.");
+    expect(edited._runtimePrompt).toContain("indisponível");
   });
 
   it("stops caching as soon as the app answers without a cache", async () => {

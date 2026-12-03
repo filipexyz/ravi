@@ -179,6 +179,7 @@ export async function tickSignals(deps: SignalTickDependencies = {}): Promise<Ti
         execute,
         ...(deps.probe ? { probe: (probeId: string) => deps.probe!(probeId) } : {}),
         ...(deps.notifyOwner ? { notifyOwner: deps.notifyOwner } : {}),
+        ...(deps.measureDiskUsage ? { measureUsage: deps.measureDiskUsage } : {}),
       });
       result.watchers.push({
         id: alert.id,

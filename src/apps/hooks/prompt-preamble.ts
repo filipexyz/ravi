@@ -15,6 +15,7 @@ import { resolveRuntimePromptText } from "../../runtime/session-surface-hint.js"
 import { isSessionRelayTurn } from "../../runtime/turn-origin.js";
 import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { getAppManifest } from "../service.js";
+import { manifestFileSha256 } from "../trust.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { type AppHookBinding, listAppHookBindings } from "./bindings.js";
 import {
@@ -29,7 +30,7 @@ import {
   rememberCacheDeclaration,
   storeCachedAnswer,
 } from "./hook-cache.js";
-import { promptHookOf } from "./manifest.js";
+import { promptHookCommand, promptHookOf } from "./manifest.js";
 import { appHookErrorCause, appHookFailure, runAppPromptHook } from "./runner.js";
 import {
   APP_HOOK_PROMPT_REQUEST_SCHEMA,
@@ -46,6 +47,8 @@ const SESSION_SURFACE_LINE = /^\[session surfaces?\][^\n]*\n/i;
 export interface AppPromptHookDeps {
   bindings?: (agentId: string) => AppHookBinding[];
   manifest?: (appId: string) => RaviAppManifestRecord;
+  /** The sha256 of a manifest file; the turn compares it with what was approved. */
+  manifestSha256?: (path: string) => string;
   run?: typeof runAppPromptHook;
   record?: (event: AppPromptHookTraceEvent) => void;
   nonce?: () => string;
@@ -266,6 +269,30 @@ function recordTrace(event: AppPromptHookTraceEvent): void {
   });
 }
 
+/**
+ * What differs between the approved hook and the app on disk now, or null when both still match: the sha256 of the
+ * manifest file and the hook's command. A manifest that cannot be read counts as changed.
+ */
+function approvalMismatch(
+  app: RaviAppManifestRecord,
+  binding: AppHookBinding,
+  sha256: (path: string) => string,
+): string | null {
+  let current: string;
+  try {
+    current = sha256(app.path);
+  } catch (error) {
+    return `the manifest cannot be read to compare it with the approved one (${appHookErrorCause(error, "apps.hooks.prompt.pins")})`;
+  }
+  if (!binding.manifestSha256 || current !== binding.manifestSha256) {
+    return `the manifest changed after the hook was switched on (approved sha256 ${binding.manifestSha256 || "none"}, now ${current})`;
+  }
+  if (promptHookCommand(app) !== binding.command) {
+    return "the hook's command changed after the hook was switched on";
+  }
+  return null;
+}
+
 /** Whether any app's prompt hook is on for the agent; a read error counts as none. */
 export function appPromptHooksOn(agentId: string): boolean {
   try {
@@ -301,10 +328,12 @@ export async function withAppPromptHooks(
   const text = resolveRuntimePromptText(prompt);
   const parts = splitPreamble(text);
   const operator = parts.knowledge?.startsWith("[knowledge] audience=operator") === true;
-  const appIds = [...new Set(bindings.map((binding) => binding.appId))];
+  // One binding per app: the prompt hook of an agent is a single row per app (primary key app, agent, hook).
+  const byApp = new Map(bindings.map((binding) => [binding.appId, binding]));
 
   const runs: AppRun[] = await Promise.all(
-    appIds.map(async (appId): Promise<AppRun> => {
+    [...byApp.values()].map(async (binding): Promise<AppRun> => {
+      const appId = binding.appId;
       const startedAt = now();
       let app: RaviAppManifestRecord;
       let hook: AppPromptHookDeclaration | null;
@@ -338,6 +367,20 @@ export async function withAppPromptHooks(
             reason: app.valid ? "o app não declara mais o gancho" : "o manifesto do app está inválido",
             ms: Math.max(0, now() - startedAt),
           },
+        };
+      }
+      const changed = approvalMismatch(app, binding, deps.manifestSha256 ?? manifestFileSha256);
+      if (changed) {
+        return {
+          appId,
+          version: app.version,
+          order: hook.order,
+          outcome: appHookFailure(
+            "APP_HOOK_MANIFEST_CHANGED",
+            `${changed}; the hook does not run until it is switched on again (ravi apps hooks on ${appId} --agent ${ctx.agentId}).`,
+            "o app mudou depois da aprovação e espera uma nova",
+            Math.max(0, now() - startedAt),
+          ),
         };
       }
       const request = buildAppPromptHookRequest(prompt, {
@@ -386,7 +429,7 @@ export async function withAppPromptHooks(
   const ordered = applyTurnLimit(runs).sort(
     (left, right) => left.order - right.order || left.appId.localeCompare(right.appId),
   );
-  const nonce = (deps.nonce ?? (() => randomBytes(3).toString("hex")))();
+  const nonce = (deps.nonce ?? (() => randomBytes(8).toString("hex")))();
   // What the live runtime already read whole goes as one line; with no live runtime nothing collapses (spec apps/hooks).
   const deliveredBlocks = ordered.flatMap((run) =>
     run.outcome.ok

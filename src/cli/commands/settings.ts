@@ -1,3 +1,8 @@
+import {
+  DISK_CRITICAL_FREE_GIB_SETTING,
+  DISK_WARN_FREE_GIB_SETTING,
+  validateFreeGibSetting,
+} from "../../runtime/disk-space.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 /**
  * Settings Commands - Global settings management CLI
@@ -147,6 +152,16 @@ function isValidTimezone(tz: string): boolean {
 }
 
 const KNOWN_SETTINGS: Record<string, { description: string; validate?: (value: string) => void }> = {
+  [DISK_WARN_FREE_GIB_SETTING]: {
+    description:
+      "Free space (GiB) on the state disk below which the owner is warned and doctor warns. Default 15; must stay above the critical band",
+    validate: validateFreeGibSetting,
+  },
+  [DISK_CRITICAL_FREE_GIB_SETTING]: {
+    description:
+      "Free space (GiB) on the state disk below which heavy commands are refused and the owner gets a critical notice. Default 5",
+    validate: validateFreeGibSetting,
+  },
   [RUNTIME_DEFAULT_PROVIDER_SETTING]: {
     description: "Stored global runtime provider default for the next unshadowed turn",
     validate: (value: string) => {

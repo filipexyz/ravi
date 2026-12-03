@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { disableAppHooks, enableAppHook } from "../apps/hooks/bindings.js";
+import { resolvePromptHookTarget } from "../apps/hooks/owner-command.js";
 import { APP_HOOK_PROMPT_RESPONSE_SCHEMA } from "../apps/hooks/types.js";
 import { getDb } from "../router/router-db.js";
 import { FullLoop, startTestNats, type TestNats } from "./harness.js";
@@ -98,12 +99,25 @@ function hookEvents(): Array<{ status: string; payload: Record<string, unknown> 
   return rows.map((row) => ({ status: row.status, payload: JSON.parse(row.payload_json ?? "{}") }));
 }
 
+/** Switches the hook on the way `ravi apps hooks on` does: pinned to the manifest and command on disk now. */
+function switchOn(agentId: string): void {
+  const target = resolvePromptHookTarget(APP, agentId);
+  enableAppHook({
+    appId: APP,
+    agentId,
+    hook: "prompt",
+    enabledBy: "operator",
+    manifestSha256: target.manifestSha256,
+    command: target.command,
+  });
+}
+
 beforeAll(async () => {
   nats = await startTestNats();
   loop = new FullLoop(nats);
   await loop.start((booted) => {
     appDir = writeHookApp(booted.stateDir);
-    enableAppHook({ appId: APP, agentId: booted.line.agentId, hook: "prompt", enabledBy: "operator" });
+    switchOn(booted.line.agentId);
   });
 }, 180_000);
 
@@ -131,7 +145,7 @@ describe("app prompt hook cache on real turns", () => {
   it("sends one line instead of the text when the live runtime already read the block", async () => {
     await dm("CACHE dois-b");
     const [third] = await seenWith("CACHE dois-b");
-    expect(third!.content).toMatch(/\[app cachedemo\/regras [0-9a-f]{6}\] \(igual ao turno anterior\)/);
+    expect(third!.content).toMatch(/\[app cachedemo\/regras [0-9a-f]{16}\] \(igual ao turno anterior\)/);
     expect(third!.content).not.toContain(BLOCK_TEXT);
     expect(hookEvents().at(-1)?.payload).toMatchObject({ cache: "hit", collapsed: ["cachedemo/regras"] });
     expect(calls()).toHaveLength(1);
@@ -139,7 +153,7 @@ describe("app prompt hook cache on real turns", () => {
 
   it("asks the app again once its hook was switched off and on", async () => {
     disableAppHooks({ appId: APP, agentId: loop.line.agentId });
-    enableAppHook({ appId: APP, agentId: loop.line.agentId, hook: "prompt", enabledBy: "operator" });
+    switchOn(loop.line.agentId);
     await dm("CACHE tres");
     const [third] = await seenWith("CACHE tres");
     // Switching the hook off and on starts from nothing: the text goes whole again.

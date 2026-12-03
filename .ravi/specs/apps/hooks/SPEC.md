@@ -47,13 +47,18 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   MUST NOT write the binding nor send anyone to a terminal: it asks the installation owner through the grant-request
   core (`owner-command` `apps.hooks.on`). The card MUST show the app, the agent, the command that will run on every turn
   and the manifest's sha256; the approval MUST switch nothing on if the manifest, the operation or the command moved.
+- A binding MUST be pinned to what was approved: the manifest file's sha256 and the hook's command. On every turn the
+  runtime MUST compare both with the app on disk; if either changed, the hook MUST NOT run (`APP_HOOK_MANIFEST_CHANGED`,
+  with the unavailable line and the trace) until it is switched on again. A new approval re-pins the binding.
 - `ravi apps hooks off` only takes power away: it MUST apply at once, from anywhere, without approval.
 - The runtime MUST run the prompt hook once per prompt in the session dispatcher, right after the Knowledge preamble,
   with every app on for the agent in parallel. A restart replay (`_daemonRestartResume`) and a stash drain
   (`_resumeStashedMessages`) MUST NOT run the hooks again; `_appHookPreamble` marks a prompt whose hooks already ran.
 - The child process MUST run without a shell, in its own process group, in the manifest's folder, with the request on
-  stdin. It MUST NOT receive `RAVI_CONTEXT_KEY`, the turn's identity variables (`RAVI_SESSION_*`, `RAVI_AGENT_ID`,
-  `RAVI_CHAT_ID`, ...) nor any variable whose name looks like a secret.
+  stdin. Its environment MUST be an allowlist, never a denylist: `PATH`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`,
+  `TERM` from the daemon, and `HOME` set to the app's folder. Nothing else passes: no `RAVI_*` variable (the context
+  key and the turn's identity included), no credential (`SSH_*`, `AWS_*`, `DATABASE_URL`, `*_TOKEN`, `*_KEY`,
+  `*_SECRET`...), no `NODE_OPTIONS`.
 - The request (`ravi.app.hook.prompt.request/v1`) carries the app, the turn kind (from the prompt's own marks), the
   turn text as the model reads it below the host lines (the channel's envelope, sender and `mid`, comes with it), the
   agent, the session, the chat (id, canonical id, dm/group, opaque channel, thread) and the actor (type, contact or agent
@@ -65,11 +70,12 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
   first.
 - The blocks MUST go after the `[session surface]` and `[knowledge]` lines and before the turn text, in `order` then id
   order, under one `[apps <nonce>]` line, each block fenced by `[app <app>/<block> <nonce>]` … `[/app <nonce>]`. The nonce
-  MUST change every turn. `prompt.prompt` (what chat.db stores) MUST NOT change.
+  MUST change every turn (8 random bytes). `prompt.prompt` (what chat.db stores) MUST NOT change.
 - A hook failure MUST NOT fail the turn: the turn goes on without that app's blocks and the model reads one line
   `[app <app> indisponível neste turno: <reason>]`. The codes are `APP_HOOK_TIMEOUT` (with the ms), `APP_HOOK_FAILED`
   (exit or signal and the end of stderr), `APP_HOOK_OUTPUT_INVALID` (field and reason), `APP_HOOK_OUTPUT_TOO_LARGE`
-  (size and limit) and `APP_HOOK_SPAWN_FAILED` (the system's cause, a missing app or manifest).
+  (size and limit), `APP_HOOK_SPAWN_FAILED` (the system's cause, a missing app or manifest) and
+  `APP_HOOK_MANIFEST_CHANGED` (the manifest or the command is not the approved one).
 - Cache: the app MAY add `cache: { scope, ttlSec }` to its response. `scope` is `turn` (the default: no cache), `session`,
   `chat`, `actor` or `agent`; `ttlSec` is an integer from 1 to 3600 and is required for every scope but `turn`. Anything
   else (another field, another scope, a time out of range) MUST make the response `APP_HOOK_OUTPUT_INVALID`. The core

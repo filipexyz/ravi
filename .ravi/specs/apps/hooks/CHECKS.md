@@ -16,8 +16,9 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
 ```
 
 - `runner.test.ts`: request on stdin, timeout kills the hook (mutant without the timer fails), exit ≠ 0 with the stderr
-  tail, stdout that is not the response, stdout over 64 KiB, no `RAVI_CONTEXT_KEY` / turn identity / secret-looking
-  variable in the child, a command that cannot start.
+  tail, stdout that is not the response, stdout over 64 KiB, a command that cannot start, and the environment: a hook
+  that dumps `env` from a daemon full of fake secrets sees only the allowlist and `HOME` in its own folder (mutant
+  that lets non-`RAVI_*` variables through fails).
 - `prompt-preamble.test.ts`: position after the surface and Knowledge lines with the nonce, order, the unavailable line,
   an untouched turn with no hook on, no second run, the 96 KiB per-turn limit (mutant without it fails), a missing app.
 - `hook-cache.test.ts`: each scope serves the cached answer until the time runs out and never to another chat, person or
@@ -26,7 +27,11 @@ bun run test:whatsapp-native-loop   # app-prompt-hook.test.ts: the hook on a rea
   compaction (mutants without the compaction check, the runtime check, the scope in the key, the invalidation, the manifest
   fingerprint, the expiry and the content comparison each fail a test); ten identical turns spend a small fraction of the
   bytes of ten whole ones.
-- `bindings.test.ts`: on per agent, off at once (mutant without the agent filter fails), manifest validation.
+- `bindings.test.ts`: on per agent, off at once (mutant without the agent filter fails), pinned to the manifest sha
+  and the command (on for another manifest is not "held"; a new approval re-pins), manifest validation.
+- `prompt-preamble.test.ts` and `app-prompt-hook.test.ts`: a hook whose manifest or command changed after it was
+  switched on does not run and the turn reads `APP_HOOK_MANIFEST_CHANGED`; switched on again, it runs (mutant without
+  the comparison fails in both).
 - `app-prompt-hook.test.ts`: real dispatcher, real CLI child, deterministic provider: the block in the agent's prompt
   and `apps.prompt_hook` in the trace; `APP_HOOK_TIMEOUT` and the unavailable line; no call after `hooks off`.
 
