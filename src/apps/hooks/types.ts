@@ -8,9 +8,11 @@
 export const APP_HOOK_PROMPT_REQUEST_SCHEMA = "ravi.app.hook.prompt.request/v1";
 export const APP_HOOK_PROMPT_RESPONSE_SCHEMA = "ravi.app.hook.prompt.response/v1";
 
-/** The hooks a manifest may declare. `toolAfter` is not supported yet and is refused by `apps check`. */
-export const APP_HOOK_NAMES = ["prompt", "toolBefore"] as const;
+/** The hooks a manifest may declare. */
+export const APP_HOOK_NAMES = ["prompt", "toolBefore", "toolAfter"] as const;
 export type AppHookName = (typeof APP_HOOK_NAMES)[number];
+
+export const APP_TOOL_AFTER_REQUEST_SCHEMA = "ravi.app.hook.tool-after.request/v1";
 
 export const APP_PROMPT_HOOK_DEFAULT_TIMEOUT_MS = 1_500;
 export const APP_PROMPT_HOOK_MAX_TIMEOUT_MS = 5_000;
@@ -22,6 +24,17 @@ export const APP_PROMPT_HOOK_MAX_APP_BYTES = 64 * 1024;
 /** All the apps' blocks in one turn; above it the app with the highest `order` is dropped first. */
 export const APP_PROMPT_HOOK_MAX_TURN_BYTES = 96 * 1024;
 export const APP_PROMPT_HOOK_MAX_BLOCKS = 16;
+/** `toolAfter`: observes a finished tool call; the answer is ignored, so the limits only protect the machine. */
+export const APP_TOOL_AFTER_HOOK_DEFAULT_TIMEOUT_MS = 2_000;
+export const APP_TOOL_AFTER_HOOK_MAX_TIMEOUT_MS = 10_000;
+/** The tool's output text the hook is told; above it the text is cut and `output.truncated` says so. */
+export const APP_TOOL_AFTER_MAX_OUTPUT_BYTES = 64 * 1024;
+/** The tool's input the hook is told; above it the input is replaced by a marker with its size. */
+export const APP_TOOL_AFTER_MAX_INPUT_BYTES = 64 * 1024;
+/** Runs of one app's `toolAfter` hook that may be going at once; the next call is dropped and traced. */
+export const APP_TOOL_AFTER_MAX_IN_FLIGHT = 4;
+export const APP_TOOL_AFTER_MAX_TOOL_PATTERNS = 32;
+export const APP_TOOL_AFTER_MAX_PATTERN_LENGTH = 128;
 export const APP_PROMPT_HOOK_BLOCK_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** How much of a failing hook's stderr the trace keeps. */
 export const APP_HOOK_STDERR_TAIL_BYTES = 2 * 1024;
@@ -92,7 +105,9 @@ export type AppHookFailureCode =
   | "APP_HOOK_OUTPUT_TOO_LARGE"
   | "APP_HOOK_SPAWN_FAILED"
   /** The manifest or the hook's command changed after the hook was switched on: it waits for a new approval. */
-  | "APP_HOOK_MANIFEST_CHANGED";
+  | "APP_HOOK_MANIFEST_CHANGED"
+  /** `toolAfter`: too many runs of this app were still going; this call was not handed over. */
+  | "APP_HOOK_DROPPED";
 
 export interface AppPromptHookBlock {
   readonly name: string;
@@ -175,3 +190,52 @@ export type AppHookTurnKind =
  * The context key for hooks is a later version (design PR 6).
  */
 export const APP_HOOK_PROCESS_ENV = "RAVI_APP_HOOK";
+
+export interface AppToolAfterHookDeclaration {
+  /** An operation of the same manifest, `interface: "cli"`. Reserved: it never runs as `ravi <app> <op>`. */
+  readonly operation: string;
+  readonly timeoutMs: number;
+  /** Tool names the app wants to see (`match.tools`): canonical names, or a prefix ending in `*`. Empty = every tool. */
+  readonly tools: readonly string[];
+}
+
+/** What a `toolAfter` run came to. The answer is ignored, so success carries only the time. */
+export type AppToolAfterHookOutcome =
+  | { readonly ok: true; readonly ms: number }
+  | {
+      readonly ok: false;
+      readonly code: AppHookFailureCode;
+      readonly cause: string;
+      readonly ms: number;
+      readonly exitCode?: number | null;
+      readonly stderrTail?: string;
+    };
+
+/** The finished tool call the `toolAfter` hook is told about (stdin). */
+export interface AppToolAfterHookRequest {
+  readonly schema: typeof APP_TOOL_AFTER_REQUEST_SCHEMA;
+  readonly requestId: string;
+  readonly app: { readonly id: string; readonly version: string | null };
+  readonly turn: { readonly kind: AppHookTurnKind; readonly at: string };
+  readonly agent: { readonly id: string };
+  readonly session: { readonly name: string; readonly key: string | null };
+  readonly chat: AppPromptHookRequest["chat"];
+  readonly actor: {
+    readonly type: AppPromptHookRequest["actor"]["type"];
+    readonly contactId: string | null;
+    readonly agentId: string | null;
+  };
+  readonly tool: {
+    readonly callId: string;
+    readonly name: string;
+    /** The name the core resolves (`Bash` for the pi `bash` and the codex `exec_command`). */
+    readonly canonical: string;
+    /** The input the tool ran with, or `{ "truncated": true, "bytes": N }` when it passed the limit. */
+    readonly input: unknown;
+    readonly output: { readonly text: string; readonly truncated: boolean; readonly bytes: number };
+    readonly isError: boolean;
+    readonly durationMs: number | null;
+    /** Apps that changed or answered this call before it ran (`toolBefore`, a later PR). Empty until then. */
+    readonly interceptedBy: readonly string[];
+  };
+}

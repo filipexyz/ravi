@@ -106,7 +106,7 @@ describe("manifest hooks.toolBefore", () => {
     expect(hook).toEqual({ operation: "guard.before", timeoutMs: 500, order: 100, tools: null });
   });
 
-  it("refuses a timeout above 2000 ms, a bad match and toolAfter (not yet)", () => {
+  it("refuses a timeout above 2000 ms and a bad match; toolAfter keeps its own keys", () => {
     expect(validateAppHooks(manifestWith({ toolBefore: { operation: "guard.before", timeoutMs: 2001 } }))).toEqual([
       "hooks.toolBefore.timeoutMs must be at most 2000.",
     ]);
@@ -116,8 +116,8 @@ describe("manifest hooks.toolBefore", () => {
     expect(
       validateAppHooks(manifestWith({ toolBefore: { operation: "guard.before", match: { tools: [] } } })),
     ).toHaveLength(1);
-    expect(validateAppHooks(manifestWith({ toolAfter: { operation: "guard.before" } }))[0]).toContain(
-      "not supported yet",
+    expect(validateAppHooks(manifestWith({ toolAfter: { operation: "guard.before", order: 1 } }))[0]).toContain(
+      "Unknown key hooks.toolAfter.order",
     );
   });
 

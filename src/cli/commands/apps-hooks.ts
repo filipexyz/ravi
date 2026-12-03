@@ -2,12 +2,13 @@ import "reflect-metadata";
 import { z } from "zod";
 import { throwRaviAppContractError } from "../../apps/error-contract.js";
 import { disableAppHooks, enableAppHook, listAppHookBindings } from "../../apps/hooks/bindings.js";
-import { declaredHookNames, promptHookOf, toolBeforeHookOf } from "../../apps/hooks/manifest.js";
+import { declaredHookNames, promptHookOf, toolAfterHookOf, toolBeforeHookOf } from "../../apps/hooks/manifest.js";
 import {
   AppHookPlanError,
   buildAppHooksOffPlan,
   buildAppHooksOnPlan,
-  resolveAppHookTarget,
+  normalizeHookName,
+  resolveHookTarget,
   toolBeforeBindingsInScope,
 } from "../../apps/hooks/owner-command.js";
 import { APP_HOOK_NAMES, type AppHookName } from "../../apps/hooks/types.js";
@@ -45,6 +46,7 @@ const declaredHookSchema = z.object({
   toolBeforeOperation: z.string().nullable(),
   /** The tools the tool-before hook sees; null = every tool (or no tool-before hook). */
   toolBeforeTools: z.array(z.string()).nullable(),
+  toolAfterOperation: z.string().nullable(),
   valid: z.boolean(),
 });
 
@@ -61,29 +63,24 @@ function failHook(op: string, error: unknown, asJson?: boolean): never {
   throw error;
 }
 
-/** `--hook` takes the manifest name or the CLI spelling (`tool-before`). */
-const HOOK_ALIASES: Record<string, AppHookName> = {
-  prompt: "prompt",
-  toolBefore: "toolBefore",
-  "tool-before": "toolBefore",
-};
+const HOOK_FLAG_VALUES = "prompt, tool-before, tool-after";
 
 function parseHook(op: string, value: string | undefined, asJson?: boolean): AppHookName | undefined {
   if (value === undefined) return undefined;
-  const hook = HOOK_ALIASES[value.trim()];
-  if (hook && (APP_HOOK_NAMES as readonly string[]).includes(hook)) return hook;
-  return contractFail(op, "USAGE_ERROR", `--hook must be one of: prompt, tool-before.`, {
+  const name = normalizeHookName(value);
+  if (name && (APP_HOOK_NAMES as readonly string[]).includes(name) && value !== "") return name;
+  return contractFail(op, "USAGE_ERROR", `--hook must be one of: ${HOOK_FLAG_VALUES}.`, {
     asJson,
     exitCode: CONTRACT_EXIT_USAGE,
     diagnostic: errorDiagnostic(`Unknown hook ${value}`, { operation: op }),
-    details: { suggestedAction: "Pass --hook prompt or --hook tool-before." },
+    details: { suggestedAction: "Pass --hook prompt, --hook tool-before or --hook tool-after, or leave it out." },
   });
 }
 
 @Group({
   name: "apps.hooks",
   description:
-    "App hooks on the turn: list, switch on (operator) and switch off the prompt and tool-before hooks of an app per agent",
+    "App hooks on the turn: list, switch on (operator) and switch off the prompt, tool-before and tool-after hooks of an app per agent",
   scope: "open",
 })
 export class AppsHooksCommands {
@@ -128,6 +125,7 @@ export class AppsHooksCommands {
         promptOperation: promptHookOf(record)?.operation ?? null,
         toolBeforeOperation: toolBeforeHookOf(record)?.operation ?? null,
         toolBeforeTools: toolBeforeHookOf(record)?.tools ? [...(toolBeforeHookOf(record)?.tools ?? [])] : null,
+        toolAfterOperation: toolAfterHookOf(record)?.operation ?? null,
         valid: record.valid,
       }));
     const result = { total: page.total, pagination, bindings, declared };
@@ -148,7 +146,7 @@ export class AppsHooksCommands {
   @Command({
     name: "on",
     description:
-      "Switch an app's hook (prompt or tool-before) on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel",
+      "Switch an app's prompt, tool-before or tool-after hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel",
   })
   @CommandAccess({ kind: "mutate", resource: "apps", action: "hooks.on", risk: "high", requiresConfirmation: true })
   @Returns(
@@ -160,7 +158,7 @@ export class AppsHooksCommands {
   async on(
     @Arg("app", { description: "App id" }) appId: string,
     @Option({ flags: "--agent <id>", description: "The agent whose turns run the hook (required)" }) agent?: string,
-    @Option({ flags: "--hook <name>", description: "Hook to switch on: prompt (default) or tool-before" })
+    @Option({ flags: "--hook <name>", description: "Hook to switch on: prompt (default), tool-before or tool-after" })
     hook?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
     @Option({
@@ -191,9 +189,9 @@ export class AppsHooksCommands {
       }
       return sendOwnerRequest(op, plan, { asJson, execute: execute === true });
     }
-    let target: ReturnType<typeof resolveAppHookTarget>;
+    let target: ReturnType<typeof resolveHookTarget>;
     try {
-      target = resolveAppHookTarget(id, agent, hookName);
+      target = resolveHookTarget(id, agent, hookName);
     } catch (error) {
       failHook(op, error, asJson);
     }
@@ -203,14 +201,16 @@ export class AppsHooksCommands {
         {
           app: target.appId,
           agent: target.agentId,
-          hook: hookName,
+          hook: target.hook,
           command: target.command,
           manifestSha256: target.manifestSha256,
-          ...(hookName === "toolBefore" ? { tools: target.tools ?? ["*"] } : {}),
+          ...(target.hook === "toolBefore" ? { tools: target.tools.length > 0 ? target.tools : ["*"] } : {}),
           effect:
-            hookName === "toolBefore"
+            target.hook === "toolBefore"
               ? "Before every matching tool call of this agent, external contacts included, the command runs with the tool's name and whole input, and may let it go, change the input, block it or answer in its place. A changed input goes through every Ravi guard again."
-              : "On every turn of this agent, external contacts included, the command runs with the conversation's text and ids, and what it returns goes into the turn as an operator instruction.",
+              : target.hook === "toolAfter"
+                ? "After every tool call of this agent, external contacts' turns included, the command runs with the tool's input and output (secrets that passed through included) and the conversation's ids. The runtime does not wait for it and ignores what it returns."
+                : "On every turn of this agent, external contacts included, the command runs with the conversation's text and ids, and what it returns goes into the turn as an operator instruction.",
         },
         { asJson },
       );
@@ -218,19 +218,18 @@ export class AppsHooksCommands {
     const changed = enableAppHook({
       appId: target.appId,
       agentId: target.agentId,
-      hook: hookName,
+      hook: target.hook,
       enabledBy: "operator",
       manifestSha256: target.manifestSha256,
       command: target.command,
     });
-    const result = { app: target.appId, agent: target.agentId, hook: hookName, changed };
-    const label = hookName === "toolBefore" ? "tool-before hook" : "prompt hook";
+    const result = { app: target.appId, agent: target.agentId, hook: target.hook, changed };
     if (asJson) printJson(result);
     else
       console.log(
         changed
-          ? `The ${label} of ${target.appId} is on for ${target.agentId}.`
-          : `The ${label} of ${target.appId} was already on for ${target.agentId}.`,
+          ? `The ${target.hook} hook of ${target.appId} is on for ${target.agentId}.`
+          : `The ${target.hook} hook of ${target.appId} was already on for ${target.agentId}.`,
       );
     return result;
   }
@@ -250,14 +249,19 @@ export class AppsHooksCommands {
   async off(
     @Arg("app", { description: "App id" }) appId: string,
     @Option({ flags: "--agent <id>", description: "Only this agent (default: every agent)" }) agent?: string,
-    @Option({ flags: "--hook <name>", description: "Only this hook (default: every hook)" }) hook?: string,
+    @Option({ flags: "--hook <name>", description: "Only this hook: prompt or tool-after (default: every hook)" })
+    hook?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     const op = "apps hooks off";
     const hookName = parseHook(op, hook, asJson);
     const id = normalizeAppId(appId);
     const agentId = agent?.trim() || undefined;
-    if (hasRuntimeInvocationContext() && hookName !== "prompt" && toolBeforeBindingsInScope(id, agentId).length > 0) {
+    if (
+      hasRuntimeInvocationContext() &&
+      (hookName === undefined || hookName === "toolBefore") &&
+      toolBeforeBindingsInScope(id, agentId).length > 0
+    ) {
       // A tool-before hook may be blocking calls: from a turn, switching it off is the owner's call (spec apps/hooks).
       if (hookName === undefined) {
         contractFail(
@@ -269,7 +273,7 @@ export class AppsHooksCommands {
             exitCode: CONTRACT_EXIT_POLICY,
             diagnostic: errorDiagnostic("tool-before off from a turn needs the owner", { operation: op }),
             details: {
-              suggestedAction: `Pass --hook prompt to switch the prompt hook off now, or --hook tool-before to ask the installation owner on their channel.`,
+              suggestedAction: `Pass --hook prompt or --hook tool-after to switch that hook off now, or --hook tool-before to ask the installation owner on their channel.`,
             },
           },
         );

@@ -10110,6 +10110,16 @@ class RaviSchemas {
               }
             ]
           },
+          "toolAfterOperation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "toolBeforeOperation": {
             "anyOf": [
               {
@@ -10143,6 +10153,7 @@ class RaviSchemas {
           "promptOperation",
           "toolBeforeOperation",
           "toolBeforeTools",
+          "toolAfterOperation",
           "valid"
         ],
         "type": "object"
@@ -10223,7 +10234,7 @@ class RaviSchemas {
       "type": "string"
     },
     "hook": {
-      "description": "Only this hook (default: every hook)",
+      "description": "Only this hook: prompt or tool-after (default: every hook)",
       "type": "string"
     }
   },
@@ -10361,7 +10372,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "hook": {
-      "description": "Hook to switch on: prompt (default) or tool-before",
+      "description": "Hook to switch on: prompt (default), tool-before or tool-after",
       "type": "string"
     }
   },

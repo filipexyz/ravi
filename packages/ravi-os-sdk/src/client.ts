@@ -471,7 +471,7 @@ export class RaviClient {
           body: { app, ...(options ?? {}) },
         });
       },
-      /** Switch an app's hook (prompt or tool-before) on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel */
+      /** Switch an app's prompt, tool-before or tool-after hook on for one agent. From the operator's terminal it applies; from a turn it asks the installation owner, who approves on their channel */
       on: async (app: string, options?: {
         agent?: string;
         execute?: boolean;

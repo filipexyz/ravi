@@ -10036,6 +10036,16 @@ export const AppsHooksListReturnSchema = {
               }
             ]
           },
+          "toolAfterOperation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "toolBeforeOperation": {
             "anyOf": [
               {
@@ -10069,6 +10079,7 @@ export const AppsHooksListReturnSchema = {
           "promptOperation",
           "toolBeforeOperation",
           "toolBeforeTools",
+          "toolAfterOperation",
           "valid"
         ],
         "type": "object"
@@ -10148,7 +10159,7 @@ export const AppsHooksOffInputSchema = {
       "type": "string"
     },
     "hook": {
-      "description": "Only this hook (default: every hook)",
+      "description": "Only this hook: prompt or tool-after (default: every hook)",
       "type": "string"
     }
   },
@@ -10284,7 +10295,7 @@ export const AppsHooksOnInputSchema = {
       "type": "boolean"
     },
     "hook": {
-      "description": "Hook to switch on: prompt (default) or tool-before",
+      "description": "Hook to switch on: prompt (default), tool-before or tool-after",
       "type": "string"
     }
   },
