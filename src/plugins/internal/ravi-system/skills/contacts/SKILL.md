@@ -355,7 +355,7 @@ Outro observer rule pode estar bound a `--tag lead-qualified --tag-target contac
 ### 5. Auditoria e debugging
 
 ```bash
-ravi observers rules explain --session <session>
+ravi observers rules explain <session>
 ravi contacts timeline <phone>
 ravi observers list --session <session>
 ```
