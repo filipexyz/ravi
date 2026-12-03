@@ -1141,6 +1141,7 @@ async function buildRuntimeStartRequestInternal(
         turnId,
         provider: runtimeProviderId,
         model: currentModel,
+        source: streamingSession.currentSource ?? null,
         summary: turnPermissionDecision,
       });
     }
@@ -1441,7 +1442,9 @@ async function buildRuntimeStartRequestInternal(
         });
       }
       try {
-        turnPermissionDecision = summarizeTurnPermissionDecision(turnContext);
+        turnPermissionDecision = summarizeTurnPermissionDecision(turnContext, {
+          origin: streamingSession.currentTurnProvenance?.origin,
+        });
       } catch (error) {
         turnPermissionDecision = null;
         runtimeRequestLog.warn("Could not summarize the permission of this turn for the trace", {

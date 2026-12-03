@@ -107,6 +107,8 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   the sources, whether break-glass is held, withheld or absent, the authority mode and the actor resolution.
 - The event keeps the hash and the sources, never the capability list (rebuild it with `ravi permissions show`). The
   parity replay and the shadow compare by this hash.
+- The event carries the person and the canonical chat of the turn (the trace columns) and the turn origin
+  (`turnOrigin`: `human` for a direct person turn), which is what the parity replay groups and filters by.
 - Writing it MUST NOT stop a turn: a failure to summarize is logged and the turn goes on; the trace write is
   fail-safe like every other runtime trace.
 

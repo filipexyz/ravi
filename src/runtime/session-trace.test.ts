@@ -1583,6 +1583,9 @@ describe("runtime session trace instrumentation", () => {
         runId: "run-permission-trace",
         eventGroup: "runtime",
         status: "ok",
+        // The person and the chat are on the event: the parity replay groups by them.
+        contactId: "contact_1",
+        canonicalChatId: "chat_1",
       });
 
       const context = resolveRuntimeContext(streaming.currentRuntimeContextKey ?? "");

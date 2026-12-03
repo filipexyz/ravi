@@ -22,10 +22,13 @@ describe("summarizeTurnPermissionDecision", () => {
       cap("use", "tool", "Bash", "contact"),
       cap("deny_admin", "system", "*", "agent"),
     ];
-    const summary = summarizeTurnPermissionDecision({
-      capabilities,
-      metadata: { authorityMode: "agent-identity", actorResolution: "resolved" },
-    });
+    const summary = summarizeTurnPermissionDecision(
+      {
+        capabilities,
+        metadata: { authorityMode: "agent-identity", actorResolution: "resolved" },
+      },
+      { origin: "human" },
+    );
     expect(summary.hash).toBe(capabilitySetHash(capabilities));
     expect(summary.capabilityCount).toBe(2);
     expect(summary.denyCount).toBe(1);
@@ -33,12 +36,19 @@ describe("summarizeTurnPermissionDecision", () => {
     expect(summary.breakGlass).toBe("withheld");
     expect(summary.authorityMode).toBe("agent-identity");
     expect(summary.actorResolution).toBe("resolved");
+    expect(summary.turnOrigin).toBe("human");
   });
 
   it("says break-glass is held, none, and tolerates missing metadata", () => {
     expect(summarizeTurnPermissionDecision({ capabilities: [cap("admin", "system", "*")] }).breakGlass).toBe("held");
     const empty = summarizeTurnPermissionDecision({ capabilities: [], metadata: null });
-    expect(empty).toMatchObject({ capabilityCount: 0, denyCount: 0, breakGlass: "none", authorityMode: null });
+    expect(empty).toMatchObject({
+      capabilityCount: 0,
+      denyCount: 0,
+      breakGlass: "none",
+      authorityMode: null,
+      turnOrigin: null,
+    });
     expect(empty.hash).toBe(capabilitySetHash([]));
   });
 });
@@ -63,6 +73,13 @@ describe("recordTurnPermissionDecisionTrace", () => {
       turnId: "turn-1",
       provider: "codex",
       model: "gpt-5",
+      source: {
+        channel: "whatsapp",
+        accountId: "main",
+        chatId: "raw-chat",
+        canonicalChatId: "chat_1",
+        contactId: "c1",
+      },
       summary,
     });
     const events = listSessionEventsForTest("agent:a:main");
@@ -73,6 +90,8 @@ describe("recordTurnPermissionDecisionTrace", () => {
       turnId: "turn-1",
       runId: "run-1",
       status: "ok",
+      contactId: "c1",
+      canonicalChatId: "chat_1",
     });
     expect(events[0]!.payloadJson).toMatchObject({ hash: summary.hash, capabilityCount: 1, sources: ["agent"] });
     expect(JSON.stringify(events[0]!.payloadJson)).not.toContain("Bash");
