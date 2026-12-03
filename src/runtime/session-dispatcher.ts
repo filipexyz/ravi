@@ -30,7 +30,12 @@ import { nats } from "../nats.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
 import { withOperatorPrivateReader } from "../knowledge/turn/audience.js";
 import { withKnowledgePreamble } from "../knowledge/turn/preamble.js";
-import { appPromptHooksOn, withAppPromptHooks } from "../apps/hooks/prompt-preamble.js";
+import {
+  appPromptHooksOn,
+  fenceRestoredTurnText,
+  newAppTurnNonce,
+  withAppPromptHooks,
+} from "../apps/hooks/prompt-preamble.js";
 import {
   dbGetDaemonRestartPendingMessages,
   dbGetSetting,
@@ -1305,7 +1310,8 @@ export class RuntimeSessionDispatcher {
     prompt = withOperatorPrivateReader(prompt, { agentId: agent.id, sessionName });
     // The apps whose prompt hook is on for this agent put their blocks under the Knowledge line (spec apps/hooks).
     // It never throws. Only a turn with a hook on yields here, and then the live runtime is read again: it may have
-    // changed while the apps answered. A restart replay keeps the preamble it already carries.
+    // changed while the apps answered. A restart replay does not run the apps again: its restored texts were fenced
+    // in prepareDaemonRestartResumePrompt.
     if (!prompt._daemonRestartResume && appPromptHooksOn(agent.id)) {
       prompt = await withAppPromptHooks(prompt, { agentId: agent.id, sessionName });
       existing = this.streamingSessions.get(sessionName);
@@ -2041,9 +2047,14 @@ export class RuntimeSessionDispatcher {
       return null;
     }
 
-    const combined = restartResume.pendingOnly
+    const restored = restartResume.pendingOnly
       ? pendingMessages
       : [...pendingMessages, createQueuedRuntimeUserMessage(prompt)];
+    // The restored texts were saved before (debounce, pending start) or after the app prompt hooks ran; the replay does
+    // not run the apps again, but on an agent with a hook on every restored text goes under Ravi's header with a fresh
+    // nonce and with its app fences neutralized (spec apps/hooks): no restored text passes for an app block.
+    const agentId = prompt._agentId ?? sessionEntry?.agentId ?? configStore.getConfig().defaultAgent;
+    const combined = agentId && appPromptHooksOn(agentId) ? fenceRestoredMessages(restored) : restored;
     const restartPrompt = buildStashedRestartPrompt(combined);
     if (!restartPrompt) {
       return null;
@@ -3957,6 +3968,15 @@ export const RUNTIME_INTERRUPT_NOTICE =
 export function withRuntimeInterruptNotice(prompt: RuntimeLaunchPrompt): RuntimeLaunchPrompt {
   if (prompt.prompt.startsWith(RUNTIME_INTERRUPT_NOTICE)) return prompt;
   return { ...prompt, prompt: `${RUNTIME_INTERRUPT_NOTICE}\n\n${prompt.prompt}` };
+}
+
+/** The restored messages of a restart replay, each under Ravi's app header with one fresh nonce for the turn. */
+export function fenceRestoredMessages(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
+  const nonce = newAppTurnNonce();
+  return messages.map((message) => ({
+    ...message,
+    message: { ...message.message, content: fenceRestoredTurnText(message.message.content, nonce) },
+  }));
 }
 
 export function buildStashedRestartPrompt(messages: RuntimeUserMessage[]): RuntimeLaunchPrompt | null {
