@@ -77,14 +77,17 @@
   read outside the session workspace and let an unrestricted relay read it;
   computing "held" from break-glass limits alone MUST fail it.
 
-- `bun test src/cli/caller-file-read-ratchet.test.ts` MUST fail when a command
-  handler reads a path (fs call, `Bun.file`, `import("node:fs")`) with no
-  `resolveCallerPath`/`assertCallerFileAccess` in an enclosing function and the read is not in
-  `caller-file-read-baseline.json`; when the baseline holds slack (a count above today's) or an
-  entry without a reason; and removing the check from `slack canvas-create --markdown-file`,
-  `sandbox --task-file`, `artifacts publish` or `sdk openapi check` MUST fail it. A check that
-  only appears in a comment or a string MUST NOT count; an aliased check and an aliased read
-  MUST be seen.
+- `bun test src/cli/caller-file-read-ratchet.test.ts` MUST fail when a function reads a
+  caller-derived path (fs call, `Bun.file`, `require("fs")`, a reader spawn, `import("node:fs")`)
+  and the SAME value did not pass through `resolveCallerPath`/`assertCallerFileAccess` before the
+  read, and the read is not in `caller-file-read-baseline.json`; when the baseline holds slack
+  (a count above today's) or an entry without a reason; and removing the check from
+  `slack canvas-create --markdown-file`, `sandbox --task-file`, `artifacts publish` or
+  `sdk openapi check` MUST fail it. It MUST fail for "check p, read q", a check after the read, a
+  local function named like the check, a check of `opts.a` with a read of `opts.b`, a conditional, comma or array that only contains the check, a reassignment after the check, a check in a branch that does not dominate the read, `require("node:fs")`, `Bun` aliased and `import { file }
+  from "bun"`, and `spawn("cat", [p])`; a check that only appears in a comment or a string MUST
+  NOT count; an aliased check and an aliased read MUST be seen. Making the covered test ignore
+  the flow (any check in the function covers) MUST fail the self-tests.
 
 - `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse the turn
   branch of `audio generate --text-file`, `apps install --from`, `apps index
