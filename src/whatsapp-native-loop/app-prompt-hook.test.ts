@@ -276,7 +276,8 @@ describe("store app script hook on a real turn", () => {
     await dm("OITAVO pedido");
     const [seen] = await seenWith("OITAVO pedido");
     expect(seen!.content).toContain("[app hookslow indisponível neste turno: tempo esgotado em 400 ms]");
-    expect(seen!.content).toContain("ECO-DA-LOJA wa-agent");
+    // The echo block did not change since the turn before, so the cache of PR 3 sends it as one line.
+    expect(seen!.content).toMatch(/\[app hookstore\/eco [0-9a-f]{16}\] \(igual ao turno anterior\)/);
     const event = hookEvents()
       .filter((entry) => entry.payload.app === "hookslow")
       .at(-1);
