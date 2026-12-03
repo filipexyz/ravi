@@ -22509,6 +22509,7 @@ export type SessionsReportReturn = ({
     replayed: boolean;
     requestId: string;
     riskReasons?: string[];
+    runtimeNote?: string;
     status: "dispatched";
   }) | ({
     reason: string;

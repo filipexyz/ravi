@@ -115871,6 +115871,9 @@ export const SessionsReportReturnSchema = {
                   },
                   "type": "array"
                 },
+                "runtimeNote": {
+                  "type": "string"
+                },
                 "status": {
                   "const": "dispatched",
                   "type": "string"

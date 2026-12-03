@@ -117237,6 +117237,9 @@ class RaviSchemas {
                   },
                   "type": "array"
                 },
+                "runtimeNote": {
+                  "type": "string"
+                },
                 "status": {
                   "const": "dispatched",
                   "type": "string"

@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "3c1020bae5c18d6a"
+    "version": "044970f638c3d0a7"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -132750,6 +132750,9 @@
                                     "type": "string"
                                   },
                                   "type": "array"
+                                },
+                                "runtimeNote": {
+                                  "type": "string"
                                 },
                                 "status": {
                                   "const": "dispatched",
