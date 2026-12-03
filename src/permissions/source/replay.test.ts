@@ -125,6 +125,27 @@ describe("the parity replay", () => {
     expect(listReplayRows(NOW - DAY, 10).truncated).toBe(false);
   });
 
+  it("pins the replay to the permission-replay index and spells the event types it covers", () => {
+    expect(TURN_PERMISSION_DECISION_EVENT).toBe("permissions.decision");
+    const source = sourceWithHash();
+    const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+    record({ agentId: "a", contactId: "c1", chatId: "chat_1", hash });
+    adapterRequest({ turnId: "t", contactId: "c1", at: NOW });
+    // All three queries run against the real schema; INDEXED BY fails loudly if the index is not there.
+    expect(() => replayPermissionDecisions({ source, days: 30, now: NOW + 1 })).not.toThrow();
+    const db = require("../../router/router-db.js").getDb();
+    const plan = (
+      db
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT 1 FROM session_events INDEXED BY idx_session_events_permission_replay WHERE event_type = 'adapter.request' AND timestamp >= ?",
+        )
+        .all(NOW - DAY) as { detail: string }[]
+    )
+      .map((row) => row.detail)
+      .join("\n");
+    expect(plan).toContain("idx_session_events_permission_replay (event_type=? AND timestamp>?)");
+  });
+
   it("raises on a payload it cannot read instead of skipping it", () => {
     recordSessionEvent({
       sessionKey: "agent:a:chat:chat_1",

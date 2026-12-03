@@ -62,4 +62,4 @@ The area may move behind the source only with zero `different`, zero `unavailabl
 names the agent, person and chat and the two hashes: `ravi permissions show <person> --chat <chat> --agent <agent>`
 tells what the source decides now, and `ravi sessions trace <session> --only permissions.decision` what the turn ran with.
 
-Limits to remember: only the LAST decision of each (agent, person, chat) is compared, and its hash is the one computed when that turn started. The scan reads at most 20 000 events and costs one indexed pass over the window (`timestamp`).
+Limits to remember: only the LAST decision of each (agent, person, chat) is compared, and its hash is the one computed when that turn started. The scan reads at most 20 000 events and reads the window through `idx_session_events_permission_replay` (`event_type`, `timestamp`; pinned with `INDEXED BY`): before it, listing the turns without a decision walked every row of 30 days (6.5 s on a 348k-row database) and blocked the daemon. Even so, run it from the terminal, not in a loop.

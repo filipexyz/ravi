@@ -136,7 +136,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - A read that fails is `unavailable` with its code, never `same` and never `different`. A window with more events than
   the scan reads (20 000) says `truncated`, for the compared turns and for the missing ones alike: the origin filter runs
   in the query before the limit, so turns of other origins never push a person turn out of the scan; the window is read
-  through the `timestamp` index. A payload that cannot be parsed raises. Turns of a job, a relay or an
+  through `idx_session_events_permission_replay` (`event_type`, `timestamp`), which the replay queries pin with `INDEXED BY`. A payload that cannot be parsed raises. Turns of a job, a relay or an
   overlay are not compared (their marks are not built by the person-turn calculation).
 
 ## Not in this version

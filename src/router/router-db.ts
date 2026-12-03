@@ -2491,6 +2491,12 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       WHERE event_type IN ('tool.start', 'tool.end');
     CREATE INDEX IF NOT EXISTS idx_session_events_contact_time
       ON session_events(contact_id, timestamp);
+    -- Permission parity replay (permissions diff --replay): reads the decision and request events of a window. Without
+    -- this the scan walked idx_session_events_timestamp and fetched every wide row of the window to test event_type
+    -- (6.5 s over 30 days on a 348k-row database). Not partial: SQLite does not prove that an equality on event_type implies a
+    -- partial IN list, so a partial index would be unusable.
+    CREATE INDEX IF NOT EXISTS idx_session_events_permission_replay
+      ON session_events(event_type, timestamp);
 
     -- Omni group metadata cache: local snapshot used by prompt context.
     CREATE TABLE IF NOT EXISTS omni_group_metadata (

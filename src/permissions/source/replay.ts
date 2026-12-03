@@ -1,5 +1,4 @@
 import { getDb } from "../../router/router-db.js";
-import { TURN_PERMISSION_DECISION_EVENT } from "./turn-decision-trace.js";
 import { PermissionSourceError, type PermissionSource } from "./types.js";
 
 /**
@@ -95,19 +94,23 @@ export function listReplayRows(
     events = getDb()
       .prepare(
         `SELECT agent_id, contact_id, canonical_chat_id, source_channel, source_account_id, turn_id, timestamp, payload_json
-         FROM session_events
-         WHERE event_type = ? AND timestamp >= ?
+         FROM session_events INDEXED BY idx_session_events_permission_replay
+         WHERE event_type = 'permissions.decision' AND timestamp >= ?
            AND contact_id IS NOT NULL AND canonical_chat_id IS NOT NULL AND agent_id IS NOT NULL
            AND json_extract(payload_json, '$.turnOrigin') = 'human'
          ORDER BY timestamp DESC
          LIMIT ?`,
       )
-      .all(TURN_PERMISSION_DECISION_EVENT, sinceMs, maxEvents + 1) as EventRow[];
+      .all(sinceMs, maxEvents + 1) as EventRow[];
   } catch (error) {
     // SQLite refuses json_extract on a malformed payload: the replay must stop, never skip what it cannot read.
-    throw new Error("A permissions.decision payload could not be read (the event store refused it).", {
-      cause: error,
-    });
+    // Any other failure (a missing index, a locked store) keeps its own message.
+    if (error instanceof Error && /malformed JSON/i.test(error.message)) {
+      throw new Error("A permissions.decision payload could not be read (the event store refused it).", {
+        cause: error,
+      });
+    }
+    throw error;
   }
   const truncated = events.length > maxEvents;
   const latest = new Map<string, ReplayRow>();
@@ -158,26 +161,28 @@ export function listMissingDecisions(
 ): { missing: ReplayMissing[]; recordingStartedAt: number | null; truncated: boolean } {
   const db = getDb();
   const first = db
-    .prepare("SELECT MIN(timestamp) AS at FROM session_events WHERE event_type = ? AND timestamp >= ?")
-    .get(TURN_PERMISSION_DECISION_EVENT, sinceMs) as { at: number | null } | undefined;
+    .prepare(
+      "SELECT MIN(timestamp) AS at FROM session_events INDEXED BY idx_session_events_permission_replay WHERE event_type = 'permissions.decision' AND timestamp >= ?",
+    )
+    .get(sinceMs) as { at: number | null } | undefined;
   const recordingStartedAt = first?.at ?? null;
   if (recordingStartedAt === null) return { missing: [], recordingStartedAt, truncated: false };
   const rows = db
     .prepare(
       `SELECT a.turn_id, a.agent_id, a.contact_id, a.canonical_chat_id, a.timestamp
-       FROM session_events a
+       FROM session_events a INDEXED BY idx_session_events_permission_replay
        WHERE a.event_type = 'adapter.request' AND a.timestamp >= ? AND a.turn_id IS NOT NULL
          AND a.contact_id IS NOT NULL AND a.canonical_chat_id IS NOT NULL AND a.agent_id IS NOT NULL
          AND json_extract(a.payload_json, '$.turn_provenance.origin') = 'human'
          AND NOT EXISTS (
            SELECT 1 FROM session_events d
-           WHERE d.turn_id = a.turn_id AND d.event_type = ?
+           WHERE d.turn_id = a.turn_id AND d.event_type = 'permissions.decision'
              AND json_extract(d.payload_json, '$.turnOrigin') = 'human'
          )
        ORDER BY a.timestamp DESC
        LIMIT ?`,
     )
-    .all(recordingStartedAt, TURN_PERMISSION_DECISION_EVENT, maxEvents + 1) as MissingRow[];
+    .all(recordingStartedAt, maxEvents + 1) as MissingRow[];
   const truncated = rows.length > maxEvents;
   const missing = rows.slice(0, maxEvents).map((row) => ({
     agentId: row.agent_id,
