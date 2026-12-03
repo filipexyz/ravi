@@ -86,7 +86,7 @@
   "info": {
     "description": "OpenAPI 3.1 spec auto-generated from the Ravi CLI registry. Each operation maps 1:1 to a `ravi <group> <command>` invocation.",
     "title": "Ravi API",
-    "version": "5c2e7d606dff782c"
+    "version": "1c750743c970c487"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -133123,6 +133123,45 @@
                                   ],
                                   "type": "object"
                                 },
+                                "lenses": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "lens": {
+                                        "enum": [
+                                          "security",
+                                          "correctness"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "model": {
+                                        "type": "string"
+                                      },
+                                      "provider": {
+                                        "type": "string"
+                                      },
+                                      "publishPending": {
+                                        "type": "boolean"
+                                      },
+                                      "replayed": {
+                                        "type": "boolean"
+                                      },
+                                      "requestId": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "lens",
+                                      "requestId",
+                                      "replayed",
+                                      "provider",
+                                      "model",
+                                      "publishPending"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
                                 "model": {
                                   "type": "string"
                                 },
@@ -133136,6 +133175,15 @@
                                   "type": "boolean"
                                 },
                                 "requestId": {
+                                  "type": "string"
+                                },
+                                "riskReasons": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                },
+                                "runtimeNote": {
                                   "type": "string"
                                 },
                                 "status": {
