@@ -2057,6 +2057,26 @@ public struct AppsRevokeReturn: Codable, Sendable {
   }
 }
 
+public struct AppsRollbackOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsRollbackReturn = RaviJSON
+
 public struct AppsRunOptions: Codable, Sendable {
   public var execute: Bool?
 
@@ -2373,6 +2393,38 @@ public struct AppsUntrustReturn: Codable, Sendable {
     case trusted = "trusted"
   }
 }
+
+public struct AppsUpdateOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var now: Bool?
+  public var version: String?
+
+  public init(execute: Bool? = nil, now: Bool? = nil, version: String? = nil) {
+    self.execute = execute
+    self.now = now
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case now = "now"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.now {
+      body["now"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsUpdateReturn = RaviJSON
 
 public struct AppsVerifyReturn: Codable, Sendable {
   public var apps: [RaviJSON]

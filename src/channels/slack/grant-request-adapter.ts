@@ -148,7 +148,7 @@ function buildGrantRequestCard(request: GrantRequestRecord, userId: string) {
     explicit: isAppGrantPlan(plan)
       ? {
           described: {
-            ...describeAppPlan(plan, request.requester.agentId, "en"),
+            ...describeAppPlan(plan, request.requester, "en"),
             capabilityText: `${plan.profile}:${plan.appId}`,
           },
         }
@@ -250,7 +250,7 @@ export async function handleSlackGrantRequestInteraction(
     request.outcome === "failed"
       ? "grant failed"
       : isAppGrantPlan(request.plan)
-        ? describeAppPlan(request.plan, request.requester.agentId, "en").applied
+        ? describeAppPlan(request.plan, request.requester, "en").applied
         : isContactChatGrantPlan(request.plan)
           ? `Full access for ${request.plan.contactLabel} in ${request.plan.chatLabel}`
           : request.plan.profile === "agent-contact-sandbox"

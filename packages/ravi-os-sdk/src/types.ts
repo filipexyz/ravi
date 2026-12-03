@@ -2099,6 +2099,95 @@ export type AppsRevokeReturn = {
   id: string;
 };
 
+/** Input shape for `apps.rollback`. */
+export type AppsRollbackInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.rollback`. */
+export type AppsRollbackReturn = ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    from: ({
+      treeHash: string;
+      version: string;
+    }) | null;
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    grantsDiff: ({
+      contextAllow: {
+        added: string[];
+        removed: string[];
+      };
+      operations: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+    }) | null;
+    id: string;
+    notes: string[];
+    packagePath: string;
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+  };
+  receipt: {
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    id: string;
+    installedAt: string;
+    packagePath: string;
+    previous: Array<{
+      class: "compose" | "connector" | "code";
+      packagePath: string;
+      treeHash: string;
+      version: string;
+    }>;
+    quarantine: ({
+      at: string;
+      reason: string;
+    }) | null;
+    schema: "ravi.app-receipt/v1";
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    treeHash: string;
+    version: string;
+  };
+  rolledBack: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
+
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -2337,6 +2426,100 @@ export type AppsUntrustReturn = {
   id: string;
   trusted: boolean;
 };
+
+/** Input shape for `apps.update`. */
+export type AppsUpdateInput = {
+  execute?: boolean;
+  id: string;
+  now?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.update`. */
+export type AppsUpdateReturn = ({
+  id: string;
+  updated: false;
+  version: string;
+}) | ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    from: ({
+      treeHash: string;
+      version: string;
+    }) | null;
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    grantsDiff: ({
+      contextAllow: {
+        added: string[];
+        removed: string[];
+      };
+      operations: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+    }) | null;
+    id: string;
+    notes: string[];
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+  };
+  receipt: {
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    id: string;
+    installedAt: string;
+    packagePath: string;
+    previous: Array<{
+      class: "compose" | "connector" | "code";
+      packagePath: string;
+      treeHash: string;
+      version: string;
+    }>;
+    quarantine: ({
+      at: string;
+      reason: string;
+    }) | null;
+    schema: "ravi.app-receipt/v1";
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    treeHash: string;
+    version: string;
+  };
+  updated: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending";
+});
 
 /** Input shape for `apps.verify`. */
 export type AppsVerifyInput = {

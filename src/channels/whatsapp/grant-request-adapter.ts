@@ -115,7 +115,7 @@ function buildRequestText(request: GrantRequestRecord): string {
   const asker = request.requester.agentId ? `O agente ${request.requester.agentId}` : "Um agente";
   const plan = request.plan;
   if (isAppGrantPlan(plan)) {
-    const described = describeAppPlan(plan, request.requester.agentId, "pt");
+    const described = describeAppPlan(plan, request.requester, "pt");
     return [
       `*${described.title}*`,
       ...described.lines,
@@ -260,7 +260,7 @@ export async function handleWhatsAppGrantRequestReply(
     request.outcome === "failed"
       ? "Aprovado, mas o acesso não pôde ser aplicado. Nada foi concedido."
       : isAppGrantPlan(request.plan)
-        ? `Aprovado. ${describeAppPlan(request.plan, request.requester.agentId, "pt").applied}`
+        ? `Aprovado. ${describeAppPlan(request.plan, request.requester, "pt").applied}`
         : isContactChatGrantPlan(request.plan)
           ? `Aprovado. ${request.plan.contactLabel} agora tem acesso total em ${request.plan.chatLabel}.`
           : request.plan.profile === "agent-contact-sandbox"

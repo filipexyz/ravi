@@ -8,9 +8,9 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { semver } from "bun";
 import packageInfo from "../../../package.json" with { type: "json" };
 import { isExactVersion, satisfiesRange } from "../composition.js";
@@ -610,6 +610,136 @@ export function commitChange(prepared: PreparedChange, ctx: StoreOperationContex
   return receipt;
 }
 
+/** Where an official change waits for the owner's approval: inside the store, keyed by version and tree. */
+export function requestStagingRoot(ctx: StoreOperationContext = {}): string {
+  return join(appStoreRoot(ctx.env), "requests");
+}
+
+const STAGED_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** A direct child folder of the staging root, never the root or anything outside it. */
+function isStagedCopy(dir: string, ctx: StoreOperationContext): boolean {
+  const root = resolve(requestStagingRoot(ctx));
+  const full = resolve(dir);
+  return dir === full && dirname(full) === root;
+}
+
+/**
+ * Keep the verified files of an official install or update until the owner
+ * decides. The copy is checked again by tree hash when it is used, so an edit
+ * of the staging folder applies nothing. Copies older than a day are removed.
+ */
+export function stageOfficialChange(prepared: PreparedChange, ctx: StoreOperationContext = {}): string {
+  const root = requestStagingRoot(ctx);
+  mkdirSync(root, { recursive: true });
+  const cutoff = now(ctx).getTime() - STAGED_REQUEST_TTL_MS;
+  for (const name of readdirSync(root)) {
+    const full = join(root, name);
+    try {
+      if (statSync(full).mtimeMs < cutoff) rmSync(full, { recursive: true, force: true });
+    } catch (error) {
+      // A copy another process just removed is not a reason to refuse a new request.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  const dir = stagedDirFor(prepared.plan, ctx);
+  storePackage(prepared.files, dir, prepared.plan.treeHash);
+  return dir;
+}
+
+/** The staged copy's folder for this version and tree; nothing is written. */
+export function stagedDirFor(
+  plan: { id: string; version: string; treeHash: string },
+  ctx: StoreOperationContext = {},
+): string {
+  const safeVersion = plan.version.replace(/[^A-Za-z0-9._-]/g, "_");
+  return join(requestStagingRoot(ctx), `${appIdFileName(plan.id)}-${safeVersion}-${plan.treeHash.slice(0, 12)}`);
+}
+
+/** Drop a staged copy after it was applied. */
+export function removeStagedChange(dir: string, ctx: StoreOperationContext = {}): void {
+  if (!isStagedCopy(dir, ctx)) return;
+  rmSync(dir, { recursive: true, force: true });
+}
+
+/**
+ * The official install or update the owner approved, rebuilt from its staged
+ * copy: the files must still hash to the approved tree, the version must not
+ * have been blocked since (cached blocklist), and the exposure is recomputed
+ * against the receipt as it is now.
+ */
+export function prepareStagedOfficialChange(
+  id: string,
+  dir: string,
+  expected: { version: string; treeHash: string },
+  ctx: StoreOperationContext = {},
+): PreparedChange {
+  if (!isStagedCopy(dir, ctx)) {
+    throw new AppStoreError("APP_PACKAGE_INVALID", `${dir} is not a staged copy of the store.`, 1, { id });
+  }
+  if (!existsSync(dir)) {
+    throw new AppStoreError(
+      "APP_PACKAGE_MISSING",
+      `The copy of ${id}@${expected.version} kept for the request is gone.`,
+      1,
+      { id, version: expected.version },
+    );
+  }
+  const files = checkPackageFiles(readPackageDir(dir));
+  if (packageTreeHash(files) !== expected.treeHash) {
+    throw new AppStoreError(
+      "APP_PACKAGE_INVALID",
+      `The copy of ${id}@${expected.version} changed after the request.`,
+      1,
+      {
+        id,
+      },
+    );
+  }
+  const cached = loadCachedSource(ctx);
+  const block = cached ? findBlock(cached.blocklist, id, expected.version, expected.treeHash) : null;
+  if (block) {
+    throw new AppStoreError(
+      "APP_BLOCKED",
+      `${id}@${expected.version} is blocked: ${block.reason || "no reason given"}.`,
+      3,
+      {
+        id,
+        version: expected.version,
+      },
+    );
+  }
+  const receipt = readReceipt(id, ctx.env);
+  if (receipt && receipt.source !== "official") {
+    throw new AppStoreError("APP_SOURCE_CONFLICT", `${id} was installed from a folder; reinstall it with --from.`, 1, {
+      id,
+    });
+  }
+  const inspected = inspectPackage(files, { id, version: expected.version }, ctx);
+  if (inspected.class !== "compose") {
+    throw new AppStoreError("APP_CLASS_UNSUPPORTED", `${id}@${expected.version} is a ${inspected.class} app.`, 3, {
+      id,
+    });
+  }
+  const keepExposure = receipt ? grantsEqual(receipt.grants, inspected.grants) : false;
+  return {
+    files,
+    plan: {
+      action: receipt ? "update" : "install",
+      id,
+      source: "official",
+      version: expected.version,
+      class: inspected.class,
+      treeHash: inspected.treeHash,
+      grants: inspected.grants,
+      from: receipt ? { version: receipt.version, treeHash: receipt.treeHash } : null,
+      grantsDiff: diffGrants(receipt?.grants ?? null, inspected.grants),
+      exposedTo: keepExposure ? (receipt?.exposedTo ?? []) : [],
+      notes: [],
+    },
+  };
+}
+
 export function planRollback(id: string, ctx: StoreOperationContext = {}): StorePlan & { packagePath: string } {
   const receipt = readReceipt(id, ctx.env);
   if (!receipt) throw new AppStoreError("APP_NOT_INSTALLED", `${id} is not installed from the store.`, 1, { id });
@@ -711,10 +841,25 @@ export function setExposure(
   id: string,
   agentId: string,
   exposed: boolean,
-  ctx: StoreOperationContext = {},
+  ctx: StoreOperationContext & {
+    /**
+     * Show the app only if the installed tree is still this one. The check and
+     * the write read the same receipt, so an approval never exposes a version
+     * the owner did not see.
+     */
+    expectedTreeHash?: string;
+  } = {},
 ): { receipt: AppReceipt; changed: boolean } {
   const receipt = readReceipt(id, ctx.env);
   if (!receipt) throw new AppStoreError("APP_NOT_INSTALLED", `${id} is not installed from the store.`, 1, { id });
+  if (ctx.expectedTreeHash !== undefined && receipt.treeHash !== ctx.expectedTreeHash) {
+    throw new AppStoreError(
+      "APP_CHANGED",
+      `${id} changed (now ${receipt.version}, tree ${receipt.treeHash.slice(0, 12)}); nothing was changed.`,
+      1,
+      { id, version: receipt.version },
+    );
+  }
   const agent = agentId.trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) {
     throw new AppStoreError("INVALID_AGENT", `"${agentId}" is not an agent id.`, 2);

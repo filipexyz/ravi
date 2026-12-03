@@ -251,6 +251,27 @@ describe("whatsapp grant request adapter", () => {
       }
     });
 
+    it("a request with no agent behind it tells the owner the session, channel and contact it came from", async () => {
+      addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+      const oldCwd = process.cwd();
+      process.chdir(stateDir!);
+      try {
+        writeNbaApp(stateDir!);
+        await requestGrant(
+          {
+            plan: buildAppTrustPlan("nba"),
+            requester: { sessionName: "dm-cliente", channel: "whatsapp", contactId: "c0ffee" },
+          },
+          serviceDeps(),
+        );
+        const text = String(sent.at(-1)?.data.text);
+        expect(text).toContain("Um pedido sem agente (sessão dm-cliente, canal whatsapp, contato c0ffee)");
+        expect(text).not.toContain("Um agente pede");
+      } finally {
+        process.chdir(oldCwd);
+      }
+    });
+
     it("asks the owner for an agent's contact sandbox and turns it on on 'aprovo'", async () => {
       dbUpdateAgent("xone", { defaults: { runtimePermissions: { contactSandbox: "restricted" } } });
       addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");

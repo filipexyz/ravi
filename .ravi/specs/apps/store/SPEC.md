@@ -83,9 +83,15 @@ can do without the operator's explicit, per-agent decision.
   the agent and session that did it. That event stays in the audit stream:
   nothing notifies the owner, so a description MUST NOT promise that the owner
   sees it. From a turn, `revoke` answers only what it changed, not which
-  agents still see the app. `update`, `rollback` and `apps index *` are still
-  `@CliOnly` and refuse a runtime context with `APP_STORE_OPERATOR_ONLY`, exit
-  3, until they get an owner plan (see `install`).
+  agents still see the app. `apps index *` is still `@CliOnly` and refuses a
+  runtime context with `APP_STORE_OPERATOR_ONLY`, exit 3.
+- An agent an `allow` or `install --allow` plan names MUST exist when the plan
+  is built (`APP_ALLOW_AGENT_NOT_FOUND`, nobody is asked) and when it is
+  applied. The exposure write checks the installed tree hash on the same
+  receipt read it writes (`setExposure(..., { expectedTreeHash })`), so an
+  approval never exposes a version the owner did not see.
+- A request with no agent behind it (a contact's turn, an automation) shows
+  the owner its session, channel and contact instead of "an agent".
 - `allow` is a gateway and SDK command. From a turn it never exposes the app by
   itself: `ravi apps allow <id> --agent <agent> --execute` records an
   `app-allow` plan (app, target agent, installed version and tree hash, the
@@ -113,8 +119,23 @@ can do without the operator's explicit, per-agent decision.
   that still fails after the install (disk, permission) reads `failed` with
   "installed but not trusted", never as if nothing happened.
   From the operator's terminal `install` applies directly, `--allow` and
-  `--trust` included. An official-index install from a turn is not offered yet
-  (`APP_INSTALL_OFFICIAL_FROM_TURN_UNSUPPORTED`, follow-up).
+  `--trust` included.
+- An official-index `install <id>` and `update <id>` from a turn are owner
+  requests too (`app-install` plan, `origin: official`). The turn picks the
+  version, downloads it and verifies it against the signed index (size,
+  SHA-256, tree hash, class and grants), applying the 24-hour wait unless
+  `--now` is passed, which the owner's card states. The verified files are kept
+  in the store's staging folder (`<store>/requests/`, one folder per version
+  and tree, removed once applied or after a day), so the approval downloads
+  nothing. At approval the staged copy MUST still hash to the approved tree,
+  the version MUST NOT be in the cached blocklist, and the installed version
+  MUST be the one the plan replaces; otherwise nothing is applied. When the
+  grants change, the agents that lose the app are listed on the card. Without
+  `--execute` nothing is staged and the index cache is not saved.
+- `rollback` from a turn is an owner request (`origin: rollback`): the plan
+  pins the kept version and its package folder. At approval the store's
+  rollback target MUST still be that version and folder, and the installed
+  version the one the plan replaces.
 - Installing MUST check the bundle's size and SHA-256 against the index, the
   tree hash, the manifest id and version, and that the derived class and grants
   equal the ones the index shows.
