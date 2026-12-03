@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clearAppHookMutes, disableAppHooks, enableAppHook, muteAppHook } from "../apps/hooks/bindings.js";
+import { resolvePromptHookTarget } from "../apps/hooks/owner-command.js";
 import { commitChange, prepareLocalInstall, setExposure } from "../apps/store/install.js";
 import { readReceipt } from "../apps/store/receipts.js";
 import { APP_HOOK_PROMPT_RESPONSE_SCHEMA } from "../apps/hooks/types.js";
@@ -68,6 +69,19 @@ process.stdout.write(JSON.stringify({
   return dir;
 }
 
+/** Switches the hook on the way `ravi apps hooks on` does: pinned to the manifest and command on disk now. */
+function switchOn(agentId: string): void {
+  const target = resolvePromptHookTarget(APP, agentId);
+  enableAppHook({
+    appId: APP,
+    agentId,
+    hook: "prompt",
+    enabledBy: "operator",
+    manifestSha256: target.manifestSha256,
+    command: target.command,
+  });
+}
+
 function calls(): string[] {
   const path = join(appDir, "calls.log");
   return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
@@ -118,7 +132,7 @@ beforeAll(async () => {
   loop = new FullLoop(nats);
   await loop.start((booted) => {
     appDir = writeHookApp(booted.stateDir);
-    enableAppHook({ appId: APP, agentId: booted.line.agentId, hook: "prompt", enabledBy: "operator" });
+    switchOn(booted.line.agentId);
   });
 }, 180_000);
 
@@ -134,9 +148,9 @@ describe("app prompt hook on a real turn", () => {
   it("puts the app's block in the agent's prompt and keeps it in the trace", async () => {
     await dm("PRIMEIRO pedido");
     const [seen] = await seenWith("PRIMEIRO pedido");
-    expect(seen!.content).toMatch(/\[apps [0-9a-f]{6}\] blocos de apps instalados neste agente/);
+    expect(seen!.content).toMatch(/\[apps [0-9a-f]{16}\] blocos de apps instalados neste agente/);
     expect(seen!.content).toMatch(
-      /\[app hookdemo\/regras [0-9a-f]{6}\]\nBLOCO-DO-APP para wa-agent \(chat\)\n\[\/app /,
+      /\[app hookdemo\/regras [0-9a-f]{16}\]\nBLOCO-DO-APP para wa-agent \(chat\)\n\[\/app /,
     );
     // The block sits before what the person wrote.
     expect(seen!.content.indexOf("BLOCO-DO-APP")).toBeLessThan(seen!.content.indexOf("PRIMEIRO pedido"));
@@ -178,6 +192,33 @@ describe("app prompt hook on a real turn", () => {
     expect(seen!.content).not.toContain("[app hookdemo");
     expect(calls()).toHaveLength(before);
     await answered("TERCEIRO pedido");
+  }, 60_000);
+
+  it("does not run a hook whose command changed after it was switched on, until it is switched on again", async () => {
+    switchOn(loop.line.agentId);
+    // Someone edits the hook's command after the approval: same script, a new argument.
+    const manifestPath = join(appDir, "ravi.app.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.operations[`${APP}.hooks.prompt`].command = `${process.execPath} ./hook.ts --edited`;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const before = calls().length;
+    await dm("QUARTO pedido");
+    const [seen] = await seenWith("QUARTO pedido");
+    expect(seen!.content).toContain(
+      "[app hookdemo indisponível neste turno: o app mudou depois da aprovação e espera uma nova]",
+    );
+    expect(seen!.content).not.toContain("BLOCO-DO-APP");
+    expect(calls()).toHaveLength(before);
+    expect(hookEvents().at(-1)).toMatchObject({ status: "failed", payload: { code: "APP_HOOK_MANIFEST_CHANGED" } });
+    await answered("QUARTO pedido");
+
+    // A new approval pins the edited manifest, and the hook runs again.
+    switchOn(loop.line.agentId);
+    await dm("QUINTO pedido");
+    const [again] = await seenWith("QUINTO pedido");
+    expect(again!.content).toContain("BLOCO-DO-APP");
+    expect(calls()).toHaveLength(before + 1);
+    await answered("QUINTO pedido");
   }, 60_000);
 });
 

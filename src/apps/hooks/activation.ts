@@ -41,6 +41,9 @@ export function listExposedStoreHooks(
       hook,
       enabledAt: Date.parse(receipt.installedAt) || 0,
       enabledBy: "exposure",
+      // Not pinned here: the store's exposure is what the owner approved, and it is cleared on any change.
+      manifestSha256: "",
+      command: "",
       via: "exposure",
     });
   }

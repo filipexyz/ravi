@@ -15,9 +15,11 @@ import { resolveRuntimePromptText } from "../../runtime/session-surface-hint.js"
 import { isSessionRelayTurn } from "../../runtime/turn-origin.js";
 import { recordSessionEvent } from "../../session-trace/session-trace-db.js";
 import { getAppManifest } from "../service.js";
+import { manifestFileSha256 } from "../trust.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { type ActiveAppHook, listActiveAppHooks } from "./activation.js";
-import { promptHookOf } from "./manifest.js";
+import type { AppHookBinding } from "./bindings.js";
+import { promptHookCommand, promptHookOf } from "./manifest.js";
 import { appHookErrorCause, appHookFailure, runAppPromptHook } from "./runner.js";
 import {
   APP_HOOK_PROMPT_REQUEST_SCHEMA,
@@ -35,6 +37,8 @@ const SESSION_SURFACE_LINE = /^\[session surfaces?\][^\n]*\n/i;
 export interface AppPromptHookDeps {
   bindings?: (agentId: string) => ActiveAppHook[];
   manifest?: (appId: string) => RaviAppManifestRecord;
+  /** The sha256 of a manifest file; the turn compares it with what was approved. */
+  manifestSha256?: (path: string) => string;
   run?: typeof runAppPromptHook;
   record?: (event: AppPromptHookTraceEvent) => void;
   nonce?: () => string;
@@ -244,6 +248,30 @@ function recordTrace(event: AppPromptHookTraceEvent): void {
   });
 }
 
+/**
+ * What differs between the approved hook and the app on disk now, or null when both still match: the sha256 of the
+ * manifest file and the hook's command. A manifest that cannot be read counts as changed.
+ */
+function approvalMismatch(
+  app: RaviAppManifestRecord,
+  binding: AppHookBinding,
+  sha256: (path: string) => string,
+): string | null {
+  let current: string;
+  try {
+    current = sha256(app.path);
+  } catch (error) {
+    return `the manifest cannot be read to compare it with the approved one (${appHookErrorCause(error, "apps.hooks.prompt.pins")})`;
+  }
+  if (!binding.manifestSha256 || current !== binding.manifestSha256) {
+    return `the manifest changed after the hook was switched on (approved sha256 ${binding.manifestSha256 || "none"}, now ${current})`;
+  }
+  if (promptHookCommand(app) !== binding.command) {
+    return "the hook's command changed after the hook was switched on";
+  }
+  return null;
+}
+
 /** Whether any app's prompt hook is on for the agent; a read error counts as none. */
 export function appPromptHooksOn(agentId: string): boolean {
   try {
@@ -279,11 +307,12 @@ export async function withAppPromptHooks(
   const text = resolveRuntimePromptText(prompt);
   const parts = splitPreamble(text);
   const operator = parts.knowledge?.startsWith("[knowledge] audience=operator") === true;
-  const appIds = [...new Set(bindings.map((binding) => binding.appId))];
-  const viaOf = new Map(bindings.map((binding) => [binding.appId, binding.via]));
+  // One binding per app: the prompt hook of an agent is a single row per app (primary key app, agent, hook).
+  const byApp = new Map(bindings.map((binding) => [binding.appId, binding]));
 
   const runs: AppRun[] = await Promise.all(
-    appIds.map(async (appId): Promise<AppRun> => {
+    [...byApp.values()].map(async (binding): Promise<AppRun> => {
+      const appId = binding.appId;
       const startedAt = now();
       let app: RaviAppManifestRecord;
       let hook: AppPromptHookDeclaration | null;
@@ -293,7 +322,7 @@ export async function withAppPromptHooks(
       } catch (error) {
         return {
           appId,
-          via: viaOf.get(appId),
+          via: binding.via,
           version: null,
           order: Number.MAX_SAFE_INTEGER,
           outcome: appHookFailure(
@@ -307,7 +336,7 @@ export async function withAppPromptHooks(
       if (!hook) {
         return {
           appId,
-          via: viaOf.get(appId),
+          via: binding.via,
           version: app.version,
           order: Number.MAX_SAFE_INTEGER,
           outcome: {
@@ -321,6 +350,23 @@ export async function withAppPromptHooks(
           },
         };
       }
+      // A local app's hook is pinned to what the operator switched on; a store app's follows the exposure the owner
+      // approved, which the store clears when the manifest or any file of the package changes.
+      const changed =
+        binding.via === "hooks-on" ? approvalMismatch(app, binding, deps.manifestSha256 ?? manifestFileSha256) : null;
+      if (changed) {
+        return {
+          appId,
+          version: app.version,
+          order: hook.order,
+          outcome: appHookFailure(
+            "APP_HOOK_MANIFEST_CHANGED",
+            `${changed}; the hook does not run until it is switched on again (ravi apps hooks on ${appId} --agent ${ctx.agentId}).`,
+            "o app mudou depois da aprovação e espera uma nova",
+            Math.max(0, now() - startedAt),
+          ),
+        };
+      }
       const request = buildAppPromptHookRequest(prompt, {
         app,
         agentId: ctx.agentId,
@@ -330,14 +376,14 @@ export async function withAppPromptHooks(
         at: startedAt,
       });
       const outcome = await (deps.run ?? runAppPromptHook)(app, hook, request, { env: deps.env, now });
-      return { appId, via: viaOf.get(appId), version: app.version, order: hook.order, outcome };
+      return { appId, via: binding.via, version: app.version, order: hook.order, outcome };
     }),
   );
 
   const ordered = applyTurnLimit(runs).sort(
     (left, right) => left.order - right.order || left.appId.localeCompare(right.appId),
   );
-  const nonce = (deps.nonce ?? (() => randomBytes(3).toString("hex")))();
+  const nonce = (deps.nonce ?? (() => randomBytes(8).toString("hex")))();
   const preamble = renderAppPromptPreamble(ordered, nonce);
 
   const record = deps.record ?? recordTrace;

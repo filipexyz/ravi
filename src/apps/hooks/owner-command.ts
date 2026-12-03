@@ -12,9 +12,9 @@ import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/typ
 import { getAppManifest } from "../service.js";
 import { manifestFileSha256 } from "../trust.js";
 import { storeExposureFor } from "../store/gate.js";
-import { enableAppHook, isAppHookEnabled, isAppHookMuted, unmuteAppHook } from "./bindings.js";
 import { isStoreApp } from "./activation.js";
-import { promptHookOf } from "./manifest.js";
+import { enableAppHook, isAppHookEnabled, isAppHookMuted, unmuteAppHook } from "./bindings.js";
+import { promptHookCommand, promptHookOf } from "./manifest.js";
 
 export const APPS_HOOKS_ON_COMMAND = "apps.hooks.on";
 
@@ -61,7 +61,6 @@ export function resolvePromptHookTarget(appId: string, agentId: string, env: Nod
       `Declare hooks.prompt in ${record.path} and check it with: ravi apps check ${record.id}`,
     );
   }
-  const operations = record.manifest.operations as Record<string, { command?: string; script?: string }> | undefined;
   const store = isStoreApp(record.manifest.id, env);
   if (store && storeExposureFor(record.manifest.id, agent, env) !== "exposed") {
     throw new AppHookPlanError(
@@ -76,10 +75,7 @@ export function resolvePromptHookTarget(appId: string, agentId: string, env: Nod
     version: record.version ?? "",
     operation: hook.operation,
     store,
-    command:
-      hook.interface === "script"
-        ? `sandbox:${hook.script ?? ""}`
-        : (operations?.[hook.operation]?.command?.trim() ?? ""),
+    command: promptHookCommand(record),
     manifestPath: record.path,
     manifestSha256: manifestFileSha256(record.path),
   };
@@ -142,7 +138,10 @@ registerOwnerCommand({
     const agent = String(plan.pins.agent);
     // A store app's hook follows its exposure: it is on unless it was switched off for that agent.
     if (plan.pins.store === true) return !isAppHookMuted(app, agent, "prompt");
-    return isAppHookEnabled(app, agent, "prompt");
+    return isAppHookEnabled(app, agent, "prompt", {
+      manifestSha256: String(plan.pins.manifestSha256 ?? ""),
+      command: String(plan.pins.command ?? ""),
+    });
   },
   apply(plan) {
     const now = resolvePromptHookTarget(String(plan.pins.app), String(plan.pins.agent));
@@ -157,7 +156,14 @@ registerOwnerCommand({
     if (now.store) {
       return { changed: unmuteAppHook({ appId: now.appId, agentId: now.agentId, hook: "prompt" }) };
     }
-    const changed = enableAppHook({ appId: now.appId, agentId: now.agentId, hook: "prompt", enabledBy: "owner" });
+    const changed = enableAppHook({
+      appId: now.appId,
+      agentId: now.agentId,
+      hook: "prompt",
+      enabledBy: "owner",
+      manifestSha256: now.manifestSha256,
+      command: now.command,
+    });
     return { changed };
   },
 });

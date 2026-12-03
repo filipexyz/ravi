@@ -139,6 +139,16 @@ export function hookGrantsOf(manifest: RaviAppManifest): Record<string, string> 
   return out;
 }
 
+/** What the prompt hook runs: the command as written in the manifest (trimmed), `sandbox:<script>` for a script hook, or "" when it declares none. */
+export function promptHookCommand(record: RaviAppManifestRecord): string {
+  const hook = promptHookOf(record);
+  const operations = record.manifest?.operations;
+  if (!hook || !isObject(operations)) return "";
+  const operation = operations[hook.operation];
+  if (hook.interface === "script") return `sandbox:${hook.script ?? ""}`;
+  return isObject(operation) && typeof operation.command === "string" ? operation.command.trim() : "";
+}
+
 /** Whether `operationId` is reserved for one of the app's hooks: it never runs as `ravi <app> <op>`. */
 export function isAppHookOperation(record: RaviAppManifestRecord, operationId: string): boolean {
   const hooks = record.manifest?.hooks;

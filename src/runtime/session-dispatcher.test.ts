@@ -28,6 +28,7 @@ import { createRuntimeContext } from "./context-registry.js";
 import { runWithContext } from "../cli/context.js";
 import { KNOWLEDGE_AUDIENCE_LINES } from "../knowledge/turn/preamble.js";
 import { enableAppHook } from "../apps/hooks/bindings.js";
+import { resolvePromptHookTarget } from "../apps/hooks/owner-command.js";
 import { mkdirSync as mkdirAppSync, writeFileSync as writeAppFileSync } from "node:fs";
 import { RuntimeHostSubscriptions } from "./host-subscriptions.js";
 import { stashPendingRuntimeMessages, type RuntimeUserMessage } from "./host-session.js";
@@ -6016,7 +6017,15 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
           health: {},
         }),
       );
-      enableAppHook({ appId: "hookdemo", agentId: "dev", hook: "prompt", enabledBy: "operator" });
+      const target = resolvePromptHookTarget("hookdemo", "dev");
+      enableAppHook({
+        appId: "hookdemo",
+        agentId: "dev",
+        hook: "prompt",
+        enabledBy: "operator",
+        manifestSha256: target.manifestSha256,
+        command: target.command,
+      });
       getOrCreateSession("hook-cli", "dev", stateDir, { name: "hook-cli" });
       getOrCreateSession("hook-other", "other", stateDir, { name: "hook-other" });
       const dispatcher = createDispatcher(2);
@@ -6033,8 +6042,8 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       expect(withHook._appHookPreamble).toBe(true);
       const lines = withHook._runtimePrompt?.split("\n") ?? [];
       expect(lines[1]).toStartWith("[knowledge]");
-      expect(lines[2]).toMatch(/^\[apps [0-9a-f]{6}\] blocos de apps instalados neste agente/);
-      expect(lines[3]).toMatch(/^\[app hookdemo\/regras [0-9a-f]{6}\]$/);
+      expect(lines[2]).toMatch(/^\[apps [0-9a-f]{16}\] blocos de apps instalados neste agente/);
+      expect(lines[3]).toMatch(/^\[app hookdemo\/regras [0-9a-f]{16}\]$/);
       expect(lines[4]).toBe("BLOCO dev");
       expect(lines.at(-1)).toBe("oi");
 

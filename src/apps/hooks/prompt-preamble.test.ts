@@ -39,6 +39,8 @@ const binding = (appId: string): ActiveAppHook => ({
   enabledAt: 1,
   enabledBy: "operator",
   via: "hooks-on",
+  manifestSha256: `sha-${appId}`,
+  command: "x",
 });
 
 function deps(outcomes: Record<string, AppPromptHookOutcome>, orders: Record<string, number> = {}) {
@@ -50,6 +52,7 @@ function deps(outcomes: Record<string, AppPromptHookOutcome>, orders: Record<str
     deps: {
       bindings: () => Object.keys(outcomes).map(binding),
       manifest: (id: string) => record(id, orders[id] ?? 100),
+      manifestSha256: (path: string) => `sha-${path.split("/")[2]}`,
       run: async (_app: RaviAppManifestRecord, _hook: unknown, request: AppPromptHookRequest) => {
         calls.push(request);
         return outcomes[request.app.id]!;
@@ -158,5 +161,33 @@ describe("app prompt hooks in the turn", () => {
     expect(appHookTurnKind(prompt())).toBe("chat");
     expect(appHookTurnKind({ ...prompt(), _cron: true })).toBe("cron");
     expect(appHookTurnKind({ prompt: "x" } as RuntimeLaunchPrompt)).toBe("cli");
+  });
+});
+
+describe("app prompt hooks pinned to what was approved", () => {
+  it("does not run a hook whose manifest or command changed after it was switched on", async () => {
+    const t = deps({ crm: { ok: true, blocks: [{ name: "regras", text: "Cliente VIP." }], ms: 12 } });
+    // Approved with the manifest sha-crm and command "x"; the file on disk now hashes to something else.
+    const changedFile = { ...t.deps, manifestSha256: () => "sha-edited" };
+    const out = await withAppPromptHooks(prompt(), { agentId: "agent-x", sessionName: "s" }, changedFile);
+    expect(t.calls).toHaveLength(0);
+    expect(out._runtimePrompt).toContain(
+      "[app crm indisponível neste turno: o app mudou depois da aprovação e espera uma nova]",
+    );
+    expect(t.traces.at(-1)?.outcome).toMatchObject({ ok: false, code: "APP_HOOK_MANIFEST_CHANGED" });
+
+    // Same file, but the hook's command is not the approved one.
+    const changedCommand = {
+      ...t.deps,
+      bindings: () => [{ ...binding("crm"), command: "bun ./old-hook.ts" }],
+    };
+    await withAppPromptHooks(prompt(), { agentId: "agent-x", sessionName: "s" }, changedCommand);
+    expect(t.calls).toHaveLength(0);
+    const last = t.traces.at(-1)?.outcome;
+    expect(last?.ok === false ? last.cause : "").toContain("command changed");
+
+    // What was approved still matches: it runs.
+    await withAppPromptHooks(prompt(), { agentId: "agent-x", sessionName: "s" }, t.deps);
+    expect(t.calls).toHaveLength(1);
   });
 });
