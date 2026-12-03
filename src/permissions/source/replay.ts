@@ -130,6 +130,7 @@ export function listReplayRows(
     try {
       hash = event.payload_json ? (JSON.parse(event.payload_json) as { hash?: unknown }).hash : null;
     } catch {
+      // no-cause: the turn is reported with reason `decision_unreadable`; the parser's own message says nothing more about it.
       reason = "decision_unreadable";
     }
     if (typeof hash !== "string") {
