@@ -5,10 +5,11 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 
 import "reflect-metadata";
 import { existsSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename } from "node:path";
 import { z } from "zod";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { fail, getContext } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import { cliOffsetPaginationSchema, looseObjectSchema } from "../return-schemas.js";
@@ -260,7 +261,8 @@ export class StickerCommands {
         agents: parseCsv(agents) ?? [],
         media: {
           kind: "file",
-          path: resolve(mediaPath),
+          // Copied into the library and later sent: the caller must be able to read it.
+          path: resolveCallerPath(mediaPath, "read"),
         },
         enabled: disabled !== true,
       },

@@ -65,6 +65,13 @@
 - `bun test src/cli/caller-cwd.test.ts` MUST deny a read outside the session
   workspace and temp to a person held below break-glass.
 
+- `bun test src/cli/daemon-file-read-access.test.ts` MUST refuse `media send`,
+  `transcribe file` and `stickers add` of a file outside the session workspace
+  to a held turn (no `use:tool:Read`, or Read with an absolute, `..`, `~` or
+  symlinked path out), MUST refuse before the existence probe, and MUST let the
+  held reader and the operator reach the write brake; replacing the
+  `resolveCallerPath` call in `media send` with a plain `resolve` MUST fail it.
+
 - `bun test src/automation/shell-workspace-exposure.test.ts
   src/cli/commands/doctor.test.ts` MUST flag a shell cron or trigger whose
   command runs a file under an agent `cwd`, and `ravi doctor` MUST warn with

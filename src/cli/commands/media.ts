@@ -4,11 +4,12 @@
 
 import "reflect-metadata";
 import { existsSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename } from "node:path";
 import { z } from "zod";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { getContext } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { contractDryRun, contractFail } from "../agent-contract.js";
 import { looseObjectSchema } from "../return-schemas.js";
 import { inferMediaMimeType, inferMediaType, sendMediaWithOmniCli } from "../media-send.js";
@@ -69,9 +70,13 @@ export class MediaCommands {
     })
     execute?: boolean,
   ) {
+    // The daemon reads this path with its own filesystem authority, so the
+    // caller must be able to read it (use:tool:Read; a person held below the
+    // agent only inside the session workspace and temp). Checked before the
+    // existence probe so a refused path never reveals whether it exists.
     // Validation BEFORE the brake: a missing file is an execution error (exit 1),
     // not something --execute should be spent on.
-    const absPath = resolve(filePath);
+    const absPath = resolveCallerPath(filePath, "read");
     if (!existsSync(absPath)) {
       contractFail("media send", FILE_NOT_FOUND_CODE, FILE_NOT_FOUND_MESSAGE, {
         asJson,

@@ -41,6 +41,7 @@ import {
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import { jsonObjectSchema, strictCliOffsetPaginationSchema } from "../return-schemas.js";
 import { declareCommandReturns } from "./operational-return-schemas.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 
 export interface BugCommandDeps extends BugReportClientDeps {
   client?: ConsoleApiClient;
@@ -485,8 +486,10 @@ function assembleDossier(input: {
 }
 
 function readDossierFile(path: string): string {
+  // Sent to the cloud: the caller must be able to read the file the daemon reads for it.
+  const callerPath = resolveCallerPath(path, "read");
   try {
-    return readFileSync(path, "utf8");
+    return readFileSync(callerPath, "utf8");
   } catch (error) {
     throw new CloudAuthError(
       "PAYLOAD_INVALID",
@@ -565,7 +568,9 @@ function assembleComment(input: {
   };
 }
 
-function readEvidenceFile(path: string): { comment?: BugCommentDossier; evidence?: BugReportEvidence } {
+function readEvidenceFile(rawPath: string): { comment?: BugCommentDossier; evidence?: BugReportEvidence } {
+  // Sent to the cloud: the caller must be able to read the file the daemon reads for it.
+  const path = resolveCallerPath(rawPath, "read");
   let raw: string;
   try {
     const size = statSync(path).size;

@@ -137,6 +137,20 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   a path there can read another session's temp files through a command that
   reads files (`pages ship --html`). This is an accepted limit until the OS
   sandbox; a per-session temp directory is the follow-up.
+- Every command whose handler reads a caller-named file in the daemon MUST pass
+  the path through `resolveCallerPath(path, "read")` before any existence probe
+  or read: `media send`, `transcribe file`, `stickers add`, `tag-rules
+  --file`, `workflows --file`, `devin --prompt-file`, `bug --dossier-file` and
+  `--evidence-file`, `prox calls` prompt, schema and tool-input files, plus the
+  commands that already did (`pages ship`, `artifacts`, `slack` uploads,
+  `image`, `audio`, `voice`, `bases`, `widgets`). A Codex turn held below the
+  agent can take a literal `ravi <group> ...` call out of its sandbox
+  (`restrictedRaviCliArgv`); the daemon then runs the handler as that person,
+  so this check, not the provider sandbox, is what keeps a person without
+  `use:tool:Read` from sending an operator file (`ravi media send
+  /Users/<operator>/... --to <group>`). The refusal is `PERMISSION_DENIED` and
+  comes before the existence probe, so a refused path never reveals whether it
+  exists. Turns with Read keep sending files of their own workspace.
 - A Codex turn of a person held below the agent (no grant in an ungoverned
   chat, a held relay, or a contact narrowed to a governed chat's grants that do
   not run every executable) runs in Codex's `read-only` sandbox, sent on every
