@@ -20,6 +20,7 @@
 
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
+import { followedSpecialFileKind, NOT_A_REGULAR_FILE } from "../fs/safe-realpath.js";
 import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
 import {
   providerConfigWriteDenial,
@@ -65,6 +66,17 @@ export function resolveCallerPath(path: string, mode: CallerPathMode = "read"): 
   const trimmed = path.trim().replace(/^~(?=\/|$)/, homedir());
   const resolved = !trimmed || isAbsolute(trimmed) ? trimmed : resolve(getCallerCwd(), trimmed);
   assertCallerFileAccess(resolved || getCallerCwd(), mode);
+  // The daemon reads or writes this path itself: a named pipe, socket or device (also behind a
+  // symlink) would park the whole process on `open`, so it is refused before any handler opens it.
+  const special = resolved ? followedSpecialFileKind(resolved) : null;
+  if (special) {
+    throw new CliExpectedError(
+      `${resolved} is a ${special}, not a regular file.`,
+      NOT_A_REGULAR_FILE,
+      1,
+      "Pass a regular file, or use stdout",
+    );
+  }
   return resolved;
 }
 

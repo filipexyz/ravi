@@ -269,6 +269,15 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   an agent's workspace, because that agent can change what the operator runs.
   It does not refuse them: existing workflows rely on it.
 
+### A named pipe never parks the daemon
+
+Under Bun `realpathSync` (and `.native`, and the async `realpath`) BLOCK the whole process when the final path component is a FIFO, and so does a plain `open`/`readFileSync` on one. A held turn can `mkfifo` inside its own workspace or session temp and hand that path to a command, so a caller-chosen path on any of those calls is a denial of service of the daemon.
+
+- `src/fs/safe-realpath.ts` is the one place that touches a path a caller can choose: `safeRealpathSync`/`safeRealpath` walk symlinks by hand and never call the native `realpath` on a special file (FIFO, socket, character or block device), `assertRegularFile` refuses anything but a regular file, and `readRegularFileSync` refuses a special file with `stat`, opens `O_RDONLY|O_NONBLOCK`, `fstat`s the OPEN descriptor (a pipe swapped in after a check is still refused) and reads that descriptor. The error code is `NOT_A_REGULAR_FILE`.
+- `resolveCallerPath` refuses a special file (also behind a symlink) with `NOT_A_REGULAR_FILE` after the permission check, so every handler that already resolves its path that way is covered for the first open; the permission check itself (`canonicalCase`) uses the safe walk, so asking whether a pipe may be read cannot park either.
+- `src/fs/realpath-ratchet.test.ts` fails on any native `realpath`/`realpathSync` call in `src/` outside `safe-realpath.ts` that is not in `src/fs/realpath-baseline.json` with the reason no caller path reaches it (a binary the process runs, its own state directory or database, an operator-only CLI flag). Zero slack; the baseline only goes down.
+- NOT covered: a `realpath` reached through an alias or re-export; a plain `open`/`readFile`/`createReadStream`/`copyFile` on a pipe that does not go through `resolveCallerPath` or `readRegularFileSync` (the per-read file ratchet in `src/cli` sees those and the baseline lists what is left); `copyFileSync` after a check (a path swapped for a pipe between the check and the copy still parks the process); a file read by a library on its own.
+
 ## Write classification (brake decision per op)
 
 | op | class | brake |

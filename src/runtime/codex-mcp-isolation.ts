@@ -28,10 +28,11 @@
  * - Without a `threadId` the status call reloads the configuration without the
  *   project layers and errors on their overrides, so it always names the thread.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { TOML } from "bun";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /** Codex's own feature switch for apps (connectors); verified with `codex features list`. */
 export const CODEX_APPS_FEATURE_OVERRIDE = "features.apps=false";
@@ -581,7 +582,7 @@ function isCodexProjectDirTrusted(dir: string, gitRoot: string | null, trust: Pr
 function normalizeDir(path: string): string {
   const absolute = resolve(path);
   try {
-    return realpathSync(absolute);
+    return safeRealpathSync(absolute);
   } catch {
     // no-cause: A path that cannot be resolved is compared as written; a wrong trust guess still fails the start closed.
     return absolute;

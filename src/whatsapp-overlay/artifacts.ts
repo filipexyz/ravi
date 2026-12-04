@@ -21,6 +21,7 @@ import {
   type OffsetPagination,
 } from "../utils/pagination.js";
 import type { OverlayActivity, OverlayLiveState } from "./model.js";
+import { safeRealpath } from "../fs/safe-realpath.js";
 
 const DEFAULT_ARTIFACTS_LIMIT = 80;
 const MAX_ARTIFACTS_LIMIT = 200;
@@ -987,7 +988,7 @@ export async function resolveArtifactBlob(options: ResolveArtifactBlobOptions): 
   }
 
   const getArtifactImpl = options.getArtifact ?? defaultGetArtifact;
-  const realpathImpl = options.realpath ?? ((p: string) => fsPromises.realpath(p));
+  const realpathImpl = options.realpath ?? ((p: string) => safeRealpath(p));
   const statImpl =
     options.stat ??
     (async (p: string) => {

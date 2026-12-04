@@ -1,7 +1,8 @@
-import { realpathSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, resolve, sep } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /**
  * Files Ravi never uploads or sends as media to a channel, whoever asks.
@@ -65,7 +66,7 @@ const MESSAGES: Record<Exclude<SensitiveUploadReason, "not_found" | "unresolvabl
 function variants(path: string): string[] {
   const out = new Set([resolve(path)]);
   try {
-    out.add(realpathSync(path));
+    out.add(safeRealpathSync(path));
   } catch {
     // no-cause: a root that does not exist holds no file to protect; the resolved path above still covers it.
   }
@@ -96,7 +97,7 @@ export function sensitiveUploadReason(
   let real: string | undefined;
   let missing: "not_found" | "unresolvable" | undefined;
   try {
-    real = realpathSync(absolute);
+    real = safeRealpathSync(absolute);
   } catch (error) {
     // no-cause: the answer is a fixed reason; the error text would only echo the path.
     missing = (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "not_found" : "unresolvable";
@@ -155,5 +156,5 @@ export function assertUploadablePath(filePath: string, options: { home?: string;
     throw new SensitiveUploadPathError(reason, "The file cannot be resolved.");
   }
   if (reason) throw new SensitiveUploadPathError(reason, MESSAGES[reason]);
-  return realpathSync(resolve(filePath));
+  return safeRealpathSync(resolve(filePath));
 }

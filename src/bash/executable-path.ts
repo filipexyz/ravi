@@ -12,10 +12,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { UNCONDITIONAL_BLOCKS } from "./parser.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /** Shell builtins: the shell never searches PATH for these. */
 export const SHELL_BUILTINS = new Set([
@@ -118,7 +119,7 @@ export type ExecutablePathCheck =
 
 function safeRealpath(path: string): string | null {
   try {
-    return realpathSync(path);
+    return safeRealpathSync(path);
   } catch {
     // no-cause: a path that cannot be resolved is untrusted; every caller refuses or skips it
     return null;

@@ -1,0 +1,205 @@
+/**
+ * A named pipe must never park the daemon.
+ *
+ * Under Bun `realpathSync` (and a plain `open`) BLOCK the process on a FIFO. Every probe here runs
+ * in a CHILD process with a hard timeout, so a regression fails this test in seconds instead of
+ * freezing the test runner (or the shard) forever.
+ */
+
+import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+setDefaultTimeout(20_000);
+
+const ROOT = join(import.meta.dir, "..", "..");
+const CHILD_TIMEOUT_MS = 3000;
+
+let dir: string;
+let fifo: string;
+let linkToFifo: string;
+let regular: string;
+
+function mkfifo(path: string): void {
+  const result = spawnSync("mkfifo", [path]);
+  if (result.status !== 0) throw new Error(`mkfifo failed: ${String(result.stderr)}`);
+}
+
+/** Run a script in a child `bun`; `blocked` is true when it did not finish in time. */
+function probe(script: string): { blocked: boolean; stdout: string; stderr: string } {
+  const result = spawnSync("bun", ["-e", script], {
+    cwd: ROOT,
+    timeout: CHILD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    env: { ...process.env, FIFO: fifo, LINK: linkToFifo, REGULAR: regular, DIR: dir },
+  });
+  return {
+    blocked: result.status === null || result.signal === "SIGKILL" || Boolean(result.error),
+    stdout: result.stdout.toString().trim(),
+    stderr: result.stderr.toString().trim(),
+  };
+}
+
+beforeAll(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "ravi-fifo-")));
+  fifo = join(dir, "pipe");
+  linkToFifo = join(dir, "link-to-pipe");
+  regular = join(dir, "regular.txt");
+  mkfifo(fifo);
+  symlinkSync(fifo, linkToFifo);
+  writeFileSync(regular, "hello");
+});
+
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("safeRealpathSync", () => {
+  it("returns a FIFO path without blocking (the plain realpath parks the process)", () => {
+    const control = probe(`import { realpathSync } from "node:fs"; console.log(realpathSync(process.env.FIFO))`);
+    expect(control.blocked).toBe(true); // the premise: if Bun ever stops blocking, revisit this module
+    const result = probe(
+      `import { safeRealpathSync } from "./src/fs/safe-realpath.ts"; console.log(safeRealpathSync(process.env.FIFO))`,
+    );
+    expect(result.blocked).toBe(false);
+    expect(result.stdout).toBe(fifo);
+  });
+
+  it("follows a symlink to a FIFO by hand and returns the FIFO, not a hang", () => {
+    const result = probe(
+      `import { safeRealpathSync } from "./src/fs/safe-realpath.ts"; console.log(safeRealpathSync(process.env.LINK))`,
+    );
+    expect(result.blocked).toBe(false);
+    expect(result.stdout).toBe(fifo);
+  });
+
+  it("resolves regular files, directories and symlinks like realpathSync", async () => {
+    const { safeRealpathSync } = await import("./safe-realpath.js");
+    const link = join(dir, "link-to-regular");
+    symlinkSync(regular, link);
+    expect(safeRealpathSync(regular)).toBe(realpathSync(regular));
+    expect(safeRealpathSync(link)).toBe(realpathSync(regular));
+    expect(safeRealpathSync(dir)).toBe(realpathSync(dir));
+    expect(safeRealpathSync(join(dir, "."), { native: true })).toBe(realpathSync.native(dir));
+  });
+
+  it("throws ENOENT for a missing path and ELOOP for a symlink cycle", async () => {
+    const { safeRealpathSync } = await import("./safe-realpath.js");
+    expect(() => safeRealpathSync(join(dir, "missing"))).toThrow(/ENOENT/);
+    const a = join(dir, "loop-a");
+    const b = join(dir, "loop-b");
+    symlinkSync(b, a);
+    symlinkSync(a, b);
+    let code: string | undefined;
+    try {
+      safeRealpathSync(a);
+    } catch (error) {
+      code = (error as NodeJS.ErrnoException).code;
+    }
+    expect(code).toBe("ELOOP");
+  });
+});
+
+describe("readRegularFileSync and assertRegularFile", () => {
+  it("refuses a FIFO with NOT_A_REGULAR_FILE instead of parking on open", () => {
+    const result = probe(`
+      import { readRegularFileSync } from "./src/fs/safe-realpath.ts";
+      try { readRegularFileSync(process.env.FIFO, "utf8"); console.log("READ"); }
+      catch (error) { console.log(error.code); }
+    `);
+    expect(result.blocked).toBe(false);
+    expect(result.stdout).toBe("NOT_A_REGULAR_FILE");
+  });
+
+  it("refuses a FIFO swapped in after the path was checked (the descriptor is what is judged)", () => {
+    const swapped = join(dir, "swapped");
+    writeFileSync(swapped, "now a regular file");
+    process.env.SWAPPED = swapped;
+    const first = probe(`
+      import { assertRegularFile } from "./src/fs/safe-realpath.ts";
+      assertRegularFile(process.env.SWAPPED); console.log("CHECKED");
+    `);
+    expect(first.stdout).toBe("CHECKED");
+    rmSync(swapped);
+    mkfifo(swapped);
+    const second = probe(`
+      import { readRegularFileSync } from "./src/fs/safe-realpath.ts";
+      try { readRegularFileSync(process.env.SWAPPED); console.log("READ"); }
+      catch (error) { console.log(error.code); }
+    `);
+    expect(second.blocked).toBe(false);
+    expect(second.stdout).toBe("NOT_A_REGULAR_FILE");
+  });
+
+  it("reads a regular file, with or without an encoding", async () => {
+    const { readRegularFileSync } = await import("./safe-realpath.js");
+    expect(readRegularFileSync(regular, "utf8")).toBe("hello");
+    expect(readRegularFileSync(regular).toString()).toBe("hello");
+  });
+
+  it("refuses a directory", async () => {
+    const { assertRegularFile } = await import("./safe-realpath.js");
+    const sub = join(dir, "sub");
+    mkdirSync(sub);
+    expect(() => assertRegularFile(sub)).toThrow(/not a regular file/);
+  });
+});
+
+describe("the callers of the daemon never park on a FIFO", () => {
+  it("resolveCallerPath refuses a FIFO and a symlink to one (the permission check does not park either)", () => {
+    for (const variable of ["FIFO", "LINK"]) {
+      const result = probe(`
+        import { resolveCallerPath } from "./src/cli/caller-cwd.ts";
+        try { resolveCallerPath(process.env.${variable}, "read"); console.log("RESOLVED"); }
+        catch (error) { console.log(error.code); }
+      `);
+      expect(result.blocked).toBe(false);
+      expect(result.stdout).toBe("NOT_A_REGULAR_FILE");
+    }
+  });
+
+  it("resolveCallerPath still resolves a regular file and a directory", () => {
+    const result = probe(`
+      import { resolveCallerPath } from "./src/cli/caller-cwd.ts";
+      console.log(resolveCallerPath(process.env.REGULAR, "read") === process.env.REGULAR, resolveCallerPath(process.env.DIR, "read") === process.env.DIR);
+    `);
+    expect(result.stdout).toBe("true true");
+  });
+
+  it("the permission canonicalizer (canonicalCase) does not park on a FIFO", () => {
+    const result = probe(`
+      import { canonicalCase } from "./src/permissions/provider-config-paths.ts";
+      console.log(canonicalCase(process.env.FIFO));
+    `);
+    expect(result.blocked).toBe(false);
+    expect(result.stdout).toBe(fifo);
+  });
+
+  it("a cloud run --file pointing at a FIFO is refused with a message, not a hang", () => {
+    const result = probe(`
+      import { prepareCloudRunFiles } from "./src/cloud-agents/run-inputs.ts";
+      const out = prepareCloudRunFiles([process.env.FIFO], { cwd: process.env.DIR, stateDir: "/nonexistent-ravi-state" });
+      console.log(typeof out === "string" ? "REFUSED" : "SENT");
+    `);
+    expect(result.blocked).toBe(false);
+    expect(result.stdout).toBe("REFUSED");
+  });
+
+  it("an artifact package with a FIFO inside is not parked on while it is walked", () => {
+    const pkg = join(dir, "pkg");
+    mkdirSync(pkg);
+    writeFileSync(join(pkg, "index.html"), "<p>ok</p>");
+    mkfifo(join(pkg, "trap"));
+    process.env.PKG = pkg;
+    const result = probe(`
+      import { realpathSync } from "node:fs";
+      import { safeRealpathSync } from "./src/fs/safe-realpath.ts";
+      const out = safeRealpathSync(process.env.PKG + "/trap");
+      console.log(out === realpathSync(process.env.PKG) + "/trap");
+    `);
+    expect(result.blocked).toBe(false);
+    expect(result.stdout).toBe("true");
+  });
+});

@@ -132,3 +132,5 @@
 - A turn held below the agent lists and reads only its own session's artifacts (`list`, `show`, `versions`, `version`, `events`, `blob`) and cannot activate another session's release; each guard dies on its own mutant (`daemon-file-read-behavior.test.ts`).
 
 - The forms the file read ratchet does not see yet (`.bind`, `promisify`, `$` imported from bun, `sh -c` with a positional path, `-ec`/`-xc`) are pinned in `caller-file-read-ratchet.test.ts`; the SPEC lists them as a known gap.
+
+- `bun test src/fs/safe-realpath.test.ts` MUST fail when the permission canonicalizer (`canonicalCase`) calls the native `realpathSync.native`, when `resolveCallerPath` stops refusing a pipe or a symlink to one, and when `readRegularFileSync` skips the `stat` pre-check or the `fstat` of the open descriptor; each probe runs in a child process with a hard timeout so a regression fails in seconds instead of parking the runner. `bun test src/fs/realpath-ratchet.test.ts` MUST fail on a new native `realpath` call outside `src/fs/safe-realpath.ts` (also through `require("node:fs").realpathSync`), on baseline slack and on an entry without a reason.

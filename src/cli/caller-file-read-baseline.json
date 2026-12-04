@@ -51,7 +51,7 @@
       "reason": "reads or writes under the install layout or the repo of the daemon (app roots, the trust file, the omie ledger, scaffold targets built from an app id): no caller path is named"
     },
     "apps/script-operation.ts::collectScriptInput": {
-      "count": 3,
+      "count": 1,
       "reason": "walks the input folder the script operation asked for: the folder is realpath'd inside the caller's cwd and checked with assertCallerFileAccess(real, \"read\") right before the walk (script-operation.ts), symbolic links are refused, and the base is the caller's own cwd"
     },
     "apps/script-operation.ts::readRegularFile": {
@@ -59,7 +59,7 @@
       "reason": "reads the script of an installed app from its app root with O_NOFOLLOW (the root comes from the manifest record, the script name is validated); no caller path is named"
     },
     "apps/script-operation.ts::readScriptSource": {
-      "count": 4,
+      "count": 2,
       "reason": "reads the script of an installed app from its app root with O_NOFOLLOW (the root comes from the manifest record, the script name is validated); no caller path is named"
     },
     "apps/script-operation.ts::visit": {
@@ -175,7 +175,7 @@
       "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
     },
     "apps/store/sign-owner-command.ts::buildAppsIndexSignPlan": {
-      "count": 3,
+      "count": 1,
       "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
     },
     "apps/store/sign-owner-command.ts::held": {
@@ -183,7 +183,7 @@
       "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
     },
     "apps/store/sign-owner-command.ts::insideKeysDir": {
-      "count": 2,
+      "count": 1,
       "reason": "the plan and the owner's approval run on the file and the key the turn branch passed through resolveCallerPath (apps-store.ts:847); the owner's key must also sit inside the signing keys folder (insideKeysDir)"
     },
     "apps/store/sign-owner-command.ts::publicKeyOf": {
@@ -211,11 +211,11 @@
       "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
     },
     "artifacts/publish-client.ts::listPublishSourceEntries": {
-      "count": 3,
+      "count": 2,
       "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
     },
     "artifacts/publish-client.ts::preparePublishTarget": {
-      "count": 3,
+      "count": 2,
       "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
     },
     "artifacts/publish-client.ts::sha256File": {
@@ -223,15 +223,11 @@
       "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
     },
     "artifacts/publish-client.ts::visit": {
-      "count": 2,
+      "count": 1,
       "reason": "the root `ravi artifacts publish <path>` hands over after resolveCallerPath(target, \"read\") (artifacts.ts, first statement of publish since the behavior fix); the helpers walk and hash that folder or file"
     },
     "artifacts/store.ts::createArtifactPackage": {
-      "count": 4,
-      "reason": "ingests the file or folder an artifact points at: `ravi artifacts create --path` passes it through resolveCallerPath (resolveArtifactSourcePath, artifacts.ts:329) and the other creators (image, devin, meetings) pass a file the command itself wrote; the ledger helpers only hash and walk it"
-    },
-    "artifacts/store.ts::hashFile": {
-      "count": 1,
+      "count": 3,
       "reason": "ingests the file or folder an artifact points at: `ravi artifacts create --path` passes it through resolveCallerPath (resolveArtifactSourcePath, artifacts.ts:329) and the other creators (image, devin, meetings) pass a file the command itself wrote; the ledger helpers only hash and walk it"
     },
     "artifacts/store.ts::ingestFile": {
@@ -239,7 +235,7 @@
       "reason": "ingests the file or folder an artifact points at: `ravi artifacts create --path` passes it through resolveCallerPath (resolveArtifactSourcePath, artifacts.ts:329) and the other creators (image, devin, meetings) pass a file the command itself wrote; the ledger helpers only hash and walk it"
     },
     "artifacts/store.ts::visit": {
-      "count": 2,
+      "count": 1,
       "reason": "ingests the file or folder an artifact points at: `ravi artifacts create --path` passes it through resolveCallerPath (resolveArtifactSourcePath, artifacts.ts:329) and the other creators (image, devin, meetings) pass a file the command itself wrote; the ledger helpers only hash and walk it"
     },
     "cli/commands/agents.ts::debug": {
@@ -429,10 +425,6 @@
     "cli/provenance.ts::readProcText": {
       "count": 1,
       "reason": "reads /proc/<pid>/<fixed name> for the pid of the daemon's own provenance walk; no caller path is named"
-    },
-    "cli/runtime-target.ts::safeRealpath": {
-      "count": 1,
-      "reason": "resolves the pm2 exec path and cwd of the daemon's own process info for `ravi runtime`; not a caller path argument"
     },
     "cli/tui-launcher.ts::resolveTuiEntrypoint": {
       "count": 1,

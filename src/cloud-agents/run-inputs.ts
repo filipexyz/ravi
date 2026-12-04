@@ -9,10 +9,11 @@
  * another person's turn only files inside the agent's folder are.
  */
 
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 
 import { getRaviStateDir } from "../utils/paths.js";
+import { readRegularFileSync, safeRealpathSync } from "../fs/safe-realpath.js";
 
 export const CLOUD_RUN_FILES_MAX = 10;
 export const CLOUD_RUN_FILES_MAX_BYTES = 3 * 1024 * 1024;
@@ -93,7 +94,7 @@ function inside(child: string, parent: string): boolean {
 
 function defaultRealPath(path: string): string {
   try {
-    return realpathSync(path);
+    return safeRealpathSync(path);
   } catch {
     return path;
   }
@@ -156,7 +157,7 @@ export function prepareCloudRunFiles(paths: readonly string[], deps: CloudRunFil
     const key = name.toLowerCase();
     if (seen.has(key)) return `--file: two files would be named ${name} in the run; rename one.`;
     seen.add(key);
-    const bytes = (deps.readFile ?? ((file: string) => readFileSync(file)))(target);
+    const bytes = (deps.readFile ?? ((file: string) => readRegularFileSync(file)))(target);
     const mimeType = cloudFileMimeType(name);
     files.push({ name, contentBase64: Buffer.from(bytes).toString("base64"), ...(mimeType ? { mimeType } : {}) });
     summary.push({ name, size: bytes.byteLength });
