@@ -56,7 +56,7 @@ import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorato
 import { CONTRACT_EXIT_USAGE, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail, getContext } from "../context.js";
 import { assertChannelAgentRequest, ensureChannelAgent, routeChatToAgent } from "../channel-agent.js";
-import { isTurnHeldBelowAgent } from "../../permissions/actor-limit.js";
+import { heldTurnArtifactScope } from "../../permissions/source/artifact-publish.js";
 import { assertCallerFileAccess, readCallerFileOnce, resolveCallerPath } from "../caller-cwd.js";
 import { CliExpectedError } from "../expected-error.js";
 import { assertHeldTurnMayPublishArtifact } from "../../permissions/source/artifact-publish.js";
@@ -1015,7 +1015,7 @@ function resolveSlackCanvasArtifactSource(input: {
   // A turn held below the agent reads the artifact's file ONCE, from the descriptor it opened after the check
   // (readCallerFileOnce), and does not refresh by path: the refresh re-ingests the file by its path, a second read.
   const heldContext = getContext()?.context;
-  const held = Boolean(heldContext && isTurnHeldBelowAgent(heldContext));
+  const held = heldTurnArtifactScope(heldContext) !== null;
   const readFileOnce = (path: string): Buffer => (held ? readCallerFileOnce(path) : readFileSync(path));
   const liveFileSha256 = artifact.filePath
     ? createHash("sha256").update(readFileOnce(artifact.filePath)).digest("hex")
