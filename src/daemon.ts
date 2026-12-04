@@ -45,6 +45,7 @@ import {
 import { getMainSession, getSession, getSessionByName } from "./router/sessions.js";
 import { closeAllRaviDbs } from "./db/close-all.js";
 import { routerQueryTime } from "./db/query-time-window.js";
+import { eventLoopLagLogFields, formatTopSql } from "./utils/event-loop-lag-log.js";
 import { startHeartbeatRunner, stopHeartbeatRunner } from "./heartbeat/index.js";
 import { startCronRunner, stopCronRunner } from "./cron/index.js";
 import { revokeOrphanedShellCronContexts } from "./cron/shell-context.js";
@@ -592,10 +593,13 @@ export async function startDaemon() {
   stopEventLoopLagMonitor = startEventLoopLagMonitor({
     // `oldestInFlight` is what was running, not proof of what blocked: a long command waiting on I/O shows too.
     report: (report) =>
-      log.warn("Daemon event loop is running late (in-flight work listed; not necessarily the cause)", { ...report }),
+      log.warn(
+        "Daemon event loop is running late (in-flight work listed; not necessarily the cause)",
+        eventLoopLagLogFields(report),
+      ),
     // The statements that took the database time of the window, with their call sites: synchronous SQLite on this
     // thread is what stalled the loop on 04/12.
-    attribution: () => ({ topSql: routerQueryTime.report(3) }),
+    attribution: () => ({ topSql: formatTopSql(routerQueryTime.report(3)) }),
   });
 
   // Step 2: Start config store (NATS sub + periodic refresh)

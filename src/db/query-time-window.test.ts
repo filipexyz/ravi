@@ -71,3 +71,63 @@ describe("createQueryTimeWindow", () => {
     expect(report.top.find((entry) => entry.sql === "(other statements)")?.calls).toBe(100);
   });
 });
+
+describe("query time window, each bound and merge", () => {
+  const at = (file: string) => () => `Error\n    at f (/opt/ravi/${file}:3:1)`;
+
+  it("returns at most `limit` statements", () => {
+    const window = createQueryTimeWindow(() => 0);
+    for (const table of ["a", "b", "c", "d"]) window.record(`SELECT * FROM ${table}`, 10);
+    expect(window.report(3).top).toHaveLength(3);
+  });
+
+  it("keeps at most five call sites per statement, and keeps adding to the ones it has", () => {
+    const window = createQueryTimeWindow(() => 0);
+    for (let i = 0; i < 7; i += 1) window.record("SELECT * FROM t", 60, at(`src/c${i}.ts`));
+    window.record("SELECT * FROM t", 60, at("src/c0.ts"));
+    const callers = window.report(1).top[0]!.callers;
+    expect(callers).toHaveLength(5);
+    expect(callers[0]).toEqual({ at: "src/c0.ts:3", ms: 120 });
+  });
+
+  it("reads the call site from 50 ms on, the most expensive first, and names an unreadable one", () => {
+    const window = createQueryTimeWindow(() => 0);
+    window.record("SELECT * FROM t", 49, at("src/below.ts"));
+    window.record("SELECT * FROM t", 50, at("src/cheap.ts"));
+    window.record("SELECT * FROM t", 200, at("src/costly.ts"));
+    window.record("SELECT * FROM t", 70, () => "Error\n    at native code");
+    expect(window.report(1).top[0]!.callers).toEqual([
+      { at: "src/costly.ts:3", ms: 200 },
+      { at: "(unknown caller)", ms: 70 },
+      { at: "src/cheap.ts:3", ms: 50 },
+    ]);
+  });
+
+  it("skips its own frames when naming the caller", () => {
+    expect(
+      callSiteFromStack(
+        "Error\n    at record (/opt/ravi/src/db/query-time-window.ts:99:1)\n    at tick (/opt/ravi/src/threads/wait.ts:4:2)",
+      ),
+    ).toBe("src/threads/wait.ts:4");
+  });
+
+  it("adds up one statement across the previous and the current window and says how long it covers", () => {
+    let now = 1_000;
+    const window = createQueryTimeWindow(() => now);
+    window.record("SELECT * FROM t", 100, at("src/a.ts"));
+    now = 1_000 + QUERY_WINDOW_MS + 1;
+    window.record("SELECT * FROM t", 50, at("src/a.ts"));
+    now += 500;
+    const report = window.report(5);
+    expect(report.windowMs).toBe(QUERY_WINDOW_MS + 501);
+    expect(report.top[0]).toMatchObject({ calls: 2, totalMs: 150, callers: [{ at: "src/a.ts:3", ms: 150 }] });
+  });
+
+  it("drops old windows when it is read, even with no statement since", () => {
+    let now = 0;
+    const window = createQueryTimeWindow(() => now);
+    window.record("SELECT * FROM t", 100);
+    now = 3 * QUERY_WINDOW_MS;
+    expect(window.report(5).top).toEqual([]);
+  });
+});

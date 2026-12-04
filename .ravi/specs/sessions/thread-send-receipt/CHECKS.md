@@ -43,6 +43,14 @@ normative: false
 - `src/utils/event-loop-lag.test.ts`: a loop on schedule logs nothing; a late loop logs its lag, CPU share and the
   oldest work in flight; the log is rate-limited and carries the count and the worst lag; stop ends the timer.
   Mutant killed: every tick counted as late.
+- `src/db/query-time-window.test.ts`, `src/router/router-db.query-time.test.ts`, `src/utils/event-loop-lag-log.test.ts`:
+  every router statement lands in the window by normalized SQL with its call site from 50 ms on; the report keeps
+  the top `limit`, five call sites per statement most expensive first, adds one statement across windows and drops
+  old ones when read; the lag line, through the real logger, prints each statement's time and caller. Mutants
+  killed: no record in router-db; the database layer or the window's own frames taken as caller; caller kept below
+  50 ms; unbounded statements or callers; `limit` ignored; callers unsorted; the unknown caller unnamed; `windowMs`
+  fixed; calls not added across windows; no rotation on read; the attribution logged as a nested object; `topSql`
+  cut at 80 characters.
 - Follow-up of #1210 (review N1–N4): `src/omni/session-stream.test.ts` covers the typed timeout without a message
   id (one attempt, `idempotent: false`), the phase and `mayHaveRun` of a stop before the publish
   (`runSessionPromptPrePublishStep`), the deadline (attempts wait only what is left; no pause or attempt without

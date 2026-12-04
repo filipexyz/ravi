@@ -9,7 +9,8 @@
  *
  * Bounded: at most `MAX_STATEMENTS` distinct statements per window (the rest are counted together), at most
  * `MAX_CALLERS` call sites each; a call site is read from the stack only when the call took `CALLER_MIN_MS` or more.
- * Two windows rotate every `WINDOW_MS`, so a report always covers between one and two windows.
+ * Two windows rotate every `WINDOW_MS`; windows start at the first statement, not on the clock, so a report covers one
+ * to three minutes (`windowMs` says how long).
  */
 
 export const QUERY_WINDOW_MS = 60_000;

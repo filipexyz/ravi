@@ -89,6 +89,11 @@ Under load (02/12, daemon at 96% CPU) the stream's ack did not arrive in time, `
 - The daemon measures its own event-loop lag and, when it runs more than 500 ms late, logs the worst lag, its CPU
   share and the oldest gateway commands in flight (at most one line per 10 s), so the next saturation names
   what kept it busy. The in-flight list is what was running, not proof of what blocked.
+- The same line carries `topSql`: the router database time of the last one to three minutes and its top three
+  statements (normalized SQL, calls, total and worst time, and the `src/file.ts:line` call sites of the calls of
+  50 ms or more), as one string the terminal log prints in full. The daemon has no other log: PM2 writes that
+  terminal line to its out file, and the JSON file log is never enabled. A nested object there would be cut at 80
+  characters before its times and callers.
 
 ## create-thread receipt
 

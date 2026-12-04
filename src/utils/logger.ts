@@ -170,7 +170,8 @@ class Logger {
           k === "rawEventErrors" ||
           k === "line" ||
           k === "chunk" ||
-          k === "sql"
+          k === "sql" ||
+          k === "topSql"
             ? TERMINAL_LONG_VALUE_LIMIT
             : TERMINAL_DEFAULT_VALUE_LIMIT;
         const truncated = val.length > maxLength ? val.slice(0, maxLength - 3) + "..." : val;
