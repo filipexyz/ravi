@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RAVI_CODEX_BASH_HOOK_MATCHER } from "./codex-hooks.js";
-import { CodexAppServerRequestError } from "./codex-provider-error.js";
+import { CodexAppServerRequestError, CodexAppServerRequestTimeoutError } from "./codex-provider-error.js";
 import {
   CODEX_APPS_FEATURE_OVERRIDE,
   CodexMcpIsolationError,
@@ -627,9 +627,9 @@ describe("verifyCodexMcpServersDisabled", () => {
     ).rejects.toMatchObject({ code: "status_failed" });
   });
 
-  it("marks a status call that got no answer as transient, and a JSON-RPC refusal as final", async () => {
+  it("marks only a status call that timed out as transient; a refusal, a dropped connection or a bug are not", async () => {
     const timedOut = verifyCodexMcpServersDisabled(async () => {
-      throw new Error("Codex app-server request timed out");
+      throw new CodexAppServerRequestTimeoutError("mcpServerStatus/list");
     }, "t");
     await expect(timedOut).rejects.toMatchObject({ code: "status_failed", transient: true });
     const refused = verifyCodexMcpServersDisabled(async () => {
@@ -639,6 +639,14 @@ describe("verifyCodexMcpServersDisabled", () => {
       );
     }, "t");
     await expect(refused).rejects.toMatchObject({ code: "status_failed", transient: false });
+    const dropped = verifyCodexMcpServersDisabled(async () => {
+      throw new Error("Codex app-server exited unexpectedly (1)");
+    }, "t");
+    await expect(dropped).rejects.toMatchObject({ code: "status_failed", transient: false });
+    const bug = verifyCodexMcpServersDisabled(async () => {
+      throw new TypeError("cannot read properties of undefined");
+    }, "t");
+    await expect(bug).rejects.toMatchObject({ code: "status_failed", transient: false });
   });
 
   it("passes the bounded timeout to the request", async () => {

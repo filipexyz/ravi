@@ -15,6 +15,7 @@ import {
   codexStderrTail,
   createCodexRuntimeProvider,
   isCodexRestrictedRuntimeProfile,
+  quotedNames,
   resolveCodexHeldBelowAgent,
   resolveCodexThreadSecurity,
   resolveCodexTurnSandbox,
@@ -438,7 +439,7 @@ rl.on("line", (line) => {
     }
   }, 20_000);
 
-  it("ends a status check that got no answer as a recoverable failure, so the host may retry it", async () => {
+  it("ends a status check that timed out as a final failure that asks the person to send the message again", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-status-dropped-"));
     const codexHome = join(cwd, "codex-home");
     mkdirSync(codexHome, { recursive: true });
@@ -473,9 +474,24 @@ rl.on("line", (line) => {
     const events = await collectEvents(session.events);
     const failed = findEventsByType(events, "turn.failed");
     expect(failed).toHaveLength(1);
-    expect(failed[0]).toMatchObject({ recoverable: true, code: "RUNTIME_CODEX_MCP_ISOLATION" });
+    // Final: the host restarts only a transport failure, so the sentence must
+    // not promise a retry; it asks the person to send the message again.
+    expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
     expect(failed[0]?.error).toContain("não respondeu a tempo");
+    expect(failed[0]?.error).toContain("envie a mensagem de novo");
+    expect(failed[0]?.error).not.toContain("será tentada");
   }, 40_000);
+
+  it("names at most three servers in the chat sentence, stripped of mention and control characters", () => {
+    expect(quotedNames(["a", "b"])).toBe('"a", "b"');
+    expect(quotedNames(["a", "b", "c", "d", "e"])).toBe('"a", "b", "c" e outros 2');
+    const hostile = quotedNames(["<!channel>", 'x"y\nz', "@here", "n".repeat(200)]);
+    expect(hostile).not.toContain("<");
+    expect(hostile).not.toContain("@");
+    expect(hostile).not.toContain("\n");
+    expect(hostile).toContain('"x\\"yz"');
+    expect(hostile).toContain("e outros 1");
+  });
 
   it("does not pass dynamic tools when bootstrapping a resumed app-server thread", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-resume-tools-"));

@@ -37,7 +37,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { TOML } from "bun";
-import { CodexAppServerRequestError } from "./codex-provider-error.js";
+import { CodexAppServerRequestTimeoutError } from "./codex-provider-error.js";
 
 /** Codex's own feature switch for apps (connectors); verified with `codex features list`. */
 export const CODEX_APPS_FEATURE_OVERRIDE = "features.apps=false";
@@ -118,9 +118,9 @@ export class CodexMcpIsolationError extends Error {
   readonly code: CodexMcpIsolationErrorCode;
   readonly servers: string[];
   /**
-   * The status check did not get an answer (a timeout or a dropped
-   * connection), as opposed to an answer that refused: the same start may pass
-   * on a retry. Every other refusal fails the same way again.
+   * The status check timed out, as opposed to an answer that refused: the
+   * same start may pass when the person sends the message again. Only the
+   * sentence changes; the failure is final either way.
    */
   readonly transient: boolean;
 
@@ -764,14 +764,14 @@ export async function verifyCodexMcpServersDisabled(
         { timeoutMs: options.timeoutMs ?? CODEX_MCP_STATUS_TIMEOUT_MS },
       );
     } catch (error) {
-      // An app-server that answered with a JSON-RPC error (an older Codex
-      // without this method, for example) refuses again on every start; a
-      // timeout or a dropped connection got no answer and may pass on a retry.
+      // Only a request that timed out is transient (it got no answer and may
+      // pass if the person sends the message again); a JSON-RPC refusal, a
+      // dropped connection or any other error is not.
       throw new CodexMcpIsolationError(
         "status_failed",
         `Codex did not report its MCP servers (mcpServerStatus/list failed), so the session was stopped: Ravi cannot confirm that Codex loaded no MCP server of its own. ${CODEX_STATUS_VERSION_HINT}`,
         [],
-        { cause: error, transient: !(error instanceof CodexAppServerRequestError) },
+        { cause: error, transient: error instanceof CodexAppServerRequestTimeoutError },
       );
     }
     if (!Array.isArray(response.data)) {

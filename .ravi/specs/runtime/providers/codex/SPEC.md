@@ -167,7 +167,10 @@ Stored goal control initializes an experimental app-server connection without `t
   `.mcp.json` at the plugin root, with an `mcpServers` table or with the
   servers as its top-level keys; and an `mcpServers` entry (a table, a path,
   or a list of paths) in `.codex-plugin/plugin.json` or in
-  `.claude-plugin/plugin.json`. A root `plugin.json` is not read. A manifest
+  `.claude-plugin/plugin.json`. A root `plugin.json` is not read. A
+  `.mcp.json` without the wrapper counts every top-level key as a server, so
+  a stray key (`$schema`, `name`) turns the whole plugin off, skills and hooks
+  included: fail closed, by design. A manifest
   Ravi cannot read counts as shipping servers (turning a plugin off is
   harmless; missing one is not). A plugin without MCP servers stays on, so its
   skills still load. Only ids matching `^[A-Za-z0-9_-]+@[A-Za-z0-9_-]+$` can be
@@ -185,12 +188,16 @@ Stored goal control initializes an experimental app-server connection without `t
   `suggestedAction` reach the session and the chat: they are a Portuguese
   sentence with the cause and the code, naming a server or plugin when known,
   and they MUST NOT carry a local path or a value; the English message with
-  the file or directory goes to the daemon log only. The failure is
-  `recoverable: false`, except a `status_failed` whose status call got no
-  answer (a timeout or a dropped connection), which is `recoverable: true`:
-  the same start may pass on a retry, and the host's bounded restart applies
-  as it did before #1351. A JSON-RPC refusal of the status call (an older
-  Codex without the method) is final.
+  the file or directory goes to the daemon log only. At most three server
+  names are shown ("e outros N" for the rest), each stripped of control,
+  mention (`<`, `>`, `@`, `!`) and backtick characters, cut to 60 characters
+  and quoted with `JSON.stringify`. The failure is `recoverable: false` in
+  every case: the host restarts a turn only for a transport failure
+  (`failureKind: "transport"`), so the sentence MUST NOT promise a retry. A
+  `status_failed` whose status call timed out (`CodexAppServerRequestTimeoutError`,
+  the only `transient` case) says so and asks the person to send the message
+  again; a JSON-RPC refusal (an older Codex without the method), a dropped
+  connection or any other error says Codex did not report its servers.
 - A leading UTF-8 byte order mark is dropped before a file is parsed (Bun's
   TOML parser reads such a file as an empty table). Bun's parser also rejects
   valid TOML that Codex accepts (offset and local date-times, local dates,

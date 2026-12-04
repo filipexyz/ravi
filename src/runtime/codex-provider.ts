@@ -28,6 +28,7 @@ import {
 } from "./codex-mcp-isolation.js";
 import {
   CodexAppServerRequestError,
+  CodexAppServerRequestTimeoutError,
   isCodexCapacityError,
   normalizeCodexProviderError,
 } from "./codex-provider-error.js";
@@ -1690,7 +1691,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             return;
           }
           pendingRequests.delete(id);
-          reject(new Error(`Codex app-server request timed out: ${method}`));
+          reject(new CodexAppServerRequestTimeoutError(method));
         }, options.timeoutMs);
         pending.timeout.unref?.();
       }
@@ -3036,9 +3037,10 @@ function buildCodexMcpIsolationFailure(
     // Reaches the session and the chat: the cause in Portuguese and the code,
     // never a local path (the full English message with paths is logged).
     error: codexMcpIsolationChatMessage(error),
-    // A status check that got no answer may pass on a retry; every other
-    // refusal fails the same way again, so the host must not restart it.
-    recoverable: error.transient,
+    // Final in every case: the host restarts a turn only for a transport
+    // failure, so a refusal never says it will be retried. A status check that
+    // timed out says so, and the person sends the message again.
+    recoverable: false,
     code: CODEX_MCP_ISOLATION_REFUSED,
     suggestedAction: codexMcpIsolationSuggestedAction(error),
     rawEvent: { type: "codex.mcp_isolation", reason: error.code, servers: error.servers, transient: error.transient },
@@ -3046,8 +3048,22 @@ function buildCodexMcpIsolationFailure(
   };
 }
 
-function quotedNames(names: readonly string[]): string {
-  return names.map((name) => `"${name}"`).join(", ");
+const CHAT_SERVER_NAME_LIMIT = 3;
+const CHAT_SERVER_NAME_MAX_CHARS = 60;
+
+/**
+ * Server names come from Codex (a third-party plugin's server names): each is
+ * cut, stripped of control and mention characters and quoted with
+ * `JSON.stringify`, and at most three are named.
+ */
+export function quotedNames(names: readonly string[]): string {
+  const shown = names
+    .slice(0, CHAT_SERVER_NAME_LIMIT)
+    .map((name) =>
+      JSON.stringify(name.replace(/[\u0000-\u001f\u007f<>@!`]/g, "").slice(0, CHAT_SERVER_NAME_MAX_CHARS)),
+    );
+  const rest = names.length - shown.length;
+  return rest > 0 ? `${shown.join(", ")} e outros ${rest}` : shown.join(", ");
 }
 
 /** The sentence for the session and the chat: no path, no value. */
@@ -3064,7 +3080,7 @@ export function codexMcpIsolationChatMessage(error: CodexMcpIsolationError): str
       return `A sessão do Codex não foi iniciada: o Ravi não conseguiu ler um arquivo de configuração ou de plugin do Codex para desligar os servidores MCP dele (${CODEX_MCP_ISOLATION_REFUSED}).`;
     case "status_failed":
       return error.transient
-        ? `O Codex não respondeu a tempo quais servidores MCP carregou, então a sessão foi parada por segurança e será tentada de novo (${CODEX_MCP_ISOLATION_REFUSED}).`
+        ? `O Codex não respondeu a tempo quais servidores MCP carregou, então a sessão foi parada por segurança; envie a mensagem de novo para tentar outra vez (${CODEX_MCP_ISOLATION_REFUSED}).`
         : `A sessão do Codex foi parada por segurança: o Codex não informou quais servidores MCP carregou (${CODEX_MCP_ISOLATION_REFUSED}).`;
   }
 }
@@ -3073,7 +3089,7 @@ function codexMcpIsolationSuggestedAction(error: CodexMcpIsolationError): string
   switch (error.code) {
     case "status_failed":
       return error.transient
-        ? "Se continuar, o operador confere se o Codex está respondendo (ravi daemon logs) e atualiza o Codex (codex --version)."
+        ? "Envie a mensagem de novo; se repetir, o operador confere se o Codex está respondendo (ravi daemon logs) e atualiza o Codex (codex --version)."
         : "O operador atualiza o Codex (codex --version) e inicia a sessão de novo.";
     case "config_unreadable":
       return "O operador corrige ou remove o arquivo do Codex citado no log do daemon (ravi daemon logs) e inicia a sessão de novo.";

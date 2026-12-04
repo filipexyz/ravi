@@ -72,14 +72,19 @@
   counts as declaring; a dotted plugin id fails closed; an unlistable plugin
   directory fails closed; installing such a plugin changes the plan's
   signature (`src/runtime/codex-mcp-isolation.test.ts`, "Codex plugins that
-  ship MCP servers"). A status call that throws without a JSON-RPC answer is
-  `transient`, a JSON-RPC refusal is not ("marks a status call...").
+  ship MCP servers"). Only a status call that timed out
+  (`CodexAppServerRequestTimeoutError`) is `transient`; a JSON-RPC refusal, a
+  dropped connection and a programming error are not ("marks only a status
+  call that timed out...").
 - Real app-server processes (fake, over stdio): one that reports a plugin
   server as connected ends the session with one `turn.failed`
   (`recoverable: false`, code `RUNTIME_CODEX_MCP_ISOLATION`, a Portuguese
   sentence naming the server, no local path, `ravi mcp import` in the action),
   sends no `turn/start`, and was launched with the plugin's override; one that
-  never answers the status call ends with `recoverable: true`; an unreadable
+  never answers the status call ends with `recoverable: false` and a sentence
+  that asks the person to send the message again and promises no retry; at
+  most three server names reach the sentence, without mention or control
+  characters ("names at most three servers..."); an unreadable
   plugin directory ends with `recoverable: false` and a sentence without the
   path (`src/runtime/codex-provider.test.ts`). Mutants, each fails a test: no
   `.claude-plugin` manifest, `.mcp.json` read only with the wrapper, an

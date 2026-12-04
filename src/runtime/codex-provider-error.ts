@@ -93,3 +93,11 @@ export class CodexAppServerRequestError extends Error {
     this.failure = failure;
   }
 }
+
+/** A JSON-RPC request to the app-server that got no answer within its bounded wait. */
+export class CodexAppServerRequestTimeoutError extends Error {
+  constructor(readonly method: string) {
+    super(`Codex app-server request timed out: ${method}`);
+    this.name = "CodexAppServerRequestTimeoutError";
+  }
+}
