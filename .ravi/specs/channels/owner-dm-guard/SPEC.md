@@ -83,8 +83,7 @@ wherever it runs, shared session or not, a group included (spec
 - No owner tagged: the guard does not block (a fresh installation has nobody
   to protect the session for and nobody to review a held message). This is
   fail-open, reported at boot and in `ravi doctor` (spec permissions/owner-claim) with
-  a grace period; once the grace period is over and the operator switched
-  `permissions.no_owner.close_dm` to `on`, the guard closes the DM instead (reason
+  a grace period; once the grace period is over, with no switch, the guard closes the DM instead (reason
   `no_owner_dm_closed`, code `NO_OWNER`). The owner claim is read at the channel before this
   guard.
 - Owner set unreadable: fail closed, the DM is held.
@@ -92,7 +91,7 @@ wherever it runs, shared session or not, a group included (spec
   `dm_owner_session_non_owner`, or `dm_no_owner_closed` (code `NO_OWNER`) when the DM of an installation with no owner
   is closed. The Slack log carries the same reason and code.
 - "Owner" is the permission source's `ownerPresence` (tag, not blocked): one definition, read once per message. Every
-  owner contact blocked: the DM is held (`non_owner_dm_to_owner_session`) whatever the close switch says. The guard
+  owner contact blocked: the DM is held (`non_owner_dm_to_owner_session`) whatever the grace period says. The guard
   never writes the grace clock.
 
 ## The owner's turn

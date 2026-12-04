@@ -31,6 +31,7 @@ import {
 import { logger } from "../../utils/logger.js";
 import { runApprovedBreakGlassGrant } from "../break-glass.js";
 import { contactHoldsAdmin } from "../grant-requests/service.js";
+import { clearNoOwnerClock } from "../source/no-owner.js";
 import { generateOwnerClaimCode, hashOwnerClaimCode, normalizeOwnerClaimCode } from "./code.js";
 import {
   consumeOwnerClaimCode,
@@ -155,6 +156,8 @@ export type OwnerClaimRefusal =
   | "already_used"
   | "unknown_sender"
   | "not_your_code"
+  /** The sender's contact is blocked: it never becomes the owner, and nothing was written. */
+  | "blocked"
   /** The owner write failed half-way: everything was undone and the code is live again. */
   | "failed";
 
@@ -281,6 +284,13 @@ export function redeemOwnerClaimCode(
     return fail("not_your_code");
   }
 
+  if (getContactById(contactId)?.status === "blocked") {
+    // A blocked contact never becomes the owner, and the refusal is not a failure of the write: the code stays spent
+    // for no one and is not reopened, so it is not offered again to the same person.
+    log.warn("Owner claim refused: the sender's contact is blocked", { codeId: live.id, contactId });
+    return { kind: "refused", reason: "blocked", codeId: live.id };
+  }
+
   if (!consumeOwnerClaimCode({ id: live.id, contactId, via: input.sender.channel, now })) {
     return { kind: "refused", reason: "already_used", codeId: live.id };
   }
@@ -320,6 +330,8 @@ export function redeemOwnerClaimCode(
     }
     return { kind: "refused", reason: "failed", codeId: live.id };
   }
+  // The installation has an owner now: a later loss of the owner starts a fresh grace period, not an old one.
+  clearNoOwnerClock();
   log.info("Owner claimed", { codeId: live.id, contactId, channel: input.sender.channel, issuedBy: live.issuedBy });
   void dependencies
     .emit?.("ravi.audit.owner_claim", {
@@ -357,6 +369,8 @@ export function ownerClaimReplyText(result: Exclude<OwnerClaimRedeemResult, { ki
       return "Não reconheci quem você é neste canal. Peça a quem gerou o código para conferir seu contato e tente de novo.";
     case "not_your_code":
       return "Esse código foi criado para outra pessoa e só ela pode usá-lo.";
+    case "blocked":
+      return "Este contato está bloqueado, então não pode ser dona ou dono desta instalação. Quem opera a instalação precisa desbloquear antes.";
     case "failed":
       return "Não consegui concluir agora; nada mudou. Mande o código de novo em instantes.";
   }

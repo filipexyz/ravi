@@ -15,15 +15,15 @@
   an unreadable owner set is unknown and neither starts nor clears the clock; the clock starts once, ends at the
   configured day, is cleared when an owner exists; a bad grace value is the default (0, negative, text, fraction,
   over 365); a clock in the future is restarted; a failed write never throws.
-- `src/channels/owner-dm-guard.test.ts`: one definition of owner (a blocked-only set is held with the switch off; a
+- `src/channels/owner-dm-guard.test.ts`: one definition of owner (a blocked-only set is held; a
   blocked owner's own DM is held; a pending owner is an owner), the guard asks the owner question once and never
   writes the clock (mutant: write in the read-only path). `src/channels/whatsapp/semantics/inbound-route.test.ts`
-  ("owner DM close"): with the switch on and the grace over, a stranger's DM is held with `dm_no_owner_closed` and a
-  `route.rejected` that carries `NO_OWNER`; with the switch off the same DM is delivered; an owner delivers.
+  ("owner DM close"): with the grace over, a stranger's DM is held with `dm_no_owner_closed` and a `route.rejected`
+  that carries `NO_OWNER` (there is no switch); one hour before the grace ends the same DM is delivered; an owner delivers.
 - `src/cli/commands/doctor.test.ts` ("installation owner presence"): ok with an owner; `warn` with the way to claim
   during the grace period; `error` after it; unknown is a warning that says why.
 - `src/cli/commands/settings.test.ts` ("keeps the no-owner grace period for the installation owner"): an admin agent
-  (scope not enforced) cannot set or delete `permissions.no_owner.*` (`since`, `grace_days` and `close_dm`), the operator
+  (scope not enforced) cannot set or delete `permissions.no_owner.*` (`since` and `grace_days`), the operator
   terminal can.
 - `src/permissions/source/no-owner.test.ts` ("the owner question goes through the permission source"): a source with
   no owner contacts wired is unknown; only-blocked owners give the "no usable owner" notice; a pending owner next to
@@ -36,12 +36,12 @@
   `src/channels/slack/socket-mode.test.ts` ("owner claim"): the claim is read before the link flow, the cloud chat,
   the dispatcher / route / hold (a colleague the owner guard holds still gets the code through), the reply goes out
   through the adapter's own sender, and an echo or a bot is never offered as a verified human.
-- Close: `src/permissions/source/no-owner.test.ts` ("closing the DM of an installation with no owner"): only `on`
-  switches it on; with it off nothing is read and no clock is touched; open during the grace period and closed exactly
-  when it ends (mutant: drop the grace check); any non-blocked owner or an unreadable set never closes; blocked-only
+- Close: `src/permissions/source/no-owner.test.ts` ("closing the DM of an installation with no owner"): open during
+  the grace period and closed exactly when it ends, with no switch (mutant: drop the grace check); the clock is read
+  and never written on the message path, and `clearNoOwnerClock` empties it when an owner is claimed; any non-blocked owner or an unreadable set never closes; blocked-only
   closes. `src/channels/owner-dm-guard.test.ts`: closes with `NO_OWNER` (mutant: ignore the close decision), does not
   ask when an owner exists or for a DM that is not the shared session. `src/channels/slack/socket-mode.test.ts`:
-  with the close on and the grace over a colleague is held and a live code still makes the sender the owner.
+  with the grace over a colleague is held and a live code still makes the sender the owner.
 - Cells {no route, `dmPolicy` open, pairing, closed} per adapter: `src/channels/slack/socket-mode.test.ts` ("in the cell",
   real claim service: the code still makes a newcomer the owner where an ordinary DM is held; mutant: the claim moved
   after the hold kills the pairing and no-route cells), `src/omni/consumer-context.test.ts` and

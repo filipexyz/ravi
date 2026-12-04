@@ -79,7 +79,8 @@ describe("a retired setting is not read by any code", () => {
     for (const file of new Glob("src/**/*.ts").scanSync({ cwd: process.cwd() })) {
       if (file.endsWith(".test.ts") || file === "src/permissions/source/retired-settings.ts") continue;
       const text = readFileSync(file, "utf8");
-      for (const key of RETIRED_PERMISSION_SETTINGS) if (text.includes(`"${key}"`)) offenders.push(`${file}: ${key}`);
+      // The bare key, whatever quotes (or none) surround it: a single-quoted or concatenated read is still a read.
+      for (const key of RETIRED_PERMISSION_SETTINGS) if (text.includes(key)) offenders.push(`${file}: ${key}`);
     }
     expect(offenders).toEqual([]);
   });

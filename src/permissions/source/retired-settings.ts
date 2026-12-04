@@ -12,7 +12,10 @@ const log = logger.child("permissions:retired-settings");
  * Deleting is safe whatever the value was: the new behaviour is the old `on`, and an installation that had it off (the
  * default) gets the same behaviour as every other one, which is the point of having no flag.
  */
-export const RETIRED_PERMISSION_SETTINGS: readonly string[] = ["permissions.block.revokes"];
+export const RETIRED_PERMISSION_SETTINGS: readonly string[] = [
+  "permissions.block.revokes",
+  "permissions.no_owner.close_dm",
+];
 
 export interface RetireSettingsDeps {
   readonly keys?: readonly string[];
