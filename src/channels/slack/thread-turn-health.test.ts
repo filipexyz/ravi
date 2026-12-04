@@ -194,8 +194,16 @@ describe("thread turn health reconciliation", () => {
     expect(canWithCapabilities(parentContext.capabilities, "use", "tool", "Read")).toBe(false);
   });
 
-  for (const binding of ["missing", "unknown", "other-session", "wrong-agent", "wrong-kind", "ambiguous"] as const) {
-    it(`does not publish attention without the observed turn authority: ${binding}`, async () => {
+  for (const binding of [
+    "missing",
+    "unknown",
+    "other-session",
+    "wrong-agent",
+    "wrong-kind",
+    "ambiguous",
+    "pruned",
+  ] as const) {
+    it(`does not publish attention without the observed turn authority, and settles it once: ${binding}`, async () => {
       if (binding === "wrong-agent") dbCreateAgent({ id: "other-agent", cwd: "/tmp/ravi" });
       const contextId =
         binding === "missing"
@@ -212,6 +220,9 @@ describe("thread turn health reconciliation", () => {
         .prepare("UPDATE session_events SET payload_json = ? WHERE turn_id = ? AND event_type = 'adapter.request'")
         .run(JSON.stringify({ context_id: contextId }), turnId);
       if (binding === "ambiguous") event("adapter.request", startedAt + 1, { context_id: contextId });
+      // session_events retention deletes old rows: the turn is still the thread's latest, its request is gone.
+      if (binding === "pruned")
+        getDb().prepare("DELETE FROM session_events WHERE turn_id = ? AND event_type = 'adapter.request'").run(turnId);
       const result = await reconcileSlackThreadLifecycle({
         publishPrompt,
         publishEvent: mock(async () => {}),
@@ -220,11 +231,39 @@ describe("thread turn health reconciliation", () => {
       expect(result.failures).toBe(1);
       expect(publishPrompt).not.toHaveBeenCalled();
       expect(getThreadTurnHealth(requestId)).toMatchObject({ state: "attention", reason: "no_signal" });
-      now += 30_000;
+      expect(
+        getDb()
+          .prepare(
+            "SELECT notified_turn_id, notice_retry_after, claim_id FROM slack_thread_turn_health WHERE request_id = ?",
+          )
+          .get(requestId),
+      ).toEqual({ notified_turn_id: turnId, notice_retry_after: null, claim_id: null });
+      // Past the failure retry window: a permanent gap is not retried, so the pass neither fails nor publishes again.
+      now += 6 * 60_000;
+      await tick();
+      now += 6 * 60_000;
       await tick();
       expect(publishPrompt).not.toHaveBeenCalled();
     });
   }
+
+  it("still tells the parent about the thread's next turn after an earlier turn's notice was settled", async () => {
+    getDb().prepare("DELETE FROM session_events WHERE turn_id = ? AND event_type = 'adapter.request'").run(turnId);
+    const first = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => now,
+    });
+    expect(first.failures).toBe(1);
+    expect(publishPrompt).not.toHaveBeenCalled();
+    now += 60_000;
+    turnId = "health-turn-2";
+    startedAt = now - 20 * 60_000;
+    seedTurn();
+    await tick();
+    expect(publishPrompt).toHaveBeenCalledTimes(1);
+    expect(getThreadTurnHealth(requestId)).toMatchObject({ turnId: "health-turn-2", state: "attention" });
+  });
 
   describe("a turn the provider ended without one assistant message", () => {
     // The provider closes the stream; the runtime restarts it twice and then records that it gave up.
