@@ -24,11 +24,10 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
-  realpathSync,
   statSync,
 } from "node:fs";
-import { lstat, readlink, realpath as realpathAsync } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { lstat, readlink } from "node:fs/promises";
+import { dirname, isAbsolute, join, sep } from "node:path";
 
 export const NOT_A_REGULAR_FILE = "NOT_A_REGULAR_FILE";
 
@@ -89,52 +88,6 @@ function elooped(path: string): NodeJS.ErrnoException {
   return error;
 }
 
-/**
- * Where a symlink points, the way the OS reads it, with every `..` already folded PHYSICALLY.
- *
- * A relative target is relative to the REAL directory that holds the link (`realDir`), never to the lexical spelling of
- * the path: a directory in the middle can itself be a symlink of a different depth. And a `..` that follows a
- * directory-symlink inside the target must go up from the directory the link points to, not from its name, so neither
- * `path.resolve` nor the runtime's own path handling can be trusted to fold it: each `..` resolves the prefix
- * accumulated so far and then takes its parent. `resolvePrefix` is the (shared-budget) walk of the caller.
- * What remains has no `.` or `..`, so `join` on plain names is exact.
- */
-function foldTarget(realDir: string, target: string, resolvePrefix: (prefix: string) => string): string {
-  let acc = isAbsolute(target) ? sep : realDir;
-  const segments = target.split(sep);
-  segments.forEach((segment, index) => {
-    if (segment === "..") {
-      acc = dirname(resolvePrefix(acc));
-    } else if (segment === "." || (segment === "" && index > 0 && index === segments.length - 1)) {
-      // `plain/.` and `plain/` must fail with ENOTDIR when `plain` is a file: the prefix has to be a directory.
-      resolvePrefix(acc);
-    } else if (segment !== "") {
-      acc = join(acc, segment);
-    }
-  });
-  return acc;
-}
-
-async function foldTargetAsync(
-  realDir: string,
-  target: string,
-  resolvePrefix: (prefix: string) => Promise<string>,
-): Promise<string> {
-  let acc = isAbsolute(target) ? sep : realDir;
-  const segments = target.split(sep);
-  for (let index = 0; index < segments.length; index += 1) {
-    const segment = segments[index]!;
-    if (segment === "..") {
-      acc = dirname(await resolvePrefix(acc));
-    } else if (segment === "." || (segment === "" && index > 0 && index === segments.length - 1)) {
-      await resolvePrefix(acc);
-    } else if (segment !== "") {
-      acc = join(acc, segment);
-    }
-  }
-  return acc;
-}
-
 function enotdir(path: string): NodeJS.ErrnoException {
   const error = new Error(`ENOTDIR: not a directory, realpath '${path}'`) as NodeJS.ErrnoException;
   error.code = "ENOTDIR";
@@ -142,90 +95,115 @@ function enotdir(path: string): NodeJS.ErrnoException {
 }
 
 /**
- * The walk; `budget` is shared with the nested prefix walks so a link that points through itself ends in ELOOP.
- *
- * The INPUT path is folded the same physical way as a link target (a `..` after a directory-symlink goes up from the
- * directory the link points to, as the shell and `open` do), starting from the real working directory.
- *
- * A final component that is not a symlink is returned as `real(parent)/name` and the native call never touches it: a
- * regular file swapped for a pipe between the `lstat` and a native `realpath` of that same name would otherwise park the
- * process. The `native` (case-canonicalizing) variant takes the on-disk spelling of that last name from the directory
- * listing ({@link canonicalName}) instead of asking the OS about the file.
+ * The segments still to walk, innermost first, so `pop()` takes the next one. A relative path starts under the working
+ * directory, whose own segments go through the same walk. Nothing is folded textually.
  */
-function walkSync(path: string, real: (p: string) => string, native: boolean, budget: { left: number }): string {
-  const directoryPrefix = (prefix: string): string => {
-    const resolved = walkSync(prefix, real, native, budget);
-    if (!lstatSync(resolved).isDirectory()) throw enotdir(prefix);
-    return resolved;
-  };
-  let current = foldTarget(process.cwd(), path, directoryPrefix);
-  for (;;) {
-    const stats = lstatSync(current);
-    if (stats.isSymbolicLink()) {
-      if (budget.left-- <= 0) throw elooped(path);
-      current = foldTarget(real(dirname(current)), readlinkSync(current), directoryPrefix);
-      continue;
-    }
-    const parent = real(dirname(current));
-    return join(parent, native && !specialKind(stats) ? canonicalName(parent, basename(current)) : basename(current));
-  }
-}
-
-async function walkAsync(path: string, budget: { left: number }): Promise<string> {
-  const directoryPrefix = async (prefix: string): Promise<string> => {
-    const resolved = await walkAsync(prefix, budget);
-    if (!(await lstat(resolved)).isDirectory()) throw enotdir(prefix);
-    return resolved;
-  };
-  let current = await foldTargetAsync(process.cwd(), path, directoryPrefix);
-  for (;;) {
-    const stats = await lstat(current);
-    if (stats.isSymbolicLink()) {
-      if (budget.left-- <= 0) throw elooped(path);
-      current = await foldTargetAsync(await realpathAsync(dirname(current)), await readlink(current), directoryPrefix);
-      continue;
-    }
-    return join(await realpathAsync(dirname(current)), basename(current));
-  }
+function pendingSegments(path: string): string[] {
+  const segments = isAbsolute(path) ? path.split(sep) : [...process.cwd().split(sep), ...path.split(sep)];
+  return segments.reverse();
 }
 
 /**
- * The on-disk spelling of `name` inside `parent` (what the native `realpath` returns for the last component on a
- * case-insensitive volume), read from the directory listing: nothing opens the file itself, so a regular file swapped for
- * a pipe cannot park it. An exact entry wins (also on a case-sensitive volume); otherwise the one entry that matches
- * ignoring case; otherwise the name as given.
+ * The on-disk spelling of `name` inside `parent` (what the native `realpath` returns on a case-insensitive volume), read from
+ * the directory listing: nothing opens the file, so a regular file swapped for a pipe cannot park it. An exact entry wins
+ * (also on a case-sensitive volume); otherwise the one entry that matches ignoring case; otherwise the name as given.
  */
-function canonicalName(parent: string, name: string): string {
-  let entries: string[];
-  try {
-    entries = readdirSync(parent);
-  } catch (error) {
-    // no-cause: a listing that cannot be read leaves the name as given; the caller already proved the entry exists with lstat.
-    void error;
-    return name;
-  }
+function pickSpelling(entries: string[], name: string): string {
   if (entries.includes(name)) return name;
   const lower = name.toLowerCase();
   const matches = entries.filter((entry) => entry.toLowerCase() === lower);
   return matches.length === 1 ? matches[0]! : name;
 }
 
+function canonicalName(parent: string, name: string): string {
+  try {
+    return pickSpelling(readdirSync(parent), name);
+  } catch (error) {
+    // no-cause: a listing that cannot be read leaves the name as given; the caller already proved the entry exists with lstat.
+    void error;
+    return name;
+  }
+}
+
 /**
- * `realpathSync` that does not block on a special file. A symlink chain is walked by hand with
- * `lstat`/`readlink` (bounded by one budget of {@link MAX_LINKS} links, nested walks included); only a final component
- * that is a regular file or directory goes through the native `realpath`. A special final component keeps its name
- * under the real directory. Missing paths throw `ENOENT` exactly as `realpathSync` does. Both the INPUT path and every link
- * TARGET are read physically (see {@link foldTarget}): a `..` after a directory-symlink goes up from the real directory,
- * which is what the shell and `open` do (the native call folds it textually).
+ * `realpathSync` that cannot park on a special file, because it NEVER calls the native `realpath`: the whole path is walked
+ * by hand, one component at a time, with `lstat` (which never opens) and `readlink`. Every step looks at one name inside
+ * a directory that is already physical, so there is no moment where the OS is asked to open something that a concurrent
+ * process may have replaced with a pipe: at worst the answer is stale, never a hang.
+ *
+ * It reads the path the way the shell and `open` do: a relative link target is relative to the REAL directory that holds
+ * the link, a `..` goes up from the directory the walk is physically in (so `dirlink/..` leaves the link's TARGET, not
+ * the link's parent), and `.`, `..` or a trailing separator after a regular file fail with `ENOTDIR`. One budget of
+ * {@link MAX_LINKS} links bounds the walk (`ELOOP`). With `native`, each name takes its on-disk spelling from the
+ * directory listing (case-insensitive volumes), as the native call would return it. Missing paths throw `ENOENT`.
  */
 export function safeRealpathSync(path: string, options: { native?: boolean } = {}): string {
-  const real = options.native ? realpathSync.native : realpathSync;
-  return walkSync(path, real, Boolean(options.native), { left: MAX_LINKS });
+  const stack = pendingSegments(path);
+  let acc: string = sep;
+  let accIsDir = true;
+  let links = 0;
+  while (stack.length > 0) {
+    const segment = stack.pop()!;
+    const last = stack.length === 0;
+    if (segment === "") {
+      if (last && !accIsDir) throw enotdir(path);
+      continue;
+    }
+    if (!accIsDir) throw enotdir(path);
+    if (segment === ".") continue;
+    if (segment === "..") {
+      acc = dirname(acc);
+      continue;
+    }
+    const next = join(acc, segment);
+    const stats = lstatSync(next);
+    if (stats.isSymbolicLink()) {
+      links += 1;
+      if (links > MAX_LINKS) throw elooped(path);
+      const target = readlinkSync(next);
+      if (isAbsolute(target)) acc = sep;
+      stack.push(...target.split(sep).reverse());
+      continue;
+    }
+    acc = join(acc, options.native ? canonicalName(acc, segment) : segment);
+    accIsDir = stats.isDirectory();
+  }
+  return acc;
 }
 
 /** Async twin of {@link safeRealpathSync}: same walk, same result, never parks on a special file. */
 export async function safeRealpath(path: string): Promise<string> {
-  return walkAsync(path, { left: MAX_LINKS });
+  const stack = pendingSegments(path);
+  let acc: string = sep;
+  let accIsDir = true;
+  let links = 0;
+  while (stack.length > 0) {
+    const segment = stack.pop()!;
+    const last = stack.length === 0;
+    if (segment === "") {
+      if (last && !accIsDir) throw enotdir(path);
+      continue;
+    }
+    if (!accIsDir) throw enotdir(path);
+    if (segment === ".") continue;
+    if (segment === "..") {
+      acc = dirname(acc);
+      continue;
+    }
+    const next = join(acc, segment);
+    const stats = await lstat(next);
+    if (stats.isSymbolicLink()) {
+      links += 1;
+      if (links > MAX_LINKS) throw elooped(path);
+      const target = await readlink(next);
+      if (isAbsolute(target)) acc = sep;
+      stack.push(...target.split(sep).reverse());
+      continue;
+    }
+    acc = join(acc, segment);
+    accIsDir = stats.isDirectory();
+  }
+  return acc;
 }
 
 /** Refuse anything that is not a regular file (directories included); follows symlinks. */
