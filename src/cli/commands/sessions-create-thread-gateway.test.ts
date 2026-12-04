@@ -49,6 +49,10 @@ const context = {
     // `--agent` needs to see the agent: `reviewer` and `strong` are visible, `hidden` is not.
     { permission: "view", objectType: "agent", objectId: "reviewer", source: "test" },
     { permission: "view", objectType: "agent", objectId: "strong", source: "test" },
+    // ...and to change it: the child takes the agent's connector mode, remote host and defaults, not only its
+    // capabilities.
+    { permission: "modify", objectType: "agent", objectId: "reviewer", source: "test" },
+    { permission: "modify", objectType: "agent", objectId: "strong", source: "test" },
     // What the `reviewer` agent of these tests holds, so the caller covers it; `strong` holds more.
     { permission: "execute", objectType: "group", objectId: "sessions", source: "test" },
   ],
@@ -385,6 +389,29 @@ describe("create-thread --agent", () => {
     expect(limited.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
     expect(limited.body.error.message).toContain("held below its agent");
     expect(count("slack_thread_lifecycle")).toBe(0);
+  });
+
+  it("refuses an agent the caller can see and covers but cannot change (view without modify agent:X)", async () => {
+    createReviewerAgents();
+    // Same capabilities, same visibility: only `modify agent:reviewer` is missing. The child would take the
+    // reviewer's connector mode (a shared account), remote host and defaults, which the capability ceiling does
+    // not express, so seeing the agent is not enough.
+    const viewOnly = await createThread(
+      { message: "Review the PR", agent: "reviewer" },
+      {
+        ...context,
+        capabilities: context.capabilities.filter(
+          (capability) => !(capability.permission === "modify" && capability.objectType === "agent"),
+        ),
+      },
+    );
+    expect(viewOnly.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
+    expect(viewOnly.body.error.message).toContain("cannot change agent reviewer (modify agent:reviewer)");
+    expect(count("slack_thread_lifecycle")).toBe(0);
+    // With the grant back, the same call opens the thread.
+    const allowed = await createThread({ message: "Review the PR", agent: "reviewer" });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.child).toMatchObject({ agentId: "reviewer" });
   });
 
   it("refuses --clean-context together with --agent; each alone still works", async () => {

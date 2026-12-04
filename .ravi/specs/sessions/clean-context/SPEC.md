@@ -58,11 +58,13 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
   específicas isso não vai funcionar". It replaces `--workspace-from` (instructions only, parent's agent and
   directory), which is gone: no flag, no second path.
 - Ceiling, at creation, with no switch: the caller must see the agent (`view agent:<id>`, or own it, or be the
-  operator) and must already hold every capability the agent has, by the core matcher (wildcards and the
+  operator), must be able to change it (`modify agent:<id>`, as `--workspace-from` required: the child also takes
+  the agent's connector mode, remote host, credentials and defaults, which capabilities do not express) and must
+  already hold every capability the agent has, by the core matcher (wildcards and the
   caller's own denies included; the agent's denies only narrow it): opening a thread never gives more power
   (`src/permissions/source/thread-agent.ts`). A turn held below its agent (a limited person, a held relay) is
   refused whatever its grants. Each later turn in the thread is still limited by the verified person who sent it.
-  Codes: `THREAD_AGENT_NOT_FOUND`, `THREAD_AGENT_NOT_ALLOWED` (not visible, or a held turn),
+  Codes: `THREAD_AGENT_NOT_FOUND`, `THREAD_AGENT_NOT_ALLOWED` (not visible, not changeable, or a held turn),
   `THREAD_AGENT_EXCEEDS_CALLER` (lists up to five missing capabilities); nothing is created on a refusal.
 - The request stores it (`slack_thread_lifecycle.child_agent_id`, additive and nullable). The old
   `workspace_agent_id` column is inert: nothing reads or writes it; it stays only so a rollback to a release that

@@ -618,8 +618,9 @@ function reviewerThreadOptions(): { childAgent: string } | { cleanContext: true 
 
 /**
  * Validates `--agent`. The child runs as that agent, with its workspace, skills, runtime defaults, identity and
- * permissions, so opening it must never widen the caller's power: the caller must see the agent and already hold
- * every capability the agent has, and a turn held below its agent (a limited person, a held relay) is refused.
+ * permissions, so opening it must never widen the caller's power: the caller must see and be able to change the agent
+ * (`modify agent:X`) and already hold every capability it has, and a turn held below its agent (a limited person, a
+ * held relay) is refused.
  */
 function resolveThreadChildAgent(childAgent: string | undefined, scopeCtx: ScopeContext): string | undefined {
   const agentId = childAgent?.trim();
@@ -657,6 +658,16 @@ function threadChildAgentRefusal(
       code: "THREAD_AGENT_NOT_ALLOWED",
       message: `--agent: this session cannot see agent ${agentId}`,
       next: `Ask the owner for view agent:${agentId}, or pick an agent this session can see`,
+    };
+  }
+  // The child takes more from the agent than its capabilities: its connector mode (a shared account), its remote
+  // host, its credentials and provider defaults, its appended instructions. Changing the agent is the grant that
+  // covers all of them, so it stays required on top of the capability ceiling (as `--workspace-from` required it).
+  if (!canAccessResource(scopeCtx, agentId, "mutate")) {
+    return {
+      code: "THREAD_AGENT_NOT_ALLOWED",
+      message: `--agent: this session cannot change agent ${agentId} (modify agent:${agentId}), so it cannot run a thread as it`,
+      next: `Ask the owner for modify agent:${agentId}, or open the thread without --agent`,
     };
   }
   const { within, missing } = threadAgentWithinCaller(context?.capabilities ?? [], agentId);
