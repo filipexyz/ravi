@@ -214,11 +214,15 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   version or release message), so the turn learns neither the data, nor that the id exists, nor
   can it change the artifact. `artifacts create` always stamps the turn's own session key (a
   `--session` stays a label), so a held turn sees what it creates. The operator and a turn with
-  break-glass are not narrowed. `artifacts show` of the turn's OWN artifact replaces, in the links, events,
-  lineage and metadata it returns, every id of ANOTHER session's artifact with `art_[hidden]`. Not covered yet:
+  break-glass are not narrowed. `artifacts show`, `events`, `versions` and `version` of the turn's OWN artifact replace, in the links, events,
+  versions, lineage and metadata they return, every id of ANOTHER session's artifact with `art_[hidden]` (ids only: free text that
+  quotes another artifact's CONTENT is not redacted). An id that does not exist answers the same
+  `ARTIFACT_NOT_FOUND` as another session's, BEFORE any argument validation (a missing `--version`, an unreadable
+  `--path`, bad `--metadata`), so the two cannot be told apart. Not covered yet:
   a test through the gateway dispatcher with the real capabilities of a contact grant (the tests call the
   commands directly; backlog `artefatos-show-links-alheios-e-teste-gateway`), and `list` items that carry a
-  lineage naming another session's artifact.
+  lineage naming another session's artifact; and `attach` of the turn's OWN artifact to a target of another
+  person (backlog `artefatos-attach-alvo-arbitrario-turno-retido`).
 - When the session workspace of a held turn is unknown (no session in the
   context, or a session without a cwd) nothing is a workspace: only the session temp
   directory is reachable (none without a session), and the refusal says the workspace is unknown. The

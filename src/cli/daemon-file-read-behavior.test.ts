@@ -437,6 +437,41 @@ describe("commands that read a caller-named file refuse before they read it (tur
       expect(JSON.stringify(runWithContext(operator(), () => commands.show(derived.id, true)))).toContain(foreign.id);
     });
 
+    it("another session's artifact and an unknown id are answered identically even when the arguments are invalid (restore without --version, update with a bad file, attach with bad metadata)", async () => {
+      const commands = new ArtifactsCommands() as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const unknownId = "art_does_not_exist_at_all";
+      const answer = async (name: string, id: string, args: unknown[]) => {
+        const error = await failure(() => asHeld(() => commands[name]!(id, ...args)));
+        return `${error.code ?? ""} ${String(error.message).split(id).join("<id>")}`;
+      };
+      const cases: Array<[string, unknown[]]> = [
+        ["restore", []], // no --version
+        ["update", [undefined, undefined, undefined, "/no/such/file/at/all.md"]], // unreadable --path
+        ["attach", ["task", "t-1", undefined, "{not json"]], // invalid --metadata
+        ["event", ["started", undefined, undefined, undefined, "{not json"]], // invalid --payload
+      ];
+      const different: string[] = [];
+      for (const [name, args] of cases) {
+        const foreignAnswer = await answer(name, foreign.id, args);
+        const unknownAnswer = await answer(name, unknownId, args);
+        if (foreignAnswer !== unknownAnswer || !/ARTIFACT_NOT_FOUND/.test(foreignAnswer)) different.push(name);
+      }
+      expect(different).toEqual([]);
+    });
+
+    it("events, versions and version of the turn's own artifact hide the ids of other sessions' artifacts too", () => {
+      const commands = new ArtifactsCommands();
+      const derived = createArtifact({ kind: "markdown", title: "with a link", sessionKey: SESSION } as never);
+      commands.attach(derived.id, "artifact", foreign.id);
+      commands.snapshot(derived.id, "v-with-foreign", undefined, undefined, `built on ${foreign.id}`);
+      const read = (run: () => unknown) => JSON.stringify(asHeld(run as () => unknown));
+      expect(read(() => commands.events(derived.id, true))).not.toContain(foreign.id);
+      expect(read(() => commands.events(derived.id, true))).toContain("art_[hidden]");
+      expect(read(() => commands.versions(derived.id, true))).not.toContain(foreign.id);
+      expect(read(() => commands.version(derived.id, undefined, true))).not.toContain(foreign.id);
+      expect(JSON.stringify(runWithContext(operator(), () => commands.events(derived.id, true)))).toContain(foreign.id);
+    });
+
     it("a held turn's create stamps its own session key even when --session is given (it must see what it creates)", () => {
       const commands = new ArtifactsCommands();
       const args: unknown[] = new Array(28).fill(undefined);
