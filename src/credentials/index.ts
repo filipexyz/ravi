@@ -13,7 +13,6 @@ export {
   type CredentialBrokerErrorCode,
 } from "./errors.js";
 export {
-  credentialApprovalText,
   execCredentialBroker,
   explainCredentialPolicy,
   publicCredentialConnection,

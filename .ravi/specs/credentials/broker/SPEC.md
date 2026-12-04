@@ -48,8 +48,15 @@ audit surfaces while still allowing Ravi to perform approved external actions.
 - The broker MUST check `use:credential:<provider>:<connection>` before
   resolving a secret.
 - The broker MUST check `execute:<provider>:<action>` before resolving a secret.
-- The broker MUST request approval for sensitive actions before resolving a
-  secret.
+- A sensitive action (a write of a provider outside the no-approval list)
+  MUST NOT ask anyone. From an agent turn it MUST fail before resolving the
+  secret, as `approval_required` with a detail that names the action and says
+  to run it from the operator's terminal; from the operator's terminal (no
+  agent context) it runs. Why: 04/12/2026, the owner: "essas autorizações não
+  podem mais chegar. ou passa, ou falha"; the card went to the turn's chat,
+  inside a WhatsApp group too. Proof: `broker-authorization.test.ts` "fails a
+  write that needs approval at once in an agent turn, and asks nobody";
+  mutant "skip the refusal" fails it.
 - The broker MUST write audit events without secret values.
 - Provider adapters MUST receive secrets only inside the broker operation
   boundary.
@@ -95,9 +102,6 @@ audit surfaces while still allowing Ravi to perform approved external actions.
   metadata. No provider-specific condition may grant authority or extend a
   caller's life. Existing legacy requests without caller linkage expire at
   their original deadline; no caller may be guessed from a session's latest turn.
-- Sensitive runtime actions MUST obtain operation approval without adding a
-  capability grant. After waiting, the broker MUST revalidate caller, current
-  permissions, provider decision and unchanged active connection before reading.
 - Slack never asks (owner decision, 01/12/2026 15:28Z: "nenhuma dessas
   aprovações", "até de outros canais não deve pedir aprovação"). Every action
   of the bot through a `slack` connection runs without an approval card:
