@@ -530,9 +530,12 @@ function validateLocalReleaseActivation(
  * whether the id exists. The operator and a turn with break-glass are not narrowed.
  */
 function failIfHiddenFromHeldTurn(op: string, id: string, asJson?: boolean): void {
-  if (!heldTurnArtifactScope(getContext()?.context)) return;
+  const context = getContext()?.context;
+  if (!heldTurnArtifactScope(context)) return;
   const artifact = getArtifact(id);
-  if (artifact && isArtifactHiddenFromHeldTurn(artifact, getContext()?.context)) failArtifactNotFound(op, id, asJson);
+  // An unknown id answers the same as another session's: the turn cannot tell them apart, so this runs BEFORE any
+  // argument validation (a missing --version, an unreadable --file) that would otherwise answer differently.
+  if (!artifact || isArtifactHiddenFromHeldTurn(artifact, context)) failArtifactNotFound(op, id, asJson);
 }
 
 const ARTIFACT_ID_IN_TEXT = /art_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*/g;
@@ -949,7 +952,10 @@ export class ArtifactsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     failIfHiddenFromHeldTurn("artifacts versions", id, asJson);
-    const versions = withArtifactContract("artifacts versions", id, asJson, () => listArtifactVersions(id));
+    const versions = redactForeignArtifactIds(
+      withArtifactContract("artifacts versions", id, asJson, () => listArtifactVersions(id)),
+      id,
+    );
     const payload = {
       artifactId: id,
       total: versions.length,
@@ -977,7 +983,10 @@ export class ArtifactsCommands {
   ) {
     const parsedVersion = versionNumber ? parseInteger(versionNumber, "--version") : undefined;
     failIfHiddenFromHeldTurn("artifacts version", id, asJson);
-    const version = withArtifactContract("artifacts version", id, asJson, () => getArtifactVersion(id, parsedVersion));
+    const version = redactForeignArtifactIds(
+      withArtifactContract("artifacts version", id, asJson, () => getArtifactVersion(id, parsedVersion)),
+      id,
+    );
     if (!version) failArtifactVersionNotFound("artifacts version", id, parsedVersion, asJson);
     const payload = { artifactId: id, version: summarizeVersion(version) };
     if (asJson) {
@@ -1201,7 +1210,10 @@ export class ArtifactsCommands {
   ) {
     try {
       failIfHiddenFromHeldTurn("artifacts events", id, asJson);
-      const events = withArtifactContract("artifacts events", id, asJson, () => listArtifactEvents(id));
+      const events = redactForeignArtifactIds(
+        withArtifactContract("artifacts events", id, asJson, () => listArtifactEvents(id)),
+        id,
+      );
       const payload = { artifactId: id, total: events.length, events: events.map(summarizeEvent) };
       if (asJson) {
         printJson(payload);

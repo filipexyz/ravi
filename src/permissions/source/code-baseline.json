@@ -63,7 +63,7 @@
       "src/threads/fence-adoption-inventory.ts": 2
     },
     "owner-admin-tags": {
-      "src/channels/owner-dm-guard.ts": 5,
+      "src/channels/owner-dm-guard.ts": 2,
       "src/channels/slack/thread-requester.ts": 3,
       "src/cli/app-owner-request.ts": 1,
       "src/cli/commands/doctor.ts": 1,
