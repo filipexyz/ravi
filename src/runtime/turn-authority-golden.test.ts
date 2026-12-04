@@ -300,4 +300,24 @@ describe("the authority a direct human turn is issued (golden)", () => {
     expect(reads()).toBe(before);
     resetLocalPermissionSourceForTests();
   });
+
+  it("names the actor and the chat of a direct turn from the message metadata, as the source reads them", () => {
+    const chat = groupChat("120363400000009201@g.us", "Actor and chat");
+    const ana = createContact({ phone: "5511900009201", name: "Ana", status: "allowed" });
+    const context = buildTurn("actor-chat", promptInChat(ana.id, chat));
+    expect(context.metadata).toMatchObject({
+      actorPrincipal: `contact:${ana.id}`,
+      surfacePrincipal: `chat:${chat.id}`,
+      actorResolution: "resolved",
+      directHumanTurn: true,
+    });
+    // No actor named on an external surface fails closed: the turn is not a person's.
+    const noActor = buildTurn("no-actor", {
+      ...promptInChat(ana.id, chat),
+      source: { ...promptInChat(ana.id, chat).source!, actorType: undefined, contactId: undefined },
+      context: { ...promptInChat(ana.id, chat).context!, actorType: undefined, contactId: undefined },
+    });
+    expect(noActor.metadata).toMatchObject({ actorResolution: "missing_contact" });
+    expect(noActor.metadata?.directHumanTurn).not.toBe(true);
+  });
 });
