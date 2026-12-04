@@ -104442,6 +104442,9 @@ public enum RaviSchemas {
         },
         "type": "array"
       },
+      "readyToMove": {
+        "type": "boolean"
+      },
       "recordingStartedAt": {
         "anyOf": [
           {
@@ -104547,6 +104550,7 @@ public enum RaviSchemas {
       "missingDecision",
       "recordingStartedAt",
       "excludedTaskSelf",
+      "readyToMove",
       "coveredDays",
       "windowCovered",
       "truncated"

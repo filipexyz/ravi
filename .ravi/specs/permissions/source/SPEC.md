@@ -118,7 +118,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   window, the most recent `permissions.decision` of a direct person turn (`turnOrigin: human`), asks the permission
   source what it decides NOW for the same person, agent and chat, and compares the hash with the recorded one.
 - The report has `compared`, `same`, `different` (ids and the two hashes, never a capability list), `unavailable`,
-  `missingDecision`, `recordingStartedAt`, `coveredDays`, `windowCovered` and `truncated`. Zero `different`, zero
+  `missingDecision`, `recordingStartedAt`, `coveredDays`, `windowCovered`, `readyToMove` and `truncated`. Zero `different`, zero
   `unavailable` and zero `missingDecision`, with `windowCovered` true and `truncated` false, is the criterion to move a person-turn area behind the source (PRs 1b to 1g). It does not measure the `gateway` area, whose questions are `snapshot-any` (see "Gateway checks").
 - The decision event is "at most one per turn": a turn whose summary or write failed has none, and that is unknown, not
   parity. `missingDecision` lists the direct person turns (`adapter.request`, origin `human`, with a person and a chat)
@@ -136,7 +136,8 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - The turn's channel and account are handed to the source (a chat that resolves only with them is not a false
   `different`). Only the latest decision per (agent, person, chat) is compared, and its hash is the one computed when
   the turn started: a grant changed during the turn shows up in the next one.
-- Direct person turns that carried the capabilities of a task (a task barrier on the session: `taskSelf` on the decision event) are left out of the comparison and counted in `excludedTaskSelf`: that part of their authority is built from the session, which the replay cannot rebuild from ids, so a difference there is by design and not a defect. The command says how many it left out. A decision written before the field existed has none and is compared.
+- Direct person turns that carried the capabilities of a task (a task barrier on the session: `taskSelf` on the decision event) are left out of the comparison, the whole turn, and counted in `excludedTaskSelf`: part of their authority is built from the session, which the replay cannot rebuild from ids, so a difference there is by design and not a defect (the person-and-chat part of that turn goes unmeasured too). The decision compared for a person in a chat is therefore the latest one that was NOT left out, which can be older than their latest turn: a grant that changed since then shows as a difference. The command says how many it left out. A decision written before the field existed has none and is compared.
+- `readyToMove` is the criterion to move an area, in one place: at least one turn compared, zero `different`, zero `unavailable`, zero `missingDecision`, the recording covering the window and the scan not cut. A report that compared nothing is never ready: it says "nothing compared" and is not "zero difference" (a window whose person turns were all left out proves nothing).
 - A read that fails is `unavailable` with its code, never `same` and never `different`. A window with more events than
   the scan reads (20 000) says `truncated`, for the compared turns and for the missing ones alike: the origin filter runs
   in the query before the limit, so turns of other origins never push a person turn out of the scan; the window is read
