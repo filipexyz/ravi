@@ -134,24 +134,38 @@ export function assertRegularFile(path: string): void {
 }
 
 /**
- * Read a regular file without ever blocking: open `O_RDONLY | O_NONBLOCK`, `fstat` the
- * descriptor, refuse a non-regular file, read the same descriptor. A FIFO swapped in after an
- * earlier check is refused here, not parked on.
+ * Open a file for reading without ever blocking and return the descriptor: open
+ * `O_RDONLY | O_NONBLOCK`, `fstat` the OPEN descriptor and refuse a non-regular file
+ * (`NOT_A_REGULAR_FILE`; the descriptor is closed before the throw). Checking the descriptor,
+ * not the path, is what catches a path swapped for a FIFO after an earlier check. The caller
+ * owns (and must close) the returned descriptor.
  */
-export function readRegularFileSync(path: string): Buffer;
-export function readRegularFileSync(path: string, encoding: BufferEncoding): string;
-export function readRegularFileSync(path: string, encoding?: BufferEncoding): Buffer | string {
-  // `stat` follows symlinks and never opens, so it cannot park on a pipe: refuse a special file
-  // before the first `open` (opening a device can have side effects), then check the OPEN
-  // descriptor too, because the path can change between the two.
-  const before = specialKind(statSync(path));
-  if (before) throw new NotARegularFileError(path, before);
+export function openRegularFileSync(path: string): number {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const stats = fstatSync(fd);
     const special = specialKind(stats);
     if (special) throw new NotARegularFileError(path, special);
     if (!stats.isFile()) throw new NotARegularFileError(path, stats.isDirectory() ? "directory" : "non-regular file");
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+/**
+ * Read a regular file without ever blocking: refuse a special file by `stat` before the first
+ * `open` (opening a device can have side effects; a socket would fail with an unrelated error),
+ * then {@link openRegularFileSync} checks the open descriptor, then read that same descriptor.
+ */
+export function readRegularFileSync(path: string): Buffer;
+export function readRegularFileSync(path: string, encoding: BufferEncoding): string;
+export function readRegularFileSync(path: string, encoding?: BufferEncoding): Buffer | string {
+  const before = specialKind(statSync(path));
+  if (before) throw new NotARegularFileError(path, before);
+  const fd = openRegularFileSync(path);
+  try {
     return encoding ? readFileSync(fd, encoding) : readFileSync(fd);
   } finally {
     closeSync(fd);

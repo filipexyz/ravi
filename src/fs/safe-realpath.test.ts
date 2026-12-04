@@ -8,7 +8,17 @@
 
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -28,12 +38,15 @@ function mkfifo(path: string): void {
 }
 
 /** Run a script in a child `bun`; `blocked` is true when it did not finish in time. */
-function probe(script: string): { blocked: boolean; stdout: string; stderr: string } {
+function probe(
+  script: string,
+  extraEnv: Record<string, string> = {},
+): { blocked: boolean; stdout: string; stderr: string } {
   const result = spawnSync("bun", ["-e", script], {
     cwd: ROOT,
     timeout: CHILD_TIMEOUT_MS,
     killSignal: "SIGKILL",
-    env: { ...process.env, FIFO: fifo, LINK: linkToFifo, REGULAR: regular, DIR: dir },
+    env: { ...process.env, FIFO: fifo, LINK: linkToFifo, REGULAR: regular, DIR: dir, ...extraEnv },
   });
   return {
     blocked: result.status === null || result.signal === "SIGKILL" || Boolean(result.error),
@@ -133,6 +146,45 @@ describe("readRegularFileSync and assertRegularFile", () => {
     `);
     expect(second.blocked).toBe(false);
     expect(second.stdout).toBe("NOT_A_REGULAR_FILE");
+  });
+
+  it("judges the OPEN descriptor on its own: openRegularFileSync refuses a FIFO without the stat pre-check (kills 'no fstat')", () => {
+    const result = probe(`
+      import { closeSync } from "node:fs";
+      import { openRegularFileSync } from "./src/fs/safe-realpath.ts";
+      try { closeSync(openRegularFileSync(process.env.FIFO)); console.log("OPENED"); }
+      catch (error) { console.log(error.code); }
+    `);
+    expect(result.blocked).toBe(false);
+    expect(result.stdout).toBe("NOT_A_REGULAR_FILE");
+  });
+
+  it("openRegularFileSync returns a readable descriptor for a regular file and refuses a directory", async () => {
+    const { openRegularFileSync } = await import("./safe-realpath.js");
+    const fd = openRegularFileSync(regular);
+    expect(readFileSync(fd, "utf8")).toBe("hello");
+    closeSync(fd);
+    expect(() => openRegularFileSync(dir)).toThrow(/not a regular file/);
+  });
+
+  it("refuses a socket by stat BEFORE opening it: NOT_A_REGULAR_FILE, not the open error (kills 'no stat pre-check')", async () => {
+    const sockPath = join(dir, "sock");
+    const server = createServer();
+    await new Promise<void>((resolveListen) => server.listen(sockPath, resolveListen));
+    try {
+      const result = probe(
+        `
+        import { readRegularFileSync } from "./src/fs/safe-realpath.ts";
+        try { readRegularFileSync(process.env.SOCK); console.log("READ"); }
+        catch (error) { console.log(error.code); }
+      `,
+        { SOCK: sockPath },
+      );
+      expect(result.blocked).toBe(false);
+      expect(result.stdout).toBe("NOT_A_REGULAR_FILE");
+    } finally {
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    }
   });
 
   it("reads a regular file, with or without an encoding", async () => {
