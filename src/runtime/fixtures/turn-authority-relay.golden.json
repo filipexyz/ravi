@@ -1,0 +1,2635 @@
+{
+  "relay-of-a-person-in-an-ungoverned-chat": {
+    "capabilities": [
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "curl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "agent",
+        "background": true,
+        "automationOriginated": true,
+        "reason": "prompt._turnOrigin:session-relay:inform"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "actorMetadata": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "turnOrigin": {
+        "protocol": "ravi.runtime.turn-origin",
+        "schemaVersion": 1,
+        "producer": "session-relay",
+        "action": "inform",
+        "principal": {
+          "type": "agent",
+          "id": "relay-golden-agent"
+        },
+        "session": {
+          "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+          "name": "caller-<chat>-<contact>"
+        },
+        "callerContextId": "<caller-context>"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "relay-golden-agent",
+      "actorPrincipal": "agent:relay-golden-agent",
+      "actorResolution": "resolved",
+      "actorAuthorizationMode": "invoke-only",
+      "actorDisplayName": "caller-<chat>-<contact>",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
+      "agentIdentityCompartment": "workspace:default",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "relayCallerContactId": "<contact>",
+      "effectiveCapabilityCount": 50,
+      "approvalSource": {
+        "channel": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000008001@g.us",
+        "instanceId": "main",
+        "canonicalChatId": "<chat>"
+      },
+      "approvalSourceOnly": true
+    }
+  },
+  "relay-of-a-person-with-a-profile-grant": {
+    "capabilities": [
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "agent",
+        "background": true,
+        "automationOriginated": true,
+        "reason": "prompt._turnOrigin:session-relay:inform"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "actorMetadata": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "turnOrigin": {
+        "protocol": "ravi.runtime.turn-origin",
+        "schemaVersion": 1,
+        "producer": "session-relay",
+        "action": "inform",
+        "principal": {
+          "type": "agent",
+          "id": "relay-golden-agent"
+        },
+        "session": {
+          "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+          "name": "caller-<chat>-<contact>"
+        },
+        "callerContextId": "<caller-context>"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "relay-golden-agent",
+      "actorPrincipal": "agent:relay-golden-agent",
+      "actorResolution": "resolved",
+      "actorAuthorizationMode": "invoke-only",
+      "actorDisplayName": "caller-<chat>-<contact>",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
+      "agentIdentityCompartment": "workspace:default",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 1,
+      "turnCapabilities": [
+        {
+          "permission": "mutate",
+          "objectType": "image",
+          "objectId": "generate",
+          "source": "effective"
+        }
+      ],
+      "relayNarrowing": true,
+      "relayCallerContactId": "<contact>",
+      "effectiveCapabilityCount": 1,
+      "approvalSource": {
+        "channel": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000008002@g.us",
+        "instanceId": "main",
+        "canonicalChatId": "<chat>"
+      },
+      "approvalSourceOnly": true
+    }
+  },
+  "relay-answer-of-a-person-with-a-profile-grant": {
+    "capabilities": [
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "agent",
+        "background": true,
+        "automationOriginated": true,
+        "reason": "prompt._turnOrigin:session-relay:answer"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "answer",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "actorMetadata": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "answer",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "turnOrigin": {
+        "protocol": "ravi.runtime.turn-origin",
+        "schemaVersion": 1,
+        "producer": "session-relay",
+        "action": "answer",
+        "principal": {
+          "type": "agent",
+          "id": "relay-golden-agent"
+        },
+        "session": {
+          "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+          "name": "caller-<chat>-<contact>"
+        },
+        "callerContextId": "<caller-context>"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "relay-golden-agent",
+      "actorPrincipal": "agent:relay-golden-agent",
+      "actorResolution": "resolved",
+      "actorAuthorizationMode": "invoke-only",
+      "actorDisplayName": "caller-<chat>-<contact>",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
+      "agentIdentityCompartment": "workspace:default",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 1,
+      "turnCapabilities": [
+        {
+          "permission": "mutate",
+          "objectType": "image",
+          "objectId": "generate",
+          "source": "effective"
+        }
+      ],
+      "relayNarrowing": true,
+      "relayCallerContactId": "<contact>",
+      "effectiveCapabilityCount": 1,
+      "approvalSource": {
+        "channel": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000008002@g.us",
+        "instanceId": "main",
+        "canonicalChatId": "<chat>"
+      },
+      "approvalSourceOnly": true
+    }
+  },
+  "relay-of-a-person-with-a-full-access-chat-grant": {
+    "capabilities": [],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "agent",
+        "background": true,
+        "automationOriginated": true,
+        "reason": "prompt._turnOrigin:session-relay:inform"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "actorMetadata": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "turnOrigin": {
+        "protocol": "ravi.runtime.turn-origin",
+        "schemaVersion": 1,
+        "producer": "session-relay",
+        "action": "inform",
+        "principal": {
+          "type": "agent",
+          "id": "relay-golden-agent"
+        },
+        "session": {
+          "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+          "name": "caller-<chat>-<contact>"
+        },
+        "callerContextId": "<caller-context>"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "relay-golden-agent",
+      "actorPrincipal": "agent:relay-golden-agent",
+      "actorResolution": "resolved",
+      "actorAuthorizationMode": "invoke-only",
+      "actorDisplayName": "caller-<chat>-<contact>",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
+      "agentIdentityCompartment": "workspace:default",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "relayNarrowing": true,
+      "relayCallerContactId": "<contact>",
+      "effectiveCapabilityCount": 0,
+      "approvalSource": {
+        "channel": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000008003@g.us",
+        "instanceId": "main",
+        "canonicalChatId": "<chat>"
+      },
+      "approvalSourceOnly": true
+    }
+  },
+  "relay-of-the-installation-owner": {
+    "capabilities": [
+      {
+        "permission": "admin",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "curl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "agent",
+        "background": true,
+        "automationOriginated": true,
+        "reason": "prompt._turnOrigin:session-relay:inform"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "actorMetadata": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "turnOrigin": {
+        "protocol": "ravi.runtime.turn-origin",
+        "schemaVersion": 1,
+        "producer": "session-relay",
+        "action": "inform",
+        "principal": {
+          "type": "agent",
+          "id": "relay-golden-agent"
+        },
+        "session": {
+          "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+          "name": "caller-<chat>-<contact>"
+        },
+        "callerContextId": "<caller-context>"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "relay-golden-agent",
+      "actorPrincipal": "agent:relay-golden-agent",
+      "actorResolution": "resolved",
+      "actorAuthorizationMode": "invoke-only",
+      "actorDisplayName": "caller-<chat>-<contact>",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
+      "agentIdentityCompartment": "workspace:default",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "ownerAuthority": "contact:<contact>",
+      "relayCallerContactId": "<contact>",
+      "effectiveCapabilityCount": 51,
+      "approvalSource": {
+        "channel": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000008004@g.us",
+        "instanceId": "main",
+        "canonicalChatId": "<chat>"
+      },
+      "approvalSourceOnly": true
+    }
+  },
+  "relay-of-the-owner-narrowed-in-the-chat-after-queueing": {
+    "capabilities": [
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "curl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "agent",
+        "background": true,
+        "automationOriginated": true,
+        "reason": "prompt._turnOrigin:session-relay:inform"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "actorMetadata": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "turnOrigin": {
+        "protocol": "ravi.runtime.turn-origin",
+        "schemaVersion": 1,
+        "producer": "session-relay",
+        "action": "inform",
+        "principal": {
+          "type": "agent",
+          "id": "relay-golden-agent"
+        },
+        "session": {
+          "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+          "name": "caller-<chat>-<contact>"
+        },
+        "callerContextId": "<caller-context>"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "relay-golden-agent",
+      "actorPrincipal": "agent:relay-golden-agent",
+      "actorResolution": "resolved",
+      "actorAuthorizationMode": "invoke-only",
+      "actorDisplayName": "caller-<chat>-<contact>",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
+      "agentIdentityCompartment": "workspace:default",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "relayCallerContactId": "<contact>",
+      "effectiveCapabilityCount": 50,
+      "approvalSource": {
+        "channel": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000008004@g.us",
+        "instanceId": "main",
+        "canonicalChatId": "<chat>"
+      },
+      "approvalSourceOnly": true
+    }
+  },
+  "relay-of-the-owner-untagged-after-queueing": {
+    "capabilities": [
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "curl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "agent",
+        "background": true,
+        "automationOriginated": true,
+        "reason": "prompt._turnOrigin:session-relay:inform"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "actorMetadata": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "turnOrigin": {
+        "protocol": "ravi.runtime.turn-origin",
+        "schemaVersion": 1,
+        "producer": "session-relay",
+        "action": "inform",
+        "principal": {
+          "type": "agent",
+          "id": "relay-golden-agent"
+        },
+        "session": {
+          "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+          "name": "caller-<chat>-<contact>"
+        },
+        "callerContextId": "<caller-context>"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "relay-golden-agent",
+      "actorPrincipal": "agent:relay-golden-agent",
+      "actorResolution": "resolved",
+      "actorAuthorizationMode": "invoke-only",
+      "actorDisplayName": "caller-<chat>-<contact>",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
+      "agentIdentityCompartment": "workspace:default",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "relayCallerContactId": "<contact>",
+      "effectiveCapabilityCount": 50,
+      "approvalSource": {
+        "channel": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000008004@g.us",
+        "instanceId": "main",
+        "canonicalChatId": "<chat>"
+      },
+      "approvalSourceOnly": true
+    }
+  },
+  "relay-of-a-person-under-a-full-access-agent-break-glass-withheld": {
+    "capabilities": [
+      {
+        "permission": "admin",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "deny_admin",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_execute",
+        "objectType": "executable",
+        "objectId": "*",
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "skill",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "agent",
+        "background": true,
+        "automationOriginated": true,
+        "reason": "prompt._turnOrigin:session-relay:inform"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "actorMetadata": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "turnOrigin": {
+        "protocol": "ravi.runtime.turn-origin",
+        "schemaVersion": 1,
+        "producer": "session-relay",
+        "action": "inform",
+        "principal": {
+          "type": "agent",
+          "id": "relay-golden-agent"
+        },
+        "session": {
+          "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+          "name": "caller-<chat>-<contact>"
+        },
+        "callerContextId": "<caller-context>"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "relay-golden-agent",
+      "actorPrincipal": "agent:relay-golden-agent",
+      "actorResolution": "resolved",
+      "actorAuthorizationMode": "invoke-only",
+      "actorDisplayName": "caller-<chat>-<contact>",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
+      "agentIdentityCompartment": "workspace:default",
+      "agentIdentityCapabilityCount": 51,
+      "actorBreakGlassWithheld": [
+        "admin:system:*",
+        "execute:executable:*"
+      ],
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 51,
+      "turnCapabilities": [
+        {
+          "permission": "use",
+          "objectType": "tool",
+          "objectId": "*",
+          "source": "effective"
+        },
+        {
+          "permission": "use",
+          "objectType": "toolgroup",
+          "objectId": "*",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "context",
+          "objectId": "codex-bash-hook",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "sessions",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "tasks",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "specs",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "skills",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "self",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "doctor",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "identity",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases",
+          "objectId": "show",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.views",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.views",
+          "objectId": "show",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.views",
+          "objectId": "query",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.charts",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.charts",
+          "objectId": "show",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.charts",
+          "objectId": "data",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "signals",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "signals",
+          "objectId": "show",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "signals",
+          "objectId": "explain",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "signals",
+          "objectId": "budget",
+          "source": "effective"
+        },
+        {
+          "permission": "mutate",
+          "objectType": "signals",
+          "objectId": "raise",
+          "source": "effective"
+        },
+        {
+          "permission": "mutate",
+          "objectType": "signals",
+          "objectId": "ack",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "mcp.tools",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "mutate",
+          "objectType": "mcp.tools",
+          "objectId": "call",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "mcp.skills",
+          "objectId": "read",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "mcp.calls",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "mutate",
+          "objectType": "mcp.calls",
+          "objectId": "cancel",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "bun",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "node",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "cat",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "date",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "find",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "git",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "head",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "ls",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "nl",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "pwd",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "ravi",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "rg",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "sed",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "sort",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "tail",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "uniq",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "wc",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "xargs",
+          "source": "effective"
+        },
+        {
+          "permission": "read_own_contacts",
+          "objectType": "system",
+          "objectId": "*",
+          "source": "effective"
+        },
+        {
+          "permission": "admin",
+          "objectType": "system",
+          "objectId": "*",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "*",
+          "source": "effective"
+        },
+        {
+          "permission": "use",
+          "objectType": "skill",
+          "objectId": "*",
+          "source": "effective"
+        }
+      ],
+      "relayNarrowing": true,
+      "relayCallerContactId": "<contact>",
+      "effectiveCapabilityCount": 51,
+      "approvalSource": {
+        "channel": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000008005@g.us",
+        "instanceId": "main",
+        "canonicalChatId": "<chat>"
+      },
+      "approvalSourceOnly": true
+    }
+  },
+  "relay-of-a-caller-the-store-lost": {
+    "capabilities": [],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "agent",
+        "background": true,
+        "automationOriginated": true,
+        "reason": "prompt._turnOrigin:session-relay:inform"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "actorMetadata": {
+        "actorType": "agent",
+        "actorAgentId": "relay-golden-agent",
+        "senderName": "caller-<chat>-<contact>",
+        "identityProvenance": {
+          "source": "session-relay",
+          "protocol": "ravi.runtime.turn-origin",
+          "schemaVersion": 1,
+          "action": "inform",
+          "session": {
+            "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+            "name": "caller-<chat>-<contact>"
+          }
+        }
+      },
+      "turnOrigin": {
+        "protocol": "ravi.runtime.turn-origin",
+        "schemaVersion": 1,
+        "producer": "session-relay",
+        "action": "inform",
+        "principal": {
+          "type": "agent",
+          "id": "relay-golden-agent"
+        },
+        "session": {
+          "key": "agent:relay-golden-agent:chat:<chat>:<contact>",
+          "name": "caller-<chat>-<contact>"
+        },
+        "callerContextId": "<caller-context>"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "relay-golden-agent",
+      "actorPrincipal": "agent:relay-golden-agent",
+      "actorResolution": "resolved",
+      "actorAuthorizationMode": "invoke-only",
+      "actorDisplayName": "caller-<chat>-<contact>",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
+      "agentIdentityCompartment": "workspace:default",
+      "agentIdentityCapabilityCount": 51,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "relayNarrowing": true,
+      "effectiveCapabilityCount": 0
+    }
+  }
+}
