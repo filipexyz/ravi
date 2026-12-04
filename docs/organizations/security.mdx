@@ -131,11 +131,10 @@ Shell commands get one more check. Unless the agent can run any executable, ever
 
 ## Approvals
 
-When a turn lacks a capability, it is refused at once on every provider and in every channel, with a reason that names what is missing. Ravi never posts a permission request in the chat, so nobody in a group, a Slack channel or a thread sees a prompt for another person's turn: the action passes because the policy already grants it, or it fails (owner decision, 04/12/2026).
+When a turn lacks a capability, it is refused at once on every provider and in every channel, with a reason that names what is missing. That refusal posts no permission request in the chat, so nobody in a group, a Slack channel or a thread sees a capability prompt for another person's turn: the action passes because the policy already grants it, or it fails (owner decision, 04/12/2026).
 
 - **To allow it:** grant the capability ahead of time with `ravi permissions allow`, or run `ravi permissions resolve <denial-id>` for the least-privilege plan of a denial.
-- **Credential writes:** a write through the credential broker that needs approval (today, YouTube writes) is refused from an agent turn with `approval_required`, and nobody is asked; it runs from the operator's terminal.
-- **What still asks:** on Claude Code, plans and leaving spec mode. Only a person whose chat identity links to a contact or agent with `admin:system:*` can approve them (Slack buttons; on WhatsApp, 👍 or ❤️ approves and any other reaction or a reply rejects). After 5 minutes without a decision, they are denied.
+- **What still asks:** on Claude Code, plans and leaving spec mode; and a write through the credential broker that needs approval (today, YouTube writes) from an agent turn, which still posts an approval card in the turn's chat. Only a person whose chat identity links to a contact or agent with `admin:system:*` can approve them (Slack buttons; on WhatsApp, 👍 or ❤️ approves and any other reaction or a reply rejects). After 5 minutes without a decision, they are denied.
 
 Connector writes, such as `ravi gmail send --execute`, follow a separate path. The account owner approves on a Console page, and the command runs again with `--approval <id>`. See [Connect your accounts](/console/connectors).
 

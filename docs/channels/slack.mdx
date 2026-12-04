@@ -306,7 +306,7 @@ When someone opens the app's **Home** tab, Ravi publishes a default Home for tha
 
 A turn never asks for a permission in the chat. When it needs something the agent's ceiling does not cover, on any provider, it is refused at once with a reason that names what is missing; no card reaches you or anyone else in the conversation. To allow it, add the capability to the agent's ceiling ahead of time (`ravi permissions resolve <denial-id>` shows the least-privilege plan for the denial).
 
-The cards that remain are for plan and spec approvals. They carry **Approve** and **Reject** buttons and go privately to each person who can grant the request: an ephemeral message in the chat the request came from, or a message in their DM with the app when they are not in that chat.
+The cards that remain are for plan and spec approvals and for a credential broker write that needs approval (today, YouTube writes) from an agent turn. They carry **Approve** and **Reject** buttons and go privately to each person who can grant the request: an ephemeral message in the chat the request came from, or a message in their DM with the app when they are not in that chat.
 
 - A person can approve when their Slack user is linked to their contact on this instance and their capabilities cover the request, or they have `admin:system:*` (your `permission-owner` tag).
 - When nobody can approve, no card is sent and the request is refused at once, with that reason.

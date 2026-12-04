@@ -149,9 +149,11 @@ Agents MUST be guided toward explainable least-privilege requests.
   The reason names the missing capability and points to
   `ravi permissions resolve <denial-id>`. The rule reads no channel name.
   What still asks is outside this path and says where: plan and spec
-  approvals (Claude Code), a Console bridge turn (in the Console
-  conversation, to a holder of the delegation with `canApprove`), and an
-  owner request (`ravi permissions request`, in private to the owner). See
+  approvals (Claude Code), a credential broker write that needs approval
+  from an agent turn (a card in the turn's chat, `credentials/broker`), a
+  Console bridge turn (in the Console conversation, to a holder of the
+  delegation with `canApprove`), and an owner request (`ravi permissions
+  request`, in private to the owner). See
   `permissions/provider-runtime`.
 - Agents asking for authorization MUST include: the missing canonical
   capability, the blocking branch when known, the profile/tag they recommend,
