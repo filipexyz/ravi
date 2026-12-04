@@ -5,6 +5,8 @@ import {
   dbGetContext,
   dbGetContextByKey,
   dbGetContextByKeyReadOnly,
+  dbListActiveActorProjections,
+  dbListChildContexts,
   dbListContexts,
   dbTouchContext,
   dbUpdateContextMetadata,
@@ -440,9 +442,7 @@ export function revokeRuntimeContextDependents(
   if (!root) return [];
   const revoked: ContextRecord[] = [];
   if (options.cascade) {
-    const children = dbListContexts({ includeInactive: false }).filter(
-      (ctx) => ctx.metadata?.parentContextId === contextId && ctx.contextId !== contextId,
-    );
+    const children = dbListChildContexts(contextId).filter((ctx) => ctx.contextId !== contextId);
     for (const child of children) {
       if (dbGetContext(child.contextId)?.revokedAt) continue;
       const nested = revokeRuntimeContext(child.contextId, { ...options, cascade: true });
@@ -462,7 +462,9 @@ export function revokeRuntimeContextDependents(
  */
 function revokeDependentActorProjections(result: RevokeContextResult, options: RevokeRuntimeContextOptions): void {
   const revokedIds = new Set([result.context.contextId, ...result.cascaded.map((ctx) => ctx.contextId)]);
-  const dependents = dbListContexts({ includeInactive: false }).filter((ctx) => {
+  // Indexed lookup: scanning every live context here stalled the event loop on
+  // every turn end (04/12). The metadata check stays as the authority filter.
+  const dependents = dbListActiveActorProjections([...revokedIds]).filter((ctx) => {
     const sourceContextId = readActorProjectionSourceContextId(ctx.metadata);
     return sourceContextId !== null && revokedIds.has(sourceContextId) && !revokedIds.has(ctx.contextId);
   });
