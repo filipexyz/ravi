@@ -4901,6 +4901,17 @@ describe("Codex Bash permission gate verification", () => {
     await expect(ensureCodexHookGuard(send, dir, dir)).resolves.toMatchObject({ key: "user:ravi" });
   });
 
+  it("starts the hook with Bun ignoring the turn cwd's bunfig.toml and .env (#1089 B1)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-codex-gate-bun-"));
+    const config = ensureCodexBashHookConfig(dir);
+    const groups = JSON.parse(config.signature).hooks.PreToolUse;
+    const command = groups[groups.length - 1].hooks[0].command as string;
+    if (/(^|\/)bun(\s|'|"|$)/.test(command.split(/\s+/)[0] ?? "")) {
+      expect(command).toContain("--no-env-file");
+      expect(command).toContain("--config=/dev/null");
+    }
+  });
+
   it("refuses a missing, changed, disabled, async or untrusted gate", async () => {
     const missing = guardFixture();
     await expect(
