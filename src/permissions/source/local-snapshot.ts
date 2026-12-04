@@ -12,3 +12,9 @@ export function getSnapshotPermissionSource(): PermissionSource {
   instance ??= createLocalPermissionSource({});
   return instance;
 }
+
+/** For tests only: answer snapshot questions with another source (one that cannot answer, for a failed read). Refused anywhere but a test run. */
+export function setSnapshotPermissionSourceForTests(source: PermissionSource | null): void {
+  if (process.env.NODE_ENV !== "test") throw new Error("setSnapshotPermissionSourceForTests is for tests only");
+  instance = source;
+}

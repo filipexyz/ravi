@@ -115,8 +115,51 @@ function sorted(rows: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(rows).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
-/** The rows the move changes on purpose; any other difference fails the test. Filled by the move, empty in the golden. */
-const DECLARED_CHANGES: ReadonlyArray<string> = [];
+/**
+ * The ONLY answers that change when these checks ask the permission source (PR 1e-2), declared one by one, all toward
+ * NO (none toward yes):
+ *  - `covers` over a half-asked requirement (an empty permission or object id): the old matcher answered "covered" when
+ *    the set held a wildcard (`admin:system:*`, or `execute:executable:*` for the empty object), so a requirement nobody
+ *    can name was covered by whoever held everything. The source refuses an incomplete candidate: not covered.
+ *  - `is-installation-owner` for a contact tagged `permission-owner` that is blocked or pending: the org decisions
+ *    counted any tagged contact, while the owner of a plan that widens an agent and the turn of the owner already
+ *    required `allowed`. One definition now (`installationOwnerContactIds`): a contact that holds no capability is no owner.
+ * The fixture keeps what the old code answered; any other difference fails the test.
+ */
+const DECLARED_CHANGES: Readonly<Record<string, { before: string; after: string }>> = {
+  "covers|chain=default|set=admin-but-denied|required=incomplete-object": { before: "true", after: "false" },
+  "covers|chain=default|set=admin-but-denied|required=incomplete-permission": { before: "true", after: "false" },
+  "covers|chain=default|set=admin-system|required=incomplete-object": { before: "true", after: "false" },
+  "covers|chain=default|set=admin-system|required=incomplete-permission": { before: "true", after: "false" },
+  "covers|chain=default|set=execute-any|required=incomplete-object": { before: "true", after: "false" },
+  "covers|chain=external-authority-only|set=admin-but-denied|required=incomplete-object": {
+    before: "true",
+    after: "false",
+  },
+  "covers|chain=external-authority-only|set=admin-but-denied|required=incomplete-permission": {
+    before: "true",
+    after: "false",
+  },
+  "covers|chain=external-authority-only|set=admin-system|required=incomplete-object": {
+    before: "true",
+    after: "false",
+  },
+  "covers|chain=external-authority-only|set=admin-system|required=incomplete-permission": {
+    before: "true",
+    after: "false",
+  },
+  "covers|chain=external-authority-only|set=execute-any|required=incomplete-object": { before: "true", after: "false" },
+  "covers|chain=unknown-provider|set=admin-but-denied|required=incomplete-object": { before: "true", after: "false" },
+  "covers|chain=unknown-provider|set=admin-but-denied|required=incomplete-permission": {
+    before: "true",
+    after: "false",
+  },
+  "covers|chain=unknown-provider|set=admin-system|required=incomplete-object": { before: "true", after: "false" },
+  "covers|chain=unknown-provider|set=admin-system|required=incomplete-permission": { before: "true", after: "false" },
+  "covers|chain=unknown-provider|set=execute-any|required=incomplete-object": { before: "true", after: "false" },
+  "is-installation-owner|contact=blocked-owner": { before: "true", after: "false" },
+  "is-installation-owner|contact=pending-owner": { before: "true", after: "false" },
+};
 
 function check(rows: Record<string, unknown>) {
   const next = sorted(rows);
@@ -126,7 +169,9 @@ function check(rows: Record<string, unknown>) {
   }
   expect(existsSync(GOLDEN_PATH)).toBe(true);
   const golden = JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as Record<string, unknown>;
-  for (const key of DECLARED_CHANGES) {
+  for (const [key, change] of Object.entries(DECLARED_CHANGES)) {
+    expect(golden[key]).toBe(change.before);
+    expect(next[key]).toBe(change.after);
     delete golden[key];
     delete next[key];
   }
