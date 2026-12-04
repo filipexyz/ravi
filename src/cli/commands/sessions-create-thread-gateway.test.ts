@@ -499,6 +499,60 @@ describe("create-thread --agent", () => {
     expect(row(clean!.requestId)).toEqual({ child_agent_id: null, workspace_instructions: "skip" });
   });
 
+  it("keeps the replaced review's ceiling: a grant the reviewer gained since refuses the reopened review", async () => {
+    createReviewerAgents();
+    const original = await createThread({ message: "Review the PR", agent: "reviewer" });
+    const originalCeiling = JSON.parse(
+      (
+        getDb()
+          .prepare("SELECT child_agent_ceiling FROM slack_thread_lifecycle WHERE request_id = ?")
+          .get(original.body.requestId) as { child_agent_ceiling: string }
+      ).child_agent_ceiling,
+    );
+    // The reviewer gains a grant between the original review and the fallback.
+    dbUpdateAgent("reviewer", {
+      defaults: {
+        runtimePermissions: {
+          profile: "explicit-only",
+          capabilities: [
+            { permission: "execute", objectType: "group", objectId: "sessions" },
+            { permission: "execute", objectType: "group", objectId: "agents" },
+          ],
+        },
+      },
+    });
+    const daemon = {
+      contextId: "ctx_daemon_fallback_ceiling",
+      agentId: "ravi",
+      context: {
+        ...context,
+        contextId: "ctx_daemon_fallback_ceiling",
+        capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+      },
+    } as unknown as Parameters<typeof runWithContext>[0];
+    const reopened = await runWithContext(daemon, () =>
+      new SessionCommands().openReviewFallbackThread({
+        authorSessionKey: "agent:ravi:slack:ravi-slack:D1",
+        provider: "claude",
+        model: "opus",
+        effort: "medium",
+        message: "Review again",
+        idempotencyKey: "fallback-ceiling",
+        childAgent: "reviewer",
+        childAgentCeiling: originalCeiling,
+      }),
+    );
+    markSlackThreadRootDelivered({ requestId: reopened!.requestId, providerThreadId: "1713000000.000400" });
+    await expect(
+      finalizeSlackThreadCreation(reopened!.requestId, {
+        publishPrompt: async () => {},
+        publishEvent: async () => {},
+        publishOutbound: async () => {},
+      }),
+    ).rejects.toThrow("gained grants after the request was checked (execute group:agents)");
+    expect(getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000400")).toBeNull();
+  });
+
   it("refuses --clean-context together with --agent; each alone still works", async () => {
     createReviewerAgents();
     const both = await createThread({ message: "Review the PR", agent: "reviewer", cleanContext: true });

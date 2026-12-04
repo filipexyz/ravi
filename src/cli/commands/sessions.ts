@@ -227,6 +227,7 @@ import {
   dbUpsertChat,
   type ChatMessageRecord,
   type ChatMessageWithSortKey,
+  type ContextCapability,
   type ContextRecord,
 } from "../../router/router-db.js";
 import type { SessionEntry } from "../../router/types.js";
@@ -8355,6 +8356,7 @@ export class SessionCommands {
     from,
     cleanContext,
     childAgent,
+    childAgentCeiling,
     initiatorContextId,
     requestedBy: requestedByOverride,
   }: {
@@ -8371,6 +8373,8 @@ export class SessionCommands {
     cleanContext?: boolean;
     /** Agent the child runs as (`--agent`): its workspace, skills, runtime defaults and permissions. */
     childAgent?: string;
+    /** The ceiling of a thread this one replaces: a reopened review never takes the agent's grants again. */
+    childAgentCeiling?: ContextCapability[];
     /** A thread reopened by the daemon carries the origin of the one it replaces (no turn is running to ask). */
     initiatorContextId?: string;
     requestedBy?: string;
@@ -8552,6 +8556,7 @@ export class SessionCommands {
       thinkingLevel: normalizedThinking,
       ...(cleanContext ? { workspaceInstructions: "skip" as const } : {}),
       ...(childAgentId ? { childAgentId } : {}),
+      ...(childAgentId && childAgentCeiling ? { childAgentCeiling } : {}),
     });
     // Two first calls with one key can both find no row: the insert keeps the first and answers with it. When that
     // row is another message or runtime, this call asked for what the key already refused, so it gets the same
@@ -9538,6 +9543,8 @@ export class SessionCommands {
      * made again: the same agent, or a clean context when the replaced one had none.
      */
     childAgent?: string;
+    /** The replaced review's ceiling: the reopened one never holds a grant the reviewer gained since. */
+    childAgentCeiling?: ContextCapability[];
   }): Promise<{ requestId: string } | null> {
     const queued = await this.queueThread({
       initiatorContextId: input.initiatorContextId,
@@ -9548,7 +9555,9 @@ export class SessionCommands {
       effort: input.effort,
       sessionOverride: input.authorSessionKey,
       idempotencyKey: input.idempotencyKey,
-      ...(input.childAgent?.trim() ? { childAgent: input.childAgent.trim() } : { cleanContext: true }),
+      ...(input.childAgent?.trim()
+        ? { childAgent: input.childAgent.trim(), childAgentCeiling: input.childAgentCeiling ?? [] }
+        : { cleanContext: true }),
     });
     return queued ? { requestId: queued.payload.requestId } : null;
   }

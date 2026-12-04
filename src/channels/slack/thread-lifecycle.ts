@@ -461,7 +461,9 @@ function buildReviewLivenessPorts(
         model: runtime.model,
         effort: runtime.effort,
         idempotencyKey,
-        ...(record.childAgentId ? { childAgent: record.childAgentId } : {}),
+        ...(record.childAgentId
+          ? { childAgent: record.childAgentId, childAgentCeiling: record.childAgentCeiling ?? [] }
+          : {}),
       });
     },
     stop: async (record) => {

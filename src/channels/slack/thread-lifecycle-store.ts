@@ -154,6 +154,8 @@ export interface CreateSlackThreadLifecycleInput {
   thinkingLevel?: string;
   workspaceInstructions?: "skip";
   childAgentId?: string;
+  /** A replaced thread's ceiling, carried as is; absent: the agent's grants now (checked just before). */
+  childAgentCeiling?: ContextCapability[];
   createdAt?: number;
 }
 
@@ -220,7 +222,7 @@ export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInpu
         cleanOptional(input.childAgentId),
         // Taken with the request, right after the caller was checked against the same grants.
         cleanOptional(input.childAgentId)
-          ? JSON.stringify(threadAgentCeilingSnapshot(cleanOptional(input.childAgentId)!))
+          ? JSON.stringify(input.childAgentCeiling ?? threadAgentCeilingSnapshot(cleanOptional(input.childAgentId)!))
           : null,
         now,
         now,
