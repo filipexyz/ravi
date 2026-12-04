@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { classifyTurnProvenance, isObserverOriginated } from "./turn-provenance.js";
 import { buildSessionRelayTurnOrigin } from "./turn-origin.js";
+import { buildBackgroundTaskLostPrompt, publishBackgroundWake } from "./background-work.js";
+import type { RuntimeLaunchPrompt } from "./message-types.js";
 
 describe("classifyTurnProvenance", () => {
   it("keeps the producer cause when automation replies to a human surface", () => {
@@ -73,6 +75,35 @@ describe("classifyTurnProvenance", () => {
         prompt: { prompt: "", _daemonRestartResume: { restartEpoch: "epoch-1" } },
       }).origin,
     ).toBe("daemon-restart");
+  });
+
+  it("the runtime's own background-task wake is background, never unknown (#1089)", () => {
+    for (const kind of ["native_task_lost", "native_task_finished"] as const) {
+      expect(
+        classifyTurnProvenance({
+          prompt: { prompt: "[System] ...", _backgroundTask: { kind, taskIds: ["boewm20yp"] } },
+        }),
+      ).toMatchObject({
+        origin: "background",
+        reason: "prompt._backgroundTask",
+        automationId: `background-task:${kind}`,
+      });
+    }
+  });
+
+  it("the prompt the runtime actually publishes for a lost task classifies as background", async () => {
+    const published: Array<Record<string, unknown>> = [];
+    await publishBackgroundWake(
+      "main-t-1795889654127589",
+      buildBackgroundTaskLostPrompt({ tasks: [{ taskId: "boewm20yp" } as never], idleMs: 3_600_000 }),
+      { kind: "native_task_lost", taskIds: ["boewm20yp"] },
+      async (_session, payload) => {
+        published.push(payload);
+      },
+    );
+    expect(classifyTurnProvenance({ prompt: published[0] as Partial<RuntimeLaunchPrompt> })).toMatchObject({
+      origin: "background",
+    });
   });
 
   it("distinguishes a human from an unknown interactive origin", () => {
