@@ -64,20 +64,32 @@
   from a scanned file is kept. A BOM is dropped. A bare value followed by a
   tab (`x = 1<TAB># note`) is read, not refused. A line the scan cannot place
   fails closed (`src/runtime/codex-mcp-isolation.test.ts`).
-- An installed plugin whose `.mcp.json` or manifest declares servers gets one
-  `-c plugins.<plugin>@<marketplace>.enabled=false`; a plugin without servers
-  gets none; an unreadable manifest counts as declaring; a dotted plugin id
-  fails closed; installing such a plugin changes the plan's signature
-  (`src/runtime/codex-mcp-isolation.test.ts`, "Codex plugins that ship MCP
-  servers").
-- A real app-server process (fake, over stdio) that reports a plugin server as
-  connected ends the session with one `turn.failed` (`recoverable: false`, code
-  `RUNTIME_CODEX_MCP_ISOLATION`, the server's name and `ravi mcp import` in the
-  message and action), sends no `turn/start`, and was launched with the
-  plugin's `-c plugins...enabled=false` (`src/runtime/codex-provider.test.ts`,
-  "turns off a Codex plugin that ships MCP servers..."). Mutants: dropping the
-  plugin override, the typed-failure branch, `recoverable: false`, the
-  unreadable-manifest rule or the id check each fail a test.
+- An installed plugin gets one `-c plugins.<plugin>@<marketplace>.enabled=false`
+  for each form Codex 0.167.1 loads (`.mcp.json` with or without the
+  `mcpServers` wrapper; `mcpServers` as a table, path or list in
+  `.codex-plugin/plugin.json` or `.claude-plugin/plugin.json`); a root
+  `plugin.json` and a plugin without servers get none; an unreadable manifest
+  counts as declaring; a dotted plugin id fails closed; an unlistable plugin
+  directory fails closed; installing such a plugin changes the plan's
+  signature (`src/runtime/codex-mcp-isolation.test.ts`, "Codex plugins that
+  ship MCP servers"). A status call that throws without a JSON-RPC answer is
+  `transient`, a JSON-RPC refusal is not ("marks a status call...").
+- Real app-server processes (fake, over stdio): one that reports a plugin
+  server as connected ends the session with one `turn.failed`
+  (`recoverable: false`, code `RUNTIME_CODEX_MCP_ISOLATION`, a Portuguese
+  sentence naming the server, no local path, `ravi mcp import` in the action),
+  sends no `turn/start`, and was launched with the plugin's override; one that
+  never answers the status call ends with `recoverable: true`; an unreadable
+  plugin directory ends with `recoverable: false` and a sentence without the
+  path (`src/runtime/codex-provider.test.ts`). Mutants, each fails a test: no
+  `.claude-plugin` manifest, `.mcp.json` read only with the wrapper, an
+  unlistable directory read as empty, `transient` always false, the raw
+  message (with paths) as the chat sentence, the plugin override dropped, the
+  typed-failure branch disabled. Dropping the list check is equivalent (a
+  list is not a table and still counts).
+- Against the real Codex 0.167.1: a probe `$CODEX_HOME` with one plugin per
+  form completes a turn with this provider; the #1351 provider on the same
+  home is refused for exactly the two `.claude-plugin` forms.
 - `mcpServerStatus/list` reporting a server that is not disabled aborts the
   session with an error that names it and `ravi mcp import`, and no
   `turn/start` is sent; an empty answer or all-disabled entries pass; an error
