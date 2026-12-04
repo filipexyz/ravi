@@ -51,7 +51,14 @@ export function countNativeRealpath(source: string): number {
   const file = ts.createSourceFile("scan.ts", source, ts.ScriptTarget.Latest, true);
   let count = 0;
   const calleeName = (node: ts.Expression): string | null =>
-    ts.isIdentifier(node) ? node.text : ts.isPropertyAccessExpression(node) ? node.name.text : null;
+    ts.isIdentifier(node)
+      ? node.text
+      : ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : // fs["realpathSync"](p): a literal key is the same call
+          ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)
+          ? node.argumentExpression.text
+          : null;
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
@@ -112,6 +119,12 @@ describe("native realpath ratchet (self-tests)", () => {
     expect(countNativeRealpath(`const a = await fsPromises.realpath(p);`)).toBe(1);
     expect(countNativeRealpath(`const a = fs.realpathSync(p);`)).toBe(1);
     expect(countNativeRealpath(`const a = require("node:fs").realpathSync(p);`)).toBe(1);
+  });
+
+  it("counts a call through a literal bracket key", () => {
+    expect(countNativeRealpath('const a = fs["realpathSync"](p);')).toBe(1);
+    expect(countNativeRealpath("const a = fs['realpathSync'].native(p);")).toBe(1);
+    expect(countNativeRealpath('const a = fs["readFileSync"](p);')).toBe(0);
   });
 
   it("counts a call inside a template interpolation", () => {
