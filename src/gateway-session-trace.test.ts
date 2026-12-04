@@ -1196,6 +1196,85 @@ describe("Gateway session trace instrumentation", () => {
     ]);
   });
 
+  describe("a running turn kept on after an earlier turn's end", () => {
+    function setup() {
+      const { sessionName } = seedSession();
+      const target = makeSlackTarget();
+      delete target.threadId;
+      const noticeTarget = { ...target, sourceMessageId: "1796269565.683289", suppressPresence: true };
+      const personTarget = { ...target, sourceMessageId: "1796381713.599049" };
+      const gateway = makeGateway(
+        mock(async () => ({ messageId: "outbound-1" })),
+        {
+          renewActiveTarget: mock(async () => false),
+          clearActiveTarget: mock(async () => {}),
+        },
+      );
+      return { sessionName, target, noticeTarget, personTarget, gateway };
+    }
+    const stoppedOn = (id: string): [string, Record<string, unknown>] => [
+      "ravi.channel.presence.slack",
+      expect.objectContaining({ active: false, target: expect.objectContaining({ sourceMessageId: id }) }),
+    ];
+
+    it("stops when the running turn goes silent and its own end never arrives", async () => {
+      const { sessionName, noticeTarget, personTarget, gateway } = setup();
+      (gateway as unknown as { runningTurnSilenceMs: number }).runningTurnSilenceMs = 40;
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      emitted.length = 0;
+      await wait(400);
+      expect(emitted).toContainEqual(stoppedOn("1796381713.599049"));
+    });
+
+    it("keeps it on while the running turn is still active", async () => {
+      const { sessionName, noticeTarget, personTarget, gateway } = setup();
+      (gateway as unknown as { runningTurnSilenceMs: number }).runningTurnSilenceMs = 150;
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      emitted.length = 0;
+      for (let i = 0; i < 4; i += 1) {
+        await wait(60);
+        await handleRuntimePresence(gateway, sessionName, { type: "tool.started", _source: personTarget });
+      }
+      expect(emitted).not.toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
+    });
+
+    it("stops when the end names a message the runtime was never seen taking", async () => {
+      // A merged batch can end under the id of a message other than the one received: that end is the
+      // running turn's, not an earlier one's.
+      const { sessionName, target, personTarget, gateway } = setup();
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
+      emitted.length = 0;
+      await handleRuntimePresence(gateway, sessionName, {
+        type: "turn.complete",
+        _source: { ...target, sourceMessageId: "1796381713.700000" },
+      });
+      expect(emitted).toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
+    });
+
+    it("stops when the running turn ends with no message", async () => {
+      const { sessionName, target, personTarget, gateway } = setup();
+      const replyTarget = { ...target };
+      delete replyTarget.sourceMessageId;
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
+      emitted.length = 0;
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: replyTarget });
+      expect(emitted).toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
+    });
+
+    it("stops at the person's end when a background notice was pushed behind it", async () => {
+      const { sessionName, noticeTarget, personTarget, gateway } = setup();
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      emitted.length = 0;
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: personTarget });
+      expect(emitted).toContainEqual(stoppedOn("1796381713.599049"));
+    });
+  });
+
   it("does not clear the queued WhatsApp message's typing when an earlier turn ends", async () => {
     const { sessionName } = seedSession();
     const queuedTarget = makeResponse().target!;

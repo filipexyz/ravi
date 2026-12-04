@@ -101,6 +101,11 @@ const INTERRUPTED_PRESENCE_GRACE_MS = 15_000;
  * picking it up. Past this, the indicator stops: it never outlives the real end of work by more.
  */
 const QUEUED_PROMPT_GRACE_MS = 30_000;
+/**
+ * A running turn kept on after an earlier turn's end (see `terminalNamesEarlierTurn`) stops on its own
+ * end. If that end never arrives, the indicator is stopped after this long with no runtime activity.
+ */
+const RUNNING_TURN_SILENCE_STOP_MS = 5 * 60_000;
 const SLACK_THREAD_RECONCILIATION_INTERVAL_MS = 30_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -426,6 +431,11 @@ export class Gateway {
   /** Deadline that stops a queued prompt's indicator when the runtime never picks the prompt up. */
   private queuedPromptStops = new Map<string, ReturnType<typeof setTimeout>>();
   private queuedPromptGraceMs = QUEUED_PROMPT_GRACE_MS;
+  /** Messages the runtime took (prompt.received / turn.started), presence-suppressed ones included, since the last stop. */
+  private seenPromptMessages = new Map<string, Set<string>>();
+  private lastRuntimeActivityAt = new Map<string, number>();
+  private runningTurnSilenceStops = new Map<string, ReturnType<typeof setTimeout>>();
+  private runningTurnSilenceMs = RUNNING_TURN_SILENCE_STOP_MS;
   /**
    * Sessions with a turn the runtime picked up and has not ended, with that turn's message id (null
    * for a turn without one). `activeRuntimeSessions` is not enough: a published (queued) prompt also
@@ -510,6 +520,10 @@ export class Gateway {
     this.presenceRenewedAt.clear();
     this.queuedPromptMessages.clear();
     this.receivedPromptMessages.clear();
+    this.seenPromptMessages.clear();
+    this.lastRuntimeActivityAt.clear();
+    for (const timer of this.runningTurnSilenceStops.values()) clearTimeout(timer);
+    this.runningTurnSilenceStops.clear();
     this.runningPromptTurns.clear();
     for (const timer of this.queuedPromptStops.values()) clearTimeout(timer);
     this.queuedPromptStops.clear();
@@ -766,7 +780,50 @@ export class Gateway {
     return !!leftKey && leftKey === rightKey;
   }
 
+  private recordSeenPrompt(sessionName: string, type: string | undefined, source: PresenceTarget | undefined): void {
+    const id = source?.sourceMessageId;
+    if (!id || (type !== "prompt.received" && type !== "turn.started")) return;
+    const seen = this.seenPromptMessages.get(sessionName) ?? new Set<string>();
+    seen.add(id);
+    this.seenPromptMessages.set(sessionName, seen);
+  }
+
+  private clearRunningTurnSilenceStop(sessionName: string): void {
+    const timer = this.runningTurnSilenceStops.get(sessionName);
+    if (timer) clearTimeout(timer);
+    this.runningTurnSilenceStops.delete(sessionName);
+  }
+
+  /**
+   * After an earlier turn's end left the running turn's indicator on, stop it if the running turn goes
+   * silent for `runningTurnSilenceMs` (its own end never arrived). Any runtime activity pushes it back.
+   */
+  private armRunningTurnSilenceStop(sessionName: string, source: PresenceTarget | undefined): void {
+    this.clearRunningTurnSilenceStop(sessionName);
+    const check = () => {
+      this.runningTurnSilenceStops.delete(sessionName);
+      if (!this.running || this.terminalRuntimeSessions.has(sessionName)) return;
+      const idleFor = Date.now() - (this.lastRuntimeActivityAt.get(sessionName) ?? 0);
+      if (idleFor < this.runningTurnSilenceMs) {
+        const timer = setTimeout(check, this.runningTurnSilenceMs - idleFor);
+        timer.unref?.();
+        this.runningTurnSilenceStops.set(sessionName, timer);
+        return;
+      }
+      this.workDrain
+        .runContinuation("presence-running-turn-silence-stop", () => this.stopPresenceForSession(sessionName, source))
+        .catch((error) => {
+          this.workDrain.recordFailure("presence-running-turn-silence-stop");
+          log.debug("Running turn silence presence stop failed", { sessionName, error });
+        });
+    };
+    const timer = setTimeout(check, this.runningTurnSilenceMs);
+    timer.unref?.();
+    this.runningTurnSilenceStops.set(sessionName, timer);
+  }
+
   private markRuntimeActivity(sessionName: string): void {
+    this.lastRuntimeActivityAt.set(sessionName, Date.now());
     this.runtimeActivitySequences.set(sessionName, (this.runtimeActivitySequences.get(sessionName) ?? 0) + 1);
   }
 
@@ -901,6 +958,9 @@ export class Gateway {
   private terminalNamesEarlierTurn(sessionName: string, source: PresenceTarget | undefined): boolean {
     const endedId = source?.sourceMessageId;
     if (!endedId || !this.runningPromptTurns.has(sessionName)) return false;
+    // Only a message the runtime is known to have taken counts as an earlier turn. A terminal event that
+    // names a message never seen here (a merged batch ending under another id) is the running turn's.
+    if (!this.seenPromptMessages.get(sessionName)?.has(endedId)) return false;
     const runningId = this.runningPromptTurns.get(sessionName);
     return typeof runningId === "string" && runningId !== endedId;
   }
@@ -1138,6 +1198,9 @@ export class Gateway {
     this.runtimeActivitySequences.delete(sessionName);
     this.clearPostDeliveryRenewal(sessionName);
     this.clearInterruptedPresenceStop(sessionName);
+    this.clearRunningTurnSilenceStop(sessionName);
+    this.seenPromptMessages.delete(sessionName);
+    this.lastRuntimeActivityAt.delete(sessionName);
 
     const turnState = this.nativePresenceTurns.get(sessionName);
     const preferredTarget =
@@ -2328,6 +2391,7 @@ export class Gateway {
         // The runtime already took a newer message (pushed into the live session while this turn ran):
         // this terminal event is the earlier turn's, so the newer turn keeps its indicator.
         log.debug("Keeping presence for the running turn after an earlier turn ended", { sessionName });
+        this.armRunningTurnSilenceStop(sessionName, data._source);
         return;
       }
       if (this.terminalBelongsToEarlierTurn(sessionName, data._source)) {
@@ -2341,6 +2405,10 @@ export class Gateway {
     }
 
     if (!this.isPresenceActivityEvent(data.type, data.status, data.nativeEvent)) return;
+
+    // Remembered before the suppression check: a background notice's end must be recognized as an
+    // earlier turn's even though its own presence never shows.
+    this.recordSeenPrompt(sessionName, data.type, data._source);
 
     if (this.isPresenceSuppressed(data._source)) {
       this.activeRuntimeSessions.delete(sessionName);
