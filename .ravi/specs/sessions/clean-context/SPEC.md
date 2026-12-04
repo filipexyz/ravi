@@ -72,8 +72,8 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
 - The request stores the agent's grants it was checked against (`slack_thread_lifecycle.child_agent_ceiling`,
   JSON, additive and nullable). A child materialized later (a pending creation reconciled after a restart) is
   refused, before any session, chat or attachment is written, when the agent holds a grant beyond it or no longer
-  carries a deny it had. A review fallback carries the replaced request's ceiling as is. A caller deny that the
-  caller's own exact grant overrides does not count.
+  carries a deny it had. A review fallback carries the replaced request's ceiling as is. A caller deny of one object that the
+  caller's own exact grant overrides does not count; a pattern deny (`git*`) always counts.
 - Every message that arrives in a `--agent` thread runs as that agent, limited by the grant of the person who
   sent it in that chat. In a shared channel where a person holds `full-access`, that person reaches the agent's
   power (never more than the creator's, by the ceiling). Open `--agent` threads in a DM or a private channel.

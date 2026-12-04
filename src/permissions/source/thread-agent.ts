@@ -40,8 +40,12 @@ function callerDenyReaches(
     .some(
       (deny) =>
         capabilityDeniedInPart([deny], capability) &&
-        // A deny the caller's own grants override (an exact grant of the denied object) takes nothing away.
-        !canWithCapabilities(caller, deny.permission.slice("deny_".length), deny.objectType, deny.objectId) &&
+        // A deny of one object that the caller's own grants override (an exact grant of it) takes nothing away. A
+        // pattern deny (`git*`) is never exempt: asking about the literal pattern says nothing of `git-push`.
+        !(
+          !/[*?]/.test(deny.objectId) &&
+          canWithCapabilities(caller, deny.permission.slice("deny_".length), deny.objectType, deny.objectId)
+        ) &&
         !agentDenies.some(
           (own) =>
             own.permission === deny.permission &&

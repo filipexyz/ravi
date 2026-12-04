@@ -53,6 +53,13 @@ describe("threadAgentWithinCaller", () => {
     expect(threadAgentWithinCaller([...caller, cap("execute", "executable", "git")], "reviewer", wildcard).within).toBe(
       true,
     );
+    // A pattern deny is never exempt by a grant of the same pattern: the caller still cannot run `git-push`.
+    const patternCaller = [
+      cap("execute", "executable", "*"),
+      cap("execute", "executable", "git*"),
+      cap("deny_execute", "executable", "git*"),
+    ];
+    expect(threadAgentWithinCaller(patternCaller, "reviewer", wildcard).within).toBe(false);
     // A deny of something else does not reach the grant.
     expect(threadAgentWithinCaller(caller, "reviewer", [cap("execute", "executable", "rg")]).within).toBe(true);
   });
