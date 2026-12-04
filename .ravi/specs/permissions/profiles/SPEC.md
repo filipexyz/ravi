@@ -118,7 +118,9 @@ When building an agent identity runtime context, Ravi MUST:
 3. Resolve executor agent capabilities from provider-owned runtime config.
 4. Project those capabilities into
    `agent_identity:<agent-id>:<compartment-type>:<compartment-id>`.
-5. Intersect with turn approval/observer capabilities when present.
+5. Intersect with observer capabilities when present. (Turn approval
+   capabilities are no longer created since 04/12/2026; a context approved
+   before keeps its own until it expires.)
 6. Persist effective capabilities and provenance into the context.
 
 Materialized capabilities MUST include source metadata such as:
@@ -210,8 +212,10 @@ Rules:
 - If the envelope names a provider-owned permission tag, agents SHOULD request
   that tag by slug. If no tag/profile matches, agents MAY propose the raw
   canonical capability as bootstrap material for a new narrow profile/tag.
-- A one-off runtime approval MUST be phrased as "current context only" and MUST
-  NOT imply a recurring grant.
+- There is no one-off runtime approval: a turn without the capability is
+  refused (see `permissions/provider-runtime`). The refusal MUST point to the
+  recurring grant (`ravi permissions resolve <denial-id>`), never imply that
+  someone may approve it in the chat.
 
 ### Known security debt: no proof of origin on `ravi.inbound.interaction` / `ravi.inbound.reply`
 

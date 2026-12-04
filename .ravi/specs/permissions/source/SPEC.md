@@ -314,8 +314,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 
 - The checks that decide who may approve, or who holds what, ask the source instead of calling the capability matcher or
   the owner tag: the grantor gate (`actorCanGrantRequestedPermission`: the verified sender's snapshot holds what is asked, or
-  `admin:system:*` when the ask is half-formed), the direct-chat guard and the inherited-capability check of the approval
-  service, `contactHoldsAdmin` and `contactHoldsFullAccessInChat` of a grant request, and the delegation algebra
+  `admin:system:*` when the ask is half-formed), the inherited-capability check of the approval service, `contactHoldsAdmin` and `contactHoldsFullAccessInChat` of a grant request, and the delegation algebra
   (`capabilitySetCovers`). The approval core knows no channel: the verified sender comes from the channel's adapter and
   nothing in these checks reads which channel it was.
 - The owner of the installation has ONE definition, `installationOwnerContactIds` in `source/owner-contacts.ts`: a contact tagged
@@ -333,18 +332,20 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   `approval-runtime-decisions.golden.json`, taken from the code before the move: 7 surfaces (a Slack turn; a direct chat of a
   requester who may grant, who may not, whose contact is blocked, whose actor is an agent or is unresolved; a group), 6
   capability sets and 3 shapes of ask, plus three provider chains for the direct chats. Every question with all three fields is
-  byte for byte the same. A question with an empty permission, object type or object id (84 rows) is now refused before anyone is
+  byte for byte the same as the golden taken before the move; since 04/12/2026 the rows that posted a card are refused instead
+  (see below). A question with an empty permission, object type or object id (84 rows) is now refused before anyone is
   asked, with its own reason (`runtime_capability_incomplete`): 28 of those rows used to be inherited by a holder of a wildcard,
   40 posted a card for a capability with no object (approved, it stored one), 16 were already refused by another guard. None moves
   toward allowed or toward a prompt.
 - A source that cannot answer is never a yes and never a card. The checks that only OPEN something (a grantor, a held admin, a
-  cover, the direct-chat guard) answer NO on a failed read: the same admin is no grantor, holds no admin and a set covers nothing
+  cover) answer NO on a failed read: the same admin is no grantor, holds no admin and a set covers nothing
   (`approval-source-unavailable.test.ts`). `authorizeRuntimeContext` refuses with the cause (`runtime_authority_unavailable`) and
   asks NOBODY: during an outage a prompt for every tool would be a storm of cards, and a person could grant what the source could
   not decide (`approval-runtime-decisions-golden.test.ts`).
-- An agent as the actor of a direct chat is not refused by the direct-chat guard (the guard asks only about a contact); it cannot
-  approve, because the approval is decided by the verified sender of the channel, which resolves to a contact. The golden rows
-  `surface=dm-agent-actor` pin that the prompt is posted.
+- Since 04/12/2026 no row of the runtime golden posts a prompt: a turn that does not hold the capability is refused, whatever
+  the surface (`surface=dm-agent-actor` included), and the golden pins `promptPosted: false` with the refusal reason. The
+  regenerated golden changes 51 of 156 rows (33 from a posted prompt to none, 18 only in the reason text) and none toward allowed;
+  the direct-chat guard is gone with the prompt it guarded.
 - Remaining in this area by design: the lines of the marks a turn was issued with that only copy them as data (audit record,
   trace description, delegation inputs) stay allowlisted with their reason; three lines of user-facing text name the owner tag so a
   person knows whom to ask. The mutant "a half-asked requirement is covered" survives by design: the caller's guard and the source's
