@@ -4,8 +4,10 @@
   `ravi.approval.v1.approve` and `ravi.approval.v1.reject`.
 - Slack approval copy MUST NOT tell the user to react with 👍 or ❤️.
 - Button value MUST be the opaque request id only.
-- An authorized Slack Approve click MUST grant the pending capability.
-- An authorized Slack Reject click MUST deny and MUST NOT persist a capability.
+- An authorized Slack Approve click MUST approve the pending request.
+- A runtime turn without a capability MUST be refused with no card in any chat
+  (`src/approval/service.test.ts` "no approval is asked in a chat").
+- An authorized Slack Reject click MUST deny the pending request.
 - An unauthorized Slack user MUST fail closed and MUST NOT approve.
 - Slack `reaction_added` MUST NOT settle the approval waiter.
 - Authorized WhatsApp 👍 / ❤️ MUST still approve.
@@ -22,9 +24,5 @@
   and DM cards updated with `chat.update`; legacy single-message requests keep
   `chat.update`.
 - A click that decides nothing MUST get a private answer and MUST NOT grant.
-- An approved `execute:executable:<x>` MUST pass the Bash check for that
-  context and MUST NOT allow other executables.
-- An approval wait MUST extend the running tool's inactivity window and give
-  it back when the wait ends.
 - `bun test src/approval src/channels/slack/text-send.test.ts src/bash/hook.test.ts src/runtime/tool-liveness.test.ts src/runtime/runtime-request-builder.crash-recovery.test.ts src/runtime/host-services.approval.test.ts` MUST pass.
 - `bun run typecheck` MUST pass.

@@ -99,11 +99,16 @@ Quoting regressions (`bun test src/bash/`):
   `coreutilsx` and copies elsewhere stay untrusted), and regressions for keywords
   (#813), disguised substitutions (#767/#776), quoted assignment values and env
   spoofing inside substitutions.
-- A line that starts with a flag (`ls\n--set a=b`) MUST be refused with no
-  approval card and the flag named in the reason; `ls\n--x; curl ...` MUST be
-  refused before `curl` is considered; flags in arguments (`ls --set a=b`) MUST
-  NOT become executables (`host-services.approval.test.ts`, `parser.test.ts`
-  "parseBashCommand flags"). Mutant: dropping the check sends the card.
+- A line that starts with a flag (`ls\n--set a=b`) MUST be refused with the
+  flag named in the reason; `ls\n--x; curl ...` MUST be refused before `curl`
+  is considered; flags in arguments (`ls --set a=b`) MUST NOT become
+  executables (`host-services.approval.test.ts`, `parser.test.ts`
+  "parseBashCommand flags"). Mutant: dropping the check refuses with the
+  generic missing-capability reason instead of naming the flag.
+- A runtime turn without a capability MUST be refused at once and MUST NOT
+  post an approval request anywhere (`service.test.ts` "no approval is asked
+  in a chat", WhatsApp group and DM, Slack channel and DM). Mutants: "pass
+  instead of deny" and "ask before deny" each fail 7 tests.
 - Quoted/escaped executable names, inline flags and piped interpreter receivers
   MUST retain their refusals for named-executable grants.
 - Quote concatenation, backslashes inside single quotes, comments after escaped

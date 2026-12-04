@@ -131,27 +131,10 @@ Shell commands get one more check. Unless the agent can run any executable, ever
 
 ## Approvals
 
-When a turn lacks a capability, Ravi can ask a trusted person in the chat. Today only the Pi and Grok providers ask for capabilities.
+When a turn lacks a capability, it is refused at once on every provider and in every channel, with a reason that names what is missing. Ravi never posts a permission request in the chat, so nobody in a group, a Slack channel or a thread sees a prompt for another person's turn: the action passes because the policy already grants it, or it fails (owner decision, 04/12/2026).
 
-| Provider | When a turn lacks a capability |
-|---|---|
-| Pi, Grok | Ravi posts an approval request in the chat the turn came from. Approving a shell command does not make it run today. |
-| Claude Code | Tools and shell commands are refused at once. The chat gets approval requests only for plans and for leaving spec mode. |
-| Codex | Shell commands are refused at once. Nothing is asked in the chat. |
-
-On every provider, a `ravi` command outside the ceiling is refused without asking.
-
-- **Who can approve:** a person whose chat identity links to a contact or agent. Its global capabilities must include the requested one, or `admin:system:*`. Plans and specs need `admin:system:*`, and chat-scoped grants do not count.
-- **Slack:** the **Approve** and **Reject** buttons. Reactions and replies are ignored.
-- **WhatsApp and other channels:** react with 👍 or ❤️ to approve. Any other reaction, or a reply to the request, rejects it.
-- **Timeout:** after 5 minutes without a decision, the request is denied.
-- **Scope:** an approval covers the current runtime context only. For lasting access, use `ravi permissions allow` or `ravi permissions resolve`.
-
-Ravi never asks in three cases, and denies at once:
-
-- The turn has no chat, such as `ravi sessions send` from your terminal.
-- The sender has no contact. The request would go back to that same sender, who could approve it.
-- The agent is `chat-only` and the request is for a tool, a CLI group or an executable.
+- **To allow it:** grant the capability ahead of time with `ravi permissions allow`, or run `ravi permissions resolve <denial-id>` for the least-privilege plan of a denial.
+- **What still asks:** on Claude Code, plans and leaving spec mode. Only a person whose chat identity links to a contact or agent with `admin:system:*` can approve them (Slack buttons; on WhatsApp, 👍 or ❤️ approves and any other reaction or a reply rejects). After 5 minutes without a decision, they are denied.
 
 Connector writes, such as `ravi gmail send --execute`, follow a separate path. The account owner approves on a Console page, and the command runs again with `--approval <id>`. See [Connect your accounts](/console/connectors).
 
