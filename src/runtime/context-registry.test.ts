@@ -721,6 +721,45 @@ describe("runtime context registry", () => {
     expect(refreshedParent?.metadata?.revocationReason).toBe("regression-test");
   });
 
+  it("walks only the revoked lineage: deep descendants and a projection of a cascaded child go, unrelated contexts stay (04/12)", () => {
+    // The walk queries the lineage indexes per level instead of loading every
+    // context; it must still reach a projection whose source is a cascaded child.
+    const root = createRuntimeContext({
+      kind: "agent-runtime",
+      agentId: TEST_AGENT_ID,
+      capabilities: [{ permission: "execute", objectType: "group", objectId: "daemon" }],
+      ttlMs: 60 * 60 * 1000,
+    });
+    const capabilities = [{ permission: "execute", objectType: "group", objectId: "daemon" }];
+    const a = issueRuntimeContext({ parent: root, cliName: "a", capabilities });
+    const b = issueRuntimeContext({ parent: a, cliName: "b", capabilities });
+    const c = issueRuntimeContext({ parent: b, cliName: "c", capabilities });
+    const otherRoot = createRuntimeContext({
+      kind: "agent-runtime",
+      agentId: TEST_AGENT_ID,
+      capabilities,
+      ttlMs: 3_600_000,
+    });
+    const unrelated = issueRuntimeContext({ parent: otherRoot, cliName: "unrelated", capabilities });
+    const projection = issueRuntimeContext({ parent: otherRoot, cliName: "projection", capabilities });
+    getDb()
+      .prepare(
+        "UPDATE contexts SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.actorProjection', json(?)) WHERE context_id = ?",
+      )
+      .run(JSON.stringify({ sourceContextId: b.contextId }), projection.contextId);
+
+    const result = revokeRuntimeContext(root.contextId, { reason: "lineage-walk" });
+
+    const cascaded = result.cascaded.map((ctx) => ctx.contextId);
+    expect(cascaded).toEqual(expect.arrayContaining([a.contextId, b.contextId, c.contextId, projection.contextId]));
+    for (const id of [a.contextId, b.contextId, c.contextId, projection.contextId]) {
+      expect(dbGetContext(id)?.revokedAt).toBeDefined();
+    }
+    expect(dbGetContext(unrelated.contextId)?.revokedAt).toBeUndefined();
+    expect(dbGetContext(otherRoot.contextId)?.revokedAt).toBeUndefined();
+    expect(resolveRuntimeContext(unrelated.contextKey, { touch: false })).not.toBeNull();
+  });
+
   it("supports --no-cascade narrow revoke that leaves descendants live", () => {
     const parent = createRuntimeContext({
       kind: "agent-runtime",
