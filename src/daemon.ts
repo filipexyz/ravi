@@ -575,6 +575,10 @@ export async function startDaemon() {
   stopPlannerStatsRefresh = startPlannerStatsRefresh({
     getDb: () => getDb(),
     onRefreshed: (refresh) => log.info("Planner statistics refreshed", { ms: refresh.ms }),
+    onSkipped: (skip) =>
+      log.info("Planner statistics refresh skipped: another connection is writing; the next tick tries again", {
+        ms: skip.ms,
+      }),
     onFailed: (error) => log.warn("Could not refresh the planner statistics; the next tick tries again", { error }),
   });
   // Before any gateway listens: a shell cron key whose issuing process is gone

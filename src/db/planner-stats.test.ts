@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import {
   plannerAnalysisLimit,
   refreshPlannerStats,
   startPlannerStatsRefresh,
+  tryRefreshPlannerStats,
 } from "./planner-stats.js";
 
 // The hot lookups measured in production on 04/12 (thread-lifecycle, thread-parent-return, thread-turn-health).
@@ -181,5 +183,73 @@ describe("the daemon", () => {
     expect(shutdownAt).toBeGreaterThan(-1);
     const shutdown = daemonSource.slice(shutdownAt, daemonSource.indexOf("\n}\n", shutdownAt));
     expect(shutdown).toContain("stopPlannerStatsRefresh?.();");
+  });
+});
+
+describe("refresh under a concurrent writer", () => {
+  function holdWriteLock(): { release: () => void } {
+    const writer = new Database(getDb().filename);
+    writer.exec("PRAGMA busy_timeout = 0");
+    writer.exec("BEGIN IMMEDIATE");
+    writer.exec("CREATE TABLE IF NOT EXISTS planner_stats_lock_probe (id INTEGER)");
+    return {
+      release: () => {
+        writer.exec("COMMIT");
+        writer.close();
+      },
+    };
+  }
+
+  function freshIndexWithoutStats(name: string): void {
+    getDb().exec(`CREATE INDEX IF NOT EXISTS ${name} ON session_events(event_group, timestamp)`);
+    getDb().exec(`DELETE FROM sqlite_stat1 WHERE idx = '${name}'`);
+  }
+
+  it("skips at once instead of holding the loop, restores the connection's timeout, and refreshes once the writer is gone", () => {
+    freshIndexWithoutStats("idx_planner_probe_a");
+    const before = getDb().query("PRAGMA busy_timeout").get() as { timeout: number };
+    const lock = holdWriteLock();
+    try {
+      const startedAt = performance.now();
+      const result = tryRefreshPlannerStats(getDb());
+      const blockedMs = performance.now() - startedAt;
+      expect(result).toMatchObject({ skipped: "busy" });
+      // The connection's regular wait is 5 s; this must not wait on it.
+      expect(blockedMs).toBeLessThan(500);
+    } finally {
+      lock.release();
+    }
+    expect(getDb().query("PRAGMA busy_timeout").get()).toEqual(before);
+    const after = tryRefreshPlannerStats(getDb());
+    expect("skipped" in after).toBe(false);
+    expect(getDb().query("SELECT stat FROM sqlite_stat1 WHERE idx = 'idx_planner_probe_a'").get()).toBeTruthy();
+  });
+
+  it("the daemon's timer tick reports the skip instead of waiting", () => {
+    freshIndexWithoutStats("idx_planner_probe_b");
+    let tick: (() => void) | null = null;
+    const skipped: number[] = [];
+    const refreshed: number[] = [];
+    const stop = startPlannerStatsRefresh({
+      getDb,
+      onRefreshed: (refresh) => refreshed.push(refresh.ms),
+      onSkipped: (skip) => skipped.push(skip.ms),
+      setTimer: (fn) => {
+        tick = fn;
+        return {};
+      },
+    });
+    expect(refreshed).toHaveLength(1);
+    freshIndexWithoutStats("idx_planner_probe_c");
+    const lock = holdWriteLock();
+    try {
+      const startedAt = performance.now();
+      (tick as unknown as () => void)();
+      expect(performance.now() - startedAt).toBeLessThan(500);
+      expect(skipped).toHaveLength(1);
+    } finally {
+      lock.release();
+      stop();
+    }
   });
 });

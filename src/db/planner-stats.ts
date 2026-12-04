@@ -50,9 +50,42 @@ export function refreshPlannerStats(db: Pick<Database, "exec">, analysisLimit?: 
   return { ms: Math.round(performance.now() - startedAt) };
 }
 
+/** Thrown inside `refreshPlannerStats` when another connection holds the write lock and the caller would not wait. */
+export function isBusyError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  const message = error instanceof Error ? error.message : String(error);
+  return code === "SQLITE_BUSY" || /database is locked|SQLITE_BUSY/i.test(message);
+}
+
+/**
+ * Refreshes without waiting for a lock: `busy_timeout` is 0 for these two statements only (set and restored in the
+ * same synchronous call, so no other statement of the shared connection runs with it), and a busy database returns
+ * `skipped` instead of holding the event loop. Used on the daemon's timer, while it serves traffic: on 04/12 a wait
+ * on the regular 5 s busy timeout held the loop for 6.7 s under a concurrent writer.
+ */
+export function tryRefreshPlannerStats(
+  db: Pick<Database, "exec" | "query">,
+  analysisLimit?: number,
+): PlannerStatsRefresh | { skipped: "busy"; ms: number } {
+  const startedAt = performance.now();
+  const row = db.query("PRAGMA busy_timeout").get() as { timeout?: number } | null;
+  const previousTimeout = typeof row?.timeout === "number" ? row.timeout : 0;
+  db.exec("PRAGMA busy_timeout = 0");
+  try {
+    return refreshPlannerStats(db, analysisLimit);
+  } catch (error) {
+    if (isBusyError(error)) return { skipped: "busy", ms: Math.round(performance.now() - startedAt) };
+    throw error;
+  } finally {
+    db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(previousTimeout))}`);
+  }
+}
+
 export interface PlannerStatsSchedulerOptions {
   getDb: () => Database;
   onRefreshed?: (refresh: PlannerStatsRefresh) => void;
+  /** A tick found another connection writing and did not wait; the next tick tries again. */
+  onSkipped?: (refresh: { skipped: "busy"; ms: number }) => void;
   onFailed?: (error: unknown) => void;
   intervalMs?: number;
   analysisLimit?: number;
@@ -61,24 +94,31 @@ export interface PlannerStatsSchedulerOptions {
 }
 
 /**
- * Refreshes now and then every `intervalMs`. A failure is reported and the next tick tries again: stale statistics
- * slow lookups down, they never make the daemon unable to run. Returns `stop`.
+ * Refreshes once now, at boot, before the daemon takes traffic (it may wait on the connection's regular busy timeout
+ * there), then every `intervalMs` without ever waiting for a lock. A failure is reported and the next tick tries
+ * again: stale statistics slow lookups down, they never make the daemon unable to run. Returns `stop`.
  */
 export function startPlannerStatsRefresh(options: PlannerStatsSchedulerOptions): () => void {
   const intervalMs = options.intervalMs ?? PLANNER_STATS_REFRESH_MS;
   const setTimer = options.setTimer ?? ((fn, ms) => setInterval(fn, ms));
   const clearTimer = options.clearTimer ?? ((timer) => clearInterval(timer as ReturnType<typeof setInterval>));
-  const run = () => {
+  try {
+    // Not inside `onRefreshed?.(...)`: an optional call skips evaluating its arguments when the callback is absent.
+    const refresh = refreshPlannerStats(options.getDb(), options.analysisLimit);
+    options.onRefreshed?.(refresh);
+  } catch (error) {
+    options.onFailed?.(error);
+  }
+  const tick = () => {
     try {
-      // Not inside `onRefreshed?.(...)`: an optional call skips evaluating its arguments when the callback is absent.
-      const refresh = refreshPlannerStats(options.getDb(), options.analysisLimit);
-      options.onRefreshed?.(refresh);
+      const refresh = tryRefreshPlannerStats(options.getDb(), options.analysisLimit);
+      if ("skipped" in refresh) options.onSkipped?.(refresh);
+      else options.onRefreshed?.(refresh);
     } catch (error) {
       options.onFailed?.(error);
     }
   };
-  run();
-  const timer = setTimer(run, intervalMs);
+  const timer = setTimer(tick, intervalMs);
   timer.unref?.();
   return () => clearTimer(timer);
 }
