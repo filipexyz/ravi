@@ -1,6 +1,7 @@
 import { getContext, hasRuntimeInvocationContext } from "../cli/context.js";
 import { getContactById } from "../contacts.js";
 import { authorizePermission, materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import { isCompleteCandidate } from "../permissions/source/candidate.js";
 import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import type { PermissionProviderRequest } from "../permissions/provider-types.js";
 import { dbGetAgent, dbGetContext, dbGetContextByKey, type ContextRecord } from "../router/router-db.js";
@@ -104,7 +105,8 @@ export function authorizeCredentialUse(input: {
     // executor ceiling still bound the caller; neither can widen the other.
     if (
       context &&
-      (!askSnapshotSource(context.capabilities, [requirement]) ||
+      (!isCompleteCandidate(requirement) ||
+        !askSnapshotSource(context.capabilities, [requirement]) ||
         !askSnapshotSource(materializeSubjectCapabilities("agent", context.agentId!), [requirement]))
     ) {
       throw new CredentialBrokerError("authorization_denied", "Credential capability denied.");

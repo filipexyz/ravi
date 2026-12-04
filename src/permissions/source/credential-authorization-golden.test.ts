@@ -22,6 +22,7 @@ import {
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { PERMISSION_PROVIDER_IDS_SETTING } from "../provider-registry.js";
+import { getSnapshotPermissionSource } from "./local-snapshot.js";
 
 const GOLDEN_PATH = join(import.meta.dir, "fixtures", "credential-authorization.golden.json");
 const AGENT = "cred-golden-agent";
@@ -133,5 +134,13 @@ describe("credential broker authorization check (golden)", () => {
     if (process.env.UPDATE_GOLDEN === "1") writeFileSync(GOLDEN_PATH, `${JSON.stringify(rows, null, 2)}\n`);
     expect(existsSync(GOLDEN_PATH)).toBe(true);
     expect(rows).toEqual(JSON.parse(readFileSync(GOLDEN_PATH, "utf8")));
+  });
+
+  it("refuses an empty action itself, without asking the source and so without counting a failure of the source", () => {
+    setLiveCeiling([cap("admin", "system", "*")]);
+    const context = issue([cap("admin", "system", "*")]);
+    const failuresBefore = getSnapshotPermissionSource().status().failures;
+    expect(outcome(context, "")).toBe("authorization_denied: Credential capability denied.");
+    expect(getSnapshotPermissionSource().status().failures).toBe(failuresBefore);
   });
 });

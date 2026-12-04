@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { RaviBot } from "../bot.js";
 import { configStore } from "../config-store.js";
 import { getOrCreateSession } from "../router/sessions.js";
+import { isCompleteCandidate } from "../permissions/source/candidate.js";
 import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import type { ContextAuthorizationOptions, ContextAuthorizationResult } from "../approval/service.js";
 import { bridgeStateDir, getBridgeStore, type BridgeStore } from "./store.js";
@@ -109,6 +110,9 @@ export async function authorizeBridgeAction(
     ![conversation.session_name, conversation.session_key].includes(objectId)
   )
     return deny("Other conversations are outside this turn");
+  // A half-asked capability (an empty permission, object type or object id) is a malformed ask of the caller: say so,
+  // instead of letting it fall through to "Console delegation does not authorize approval" and count as a source failure.
+  if (!isCompleteCandidate({ permission, objectType, objectId })) return deny("The capability asked is incomplete");
   const ordinary = bridgeContextCapabilities(context, store);
   if (askSnapshotSource(ordinary, [{ permission, objectType, objectId }]))
     return { context, allowed: true, approved: false, inherited: true };

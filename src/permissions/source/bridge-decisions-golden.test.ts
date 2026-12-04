@@ -28,6 +28,7 @@ import { createGatewayHandlerContext } from "../../sdk/gateway/server.js";
 import { buildRegistry } from "../../cli/registry-snapshot.js";
 import { SessionConversationCommands } from "../../cli/commands/session-conversations.js";
 import { dbDeleteSetting, dbSetSetting } from "../../router/router-db.js";
+import { getSnapshotPermissionSource } from "./local-snapshot.js";
 import { PERMISSION_PROVIDER_IDS_SETTING } from "../provider-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 
@@ -489,6 +490,82 @@ describe("Console bridge: what a turn is issued (golden)", () => {
     }
     record("issuer", rows);
   }, 60_000);
+});
+
+describe("Console bridge: a half-asked capability (empty permission, object type or object id)", () => {
+  const WILDCARD: Cap = cap("execute", "command", "*");
+
+  it("is refused by authorizeBridgeAction with its own reason and is not counted as a failure of the source", async () => {
+    const turn = await runningTurn({
+      capabilities: [cap("admin", "system", "*")],
+      approvalCapabilities: [WILDCARD],
+      canApprove: true,
+    });
+    const failuresBefore = getSnapshotPermissionSource().status().failures;
+    for (const asked of [
+      { permission: "execute", objectType: "command", objectId: "" },
+      { permission: "execute", objectType: "", objectId: "x" },
+      { permission: "", objectType: "command", objectId: "x" },
+    ]) {
+      const result = await authorizeBridgeAction(
+        { context: authorizeContext(turn), ...asked, timeoutMs: 20 } as any,
+        store,
+      );
+      expect(authorizeRow(result)).toEqual({
+        allowed: false,
+        approved: false,
+        inherited: false,
+        reason: "The capability asked is incomplete",
+      });
+      expect(
+        bridgeCapabilityAllowed({ bridgeTurnId: turn.turnId }, asked.permission, asked.objectType, asked.objectId),
+      ).toBe(false);
+    }
+    // The ask of the caller was malformed; the source was never asked, so it did not fail.
+    expect(getSnapshotPermissionSource().status().failures).toBe(failuresBefore);
+    endTurn(turn.turnId);
+  });
+
+  it("makes an approval already stored with a half-asked capability undecidable, not decided under the wildcard", async () => {
+    // Before this change a stored approval whose capability had an empty object id was covered by a wildcard grant.
+    // Now the decision is refused (NOT_FOUND_OR_DENIED) and the waiting call is revoked: it fails closed. A whole
+    // capability under the same grant is decided as always (the control).
+    for (const stored of [
+      { permission: "execute", objectType: "command", objectId: "" },
+      { permission: "execute", objectType: "command", objectId: "printf bridge-test" },
+    ]) {
+      const turn = await runningTurn({ capabilities: [], approvalCapabilities: [WILDCARD], canApprove: true });
+      const approvalId = randomUUID();
+      const actionDigest = "d".repeat(64);
+      store.db
+        .query(
+          "INSERT INTO approvals(id,conversation_id,turn_id,capability,description,action_digest,expires_at) VALUES (?,?,?,?,?,?,?)",
+        )
+        .run(
+          approvalId,
+          turn.conversationId,
+          turn.turnId,
+          JSON.stringify(stored),
+          "stored before",
+          actionDigest,
+          Date.now() + 60_000,
+        );
+      store.setTurn(turn.turnId, "awaiting_approval");
+      const decision = await call(
+        req("decide", {
+          conversationId: turn.conversationId,
+          approvalId,
+          decision: "approve",
+          expectedVersion: 1,
+          actionDigest,
+        }),
+        { capabilities: [], approvalCapabilities: [WILDCARD], canApprove: true },
+      );
+      if (stored.objectId === "") expect(decision).toMatchObject({ ok: false, error: "NOT_FOUND_OR_DENIED" });
+      else expect(decision.ok).toBe(true);
+      endTurn(turn.turnId);
+    }
+  });
 });
 
 /** The issued context with the ids of this run named by what they are, and the keys in order: the shape is the answer. */

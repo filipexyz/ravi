@@ -286,6 +286,30 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   partial module mocks of other suites (`channels-json.test.ts`). Condition to leave: the default wiring is lazy
   (nothing of it is loaded until a question is asked), then this check moves and the baseline entry goes.
 
+## Credentials and the Console bridge (area 1d)
+
+- The Console bridge and the credential broker ask the source a `snapshot-any` question over an EXPLICIT set, never the
+  provider chain: the bridge asks over the capabilities the Console delegated to the agent (`bridgeCapabilityAllowed`, the
+  four checks of `authorizeBridgeAction` and the `decide` command of the bridge service), the broker asks twice per
+  requirement, over the capabilities the context was issued and over the live ceiling of the agent
+  (`authorizeCredentialUse`). Both go through `askSnapshotSource`. A source that cannot answer is a NO. The direct calls
+  are gone and the ratchet baseline carries none of those lines.
+- **An incomplete capability is a NO, and a malformed ask of the caller.** A capability asked with an empty permission,
+  object type or object id is refused by the source (`isCompleteCandidate`, the one definition). The callers that can
+  be handed one refuse it first, with their own reason: `authorizeBridgeAction` says "The capability asked is
+  incomplete", `bridgeCapabilityAllowed` says no, the broker says "Credential capability denied." The source is then
+  never asked, so a malformed ask is not counted as a failure of the source and does not fall through to "Console
+  delegation does not authorize approval". Before this change a delegated wildcard answered YES to such an ask; a real
+  call always carries all three parts, and no caller in `src/` passes an empty one.
+- **An approval stored before the change with an incomplete capability** (an empty object id under a wildcard grant)
+  can no longer be decided: the `decide` command answers `NOT_FOUND_OR_DENIED` and the waiting call is revoked. It fails
+  closed, and nothing is known to write such an approval (`bridge-decisions-golden.test.ts`, the control decides a whole
+  capability under the same grant).
+- The marks a bridge turn is issued with (`actorAuthorizationMode: console-bridge`, `turnCapabilities`) are written by
+  `consoleBridgeTurnMarks` in `issued-marks.ts`, next to the readers. The golden of the issued context is the one taken
+  before the move.
+- The broker's agent id is never missing at the capability check: a caller without one is `caller_invalid` before it.
+
 ## Not in this version
 
 The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving the remaining callers. Each is a later PR of the same design: the caller moves and its old code is deleted in that PR.
