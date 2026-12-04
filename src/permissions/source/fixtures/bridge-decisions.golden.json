@@ -1439,6 +1439,24 @@
   "chain=unknown-provider|allowed|sleep|other-session": false,
   "chain=unknown-provider|allowed|sleep|own-session": false,
   "chain=unknown-provider|allowed|sleep|sleep": true,
+  "decided-then-revoked|stillCovered=false": {
+    "decision": "ok",
+    "waiting": {
+      "allowed": false,
+      "approved": false,
+      "inherited": false,
+      "reason": "Action rejected or revoked"
+    }
+  },
+  "decided-then-revoked|stillCovered=true": {
+    "decision": "ok",
+    "waiting": {
+      "allowed": true,
+      "approved": true,
+      "inherited": false,
+      "reason": null
+    }
+  },
   "decide|opened=printf bridge-test|decided=none|canApprove=false|decision": "NOT_FOUND_OR_DENIED",
   "decide|opened=printf bridge-test|decided=none|canApprove=false|waiting": {
     "allowed": false,

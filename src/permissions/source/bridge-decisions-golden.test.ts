@@ -411,8 +411,67 @@ describe("Console bridge capability checks (golden)", () => {
   }, 120_000);
 });
 
+describe("Console bridge: an approval decided, then revoked before the waiting tool call wakes (golden)", () => {
+  it("matches the golden for the check that runs once the approval is decided", async () => {
+    const rows: Record<string, unknown> = {};
+    for (const stillCovered of [true, false] as const) {
+      // The waiting call looks again every 200 ms. The decision and the revocation must both land inside one such
+      // sleep, or the case says nothing about the last check: such an attempt is dropped and made again.
+      let result: unknown = null;
+      for (let attempt = 0; attempt < 6 && result === null; attempt++) {
+        const turn = await runningTurn({ capabilities: [], approvalCapabilities: [CONDITIONAL], canApprove: true });
+        let settled = false;
+        const waiting = authorizeBridgeAction(
+          {
+            context: authorizeContext(turn),
+            ...CONDITIONAL,
+            timeoutMs: 4_000,
+            eventData: { command: "printf bridge-test", toolUseId: randomUUID() },
+          } as any,
+          store,
+        ).then((value) => {
+          settled = true;
+          return value;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        const snapshot = data(
+          await call(req("open", { conversationId: turn.conversationId }), {
+            capabilities: [],
+            approvalCapabilities: [CONDITIONAL],
+            canApprove: true,
+          }),
+        );
+        const approval = snapshot.approvals[0];
+        const decision = await call(
+          req("decide", {
+            conversationId: turn.conversationId,
+            approvalId: approval.id,
+            decision: "approve",
+            expectedVersion: approval.version,
+            actionDigest: approval.actionDigest,
+          }),
+          { capabilities: [], approvalCapabilities: [CONDITIONAL], canApprove: true },
+        );
+        // The Console takes the eligibility away right after it approved, before the call wakes.
+        await call(req("renew", { conversationId: turn.conversationId }), {
+          capabilities: [],
+          approvalCapabilities: stillCovered ? [CONDITIONAL] : [],
+          canApprove: true,
+        });
+        const landedInTime = !settled;
+        const outcome = authorizeRow(await waiting);
+        endTurn(turn.turnId);
+        if (landedInTime) result = { decision: decision.ok ? "ok" : decision.error, waiting: outcome };
+      }
+      expect(result).not.toBeNull();
+      rows[`decided-then-revoked|stillCovered=${stillCovered}`] = result;
+    }
+    record("decided-then-revoked", rows);
+  }, 120_000);
+});
+
 /** The three tests write one fixture between them: each owns the rows whose key starts with its own name. */
-function record(owned: "allowed" | "authorize" | "decide", rows: Record<string, unknown>) {
+function record(owned: "allowed" | "authorize" | "decide" | "decided-then-revoked", rows: Record<string, unknown>) {
   const existing = existsSync(GOLDEN_PATH)
     ? (JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as Record<string, unknown>)
     : {};
