@@ -64,6 +64,20 @@
   from a scanned file is kept. A BOM is dropped. A bare value followed by a
   tab (`x = 1<TAB># note`) is read, not refused. A line the scan cannot place
   fails closed (`src/runtime/codex-mcp-isolation.test.ts`).
+- An installed plugin whose `.mcp.json` or manifest declares servers gets one
+  `-c plugins.<plugin>@<marketplace>.enabled=false`; a plugin without servers
+  gets none; an unreadable manifest counts as declaring; a dotted plugin id
+  fails closed; installing such a plugin changes the plan's signature
+  (`src/runtime/codex-mcp-isolation.test.ts`, "Codex plugins that ship MCP
+  servers").
+- A real app-server process (fake, over stdio) that reports a plugin server as
+  connected ends the session with one `turn.failed` (`recoverable: false`, code
+  `RUNTIME_CODEX_MCP_ISOLATION`, the server's name and `ravi mcp import` in the
+  message and action), sends no `turn/start`, and was launched with the
+  plugin's `-c plugins...enabled=false` (`src/runtime/codex-provider.test.ts`,
+  "turns off a Codex plugin that ships MCP servers..."). Mutants: dropping the
+  plugin override, the typed-failure branch, `recoverable: false`, the
+  unreadable-manifest rule or the id check each fail a test.
 - `mcpServerStatus/list` reporting a server that is not disabled aborts the
   session with an error that names it and `ravi mcp import`, and no
   `turn/start` is sent; an empty answer or all-disabled entries pass; an error
