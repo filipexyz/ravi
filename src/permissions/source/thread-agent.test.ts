@@ -54,6 +54,15 @@ describe("threadAgentWithinCaller", () => {
     expect(threadAgentWithinCaller(caller, "reviewer", [...agent]).within).toBe(within);
   });
 
+  it("refuses an admin agent when a caller deny of any type reaches its global grant, whatever deny the agent has", () => {
+    const caller = [cap("admin", "system", "*"), cap("deny_execute", "*", "git")];
+    const agent = [cap("admin", "system", "*"), cap("deny_execute", "system", "git")];
+    expect(threadAgentWithinCaller(caller, "reviewer", agent)).toEqual({
+      within: false,
+      missing: [cap("admin", "system", "*")],
+    });
+  });
+
   it("lists the grant a caller deny reaches, even when the agent carries a similar deny", () => {
     const caller = [cap("execute", "executable", "*"), cap("deny_execute", "executable", "git")];
     const result = threadAgentWithinCaller(caller, "reviewer", [...wildcard, cap("deny_execute", "executable", "git")]);
