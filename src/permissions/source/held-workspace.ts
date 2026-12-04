@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { RaviAppManifestRecord } from "../../apps/types.js";
 import { dbGetAgent, dbGetContext, type ContextRecord } from "../../router/router-db.js";
-import { isTurnHeldBelowAgent } from "../actor-limit.js";
+import { isTurnHeldBelowAgent } from "./hold.js";
 
 function realDir(path: string): string | null {
   try {
