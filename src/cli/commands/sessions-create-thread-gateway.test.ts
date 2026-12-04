@@ -447,6 +447,54 @@ describe("create-thread --agent", () => {
     expect(plainAdmin.body.child).toMatchObject({ agentId: "full" });
   });
 
+  it("skips the ceiling only for the operator's terminal (no agent, no context); a context never skips it", async () => {
+    createReviewerAgents();
+    dbCreateAgent({ id: "full", cwd: "/tmp/full" });
+    dbUpdateAgent("full", {
+      defaults: {
+        runtimePermissions: {
+          profile: "explicit-only",
+          capabilities: [{ permission: "execute", objectType: "group", objectId: "*" }],
+        },
+      },
+    });
+    const commands = new SessionCommands() as unknown as {
+      queueThread(input: { message: string; sessionOverride: string; childAgent: string }): Promise<{
+        payload: { requestId: string };
+      } | null>;
+    };
+    // The operator's terminal: no agent and no context, operator authority. Nothing to compare: it opens the thread.
+    // (A shell inside an agent turn carries RAVI_AGENT_ID and friends: clear them, as the operator's terminal is.)
+    const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("RAVI_")));
+    for (const key of Object.keys(saved)) {
+      if (key !== "RAVI_STATE_DIR") delete process.env[key];
+    }
+    let operator: { payload: { requestId: string } } | null;
+    try {
+      operator = await commands.queueThread({
+        message: "Push it from the terminal",
+        sessionOverride: "main-slack",
+        childAgent: "full",
+      });
+    } finally {
+      Object.assign(process.env, saved);
+    }
+    expect(operator?.payload.requestId).toBeString();
+    expect(count("slack_thread_lifecycle")).toBe(1);
+    // Through the gateway there is always a context: an empty one covers nothing and is refused.
+    const empty = await createThread(
+      { message: "Push it, empty", agent: "full" },
+      {
+        ...context,
+        capabilities: [
+          { permission: "admin", objectType: "system", objectId: "*", source: "test" },
+          { permission: "deny_execute", objectType: "group", objectId: "agents", source: "test" },
+        ],
+      },
+    );
+    expect(empty.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_EXCEEDS_CALLER" } });
+  });
+
   it("refuses an agent the caller can see and covers but cannot change (view without modify agent:X)", async () => {
     createReviewerAgents();
     // Same capabilities, same visibility: only `modify agent:reviewer` is missing. The child would take the
@@ -623,7 +671,13 @@ describe("create-thread --agent", () => {
   it("refuses --clean-context together with --agent; each alone still works", async () => {
     createReviewerAgents();
     const both = await createThread({ message: "Review the PR", agent: "reviewer", cleanContext: true });
-    expect(both.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_OPTIONS_CONFLICT" } });
+    // A usage error, not a failure: exit 2.
+    expect(both.body).toMatchObject({
+      success: false,
+      error: { code: "THREAD_AGENT_OPTIONS_CONFLICT" },
+      exitCode: 2,
+      outcome: "usage_error",
+    });
     expect(both.body.error.message).toContain("--clean-context and --agent cannot be used together");
     expect(count("slack_thread_lifecycle")).toBe(0);
     const clean = await createThread({ message: "Review the PR", cleanContext: true });

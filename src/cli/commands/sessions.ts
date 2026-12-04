@@ -275,8 +275,10 @@ import {
   canAccessResource,
   canViewAgent,
   filterAccessibleSessions,
+  isLocalOperatorScope,
   type ScopeContext,
 } from "../../permissions/scope.js";
+import { materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
 import { formatInspectionSection, printInspectionBlock, printInspectionField } from "../inspection-output.js";
 import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../../permissions/source/hold.js";
 import { requestReply } from "../../utils/request-reply.js";
@@ -658,11 +660,14 @@ function threadChildAgentRefusal(
     const access = threadChildAgentAccessRefusal(agentId, scopeCtx);
     if (access) return access;
   }
-  // The ceiling applies to every caller with a context, `admin:system:*` included: an admin turn with a narrow deny
-  // (`deny_execute:executable:git`) must not get, through a thread, an agent without it. Only a caller without any
-  // context (the operator's terminal, the daemon) has nothing to compare and skips it.
-  if (!context) return null;
-  const { within, missing } = threadAgentWithinCaller(context.capabilities ?? [], agentId);
+  // The ceiling applies to every caller but the verified local operator (the operator's terminal: no agent, no
+  // context, operator authority), `admin:system:*` included: an admin turn with a narrow deny
+  // (`deny_execute:executable:git`) must not get, through a thread, an agent without it. A caller named only by its
+  // agent (no context) is compared with that agent's capabilities; with neither, nothing covers the agent.
+  if (isLocalOperatorScope(scopeCtx) && !isScopeEnforced(scopeCtx)) return null;
+  const callerCapabilities =
+    context?.capabilities ?? (scopeCtx.agentId ? materializeSubjectCapabilities("agent", scopeCtx.agentId) : []);
+  const { within, missing } = threadAgentWithinCaller(callerCapabilities, agentId);
   if (!within) {
     const shown = missing
       .slice(0, 5)
