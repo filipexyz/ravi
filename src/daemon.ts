@@ -40,10 +40,12 @@ import {
   dbListEligibleDaemonRestartSessionSnapshots,
   dbMarkDaemonRestartResumeDelivered,
   dbUpsertDaemonRestartEpoch,
+  getDb,
   type DaemonRestartSessionSnapshotRecord,
 } from "./router/router-db.js";
 import { getMainSession, getSession, getSessionByName } from "./router/sessions.js";
 import { closeAllRaviDbs } from "./db/close-all.js";
+import { startPlannerStatsRefresh } from "./db/planner-stats.js";
 import { daemonEventLoopLagOptions } from "./utils/event-loop-lag-log.js";
 import { startHeartbeatRunner, stopHeartbeatRunner } from "./heartbeat/index.js";
 import { startCronRunner, stopCronRunner } from "./cron/index.js";
@@ -276,6 +278,7 @@ process.on("unhandledRejection", (reason, promise) => {
 });
 
 let humanBridge: { stop(): Promise<void> } | null = null;
+let stopPlannerStatsRefresh: (() => void) | null = null;
 let bot: RaviBot | null = null;
 let gateway: ReturnType<typeof createGateway> | null = null;
 let handoffPullRequestListener: { stop(): Promise<void> } | null = null;
@@ -300,6 +303,7 @@ async function shutdown(signal: string, exitCode = 0) {
 
   log.info(`Received ${signal}, shutting down...`, { pid: process.pid });
   stopEventLoopLagMonitor?.();
+  stopPlannerStatsRefresh?.();
 
   // Global shutdown guard — force exit if graceful shutdown hangs
   const shutdownTimeout = setTimeout(() => {
@@ -567,6 +571,17 @@ export async function startDaemon() {
     log.warn("Could not record process boot identity; runtime alignment will remain unverified");
   tightenStateDirAtBoot();
   await (await import("./db/runtime-state.js")).initializeRuntimeState();
+  // A new index without planner statistics hijacked the hot session_events lookups (04/12): refresh them at boot
+  // and every few hours, sampled so it never scans a table.
+  stopPlannerStatsRefresh = startPlannerStatsRefresh({
+    getDb: () => getDb(),
+    onRefreshed: (refresh) => log.info("Planner statistics refreshed", { ms: refresh.ms }),
+    onSkipped: (skip) =>
+      log.info("Planner statistics refresh skipped: another connection is writing; the next tick tries again", {
+        ms: skip.ms,
+      }),
+    onFailed: (error) => log.warn("Could not refresh the planner statistics; the next tick tries again", { error }),
+  });
   // Before any gateway listens: a shell cron key whose issuing process is gone
   // must not be usable against this daemon.
   revokeOrphanedShellCronKeysAtBoot();
