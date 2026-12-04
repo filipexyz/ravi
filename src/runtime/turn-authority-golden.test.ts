@@ -18,6 +18,9 @@ import { dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { capabilitySetHash } from "../permissions/source/canonical.js";
+import { getLocalPermissionSource, resetLocalPermissionSourceForTests } from "../permissions/source/local-default.js";
+import { summarizeTurnPermissionDecision } from "../permissions/source/turn-decision-trace.js";
 import { buildRuntimeRequestContext } from "./runtime-request-context.js";
 
 const GOLDEN_PATH = join(import.meta.dir, "fixtures", "turn-authority.golden.json");
@@ -244,5 +247,57 @@ describe("the authority a direct human turn is issued (golden)", () => {
     }
     expect(existsSync(GOLDEN_PATH)).toBe(true);
     expect(text).toBe(readFileSync(GOLDEN_PATH, "utf8"));
+  });
+
+  function buildTurn(name: string, prompt: RuntimeLaunchPrompt) {
+    const sessionKey = `agent:${agent.id}:golden:${name}`;
+    const sessionName = `golden-${name}`;
+    getOrCreateSession(sessionKey, agent.id, agent.cwd, { name: sessionName });
+    return buildRuntimeRequestContext({
+      dbSessionKey: sessionKey,
+      sessionName,
+      sessionCwd: agent.cwd,
+      agent,
+      prompt,
+      runtimeProviderId: "codex",
+      model: "gpt-5",
+      runtimeResolution,
+      resolvedSource: prompt.source,
+    }).runtimeContext;
+  }
+
+  it("a direct human turn is exactly one question to the permission source, and the trace hash is the issued context's", () => {
+    resetLocalPermissionSourceForTests();
+    const chat = groupChat("120363400000009101@g.us", "One read");
+    const ana = createContact({ phone: "5511900009101", name: "Ana", status: "allowed" });
+    const reads = () => getLocalPermissionSource().status().reads;
+
+    const before = reads();
+    const context = buildTurn("one-read", promptInChat(ana.id, chat));
+    expect(reads()).toBe(before + 1);
+    expect(summarizeTurnPermissionDecision(context, { origin: "human" }).hash).toBe(
+      capabilitySetHash(context.capabilities),
+    );
+    // The same person asked about with ids alone (the replay, `permissions show`) is the same set.
+    const replayed = getLocalPermissionSource().decide({
+      kind: "person-turn",
+      agentId: agent.id,
+      contactId: ana.id,
+      chatId: chat.id,
+      channel: chat.channel,
+      accountId: chat.instanceId,
+    });
+    expect(replayed.hash).toBe(capabilitySetHash(context.capabilities));
+    resetLocalPermissionSourceForTests();
+  });
+
+  it("a turn that is not a direct human turn does not go through the source yet", () => {
+    resetLocalPermissionSourceForTests();
+    const reads = () => getLocalPermissionSource().status().reads;
+    const before = reads();
+    // No contact, no chat: a turn with no person (here a bare launch) is still derived by the runtime.
+    buildTurn("not-direct", { prompt: "no person" });
+    expect(reads()).toBe(before);
+    resetLocalPermissionSourceForTests();
   });
 });

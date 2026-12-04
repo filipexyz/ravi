@@ -142,6 +142,27 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   through `idx_session_events_permission_replay` (`event_type`, `timestamp`), which the replay queries pin with `INDEXED BY`. A payload that cannot be parsed raises. Turns of a job, a relay or an
   overlay are not compared (their marks are not built by the person-turn calculation).
 
+## The turn (direct human turns, PR 1b-i)
+
+- The authority a direct human turn is issued is the permission source's answer to a `person-turn` question that carries
+  the turn itself (`turn`, opaque to the source: its prompt, source and session). The wired calculation
+  (`deriveTurnAuthority`, in the runtime) derives capabilities, the agent ceiling and the metadata the context is issued
+  with in one pass, and the runtime's `deriveRuntimeContextForPrompt` uses that answer for the turn: the source
+  decides and the context records what it decided. Without `turn` (the authority parity report, `permissions show`, the
+  replay) the same calculation runs for a direct turn of that person built from ids alone.
+- A direct human turn is the host-stamped kind (`isDirectHumanTurn`: a resolved contact on a chat, no relay, job,
+  observation, bridge or human-request caller). Every other kind of turn (job, relay, cron, trigger, observation, task,
+  bridge, app hook) is still derived in the runtime and moves behind the source one kind at a time, each deleting its
+  old path; so is a human turn with no chat, which the source cannot be asked about with ids.
+- `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
+  authority mode, counts), so it can never disagree with them.
+- Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the
+  metadata of eight fixtures (no grant, profile grant, someone else governs the chat, blocked contact, unknown
+  contact, installation owner, task barrier, full-access agent), taken from the code before this change; a byte of
+  difference is a change of the power a person's turn runs with and is never fixed by editing the fixture. The same test
+  counts exactly one read of the source per direct human turn and none for a turn that is not, and proves the trace hash
+  is the hash of the issued context. A source that returned another set fails the golden (mutant).
+
 ## Gateway checks (media send, Knowledge, mailbox, calendar)
 
 - `PermissionSource.decide` answers `snapshot-any`: "does this capability snapshot allow any of these candidates?" The

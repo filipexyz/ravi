@@ -54,12 +54,12 @@ import { pickRuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import {
   APP_HOOK_TURN_AUTHORITY_TTL_MS,
   buildRuntimeRequestContext,
-  contactTurnAuthority,
   issueTurnAuthorityForAppHook,
   refreshRuntimeRequestContextForTurn,
   turnRunsBelowAgentExecution,
   startActiveRuntimeRequestContextLease,
 } from "./runtime-request-context.js";
+import { getLocalPermissionSource } from "../permissions/source/local-default.js";
 import { getRuntimeToolAccessMode } from "./host-services.js";
 import { resolveRuntimePromptSource } from "./runtime-request-builder.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin, buildSignalTurnOrigin } from "./turn-origin.js";
@@ -1160,13 +1160,15 @@ describe("runtime request context authority", () => {
       resolvedSource: prompt.source,
     });
 
-    const parity = contactTurnAuthority({
+    const parityDecision = getLocalPermissionSource().decide({
+      kind: "person-turn",
       agentId: agent.id,
       contactId: contact.id,
       chatId: "chat_group_1",
       channel: "whatsapp",
       accountId: "main",
     });
+    const parity = { today: [...parityDecision.capabilities], ceiling: [...parityDecision.ceiling] };
     const keys = (capabilities: { permission: string; objectType: string; objectId: string }[]) =>
       capabilities.map((entry) => `${entry.permission}:${entry.objectType}:${entry.objectId}`).sort();
     expect(keys(parity.today)).toEqual(keys(runtimeContext.capabilities));
