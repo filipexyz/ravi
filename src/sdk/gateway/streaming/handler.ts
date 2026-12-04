@@ -72,8 +72,8 @@ export async function handleStreamingRequest(
     );
   } catch (error) {
     if (!(error instanceof PermissionSourceError)) throw error;
-    // The attempt reaches the stream audit trail with its own reason. It is not a permission denial (nothing was
-    // denied), so it is not recorded as one.
+    // The attempt reaches the stream audit trail under the `denied` event type (there is no `unavailable` one yet) with
+    // its own reason. It is not a permission denial (nothing was denied), so it is not written to the denials table.
     await emitStreamAudit(
       buildAuditEvent(
         "sdk.gateway.stream.denied",

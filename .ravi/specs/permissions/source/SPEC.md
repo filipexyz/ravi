@@ -270,7 +270,9 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - The checks that open something (the hook key, the router's public form, the Omie host) ask
   `askResourceSourceOrRefuse`: a source that cannot answer is a NO there, logged with the permission and the object type.
   The ones that answer a person ask `askResourceSource` and say the authority was unavailable: `context check`, and the stream, which opens with a 503 `AUTHORITY_UNAVAILABLE` and the attempt reaches the
-  stream audit trail with the reason `authority_unavailable` (not recorded as a permission denial: nothing was denied), and
+  stream audit trail under the event type `sdk.gateway.stream.denied` with the reason `authority_unavailable` (the type has
+  no `unavailable` sibling yet, so a consumer that counts denials by type must read the reason; it is NOT written to the
+  permission-denials table, because nothing was denied), and
   an open stream closes with the reason `authority_unavailable`, not `permission_revoked`. A malformed question
   (`ACCESS_QUERY_INVALID`, never transient) is a 500 that says not to retry when the stream opens, and closes an open
   stream on the recheck; both carry the reason `authority_query_invalid`.

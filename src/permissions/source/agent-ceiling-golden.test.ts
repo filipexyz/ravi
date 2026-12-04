@@ -37,19 +37,20 @@ const CAPABILITY_SETS: ReadonlyArray<{ name: string; capabilities: Entry[] }> = 
 
 const PROFILES: ReadonlyArray<string | undefined> = [undefined, "explicit-only"];
 
-function expandsRows(): Record<string, boolean> {
+function expandsRows(prefix: string): Record<string, boolean> {
   const rows: Record<string, boolean> = {};
   for (const profile of PROFILES)
     for (const before of CAPABILITY_SETS)
       for (const after of CAPABILITY_SETS)
-        rows[`expands|${profile ?? "no-profile"}|${before.name}|${after.name}`] = expandsRuntimePermissionAuthority(
-          { ...(profile ? { profile } : {}), capabilities: before.capabilities } as never,
-          { ...(profile ? { profile } : {}), capabilities: after.capabilities } as never,
-        );
-  rows["expands|before-null|tool-search"] = expandsRuntimePermissionAuthority(null, {
+        rows[`${prefix}expands|${profile ?? "no-profile"}|${before.name}|${after.name}`] =
+          expandsRuntimePermissionAuthority(
+            { ...(profile ? { profile } : {}), capabilities: before.capabilities } as never,
+            { ...(profile ? { profile } : {}), capabilities: after.capabilities } as never,
+          );
+  rows[`${prefix}expands|before-null|tool-search`] = expandsRuntimePermissionAuthority(null, {
     capabilities: ["use:tool:ToolSearch"],
   } as never);
-  rows["expands|after-null"] = expandsRuntimePermissionAuthority(
+  rows[`${prefix}expands|after-null`] = expandsRuntimePermissionAuthority(
     { capabilities: ["use:tool:ToolSearch"] } as never,
     null,
   );
@@ -108,13 +109,14 @@ describe("agent-side capability decisions (golden)", () => {
     for (const [chain, value] of [
       ["default", null],
       ["unknown-provider", "no-such-provider"],
+      ["external-authority-only", "external-authority"],
     ] as const) {
       if (value === null) dbDeleteSetting(PERMISSION_PROVIDER_IDS_SETTING);
       else dbSetSetting(PERMISSION_PROVIDER_IDS_SETTING, value);
       const prefix = chain === "default" ? "" : `chain=${chain}|`;
-      Object.assign(rows, visibilityRows(prefix));
-      // The edit check reads the snapshot and nothing else: it is the same under any chain.
-      if (chain === "default") Object.assign(rows, expandsRows());
+      // The doctor check is judged by the chain; the edit check by the snapshot alone. Both run under every chain, so
+      // moving either to the other kind of question changes a row here (a chain that denies everything would show it).
+      Object.assign(rows, visibilityRows(prefix), expandsRows(prefix));
     }
     dbDeleteSetting(PERMISSION_PROVIDER_IDS_SETTING);
     if (process.env.UPDATE_GOLDEN === "1") writeFileSync(GOLDEN_PATH, `${JSON.stringify(rows, null, 2)}\n`);
