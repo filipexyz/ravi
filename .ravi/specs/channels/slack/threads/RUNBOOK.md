@@ -34,6 +34,7 @@
   idempotency key and lifecycle first-prompt timestamp.
 - If close cannot find the lifecycle, confirm the child session has a Slack
   thread binding and a `last_thread_id`.
+- If the daemon log shows `THREAD_ATTENTION_AUTHORITY_UNAVAILABLE` (`Slack thread attention notice settled without publishing`), the thread's latest turn has no readable authority (usually its `adapter.request` was pruned by retention), so the parent was not told about it. Read `gap` and `nextStep` in the log line; for an abandoned thread run the `ravi sessions close-thread --session <child> --return "<result>"` it names. A new turn in the thread is notified normally.
 
 ## Useful Checks
 

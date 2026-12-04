@@ -22,7 +22,12 @@ import { getSessionTurn, recordSessionEvent, upsertSessionTurn } from "../../ses
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { recordDeliveryTrace } from "../../session-trace/channel-trace.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
-import { listSlackThreadsForSession, reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
+import {
+  listSlackThreadsForSession,
+  observedTurnCallerContextId,
+  reconcileSlackThreadLifecycle,
+  ThreadAttentionAuthorityUnavailableError,
+} from "./thread-lifecycle.js";
 import { closeSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import { getThreadTurnHealth } from "./thread-turn-health-store.js";
 import {
@@ -246,6 +251,104 @@ describe("thread turn health reconciliation", () => {
       expect(publishPrompt).not.toHaveBeenCalled();
     });
   }
+
+  const expectedGap = {
+    missing: "caller_missing",
+    unknown: "caller_missing",
+    "other-session": "caller_mismatch",
+    "wrong-agent": "caller_mismatch",
+    "wrong-kind": "caller_mismatch",
+    ambiguous: "request_ambiguous",
+    pruned: "request_missing",
+    "other-request-session": "request_other_session",
+  } as const;
+  for (const binding of Object.keys(expectedGap) as Array<keyof typeof expectedGap>) {
+    it(`names the authority gap, its cause and the next step: ${binding}`, () => {
+      if (binding === "wrong-agent") dbCreateAgent({ id: "other-agent", cwd: "/tmp/ravi" });
+      const contextId =
+        binding === "missing"
+          ? null
+          : binding === "unknown"
+            ? "ctx_missing"
+            : createRuntimeContext({
+                kind: binding === "wrong-kind" ? "runtime" : "turn-runtime",
+                agentId: binding === "wrong-agent" ? "other-agent" : "main",
+                sessionKey: binding === "other-session" ? parentKey : childKey,
+                capabilities: [],
+              }).contextId;
+      getDb()
+        .prepare("UPDATE session_events SET payload_json = ? WHERE turn_id = ? AND event_type = 'adapter.request'")
+        .run(JSON.stringify({ context_id: contextId }), turnId);
+      if (binding === "ambiguous") event("adapter.request", startedAt + 1, { context_id: contextId });
+      if (binding === "pruned")
+        getDb().prepare("DELETE FROM session_events WHERE turn_id = ? AND event_type = 'adapter.request'").run(turnId);
+      if (binding === "other-request-session")
+        getDb()
+          .prepare("UPDATE session_events SET session_key = ? WHERE turn_id = ? AND event_type = 'adapter.request'")
+          .run(parentKey, turnId);
+      let thrown: unknown;
+      try {
+        observedTurnCallerContextId(childKey, turnId);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(ThreadAttentionAuthorityUnavailableError);
+      const error = thrown as ThreadAttentionAuthorityUnavailableError;
+      expect(error.code).toBe("THREAD_ATTENTION_AUTHORITY_UNAVAILABLE");
+      expect(error.gap).toBe(expectedGap[binding]);
+      expect(error.retryable).toBe(false);
+      expect(error.turnId).toBe(turnId);
+      expect(error.message).toContain(expectedGap[binding]);
+      expect(error.nextStep).toContain(`ravi sessions close-thread --session ${childName}`);
+      expect(error.nextStep.length).toBeGreaterThan(`ravi sessions close-thread --session ${childName}`.length + 20);
+    });
+  }
+
+  it("names a vanished child session as its own gap", () => {
+    let thrown: unknown;
+    try {
+      observedTurnCallerContextId("health-parent:thread:gone", turnId);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ThreadAttentionAuthorityUnavailableError);
+    expect((thrown as ThreadAttentionAuthorityUnavailableError).gap).toBe("session_missing");
+    expect((thrown as ThreadAttentionAuthorityUnavailableError).nextStep).toContain(
+      "ravi sessions close-thread --session health-parent:thread:gone",
+    );
+  });
+
+  it("republishes a frozen notice under its frozen authority after the turn's evidence was pruned", async () => {
+    terminal("complete", "incomplete");
+    publishPrompt.mockImplementationOnce(async () => {
+      throw new Error("broker down");
+    });
+    const first = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => now,
+    });
+    expect(first.failures).toBe(1);
+    const frozen = publishPrompt.mock.calls[0]?.[1] as { _turnOrigin?: { callerContextId?: string } };
+    expect(frozen._turnOrigin?.callerContextId).toBeTruthy();
+    // Retention prunes the turn's request before the retry.
+    getDb().prepare("DELETE FROM session_events WHERE turn_id = ? AND event_type = 'adapter.request'").run(turnId);
+    now += 6 * 60_000;
+    await tick();
+    expect(publishPrompt).toHaveBeenCalledTimes(2);
+    expect(publishPrompt.mock.calls[1]?.[1]).toEqual(publishPrompt.mock.calls[0]?.[1]);
+    // The parent's runtime admits it: the next passes neither fail nor publish again.
+    await admitThreadAttention(
+      parentKey,
+      publishPrompt.mock.calls[1]?.[1] as unknown as RuntimeLaunchPrompt,
+      async () => {},
+    );
+    now += 60_000;
+    await tick();
+    now += 60_000;
+    await tick();
+    expect(publishPrompt).toHaveBeenCalledTimes(2);
+  });
 
   it("still tells the parent about the thread's next turn after an earlier turn's notice was settled", async () => {
     getDb().prepare("DELETE FROM session_events WHERE turn_id = ? AND event_type = 'adapter.request'").run(turnId);

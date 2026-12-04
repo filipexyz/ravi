@@ -21,7 +21,7 @@ import { publishChannelSessionPrompt } from "../session-prompt.js";
 import { bindChildRunSession, isChildRunSurfaceRef, markChildRunLaunched } from "../../automation/child-runs.js";
 import { handOffClosingThreadFollows } from "../../triggers/follow-owner.js";
 import { clearTriggersRefreshPending, markTriggersRefreshPending } from "../../triggers/refresh-intent.js";
-import { prepareThreadAttentionNotice } from "./thread-attention-admission.js";
+import { frozenThreadAttentionCallerContextId, prepareThreadAttentionNotice } from "./thread-attention-admission.js";
 import { publishChannelOutboundJobDurably } from "../outbound-publish-outbox.js";
 import { buildChannelChatActionJob, buildChannelTextOutboundJob, type ChannelOutboundJob } from "../outbound-stream.js";
 import { describeThreadOutcomeForPeople, type ThreadTurnOutcome } from "../../threads/outcome.js";
@@ -574,9 +574,26 @@ const AUTHORITY_GAP_CAUSE: Record<ThreadAttentionAuthorityGap, string> = {
   session_missing: "the thread's child session no longer exists",
 };
 
-/** Resolve authority from this physical attempt, never the session's later active context. */
-function observedTurnCallerContextId(childSessionKey: string, turnId: string): string {
+function authorityUnavailable(
+  childSessionKey: string,
+  turnId: string,
+  gap: ThreadAttentionAuthorityGap,
+): ThreadAttentionAuthorityUnavailableError {
+  const thread = getSession(childSessionKey)?.name ?? childSessionKey;
+  return new ThreadAttentionAuthorityUnavailableError(
+    turnId,
+    gap,
+    `${AUTHORITY_GAP_CAUSE[gap]}. The parent is not told about this turn; if the thread is abandoned, close it with: ravi sessions close-thread --session ${shellArg(thread)} --return "<result>"`,
+  );
+}
+
+/**
+ * Resolve authority from this physical attempt, never the session's later active context.
+ * Exported for the gap contract tests; the reconciler is its only production reader.
+ */
+export function observedTurnCallerContextId(childSessionKey: string, turnId: string): string {
   const child = getSession(childSessionKey);
+  if (!child) throw authorityUnavailable(childSessionKey, turnId, "session_missing");
   const requests = getDb()
     .prepare(`
       SELECT session_key, json_extract(payload_json, '$.context_id') AS context_id
@@ -584,31 +601,15 @@ function observedTurnCallerContextId(childSessionKey: string, turnId: string): s
       ORDER BY seq ASC, id ASC LIMIT 2
     `)
     .all(turnId) as Array<{ session_key: string; context_id: unknown }>;
-  const request = requests.length === 1 ? requests[0] : undefined;
-  const caller = typeof request?.context_id === "string" ? dbGetContext(request.context_id) : null;
-  const gap: ThreadAttentionAuthorityGap | null = !child
-    ? "session_missing"
-    : requests.length === 0
-      ? "request_missing"
-      : requests.length > 1
-        ? "request_ambiguous"
-        : request?.session_key !== childSessionKey
-          ? "request_other_session"
-          : !caller
-            ? "caller_missing"
-            : caller.kind !== "turn-runtime" ||
-                caller.sessionKey !== childSessionKey ||
-                caller.agentId !== child.agentId
-              ? "caller_mismatch"
-              : null;
-  if (gap || !caller) {
-    const reason = gap ?? "caller_missing";
-    throw new ThreadAttentionAuthorityUnavailableError(
-      turnId,
-      reason,
-      `${AUTHORITY_GAP_CAUSE[reason]}. The parent is not told about this turn; if the thread is abandoned, close it with: ravi sessions close-thread --session ${shellArg(getSession(childSessionKey)?.name ?? childSessionKey)} --return "<result>"`,
-    );
-  }
+  if (requests.length === 0) throw authorityUnavailable(childSessionKey, turnId, "request_missing");
+  if (requests.length > 1) throw authorityUnavailable(childSessionKey, turnId, "request_ambiguous");
+  const request = requests[0]!;
+  if (request.session_key !== childSessionKey)
+    throw authorityUnavailable(childSessionKey, turnId, "request_other_session");
+  const caller = typeof request.context_id === "string" ? dbGetContext(request.context_id) : null;
+  if (!caller) throw authorityUnavailable(childSessionKey, turnId, "caller_missing");
+  if (caller.kind !== "turn-runtime" || caller.sessionKey !== childSessionKey || caller.agentId !== child.agentId)
+    throw authorityUnavailable(childSessionKey, turnId, "caller_mismatch");
   // A completed turn's revoked key still identifies its historical narrowing snapshot.
   // The existing relay resolver also applies later permission-profile revocations.
   return caller.contextId;
@@ -694,7 +695,11 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
           sessionName: parent.name ?? parent.sessionKey,
           action: "session.return",
           principal: resolveChannelLifecyclePrincipal("session.return", record.childSessionKey),
-          callerContextId: observedTurnCallerContextId(record.childSessionKey, health.turnId),
+          // A notice frozen by an earlier pass already carries the authority it was prepared under; republishing it
+          // must not need the turn's evidence again (session_events retention may have pruned it since).
+          callerContextId:
+            frozenThreadAttentionCallerContextId(requestId, health.turnId) ??
+            observedTurnCallerContextId(record.childSessionKey, health.turnId),
           payload: {
             prompt: buildSlackThreadParentNotice(record, "precisa de atenção.", "Estado", description),
             _agentId: parent.agentId,
