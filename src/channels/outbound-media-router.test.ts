@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import type { ChannelConfig, InstanceConfig } from "../router/router-db.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import type { OutboundAccountConfig } from "./account-resolution.js";
@@ -491,4 +492,24 @@ describe("describeNativeMediaPublish (N3)", () => {
     expect(describeNativeMediaPublish({ ok: true, disposition: "suppressed" } as never)).toBe("suppressed");
     expect(describeNativeMediaPublish({ ok: false, error: new Error("queue down") } as never)).toBe("pending");
   });
+});
+
+describe("a named pipe never parks the staged media resolver", () => {
+  it("refuses a FIFO as the staging root without blocking (real mkfifo, child process with a hard timeout)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-staging-fifo-"));
+    try {
+      const pipe = join(dir, "root");
+      makeFifo(pipe);
+      const result = probeInChild(
+        `import { resolveStagedOutboundMedia } from "./src/channels/outbound-media-staging.ts";
+try { resolveStagedOutboundMedia({ stagedRef: "a".repeat(64) + "-" + "b".repeat(32), sha256: "a".repeat(64), size: 1, root: process.env.PIPE! }); console.log("resolved"); }
+catch (e) { console.log((e as { code?: string }).code ?? "error"); }`,
+        { PIPE: pipe },
+      );
+      expect(result.blocked).toBe(false);
+      expect(result.stdout).not.toBe("resolved");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

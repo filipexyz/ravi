@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { which } from "bun";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextRecord } from "../router/router-db.js";
 import {
@@ -516,3 +518,22 @@ createInterface({input:process.stdin}).on('line', line => {
   for (const id of ["compound", "other", "trust", "file", "cwd", "turn"]) expect(rpc.results[id].decision).toBe("deny");
   expect(rpc.results.permissions.permissions).toEqual({});
 }, 20_000);
+
+describe("a named pipe never parks the app script input", () => {
+  it("refuses a FIFO named as the input folder without blocking (real mkfifo, child process with a hard timeout)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-input-fifo-"));
+    try {
+      makeFifo(join(dir, "pipe"));
+      const result = probeInChild(
+        `import { collectScriptInput } from "./src/apps/script-operation.ts";
+try { collectScriptInput(["--input", "pipe"], "--input", process.env.DIR!); console.log("accepted"); }
+catch (e) { console.log((e as { code?: string }).code ?? "error"); }`,
+        { DIR: dir },
+      );
+      expect(result.blocked).toBe(false);
+      expect(result.stdout).toBe("APP_SCRIPT_INPUT_INVALID");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
