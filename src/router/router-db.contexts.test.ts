@@ -12,6 +12,10 @@ import {
   dbRenewActiveContext,
   dbRevokeContextCascade,
   dbUpdateContextMetadata,
+  CONTEXT_PARENT_ID_EXPR,
+  CONTEXT_PROJECTION_SOURCE_EXPR,
+  dbListActiveActorProjections,
+  dbListChildContexts,
   closeRouterDb,
   getDb,
   getRaviDbPath,
@@ -489,5 +493,89 @@ describe("ensureCronOwnerExplicitMigration (legacy NULL cron owners)", () => {
       .get(CRON_OWNER_EXPLICIT_MIGRATION_KEY) as { value: string } | null;
     expect(marker).not.toBeNull();
     expect(JSON.parse(marker!.value)).toEqual({ jobIds: ["legacy-before-boot"] });
+  });
+});
+
+/**
+ * Revoking a context must not load the whole `contexts` table into the event
+ * loop. On 04/12 every turn end did (48k rows, 2-6 s of synchronous work each),
+ * the daemon event loop stalled for up to 27 s every few seconds and every
+ * session looked dead. The lineage walks go through two indexes now.
+ */
+describe("context lineage lookups use their indexes (04/12 event-loop stall)", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-context-lineage-index-");
+    dbCreateAgent({ id: AGENT_ID, cwd: "/tmp/context-storage-test" });
+    getOrCreateSession(SESSION_KEY, AGENT_ID, "/tmp/context-storage-test", { name: "context-storage-session" });
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  // The file fixture expires at 9_000; lineage lookups list only live contexts.
+  const live = (id: string, metadata?: Record<string, unknown>) =>
+    createContext(id, { expiresAt: Date.now() + 3_600_000, ...(metadata ? { metadata } : {}) });
+
+  function plan(sql: string, ...params: string[]): string {
+    const rows = getDb()
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all(...params) as Array<{ detail: string }>;
+    return rows.map((row) => row.detail).join(" | ");
+  }
+
+  it("the child lookup SEARCHes idx_contexts_parent (a scan of a partial index still walks every child row)", () => {
+    const detail = plan(`SELECT * FROM contexts WHERE ${CONTEXT_PARENT_ID_EXPR} = ?`, "ctx_x");
+    expect(detail).toMatch(/SEARCH contexts USING INDEX idx_contexts_parent \(/);
+  });
+
+  it("the actor projection lookup SEARCHes idx_contexts_projection_source", () => {
+    const detail = plan(`SELECT * FROM contexts WHERE ${CONTEXT_PROJECTION_SOURCE_EXPR} IN (?, ?)`, "ctx_a", "ctx_b");
+    expect(detail).toMatch(/SEARCH contexts USING INDEX idx_contexts_projection_source \(/);
+  });
+
+  it("lists direct children only, live by default and revoked on request", () => {
+    live("root");
+    live("a", { parentContextId: "root" });
+    live("b", { parentContextId: "root" });
+    live("grandchild", { parentContextId: "a" });
+    live("other", { parentContextId: "elsewhere" });
+
+    expect(
+      dbListChildContexts("root")
+        .map((ctx) => ctx.contextId)
+        .sort(),
+    ).toEqual(["a", "b"]);
+
+    dbRevokeContextCascade("b", { cascade: false });
+    expect(dbListChildContexts("root").map((ctx) => ctx.contextId)).toEqual(["a"]);
+    expect(
+      dbListChildContexts("root", { includeInactive: true })
+        .map((ctx) => ctx.contextId)
+        .sort(),
+    ).toEqual(["a", "b"]);
+  });
+
+  it("lists live actor projections by source and leaves revoked ones out", () => {
+    live("source");
+    live("projection", { actorProjection: { sourceContextId: "source" } });
+    live("revoked-projection", { actorProjection: { sourceContextId: "source" } });
+    dbRevokeContextCascade("revoked-projection", { cascade: false });
+
+    expect(dbListActiveActorProjections(["source"]).map((ctx) => ctx.contextId)).toEqual(["projection"]);
+    expect(dbListActiveActorProjections([])).toEqual([]);
+  });
+
+  it("one malformed metadata row breaks neither the lookup, the cascade nor the index build", () => {
+    live("root");
+    live("a", { parentContextId: "root" });
+    live("broken");
+    getDb().prepare("UPDATE contexts SET metadata_json = ? WHERE context_id = ?").run("{not json", "broken");
+
+    expect(dbListChildContexts("root").map((ctx) => ctx.contextId)).toEqual(["a"]);
+    const result = dbRevokeContextCascade("root");
+    expect(result.cascaded.map((ctx) => ctx.contextId)).toEqual(["a"]);
+    expect(() => getDb().exec("REINDEX idx_contexts_parent; REINDEX idx_contexts_projection_source")).not.toThrow();
   });
 });
