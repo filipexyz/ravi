@@ -23,6 +23,13 @@ export interface PersonTurnQuery {
   readonly chatId: string;
   readonly channel?: string;
   readonly accountId?: string;
+  /**
+   * The turn as the runtime holds it (its prompt, source and session), handed through to the calculation untouched. The
+   * source never reads it and knows no channel: only the wired calculation does. Present when the turn itself asks, so
+   * the answer is the authority that turn is issued; absent for a report or a replay, which ask about a person in a
+   * chat and get the answer for a direct turn of that person.
+   */
+  readonly turn?: unknown;
 }
 
 export interface CapabilityCandidate {
@@ -103,6 +110,12 @@ export interface AccessDecision {
   /** Hash of the canonical capability set: order, repeats and the `source` label do not change it. */
   readonly hash: string;
   readonly ceilingHash: string;
+  /**
+   * What the issuer of the turn's context records next to the capabilities (who acted, how the actor was resolved, the
+   * authority mode, the counts): metadata the calculation derives in the same pass, so it can never disagree with them.
+   * Null when the calculation yields none.
+   */
+  readonly issuance: { readonly metadata: Readonly<Record<string, unknown>> } | null;
   readonly decidedAt: number;
 }
 

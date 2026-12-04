@@ -1,6 +1,6 @@
 import { findContactsByTag } from "../../contacts.js";
 import { OWNER_CONTACT_TAG } from "../../knowledge/owner.js";
-import { contactTurnAuthority } from "../../runtime/runtime-request-context.js";
+import { deriveTurnAuthority } from "../../runtime/runtime-request-context.js";
 import { agentCan, canWithCapabilityContext, localOperatorCan } from "../provider-runtime.js";
 import { createLocalPermissionSource } from "./local.js";
 import type { PermissionSource } from "./types.js";
@@ -9,12 +9,12 @@ let instance: PermissionSource | null = null;
 
 /**
  * The local permission source wired to today's calculation: the capabilities a live turn of that person in that chat
- * gets (`contactTurnAuthority`), and the resource checks of the gateway. It lives apart from `local.ts` so the source itself has no path into the
+ * gets (`deriveTurnAuthority`), and the resource checks of the gateway. It lives apart from `local.ts` so the source itself has no path into the
  * runtime.
  */
 export function getLocalPermissionSource(): PermissionSource {
   instance ??= createLocalPermissionSource({
-    turnAuthority: contactTurnAuthority,
+    turnAuthority: deriveTurnAuthority,
     ownerContacts: () => findContactsByTag(OWNER_CONTACT_TAG),
     // The very functions the mailbox and calendar checks call today, so the answer is the same by construction.
     resourceAccess(subject, permission, objectType, objectId) {

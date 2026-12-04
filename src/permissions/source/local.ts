@@ -19,7 +19,7 @@ import {
 
 /**
  * What the local source asks of the rest of Ravi. The default wiring (`local-default.ts`) is the calculation a live
- * turn runs today (`contactTurnAuthority`, which the authority parity report already uses); tests inject their own.
+ * turn runs (`deriveTurnAuthority`, the same one the authority parity report asks); tests inject their own.
  * It is a dependency, not an import, so this module has no path into the runtime and never closes an import cycle.
  */
 export interface LocalPermissionSourceDeps {
@@ -27,9 +27,18 @@ export interface LocalPermissionSourceDeps {
    * The person-turn calculation. Absent in a source that only answers snapshot questions (`local-snapshot.ts`): a
    * person-turn question to it fails with `AUTHORITY_UNAVAILABLE`, never with an empty answer.
    */
-  turnAuthority?(input: { agentId: string; contactId: string; chatId: string; channel?: string; accountId?: string }): {
+  turnAuthority?(input: {
+    agentId: string;
+    contactId: string;
+    chatId: string;
+    channel?: string;
+    accountId?: string;
+    turn?: unknown;
+  }): {
     today: ContextCapability[];
     ceiling: ContextCapability[];
+    /** What the issuer records next to the capabilities, derived in the same pass. */
+    metadata?: Record<string, unknown>;
   };
   /**
    * The resource-access calculation: what the mailbox and calendar checks ask the permission provider chain today.
@@ -87,7 +96,7 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
           "This permission source has no person-turn calculation wired. Nothing was decided.",
         );
       }
-      let result: { today: ContextCapability[]; ceiling: ContextCapability[] };
+      let result: { today: ContextCapability[]; ceiling: ContextCapability[]; metadata?: Record<string, unknown> };
       try {
         result = turnAuthority({
           agentId: query.agentId,
@@ -95,6 +104,7 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
           chatId: query.chatId,
           ...(query.channel ? { channel: query.channel } : {}),
           ...(query.accountId ? { accountId: query.accountId } : {}),
+          ...(query.turn !== undefined ? { turn: query.turn } : {}),
         });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
@@ -124,6 +134,7 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
         sources: capabilitySources(result.today),
         hash: capabilitySetHash(result.today),
         ceilingHash: capabilitySetHash(result.ceiling),
+        issuance: result.metadata ? { metadata: result.metadata } : null,
         decidedAt,
       };
     }

@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["src/**", "!src/cli/commands/index.ts"]
+    "includes": ["src/**", "!src/cli/commands/index.ts", "!src/runtime/fixtures/turn-authority.golden.json"]
   },
   "formatter": {
     "enabled": true,
