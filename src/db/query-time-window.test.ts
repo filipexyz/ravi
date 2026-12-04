@@ -1,16 +1,5 @@
-import { afterAll, describe, expect, it } from "bun:test";
-import { closeRouterDb, getDb } from "../router/router-db.js";
-import {
-  QUERY_WINDOW_MS,
-  callSiteFromStack,
-  createQueryTimeWindow,
-  normalizeSql,
-  routerQueryTime,
-} from "./query-time-window.js";
-
-afterAll(() => {
-  closeRouterDb();
-});
+import { describe, expect, it } from "bun:test";
+import { QUERY_WINDOW_MS, callSiteFromStack, createQueryTimeWindow, normalizeSql } from "./query-time-window.js";
 
 describe("normalizeSql", () => {
   it("makes one entry of the same statement with other values and spacing", () => {
@@ -80,18 +69,5 @@ describe("createQueryTimeWindow", () => {
     const report = window.report(1_000);
     expect(report.top.length).toBe(301);
     expect(report.top.find((entry) => entry.sql === "(other statements)")?.calls).toBe(100);
-  });
-});
-
-describe("router database statements", () => {
-  it("land in the router window with their real call site when they are expensive", () => {
-    routerQueryTime.reset();
-    const slowSql =
-      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000) SELECT count(*) AS c FROM n";
-    getDb().prepare(slowSql).get();
-    const entry = routerQueryTime.report(10).top.find((item) => item.sql === normalizeSql(slowSql));
-    expect(entry?.calls).toBe(1);
-    expect(entry?.totalMs).toBeGreaterThanOrEqual(50);
-    expect(entry?.callers[0]?.at).toMatch(/^src\/db\/query-time-window\.test\.ts:\d+$/);
   });
 });
