@@ -27,6 +27,14 @@ const CAPABILITIES: ReadonlyArray<{ name: string; capabilities: Capability[] | u
     capabilities: [{ permission: "deny_execute", objectType: "executable", objectId: "*" }],
   },
   { name: "deny-admin-elsewhere", capabilities: [{ permission: "deny_admin", objectType: "system", objectId: "one" }] },
+  {
+    name: "deny-execute-elsewhere",
+    capabilities: [{ permission: "deny_execute", objectType: "executable", objectId: "one" }],
+  },
+  {
+    name: "deny-execute-on-system",
+    capabilities: [{ permission: "deny_execute", objectType: "system", objectId: "*" }],
+  },
 ];
 
 function answers(context: Parameters<typeof isTurnHeldBelowAgent>[0]) {
