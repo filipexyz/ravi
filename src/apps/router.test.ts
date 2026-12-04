@@ -27,6 +27,7 @@ import {
   runAppOperation,
 } from "./router.js";
 import { discoverAppManifests } from "./service.js";
+import { publicRoutingCapability } from "./router.js";
 import { commitChange, prepareLocalInstall, setExposure } from "./store/install.js";
 import { RaviAppError, type RaviAppRunResult } from "./types.js";
 
@@ -3242,5 +3243,39 @@ describe("apps run gateway wait", () => {
   it("waits long enough for slow app operations", () => {
     expect(APPS_RUN_REMOTE_TIMEOUT_MS).toBe(600_000);
     expect(APPS_RUN_REMOTE_TIMEOUT_MS).toBeGreaterThan(110_000);
+  });
+});
+
+describe("the public `apps run` form an invoker holds", () => {
+  const invoker = (capabilities: ContextCapability[]) =>
+    ({
+      contextId: "ctx_routing",
+      contextKey: "ctx_key_routing",
+      kind: "test-runtime",
+      agentId: "dev",
+      capabilities,
+      metadata: {},
+      createdAt: 0,
+    }) as ContextRecord;
+
+  it("is the form the invoker holds, in the order the gateway names them", () => {
+    expect(publicRoutingCapability(invoker([{ permission: "mutate", objectType: "apps", objectId: "run" }]))).toBe(
+      "mutate:apps:run",
+    );
+    expect(publicRoutingCapability(invoker([{ permission: "mutate", objectType: "apps.run", objectId: "*" }]))).toBe(
+      "mutate:apps.run:*",
+    );
+    expect(
+      publicRoutingCapability(invoker([{ permission: "execute", objectType: "group", objectId: "apps_run" }])),
+    ).toBe("execute:group:apps_run");
+  });
+
+  it("names the semantic form when the invoker holds none, and nothing when there is no invoker", () => {
+    expect(publicRoutingCapability(invoker([]))).toBe("mutate:apps:run");
+    // The wider group that also opens `apps delete` and `apps scaffold` is never passed on.
+    expect(publicRoutingCapability(invoker([{ permission: "execute", objectType: "group", objectId: "apps" }]))).toBe(
+      "mutate:apps:run",
+    );
+    expect(publicRoutingCapability(undefined)).toBeUndefined();
   });
 });

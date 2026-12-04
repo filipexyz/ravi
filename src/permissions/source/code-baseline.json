@@ -5,12 +5,7 @@
     "capability-evaluation": {
       "src/approval/grantor.ts": 3,
       "src/approval/service.ts": 4,
-      "src/apps/composition.ts": 2,
-      "src/apps/hooks/context-key.ts": 2,
-      "src/apps/omie-orders/native.ts": 3,
-      "src/apps/permissions.ts": 2,
       "src/apps/restricted-turn.ts": 2,
-      "src/apps/router.ts": 2,
       "src/bash/hook.ts": 8,
       "src/bot.live.fixture.ts": 2,
       "src/bot.runtime-guards.fixture.ts": 2,

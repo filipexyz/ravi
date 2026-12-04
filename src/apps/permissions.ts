@@ -3,7 +3,7 @@ import { buildAuditContextProvenance } from "../permissions/audit-provenance.js"
 import { recordAndEmitPermissionDenial } from "../permissions/denials.js";
 import { dbGetContext, type ContextRecord } from "../router/router-db.js";
 import { isRuntimeContextLive } from "../runtime/context-liveness.js";
-import { agentCan, canWithCapabilityContext, localOperatorCan } from "../permissions/provider-runtime.js";
+import { askResourceSource, resourceSubjectOf } from "../permissions/source/resource-ask.js";
 import { normalizeAppId } from "./service.js";
 import { storeExposureFor } from "./store/gate.js";
 import { RaviAppError, type RaviAppCheckResult, type RaviAppManifestRecord } from "./types.js";
@@ -26,19 +26,14 @@ export function canExecuteApp(appId: string): boolean {
 export function canAccessApp(appId: string, relation: "use" | "execute"): boolean {
   const normalizedAppId = normalizeAppId(appId);
   const ctx = getContext();
-  if (!ctx?.agentId) return localOperatorCan(relation, "app", normalizedAppId);
   // A store app needs the operator's `ravi apps allow` on top of the agent's own grants (spec apps/store).
-  if (storeExposureFor(normalizedAppId, ctx.context?.agentId ?? ctx.agentId) === "hidden") return false;
+  if (ctx?.agentId && storeExposureFor(normalizedAppId, ctx.context?.agentId ?? ctx.agentId) === "hidden") return false;
 
-  const context = relation === "use" ? visibilityContext(ctx.context) : ctx.context;
-  return context
-    ? canWithCapabilityContext(
-        { ...context, agentId: context.agentId ?? ctx.agentId },
-        relation,
-        "app",
-        normalizedAppId,
-      )
-    : agentCan(ctx.agentId, relation, "app", normalizedAppId);
+  // One question to the permission source, which is the only place that decides: the local operator, an agent and an
+  // issued context are all answered there. An issued context comes first, so a context issued without an agent (the
+  // voice device key) is what it carries, never the operator.
+  const context = relation === "use" ? visibilityContext(ctx?.context) : ctx?.context;
+  return askResourceSource(resourceSubjectOf({ agentId: ctx?.agentId, context }), relation, "app", [normalizedAppId]);
 }
 
 /**

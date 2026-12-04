@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { runWithContext, type ToolContext } from "../cli/context.js";
 import { createRuntimeContext, issueRuntimeContext, revokeRuntimeContext } from "../runtime/context-registry.js";
 import type { ContextCapability, ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { receiptPath } from "./store/receipts.js";
 import {
   flushPermissionAuditEvents,
   listPermissionDenials,
@@ -75,6 +78,26 @@ describe("app permission gate", () => {
   it("allows everything for a direct operator with no agent principal", () => {
     expect(canUseApp("apps")).toBe(true);
     expect(canExecuteApp("apps")).toBe(true);
+  });
+
+  it("hides a store app from an agent that holds a wildcard grant, and not from a context with no agent", () => {
+    // An install receipt that cannot be read fails closed: the app stays hidden from agents (spec apps/store).
+    const path = receiptPath("blog");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "not a receipt");
+    const wildcard = [appCapability("use", "*"), appCapability("execute", "*")];
+    runWithContext(contextWith(wildcard), () => {
+      expect(canUseApp("blog")).toBe(false);
+      expect(canExecuteApp("blog")).toBe(false);
+      // An app that is not a store app is not hidden by it.
+      expect(canUseApp("alpha")).toBe(true);
+    });
+    // The gate is about which AGENT an app is exposed to: a context issued with no agent has none to be exposed to and
+    // is judged by what it carries, as before.
+    const noAgent = contextWith(wildcard);
+    runWithContext({ context: noAgent.context } as ToolContext, () => {
+      expect(canUseApp("blog")).toBe(true);
+    });
   });
 
   it("denies an agent with no app grant (fail closed)", () => {
