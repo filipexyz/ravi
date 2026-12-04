@@ -3811,6 +3811,10 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     log.info("Added on_error column to triggers table");
   }
   migrateDecisions(db);
+  // Additive and nullable: the PR fingerprint a wait notice told the parent, and when that PR was last read,
+  // so a wait already told is told again when its PR changes (conflict, new head) instead of never.
+  ensureColumn(db, "slack_thread_wait_watch", "informed_state", "TEXT");
+  ensureColumn(db, "slack_thread_wait_watch", "state_checked_at", "INTEGER");
   ensureColumn(db, "slack_thread_lifecycle", "requested_by", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "provider_override", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "effort_override", "TEXT");

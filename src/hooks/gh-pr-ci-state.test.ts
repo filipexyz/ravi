@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { ciWaitPendingNote, ciWaitSettlement } from "../channels/slack/thread-wait.js";
-import { parsePrRef, readPrCiState, summarizeCheckRuns } from "./gh-pr-ci-state.js";
+import { ciWaitPendingNote, ciWaitSettlement, describePrWaitState } from "../channels/slack/thread-wait.js";
+import { parsePrRef, prCiStateSignature, readPrCiState, summarizeCheckRuns } from "./gh-pr-ci-state.js";
 
 describe("summarizeCheckRuns", () => {
   it("none without runs, pending while one runs, failure on a red conclusion, success otherwise", () => {
@@ -50,6 +50,15 @@ describe("parsePrRef", () => {
     expect(parsePrRef("a/b#x")).toBeNull();
     expect(parsePrRef("a/b;rm#1")).toBeNull();
   });
+
+  it("a handoff ref names the same PR: the SHA after @ is dropped, anything else after # is refused", () => {
+    expect(parsePrRef("filipexyz/ravi#1089@92eb93f5acad833dfd6921be4d9f17eec0595fff")).toEqual({
+      repo: "filipexyz/ravi",
+      prNumber: 1089,
+    });
+    expect(parsePrRef("filipexyz/ravi#1089@not-a-sha")).toBeNull();
+    expect(parsePrRef("filipexyz/ravi#1089x")).toBeNull();
+  });
 });
 
 describe("readPrCiState", () => {
@@ -89,6 +98,24 @@ describe("readPrCiState", () => {
       },
     });
     expect(await readPrCiState("o/r#187", gh.read)).toEqual({ pr: "open", headSha: "7b929e48", checks: "success" });
+  });
+
+  it("an open PR in conflict with its base says so (GitHub mergeable_state dirty); other states merge", async () => {
+    const checks = { check_runs: [{ status: "completed", conclusion: "success" }] };
+    const dirty = api({
+      "repos/o/r/pulls/1089": { state: "open", merged_at: null, head: { sha: "92eb93f5" }, mergeable_state: "dirty" },
+      "repos/o/r/commits/92eb93f5/check-runs?per_page=100": checks,
+    });
+    const state = await readPrCiState("o/r#1089@92eb93f5acad", dirty.read);
+    expect(state).toEqual({ pr: "open", headSha: "92eb93f5", checks: "success", conflict: true });
+    expect(prCiStateSignature(state!)).toBe("open|92eb93f5|success|conflict");
+    expect(describePrWaitState(state!)).toContain("em conflito com a base (head 92eb93f5)");
+    expect(ciWaitSettlement(state)).toMatchObject({ settled: true });
+    const clean = api({
+      "repos/o/r/pulls/7": { state: "open", merged_at: null, head: { sha: "c1" }, mergeable_state: "blocked" },
+      "repos/o/r/commits/c1/check-runs?per_page=100": checks,
+    });
+    expect(await readPrCiState("o/r#7", clean.read)).toMatchObject({ conflict: false });
   });
 
   it("anything it cannot read is null, never a finished state", async () => {

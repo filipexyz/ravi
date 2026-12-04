@@ -21,6 +21,20 @@ export interface PrCiState {
   pr: PrLifecycleState;
   headSha: string | null;
   checks: PrChecksState;
+  /**
+   * The open PR no longer merges into its base (GitHub `mergeable_state: dirty`). No CI runs on a
+   * conflicted PR, so a wait on its CI would never end by itself. Absent when GitHub did not say.
+   */
+  conflict?: boolean;
+}
+
+/**
+ * A short, stable fingerprint of what the PR looks like now (state, head, checks, conflict). Two reads
+ * with the same fingerprint mean nothing moved; the waiting-thread rule tells the parent again only
+ * when it changes or after its own long interval.
+ */
+export function prCiStateSignature(state: PrCiState): string {
+  return [state.pr, state.headSha ?? "-", state.checks, state.conflict === true ? "conflict" : "merges"].join("|");
 }
 
 export interface CheckRunLike {
@@ -39,13 +53,21 @@ export function summarizeCheckRuns(runs: readonly CheckRunLike[]): PrChecksState
   return "success";
 }
 
-/** `owner/repo#123` → its parts; null for anything else. */
+/**
+ * `owner/repo#123` → its parts; null for anything else. A handoff ref `owner/repo#123@<sha>` names the
+ * same PR: the SHA after `@` is dropped here.
+ */
 export function parsePrRef(ref: string): { repo: string; prNumber: number } | null {
-  const separator = ref.lastIndexOf("#");
+  const at = ref.indexOf("@");
+  const base = at === -1 ? ref : ref.slice(0, at);
+  const separator = base.lastIndexOf("#");
   if (separator <= 0) return null;
-  const repo = ref.slice(0, separator);
-  const prNumber = Number.parseInt(ref.slice(separator + 1), 10);
+  const repo = base.slice(0, separator);
+  const number = base.slice(separator + 1);
+  if (!/^\d+$/.test(number)) return null;
+  const prNumber = Number.parseInt(number, 10);
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(prNumber) || prNumber <= 0) return null;
+  if (at !== -1 && !/^[0-9a-f]{7,40}$/i.test(ref.slice(at + 1))) return null;
   return { repo, prNumber };
 }
 
@@ -61,6 +83,7 @@ export async function readPrCiState(ref: string, ghApi: GhApiReader): Promise<Pr
       merged_at?: string | null;
       merged?: boolean;
       head?: { sha?: string };
+      mergeable_state?: string | null;
     };
     const headSha = typeof pull?.head?.sha === "string" ? pull.head.sha : null;
     const merged = Boolean(pull?.merged) || (typeof pull?.merged_at === "string" && pull.merged_at.length > 0);
@@ -72,7 +95,13 @@ export async function readPrCiState(ref: string, ghApi: GhApiReader): Promise<Pr
       check_runs?: CheckRunLike[];
     };
     if (!Array.isArray(checks?.check_runs)) return null;
-    return { pr, headSha, checks: summarizeCheckRuns(checks.check_runs) };
+    const mergeableState = typeof pull?.mergeable_state === "string" ? pull.mergeable_state.toLowerCase() : null;
+    return {
+      pr,
+      headSha,
+      checks: summarizeCheckRuns(checks.check_runs),
+      ...(mergeableState === "dirty" ? { conflict: true } : mergeableState ? { conflict: false } : {}),
+    };
   } catch {
     // no-cause: A state that could not be read is never declared finished; the caller keeps the recheck.
     return null;
