@@ -111,7 +111,8 @@ Required capability materializers:
 ## Runtime Tool Calls
 
 - A runtime turn that lacks a capability (a tool, an executable, a group,
-  any `authorizeRuntimeContext` check) MUST be refused at once, with a reason
+  any `authorizeRuntimeContext` check outside a Console bridge turn) MUST be
+  refused at once, with a reason
   that names the missing capability and how the operator grants it ahead of
   time. It MUST NOT post an approval request anywhere: no Slack card, no
   "react to approve" text in the turn's chat, nothing to the owner or to any
@@ -122,6 +123,13 @@ Required capability materializers:
   text; Slack cards reached the owner for turns of other people). Proof:
   `src/approval/service.test.ts` "no approval is asked in a chat"; mutants
   "pass instead of deny" and "ask before deny" each fail 7 tests.
+- The exception is a Console bridge turn (`metadata.bridgeTurnId`,
+  `authorizeBridgeAction` in `src/bridge/native.ts`): it opens a pending
+  approval in the Console conversation the bridge serves, decided only by a
+  holder of that delegation with `canApprove` and the matching
+  `approvalCapabilities`. It never posts to a chat channel. Why it stays: the
+  Console delegation is the operator's own surface for approving a bridged
+  agent's action, not a prompt to other people in a shared chat session.
 - On a runtime with host session hooks (Claude Code), every tool call MUST be
   authorized as `use:tool:<name>`, by the name the runtime reports for the call.
 - The check MUST NOT consult a list of known tool names. A name no list holds
