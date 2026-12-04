@@ -12,6 +12,7 @@
 - [ ] Runtime continuity MUST fork from parent provider state when the child has no resumable state.
 - [ ] Runtime continuity MUST resume child provider state after the child has its own state.
 - [ ] `thread.create` MUST be discoverable only on executable Slack surfaces.
+- [ ] `create-thread` from a WhatsApp DM session with no Slack chat, written by the operator in their own DM, MUST open the thread in the agent's Slack home (parent = the agent's main session, initiator = the asking session) and record the DM as `origin`; a contact's turn and the operator's turn from a group MUST refuse with `THREAD_HOME_NOT_OPERATOR` and create no lifecycle row nor outbound job; an agent with no Slack chat MUST refuse with `THREAD_NO_SLACK_SURFACE` carrying the cause and next step (`src/cli/commands/sessions.test.ts`, "Slack home" cases).
 - [ ] Programmatic create MUST post one native Slack root through the durable
       runner and use its `ts` as the thread id.
 - [ ] Repeated delivery observations MUST reuse the same child and publish no

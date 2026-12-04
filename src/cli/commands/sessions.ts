@@ -1,4 +1,5 @@
 import { threadAgentWithinCaller } from "../../permissions/source/thread-agent.js";
+import { resolveConnectorTurn } from "../../link/connector-turn.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { isSlackMessageTs } from "../../channels/slack/chat-action-target.js";
 import { findChannelOutboundPlatformMessageIdByCanonicalMessageId } from "../../channels/outbound-receipts.js";
@@ -1541,7 +1542,58 @@ async function queueSlackChatAction(
   };
 }
 
-export function resolveSlackThreadCreationTarget(session: SessionEntry): {
+/** Seams for `resolveSlackThreadCreationTarget` (tests replace the turn classifier and the agent's sessions). */
+export interface SlackThreadCreationTargetDeps {
+  /** True only for a turn the operator wrote in their own direct chat (verified sender, never the text). */
+  isOperatorDirectTurn?: () => boolean;
+  sessionsOfAgent?: (agentId: string) => SessionEntry[];
+}
+
+function defaultIsOperatorDirectTurn(): boolean {
+  try {
+    const result = resolveConnectorTurn();
+    return result.ok && result.turn.speaker.kind === "owner" && result.turn.conversation === "dm";
+  } catch {
+    return false;
+  }
+}
+
+/** The Slack chat a channel-root session answers in: its output chat first, then the chats it has acted in. */
+function slackChatOfSession(session: SessionEntry): ReturnType<typeof dbGetChat> {
+  const outputChatId = listSessionSubscriptions(session.sessionKey).find(
+    (subscription) => subscription.outputAttachedAt !== undefined,
+  )?.chatId;
+  const candidateIds = [outputChatId, ...sessionActionChatIds(session)].filter((value): value is string =>
+    Boolean(value),
+  );
+  return (
+    candidateIds.map((chatId) => dbGetChat(chatId)).find((chat) => chat?.channel.toLowerCase() === "slack") ?? null
+  );
+}
+
+/**
+ * Where a thread asked for outside Slack opens: the same agent's own Slack channel-root session, its main session
+ * first. Null when the agent has no Slack chat at all.
+ */
+function agentSlackHome(
+  agentId: string,
+  sessionsOfAgent: (agentId: string) => SessionEntry[],
+): { session: SessionEntry; chat: NonNullable<ReturnType<typeof dbGetChat>> } | null {
+  const mainKey = `agent:${agentId}:main`;
+  const roots = sessionsOfAgent(agentId)
+    .filter((candidate) => slackThreadParentSessionKey(candidate.sessionKey) === candidate.sessionKey)
+    .sort((a, b) => Number(b.sessionKey === mainKey) - Number(a.sessionKey === mainKey));
+  for (const root of roots) {
+    const chat = slackChatOfSession(root);
+    if (chat) return { session: root, chat };
+  }
+  return null;
+}
+
+export function resolveSlackThreadCreationTarget(
+  session: SessionEntry,
+  deps: SlackThreadCreationTargetDeps = {},
+): {
   parentSession: SessionEntry;
   accountId: string;
   instanceId: string;
@@ -1550,7 +1602,7 @@ export function resolveSlackThreadCreationTarget(session: SessionEntry): {
   origin?: SlackThreadOrigin;
 } {
   const parentSessionKey = slackThreadParentSessionKey(session.sessionKey);
-  const parentSession = parentSessionKey === session.sessionKey ? session : getSession(parentSessionKey);
+  let parentSession = parentSessionKey === session.sessionKey ? session : getSession(parentSessionKey);
   if (!parentSession) {
     throw new Error(`Slack channel parent session not found: ${parentSessionKey}`);
   }
@@ -1582,6 +1634,40 @@ export function resolveSlackThreadCreationTarget(session: SessionEntry): {
       candidateIds.map((chatId) => dbGetChat(chatId)).find((chat) => chat?.channel.toLowerCase() === "slack") ?? null;
   }
 
+  // Asked for outside Slack (a WhatsApp DM, for example) by a session with no Slack chat of its own: the thread opens
+  // in the same agent's Slack home and its completion goes back to the chat that asked (the origin below). Only the
+  // operator's own direct chat may do this: the thread works in the operator's Slack, so a contact's turn, a group or
+  // a chat Ravi cannot classify is refused with the cause instead.
+  if (!selectedChat || selectedChat.channel.toLowerCase() !== "slack") {
+    const askedOutsideSlack = contextBelongsToSession && !contextSource && Boolean(context?.source?.channel);
+    if (!askedOutsideSlack || parentSessionKey !== session.sessionKey) {
+      throw slackThreadError(
+        "THREAD_NO_SLACK_SURFACE",
+        "This session has no Slack chat to open the thread in: create-thread opens a native Slack thread.",
+        "Ask for it from a Slack chat of this agent, or attach one to this session: ravi sessions attach <session> --chat <slack-chat-id>",
+      );
+    }
+    const isOperatorDirectTurn = (deps.isOperatorDirectTurn ?? defaultIsOperatorDirectTurn)();
+    const askingDm = resolveSlackThreadOrigin(context?.source);
+    if (!isOperatorDirectTurn || !askingDm) {
+      throw slackThreadError(
+        "THREAD_HOME_NOT_OPERATOR",
+        "Only the operator, in their own direct chat, can open a Slack thread from a chat outside Slack: the thread runs in the operator's Slack.",
+        "Ask the operator to request it from their own direct chat, or from Slack.",
+      );
+    }
+    const home = agentSlackHome(session.agentId, deps.sessionsOfAgent ?? getSessionsByAgent);
+    if (!home) {
+      throw slackThreadError(
+        "THREAD_NO_SLACK_SURFACE",
+        `Agent ${session.agentId} has no Slack chat to open the thread in.`,
+        "Route a Slack chat to this agent (a DM or a channel) and talk to it there once, then ask again.",
+      );
+    }
+    parentSession = home.session;
+    selectedChat = home.chat;
+  }
+
   if (selectedChat?.channel.toLowerCase() === "slack") {
     instanceId ||= selectedChat.instanceId;
     const threadIdentity = splitSlackThreadPlatformChatId(selectedChat.platformChatId);
@@ -1598,7 +1684,11 @@ export function resolveSlackThreadCreationTarget(session: SessionEntry): {
   // Slack outbound queue forever with no adapter for that account.
   accountId ||= instanceId;
   if (!platformChatId || !instanceId || !accountId) {
-    throw new Error("No executable Slack channel surface was found for this session");
+    throw slackThreadError(
+      "THREAD_NO_SLACK_SURFACE",
+      "No executable Slack channel surface was found for this session: its Slack chat has no channel id or account.",
+      "Check the chat with: ravi sessions subscriptions <session>",
+    );
   }
 
   const rootChat =
