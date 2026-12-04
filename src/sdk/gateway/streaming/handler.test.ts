@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { buildRegistry } from "../../../cli/registry-snapshot.js";
+import * as localDefault from "../../../permissions/source/local-default.js";
+import { PermissionSourceError, type PermissionSource } from "../../../permissions/source/types.js";
 import type { ContextRecord } from "../../../router/router-db.js";
 import { createRuntimeContext, revokeRuntimeContext } from "../../../runtime/context-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../../test/ravi-state.js";
@@ -188,5 +190,53 @@ describe("open SSE streams follow their context", () => {
 
     await readAll(reader);
     expect(audits.find((event) => event.type === "sdk.gateway.stream.closed")?.reason).toBe("permission_revoked");
+  });
+});
+
+describe("a permission source that cannot answer", () => {
+  function unavailableSource(): PermissionSource {
+    return {
+      kind: "local",
+      decide() {
+        throw new PermissionSourceError("AUTHORITY_UNAVAILABLE", "the read failed");
+      },
+    } as unknown as PermissionSource;
+  }
+
+  it("does not open the stream and says so (503), not 'permission denied'", async () => {
+    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue(unavailableSource());
+    try {
+      const feed = pushChannel();
+      const audits: StreamAuditEvent[] = [];
+      const response = await handleStreamingRequest(
+        new Request("http://gateway.test/api/v1/_stream/events", {
+          headers: { authorization: "Bearer rctx_stream_live" },
+        }),
+        new URL("http://gateway.test/api/v1/_stream/events"),
+        {
+          auth: { resolveContext: () => liveContext() },
+          authFailureMessage: () => "unauthorized",
+          streaming: { channels: [feed.channel], emitAudit: (event) => void audits.push(event) },
+        },
+      );
+      expect(response?.status).toBe(503);
+      const body = (await response!.json()) as GatewayContractErrorBody;
+      expect(body.error.code).toBe("AUTHORITY_UNAVAILABLE");
+      expect(audits.map((event) => event.type)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("ends an open stream with its own reason, not as a revocation", async () => {
+    const record = { current: liveContext() as ContextRecord | null };
+    const { reader, audits } = await openStream(record, 10);
+    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue(unavailableSource());
+    try {
+      await readAll(reader);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(audits.find((event) => event.type === "sdk.gateway.stream.closed")?.reason).toBe("authority_unavailable");
   });
 });

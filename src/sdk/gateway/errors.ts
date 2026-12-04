@@ -69,6 +69,11 @@ export function errorResponse(status: number, error: string, extras: Record<stri
       "Reduce the request body size before retrying",
     ],
     BadRequest: ["BAD_REQUEST", "Request body is invalid.", "Send a flat JSON object with valid command fields"],
+    AuthorityUnavailable: [
+      "AUTHORITY_UNAVAILABLE",
+      "The permission source could not answer, so nothing was decided.",
+      "Retry; if it keeps failing, run `ravi doctor` and report this requestId to the operator",
+    ],
     InternalError: [
       "UNHANDLED_ERROR",
       "Gateway processing failed.",

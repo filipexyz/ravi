@@ -16,7 +16,8 @@
       "!src/runtime/fixtures/context-lineage.golden.json",
       "!src/permissions/source/fixtures/issued-marks.golden.json",
       "!src/permissions/source/fixtures/issued-marks-decisions.golden.json",
-      "!src/permissions/source/fixtures/apps-decisions.golden.json"
+      "!src/permissions/source/fixtures/apps-decisions.golden.json",
+      "!src/permissions/source/fixtures/gateway-cli-decisions.golden.json"
     ]
   },
   "formatter": {

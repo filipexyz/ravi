@@ -46,6 +46,8 @@ export function askResourceSource(
       log.warn("The permission source could not answer a resource check", {
         code: error.code,
         error: error.message,
+        permission,
+        objectType,
       });
     }
     throw error;

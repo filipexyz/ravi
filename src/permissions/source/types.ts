@@ -49,9 +49,15 @@ export interface SnapshotAnyQuery {
   readonly candidates: readonly CapabilityCandidate[];
 }
 
-/** Who is asking about a resource: the local operator (no agent), an agent by its own grants, or a context a turn was issued. */
+/** Who is asking about a resource: the local operator (no agent), an agent by its own grants, a context a turn was issued, or a snapshot of capabilities. */
 export type ResourceSubject =
   | { readonly kind: "local-operator" }
+  /**
+   * A snapshot of capabilities the caller holds (an agent's materialized ceiling, for one), judged by the CONFIGURED
+   * provider chain (`permissions.provider_ids`): a chain that names a provider that does not exist, or leaves
+   * `context-capabilities` out, answers no. Unlike `snapshot-any`, which reads the snapshot and nothing else.
+   */
+  | { readonly kind: "capabilities"; readonly capabilities: readonly ContextCapability[] }
   | { readonly kind: "agent"; readonly agentId: string }
   | {
       readonly kind: "context";

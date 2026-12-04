@@ -177,6 +177,9 @@ function callable(record: RaviAppManifestRecord, context: ContextRecord, options
     record.manifest?.sandbox?.callableFromRestrictedTurns === true &&
     isAppTrusted(record, options.env) &&
     storeExposureFor(id, context.agentId ?? "", options.env) !== "hidden" &&
+    // Declared debt of area 1c (permission source): this still asks the capability function directly. Asking the source
+    // makes this module import its default wiring, which reaches `contacts.ts` and the runtime at load time and breaks
+    // the partial module mocks of other suites (channels-json.test.ts). It moves when that wiring is lazy.
     canWithCapabilityContext(context, "use", "app", id)
   );
 }

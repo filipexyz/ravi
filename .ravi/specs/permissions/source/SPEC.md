@@ -255,6 +255,30 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   the caller as a `PermissionSourceError`. The parity replay does not measure these checks: it compares the hash of the
   person-turn decision.
 
+## Apps, the stream and the command-line checks (area 1c)
+
+- The app gate (`apps/permissions`), the router's public `apps run` form, the app hook key, the Omie host and the
+  composition gap ask `resource-access` or `snapshot-any`; the SSE stream gate and its recheck, `context check`, the
+  MCP agent ceiling and the Slack thread-configure availability do the same (`handler`, `context`, `mcp`, `sessions`).
+  Their old callers were deleted in the PRs that moved them (1c-1, 1c-2), with no flag.
+- `resource-access` has a fourth subject, `capabilities`: a snapshot the caller holds, judged by the CONFIGURED provider
+  chain (`permissions.provider_ids`). The agent ceiling of the MCP commands uses it: a chain that names a provider that
+  does not exist, or leaves `context-capabilities` out, answers NO there, as it always did. `snapshot-any` is the other
+  way to ask about a snapshot and reads the snapshot and nothing else (media send, Knowledge, thread-configure,
+  composition); the two are not interchangeable, and the golden of the command-line checks has rows under three
+  non-default chains to keep them apart.
+- The checks that open something (the stream, the hook key, the router's public form, the Omie host) ask
+  `askResourceSourceOrRefuse`: a source that cannot answer is a NO there, logged with the permission and the object type.
+  The ones that answer a person ask `askResourceSource` and say the authority was unavailable: the stream opens with a
+  503 `AUTHORITY_UNAVAILABLE`, and an open stream closes with the reason `authority_unavailable`, not `permission_revoked`.
+- A context issued with no agent (the voice device key) is what it carries in the app gate, as in mail, calendar and the
+  scope checks; it used to be read as the operator.
+- **Declared debt: `src/apps/restricted-turn.ts` (`callable`, "may this context use the app").** It still asks
+  `canWithCapabilityContext` directly, with its two lines counted in the ratchet baseline. Asking the source makes the
+  module import the source's default wiring, which reaches `contacts.ts` and the runtime at load time and breaks the
+  partial module mocks of other suites (`channels-json.test.ts`). Condition to leave: the default wiring is lazy
+  (nothing of it is loaded until a question is asked), then this check moves and the baseline entry goes.
+
 ## Not in this version
 
 The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving the remaining callers. Each is a later PR of the same design: the caller moves and its old code is deleted in that PR.

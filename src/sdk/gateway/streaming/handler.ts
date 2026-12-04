@@ -2,7 +2,8 @@ import { emitCliAuditEvent } from "../../../cli/audit.js";
 import { currentConsoleInvocation } from "../console-context.js";
 import { buildAuditContextProvenance } from "../../../permissions/audit-provenance.js";
 import { flushPermissionAuditEvents, recordAndEmitPermissionDenial } from "../../../permissions/denials.js";
-import { canWithCapabilityContext } from "../../../permissions/provider-runtime.js";
+import { askResourceSource } from "../../../permissions/source/resource-ask.js";
+import { PermissionSourceError } from "../../../permissions/source/types.js";
 import { publish } from "../../../nats.js";
 import type { ContextRecord } from "../../../router/router-db.js";
 import { errorResponse, methodNotAllowed, notFound, permissionDenied, unauthorized } from "../errors.js";
@@ -59,12 +60,21 @@ export async function handleStreamingRequest(
     return notFound(url.pathname);
   }
 
-  const allowed = canWithCapabilityContext(
-    resolved.contextRecord,
-    matched.match.scope.permission,
-    matched.match.scope.objectType,
-    matched.match.scope.objectId,
-  );
+  // A source that cannot answer is neither a yes nor a no: the stream does not open, and the reply says so (503),
+  // not "permission denied".
+  let allowed: boolean;
+  try {
+    allowed = askResourceSource(
+      { kind: "context", context: resolved.contextRecord },
+      matched.match.scope.permission,
+      matched.match.scope.objectType,
+      [matched.match.scope.objectId],
+    );
+  } catch (error) {
+    if (error instanceof PermissionSourceError)
+      return errorResponse(503, "AuthorityUnavailable", { reason: error.message });
+    throw error;
+  }
   if (!allowed) {
     const audit = buildAuditEvent(
       "sdk.gateway.stream.denied",
@@ -103,15 +113,23 @@ export async function handleStreamingRequest(
       authLoss = "revoked";
     } else if (live.expiresAt && live.expiresAt <= now) {
       authLoss = "expired";
-    } else if (
-      !canWithCapabilityContext(
-        live,
-        matched.match.scope.permission,
-        matched.match.scope.objectType,
-        matched.match.scope.objectId,
-      )
-    ) {
-      authLoss = "permission_revoked";
+    } else {
+      // A source that cannot answer ends the stream (nothing may stay open on a read that failed) but is not called a
+      // revocation: the close reason says what happened.
+      try {
+        if (
+          !askResourceSource(
+            { kind: "context", context: live },
+            matched.match.scope.permission,
+            matched.match.scope.objectType,
+            [matched.match.scope.objectId],
+          )
+        )
+          authLoss = "permission_revoked";
+      } catch (error) {
+        if (!(error instanceof PermissionSourceError)) throw error;
+        authLoss = "authority_unavailable";
+      }
     }
     if (authLoss) streamAbort.abort();
     return !authLoss;
