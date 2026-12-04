@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { ciWaitPendingNote, ciWaitSettlement, describePrWaitState } from "../channels/slack/thread-wait.js";
+import { ciWaitPendingNote, ciWaitSettlement, describePrWaitState } from "../threads/wait.js";
 import { parsePrRef, prCiStateSignature, readPrCiState, summarizeCheckRuns } from "./gh-pr-ci-state.js";
 
 describe("summarizeCheckRuns", () => {
