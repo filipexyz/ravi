@@ -6,6 +6,7 @@ import { listPermissionDenials } from "./denials.js";
 import {
   getScopeContext,
   isScopeEnforced,
+  isLocalOperatorScope,
   canAccessSession,
   filterAccessibleSessions,
   canModifySession,
@@ -153,6 +154,83 @@ describe("Scope Isolation", () => {
 
     it("enforced for non-admin agent", () => {
       expect(isScopeEnforced(scopeCtx("dev", [cap("use", "tool", "Bash")]))).toBe(true);
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // A context issued without an agent (a voice device key) is not the operator
+  // --------------------------------------------------------------------------
+
+  describe("a context issued without an agent", () => {
+    /** The shape of a voice device key: a root context with no agent and only voice capabilities. */
+    function voiceKeyScope(extra: ContextCapability[] = []): ScopeContext {
+      return {
+        sessionName: undefined,
+        context: {
+          contextId: "ctx_voice_key",
+          contextKey: "rctx_voice_key",
+          kind: "voice-device",
+          capabilities: [cap("read", "voice", "*"), ...extra],
+          createdAt: 0,
+        },
+      };
+    }
+
+    it("is not the local operator; only a scope with no context and no agent is", () => {
+      expect(isLocalOperatorScope({})).toBe(true);
+      expect(isLocalOperatorScope(voiceKeyScope())).toBe(false);
+      expect(isLocalOperatorScope(scopeCtx("dev", []))).toBe(false);
+    });
+
+    it("is enforced, and every scope check reads what the key carries instead of allowing everything", () => {
+      const voice = voiceKeyScope();
+      expect(isScopeEnforced({})).toBe(false);
+      expect(isScopeEnforced(voice)).toBe(true);
+      expect(canAccessSession(voice, "dev-main")).toBe(false);
+      expect(canModifySession(voice, "dev-main")).toBe(false);
+      expect(canAccessContact(voice, { id: "c1", tags: [] })).toBe(false);
+      expect(canAccessResource(voice, "dev", "read")).toBe(false);
+      expect(canAccessResource(voice, "dev", "mutate")).toBe(false);
+      const sessions = [{ sessionKey: "agent:dev:dev-main", name: "dev-main" }] as never[];
+      expect(filterAccessibleSessions(voice, sessions)).toEqual([]);
+      // The real operator is untouched.
+      expect(canAccessSession({}, "dev-main")).toBe(true);
+      expect(canModifySession({}, "dev-main")).toBe(true);
+      expect(filterAccessibleSessions({}, sessions)).toHaveLength(1);
+    });
+
+    it("gets exactly what it carries: a grant on one session opens that session only", () => {
+      const voice = voiceKeyScope([cap("access", "session", "dev-main")]);
+      expect(canAccessSession(voice, "dev-main")).toBe(true);
+      expect(canAccessSession(voice, "other")).toBe(false);
+      expect(canModifySession(voice, "dev-main")).toBe(false);
+    });
+
+    it("carries admin only when it was issued admin: then scope is not enforced, as for any context", () => {
+      expect(isScopeEnforced(voiceKeyScope([cap("admin", "system", "*")]))).toBe(false);
+    });
+
+    it("an open command group needs an explicit grant from it, as for an agent", () => {
+      runWithContext(
+        {
+          contextId: "ctx_voice_key",
+          context: voiceKeyScope().context,
+        } as unknown as ToolContext,
+        () => {
+          const denied = enforceScopeCheck("open", "apps", "list");
+          expect(denied.allowed).toBe(false);
+          expect(denied.errorMessage).toContain("context:ctx_voice_key");
+        },
+      );
+      runWithContext(
+        {
+          contextId: "ctx_voice_key",
+          context: voiceKeyScope([cap("execute", "group", "apps")]).context,
+        } as unknown as ToolContext,
+        () => {
+          expect(enforceScopeCheck("open", "apps", "list").allowed).toBe(true);
+        },
+      );
     });
   });
 
