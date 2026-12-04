@@ -26,7 +26,7 @@ import {
   readlinkSync,
   statSync,
 } from "node:fs";
-import { lstat, readlink } from "node:fs/promises";
+import { lstat, readdir, readlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, sep } from "node:path";
 
 export const NOT_A_REGULAR_FILE = "NOT_A_REGULAR_FILE";
@@ -110,14 +110,27 @@ function pendingSegments(path: string): string[] {
  */
 function pickSpelling(entries: string[], name: string): string {
   if (entries.includes(name)) return name;
-  const lower = name.toLowerCase();
-  const matches = entries.filter((entry) => entry.toLowerCase() === lower);
+  // Case-insensitive volumes keep the spelling that was written, and APFS keeps the Unicode form it was given: compare
+  // folded (NFC, lower case) on both sides and accept only an unambiguous match.
+  const fold = (value: string): string => value.normalize("NFC").toLowerCase();
+  const wanted = fold(name);
+  const matches = entries.filter((entry) => fold(entry) === wanted);
   return matches.length === 1 ? matches[0]! : name;
 }
 
 function canonicalName(parent: string, name: string): string {
   try {
     return pickSpelling(readdirSync(parent), name);
+  } catch (error) {
+    // no-cause: a listing that cannot be read leaves the name as given; the caller already proved the entry exists with lstat.
+    void error;
+    return name;
+  }
+}
+
+async function canonicalNameAsync(parent: string, name: string): Promise<string> {
+  try {
+    return pickSpelling(await readdir(parent), name);
   } catch (error) {
     // no-cause: a listing that cannot be read leaves the name as given; the caller already proved the entry exists with lstat.
     void error;
@@ -134,10 +147,11 @@ function canonicalName(parent: string, name: string): string {
  * It reads the path the way the shell and `open` do: a relative link target is relative to the REAL directory that holds
  * the link, a `..` goes up from the directory the walk is physically in (so `dirlink/..` leaves the link's TARGET, not
  * the link's parent), and `.`, `..` or a trailing separator after a regular file fail with `ENOTDIR`. One budget of
- * {@link MAX_LINKS} links bounds the walk (`ELOOP`). With `native`, each name takes its on-disk spelling from the
- * directory listing (case-insensitive volumes), as the native call would return it. Missing paths throw `ENOENT`.
+ * {@link MAX_LINKS} links bounds the walk (`ELOOP`). Each name takes its ON-DISK spelling from the directory listing
+ * (what matters on a case-insensitive volume, where the native call returns the written spelling and the refusal lists
+ * compare text), so there is one resolution and no mode. Missing paths throw `ENOENT`.
  */
-export function safeRealpathSync(path: string, options: { native?: boolean } = {}): string {
+export function safeRealpathSync(path: string): string {
   const stack = pendingSegments(path);
   let acc: string = sep;
   let accIsDir = true;
@@ -165,7 +179,7 @@ export function safeRealpathSync(path: string, options: { native?: boolean } = {
       stack.push(...target.split(sep).reverse());
       continue;
     }
-    acc = join(acc, options.native ? canonicalName(acc, segment) : segment);
+    acc = join(acc, canonicalName(acc, segment));
     accIsDir = stats.isDirectory();
   }
   return acc;
@@ -200,7 +214,7 @@ export async function safeRealpath(path: string): Promise<string> {
       stack.push(...target.split(sep).reverse());
       continue;
     }
-    acc = join(acc, segment);
+    acc = join(acc, await canonicalNameAsync(acc, segment));
     accIsDir = stats.isDirectory();
   }
   return acc;

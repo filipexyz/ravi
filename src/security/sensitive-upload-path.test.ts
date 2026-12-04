@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
@@ -77,6 +86,21 @@ catch (e) { console.log((e as { reason?: string }).reason ?? "error"); }`,
       expect(result.stdout).toBe("not_regular_file");
     }
   }, 20_000);
+
+  it("refuses a credential reached by a different spelling of its name on a case-insensitive volume", () => {
+    const credentials = file(join(home, ".aws", "credentials"), "AWS_SECRET");
+    const netrc = file(join(home, ".netrc"), "machine x");
+    const insensitive = existsSync(join(home, ".AWS", "CREDENTIALS"));
+    if (!insensitive) {
+      console.warn("case-sensitive volume: the miscased spelling does not exist, nothing to prove here");
+      return;
+    }
+    expect(sensitiveUploadReason(join(home, ".AWS", "Credentials"), options())).toBe("credential_directory");
+    expect(sensitiveUploadReason(join(home, ".Aws", "credentials"), options())).toBe("credential_directory");
+    expect(sensitiveUploadReason(join(home, ".NETRC"), options())).toBe("credential_file");
+    expect(credentials).toBeTruthy();
+    expect(netrc).toBeTruthy();
+  });
 
   it("refuses every credentials directory under home", () => {
     for (const dir of [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".config/gh"]) {

@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 setDefaultTimeout(20_000);
 
@@ -143,23 +143,72 @@ describe("safeRealpathSync", () => {
     }
   });
 
-  it("the native variant takes the on-disk case of the last name without opening the file", async () => {
-    const { safeRealpathSync } = await import("./safe-realpath.js");
-    writeFileSync(join(dir, "CaseFile.txt"), "C");
-    for (const given of ["CaseFile.txt", "casefile.TXT"]) {
-      const path = join(dir, given);
-      let nativeResult: string | undefined;
+  it("differential: agrees with the native realpath on everything that is not a pipe (case, links, '.', trailing slash, missing parts, NFC/NFD)", async () => {
+    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
+    const root = join(dir, "Diff");
+    mkdirSync(join(root, "MixedCase", "Inner"), { recursive: true });
+    mkdirSync(join(root, "a", "b", "c"), { recursive: true });
+    mkdirSync(join(root, "q1", "q2", "q3", "q4"), { recursive: true });
+    writeFileSync(join(root, "MixedCase", "Inner", "CaseFile.TXT"), "C");
+    writeFileSync(join(root, "a", "secret"), "S");
+    writeFileSync(join(root, "plain"), "P");
+    writeFileSync(join(root, "caf\u0065\u0301.txt"), "N"); // stored decomposed (NFD)
+    symlinkSync(join(root, "a", "b", "c"), join(root, "q1", "q2", "q3", "q4", "e"));
+    symlinkSync("../../secret", join(root, "a", "b", "c", "f"));
+    symlinkSync("MixedCase/Inner", join(root, "rel-dirlink"));
+    symlinkSync(join(root, "MixedCase"), join(root, "abs-dirlink"));
+    symlinkSync("plain", join(root, "to-plain"));
+    symlinkSync("to-plain", join(root, "chain"));
+    const corpus = [
+      root,
+      `${root}/`,
+      `${root}/MixedCase/Inner/CaseFile.TXT`,
+      `${root}/mixedcase/inner/casefile.txt`,
+      `${root}/MIXEDCASE/INNER/CASEFILE.TXT`,
+      root.toUpperCase(),
+      root.toLowerCase(),
+      `${root}/rel-dirlink/CaseFile.TXT`,
+      `${root}/REL-DIRLINK/casefile.txt`,
+      `${root}/abs-dirlink/Inner`,
+      `${root}/q1/q2/q3/q4/e/f`,
+      `${root}/q1/q2/q3/q4/e`,
+      `${root}/chain`,
+      `${root}/to-plain`,
+      `${root}/./plain`,
+      `${root}/MixedCase/../plain`,
+      `${root}/MixedCase/Inner/..`,
+      `${root}/plain/`,
+      `${root}/plain/x`,
+      `${root}/missing`,
+      `${root}/MixedCase/missing/file`,
+      `${root}/caf\u00e9.txt`, // queried composed (NFC)
+      `${root}/caf\u0065\u0301.txt`,
+      relative(process.cwd(), join(root, "MixedCase", "Inner", "CaseFile.TXT")),
+    ];
+    const outcome = (run: () => string): string => {
       try {
-        nativeResult = realpathSync.native(path);
-      } catch {
-        nativeResult = undefined; // case-sensitive volume: the miscased name does not exist
+        return `ok:${run()}`;
+      } catch (error) {
+        return `err:${(error as NodeJS.ErrnoException).code ?? "?"}`;
       }
-      if (nativeResult === undefined) {
-        expect(() => safeRealpathSync(path, { native: true })).toThrow(/ENOENT/);
-      } else {
-        expect(safeRealpathSync(path, { native: true })).toBe(nativeResult);
+    };
+    // Not in the corpus on purpose: `plain/.` — the native call folds the '.' textually and answers `plain`, the kernel (open) answers
+    // ENOTDIR; the walk follows the kernel (covered by the link-target test above).
+    const divergences: string[] = [];
+    for (const path of corpus) {
+      const expected = outcome(() => realpathSync.native(path));
+      const sync = outcome(() => safeRealpathSync(path));
+      let asyncOutcome: string;
+      try {
+        asyncOutcome = `ok:${await safeRealpath(path)}`;
+      } catch (error) {
+        asyncOutcome = `err:${(error as NodeJS.ErrnoException).code ?? "?"}`;
       }
+      if (sync !== expected) divergences.push(`sync ${path}\n  native: ${expected}\n  safe:   ${sync}`);
+      if (asyncOutcome !== expected)
+        divergences.push(`async ${path}\n  native: ${expected}\n  safe:   ${asyncOutcome}`);
     }
+    expect(divergences).toEqual([]);
   });
 
   it("a link that points through itself ends in ELOOP, not in a stack overflow", async () => {
@@ -189,7 +238,7 @@ describe("safeRealpathSync", () => {
     expect(safeRealpathSync(regular)).toBe(realpathSync(regular));
     expect(safeRealpathSync(link)).toBe(realpathSync(regular));
     expect(safeRealpathSync(dir)).toBe(realpathSync(dir));
-    expect(safeRealpathSync(join(dir, "."), { native: true })).toBe(realpathSync.native(dir));
+    expect(safeRealpathSync(join(dir, "."))).toBe(realpathSync.native(dir));
   });
 
   it("throws ENOENT for a missing path and ELOOP for a symlink cycle", async () => {

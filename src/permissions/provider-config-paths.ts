@@ -274,7 +274,7 @@ export function canonicalCase(path: string): string {
   const suffix: string[] = [];
   while (prefix && prefix !== parse(prefix).root) {
     try {
-      const real = safeRealpathSync(prefix, { native: true });
+      const real = safeRealpathSync(prefix);
       return suffix.length > 0 ? join(real, ...suffix.reverse()) : real;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
