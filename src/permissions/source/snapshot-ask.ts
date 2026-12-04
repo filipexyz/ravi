@@ -7,7 +7,10 @@ const log = logger.child("permissions:source");
 
 /**
  * "Can this snapshot do any of these?", asked of the permission source: the one place that decides the media-send
- * availability and the Knowledge section of the prompt. There is no second path.
+ * availability, the Knowledge section of the prompt, the Console bridge's capability checks (over the set the Console
+ * delegated, never the provider chain) and the credential broker's two checks (the issued set and the live ceiling of the
+ * agent). There is no second path. An incomplete candidate (an empty permission, object type or object id) is a no: a
+ * caller that can be handed one refuses it first (`isCompleteCandidate`), with its own reason.
  *
  * A source that cannot answer is a NO, logged with its cause: the checks that ask build a turn's prompt and its actions
  * and must not break it, and a door that can only be opened ("may this turn send media?") stays shut on a failed read
