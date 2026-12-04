@@ -165,7 +165,14 @@ const DECLARED_CHANGES: Readonly<Record<string, { before: string; after: string 
 function check(rows: Record<string, unknown>) {
   const next = sorted(rows);
   if (process.env.UPDATE_GOLDEN === "1") {
-    writeFileSync(GOLDEN_PATH, `${JSON.stringify(next, null, 2)}\n`);
+    // A refresh must not rewrite history: the current answers of the declared rows have to be the declared `after`,
+    // and the fixture keeps the declared `before` (what the code answered before the move).
+    const refreshed: Record<string, unknown> = { ...next };
+    for (const [key, change] of Object.entries(DECLARED_CHANGES)) {
+      expect(next[key], key).toBe(change.after);
+      refreshed[key] = change.before;
+    }
+    writeFileSync(GOLDEN_PATH, `${JSON.stringify(sorted(refreshed), null, 2)}\n`);
     return;
   }
   expect(existsSync(GOLDEN_PATH)).toBe(true);

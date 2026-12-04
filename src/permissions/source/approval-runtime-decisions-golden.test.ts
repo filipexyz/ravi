@@ -154,7 +154,14 @@ function isRefusalOfIncompleteCapability(value: unknown): boolean {
 function check(rows: Record<string, unknown>) {
   const next = sorted(rows);
   if (process.env.UPDATE_GOLDEN === "1") {
-    writeFileSync(GOLDEN_PATH, `${JSON.stringify(next, null, 2)}\n`);
+    // The half-asked rows are declared changes: the fixture keeps what the old code answered for them (when it
+    // already stores them), so a refresh does not rewrite history.
+    const refreshed: Record<string, unknown> = { ...next };
+    if (existsSync(GOLDEN_PATH)) {
+      const stored = JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as Record<string, unknown>;
+      for (const key of Object.keys(stored)) if (HALF_ASKED.test(key)) refreshed[key] = stored[key];
+    }
+    writeFileSync(GOLDEN_PATH, `${JSON.stringify(sorted(refreshed), null, 2)}\n`);
     return;
   }
   expect(existsSync(GOLDEN_PATH)).toBe(true);
@@ -270,6 +277,7 @@ describe("approval service on a runtime context: the decisions before the move",
       });
       createdContextIds.add(context.contextId);
       deliveredRequests = [];
+      const storedBefore = structuredClone(dbGetContext(context.contextId)?.capabilities ?? []);
       const result = await authorizeRuntimeContext({
         context,
         permission: question.permission,
@@ -277,6 +285,14 @@ describe("approval service on a runtime context: the decisions before the move",
         objectId: question.objectId,
         timeoutMs: 60,
       });
+      // An incomplete capability is refused AND never stored (CHECKS.md): the stored list is the one from before the
+      // call. Asserted here, in the matrix path, because the refusal predicate below only reads the answer.
+      if (question.name.startsWith("half-")) {
+        expect(
+          dbGetContext(context.contextId)?.capabilities ?? [],
+          `${surface.name}/${set.name}/${question.name}`,
+        ).toEqual(storedBefore);
+      }
       return {
         allowed: result.allowed,
         approved: result.approved,
