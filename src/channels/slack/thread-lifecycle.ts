@@ -19,7 +19,8 @@ import { handOffClosingThreadFollows } from "../../triggers/follow-owner.js";
 import { clearTriggersRefreshPending, markTriggersRefreshPending } from "../../triggers/refresh-intent.js";
 import { prepareThreadAttentionNotice } from "./thread-attention-admission.js";
 import { publishChannelOutboundJobDurably } from "../outbound-publish-outbox.js";
-import { buildChannelChatActionJob, type ChannelOutboundJob } from "../outbound-stream.js";
+import { buildChannelChatActionJob, buildChannelTextOutboundJob, type ChannelOutboundJob } from "../outbound-stream.js";
+import { describeThreadOutcomeForPeople, type ThreadTurnOutcome } from "../../threads/outcome.js";
 import {
   attachChatToSession,
   ensureUniqueName,
@@ -642,6 +643,9 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
         },
       );
       finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
+      // The people looking at the thread see the outcome too: the parent notice above only reaches the parent.
+      // Same claim, same cause dedupe: one message per outcome, never one per reconciler pass.
+      if (!(await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies))) failures++;
     } catch (error) {
       failures++;
       if (claimId) finishThreadTurnNotice(requestId, claimId, false, dependencies.now?.() ?? Date.now());
@@ -649,6 +653,64 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
     }
   }
   return failures;
+}
+
+/**
+ * The outcome message in the thread itself (src/threads/outcome.ts builds the text; this adapter only delivers).
+ * `no_signal` is left out: 15 minutes without a sign does not prove the turn died, and a long tool would read as a
+ * false failure. Delivered through the durable outbound job keyed by the turn, so a repeated pass sends nothing new.
+ * Returns false when the message could not be handed off; the parent notice already went out either way.
+ */
+async function publishThreadOutcome(
+  record: SlackThreadLifecycleRecord,
+  turnId: string,
+  reason: string,
+  failed: { cause: string | null; restartAttempts?: number | null; mayHaveRun: boolean } | null,
+  dependencies: SlackThreadLifecycleDependencies,
+): Promise<boolean> {
+  const publish = dependencies.publishOutbound;
+  if (!publish || !record.providerThreadId) return true;
+  if (reason !== "failed" && reason !== "owner_lost" && reason !== "no_reply") return true;
+  const outcome: ThreadTurnOutcome =
+    reason === "failed"
+      ? {
+          reason,
+          cause: failed?.cause ?? null,
+          ...(failed && "restartAttempts" in failed ? { restartAttempts: failed.restartAttempts } : {}),
+          mayHaveRun: failed?.mayHaveRun ?? turnStartedTools(turnId),
+        }
+      : { reason, cause: null, mayHaveRun: turnStartedTools(turnId) };
+  const key = `slack-thread-outcome:${record.requestId}:${turnId}`;
+  try {
+    const job = buildChannelTextOutboundJob({
+      requestId: key,
+      emitId: key,
+      idempotencyKey: key,
+      sessionName: record.childSessionName ?? record.childSessionKey ?? record.parentSessionName,
+      text: describeThreadOutcomeForPeople(outcome),
+      target: {
+        channel: "slack",
+        accountId: record.accountId,
+        instanceId: record.instanceId,
+        chatId: record.platformChatId,
+        ...(record.threadCanonicalChatId ? { canonicalChatId: record.threadCanonicalChatId } : {}),
+        threadId: record.providerThreadId,
+        actorType: "system",
+        suppressPresence: true,
+      },
+    });
+    const result = await publish(job);
+    if (result && typeof result === "object" && "ok" in result && (result as { ok: unknown }).ok === false)
+      throw new Error("OUTBOUND_PENDING");
+    return true;
+  } catch (error) {
+    log.warn("Failed to post the turn outcome in the Slack thread", {
+      requestId: record.requestId,
+      turnId,
+      error: errorMessage(error),
+    });
+    return false;
+  }
 }
 
 /**
@@ -663,7 +725,7 @@ function describeFailedTurn(
   turnId: string,
   childSessionKey: string,
   childSessionName: string | null | undefined,
-): { text: string; cause: string | null } {
+): { text: string; cause: string | null; restartAttempts?: number | null; mayHaveRun: boolean } {
   const turn = getSessionTurn(turnId);
   const exhausted =
     turn && turn.sessionKey === childSessionKey ? getThreadRecoveryExhausted(childSessionKey, turn.startedAt) : null;
@@ -672,12 +734,15 @@ function describeFailedTurn(
       exhausted.restartAttempts === null
         ? "A recuperação automática já desistiu"
         : `A recuperação automática reiniciou o runtime ${exhausted.restartAttempts} vez(es) e desistiu`;
+    const mayHaveRun = turnStartedTools(turnId);
     return {
       cause: exhausted.reason,
+      restartAttempts: exhausted.restartAttempts,
+      mayHaveRun,
       text:
         `O turno foi interrompido pelo provider sem produzir nenhuma resposta (causa registrada: ${exhausted.reason}` +
         `${turn.abortReason ? `; aborto: ${safeAbortReasonForNotice(turn.abortReason)}` : ""}). ${tried}; mande uma nova mensagem para tentar de novo (retryable: sim). ` +
-        `${turnStartedTools(turnId) ? "O turno chegou a iniciar ferramentas (mayHaveRun: sim). " : "Nenhuma ferramenta foi iniciada (mayHaveRun: não). "}` +
+        `${mayHaveRun ? "O turno chegou a iniciar ferramentas (mayHaveRun: sim). " : "Nenhuma ferramenta foi iniciada (mayHaveRun: não). "}` +
         `requestId: ${requestId}. Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`,
     };
   }
@@ -688,6 +753,7 @@ function describeFailedTurn(
       const reason = safeAbortReasonForNotice(turn.abortReason);
       return {
         cause: reason,
+        mayHaveRun,
         text:
           `O turno terminou sem nenhuma resposta e o runtime não tenta reiniciar este motivo (aborto: ${reason}). ` +
           `Pode repetir mandando uma nova mensagem (retryable: sim). ` +
@@ -696,7 +762,7 @@ function describeFailedTurn(
       };
     }
   }
-  return { text: "O turno registrou falha ou timeout.", cause: null };
+  return { text: "O turno registrou falha ou timeout.", cause: null, mayHaveRun: turnStartedTools(turnId) };
 }
 
 /**
