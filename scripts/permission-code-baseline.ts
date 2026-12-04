@@ -13,6 +13,7 @@ import {
   describeRatchetViolation,
   inventoryToBaseline,
   slackInBaseline,
+  withAllowlistCarried,
   type PermissionCodeBaseline,
 } from "../src/permissions/source/code-ratchet.js";
 import { scanPermissionCode } from "../src/permissions/source/inventory-code.js";
@@ -23,7 +24,8 @@ const update = process.argv.includes("--update");
 const allowRaise = process.argv.includes("--allow-raise");
 
 const inventory = scanPermissionCode(root);
-const next = inventoryToBaseline(inventory);
+const existing = existsSync(baselinePath) ? (JSON.parse(readFileSync(baselinePath, "utf8")) as PermissionCodeBaseline) : null;
+const next = withAllowlistCarried(inventoryToBaseline(inventory), existing);
 
 if (update) {
   if (!allowRaise && existsSync(baselinePath)) {

@@ -188,6 +188,19 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   a turn is held (`isTurnHeldBelowAgent`, `isActorBreakGlassLimitedContext`): since 1b-1 those calls are the target state,
   and counting them would charge the code for doing what the rule asks. Taking the two names out of the pattern lowered
   the family by the lines that only asked (20), without a change of code.
+- 1b-3b: how the marks a turn is issued with are READ by the code that decides on them is in one module,
+  `issued-marks.ts` (who carries the owner's authority and which contact, whether a relay is narrowed, whether the overlay
+  is active or lifted, the chat a job may bind to, the chat the overlay was issued for, and the writer that stamps a narrowed
+  relay). The bash hook, the cron guard, the org-tag guard, the runtime lease and env, the clone seed and the scope and grant
+  metadata readers call it; none reads the raw field. `issued-marks.golden.json` keeps the answers for 1353 combinations of
+  marks byte for byte, taken from the inline expressions before they moved.
+- What stays counted by the ratchet is data and display, not a decision, and each file is allowlisted in
+  `code-baseline.json` with its reason (the architecture test fails on a counted file without one, with a thin one, or with
+  a different count): `audit-provenance.ts` (10 lines) copies the marks of a turn into the audit and denial log as data;
+  `turn-acting-for.ts` (5) describes for the session trace who a turn acts for, and decides nothing; `permissions.ts`
+  (3) prints the overlay chat and the withheld break-glass of a context for the operator. Nothing else in the "turn marks"
+  family is left: 18 lines in 3 files, from 114 at the start of 1b. A new file that reads a raw mark fails the ratchet; it is
+  moved behind the source or, if it is data or display, allowlisted with its reason in the PR that adds it.
 - `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
   authority mode, counts), so it can never disagree with them.
 - Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the

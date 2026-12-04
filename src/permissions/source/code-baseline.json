@@ -104,17 +104,25 @@
       "src/runtime/codex-provider.ts": 1
     },
     "turn-marks": {
-      "src/approval/grant-metadata.ts": 1,
-      "src/bash/hook.ts": 2,
-      "src/cli/commands/cron.ts": 2,
       "src/cli/commands/permissions.ts": 3,
-      "src/decisions/org-tag.ts": 1,
       "src/permissions/audit-provenance.ts": 10,
-      "src/permissions/scope.ts": 2,
-      "src/runtime/context-registry.ts": 1,
-      "src/runtime/runtime-request-context.ts": 6,
-      "src/runtime/turn-acting-for.ts": 5,
-      "src/sessions/clone-seed-turn.ts": 1
+      "src/runtime/turn-acting-for.ts": 5
+    }
+  },
+  "allowlist": {
+    "turn-marks": {
+      "src/permissions/audit-provenance.ts": {
+        "lines": 10,
+        "reason": "The audit record copies the marks a turn was issued with into the denial and audit log as data: the field list and its types. It records what happened and decides nothing; the readers that decide are in src/permissions/source/issued-marks.ts, hold.ts and lineage.ts."
+      },
+      "src/runtime/turn-acting-for.ts": {
+        "lines": 5,
+        "reason": "Describes, for the session trace, who a turn acts for and how Ravi verified it (the module says it decides nothing): the owner flag is a field of that description, set from the issued mark, never an input to a guard."
+      },
+      "src/cli/commands/permissions.ts": {
+        "lines": 3,
+        "reason": "`ravi permissions show` prints, for the operator, the overlay chat and the withheld break-glass recorded in a context: display of what was issued, not a decision."
+      }
     }
   }
 }

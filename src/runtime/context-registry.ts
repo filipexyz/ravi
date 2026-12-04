@@ -190,7 +190,7 @@ export function revokeLiveRuntimeContextsForAgent(
 /**
  * Revoke live authority snapshots whose user overlay used one contact grant.
  *
- * `grantRef` is the `<profile>@<scope>` entry recorded in `userOverlayGrants`.
+ * `grantRef` is the `<profile>@<scope>` entry the turn recorded for the contact grants that governed it.
  * Like agent permission reductions, a revoked grant must stop authorizing
  * immediately instead of lasting until the turn ends.
  */
