@@ -1,27 +1,23 @@
 import { getContext } from "../cli/context.js";
 import { CliExpectedError } from "../cli/expected-error.js";
-import { type ActorLimitContextLike, isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "./actor-limit.js";
-import { AUTOMATION_HOLD_SUGGESTED_ACTION, type AutomationHoldCause } from "./automation-hold.js";
+import {
+  AUTOMATION_HOLD_SUGGESTED_ACTION,
+  type ActorLimitContextLike,
+  type AutomationHoldCause,
+  holdCauseOfContext,
+  isActorBreakGlassLimitedContext,
+} from "./source/hold.js";
 
-export type { AutomationHoldCause } from "./automation-hold.js";
+export type { AutomationHoldCause } from "./source/hold.js";
 
 /**
- * Why a turn may not write automation that runs later as the executor agent
- * (causes in `automation-hold.ts`), or null when it may. A held relay is named
- * first, also when the relayed turn is narrowed to a contact's chat grants too
- * (a thread opened from a governed chat): no grant lifts it, and that is what
- * the caller must read. The refusal names the cause because the remedy
- * differs; whether the turn is refused does not depend on the order.
+ * Why the turn of this CLI process (or the one handed in) may not write automation that runs later as the executor
+ * agent, or null when it may. The rule is the permission source's (`source/hold.ts`); this only reads the ambient turn.
  */
 export function automationHoldCause(
   context: ActorLimitContextLike | null | undefined = getContext()?.context,
 ): AutomationHoldCause | null {
-  const metadata = context?.metadata ?? undefined;
-  const withheld = isActorBreakGlassLimitedContext(context);
-  // A relay carrying its caller's withheld break-glass is held by the relay, not by its own actor.
-  if (metadata?.relayNarrowing === true && (withheld || isRelayHeldBelowAgent(metadata))) return "held-relay";
-  if (metadata?.actorAuthorizationMode === "user-overlay") return "contact-chat-grants";
-  return withheld ? "person-without-chat-grant" : null;
+  return holdCauseOfContext(context);
 }
 
 const HOLD_TEXT: Record<AutomationHoldCause, { turn: string; store: string }> = {
@@ -47,19 +43,8 @@ function automationHoldError(message: string, cause: AutomationHoldCause): CliEx
 }
 
 /**
- * A turn narrowed to a contact's chat grants (`actorAuthorizationMode:
- * user-overlay`) cannot write work that runs later as the executor agent:
- * triggers, followups, hooks, tasks and signals carry no binding to the
- * contact's grants, so they would outlive and exceed them. A turn relayed from
- * such a turn (`relayNarrowing`) is held to the same rule, and so is a
- * person's turn in an ungoverned chat that was held below the agent's
- * break-glass (`actorBreakGlassWithheld`). Cron jobs record the overlay chat
- * instead (`creatorChat`). The operator's own relay (a thread they asked for)
- * carries `relayNarrowing` too, but holds the agent's authority
- * (`relayCallerUnrestricted`) and writes automation as itself. The operator
- * speaking in a governed chat is not narrowed either: a contact whose own
- * power holds full access gets a lifted overlay (`userOverlay: lifted`), not
- * an overlay turn (`permissions/user-overlay`, "Lifted Overlay").
+ * Whether the turn of this process is held below the agent, so it may not write automation that runs later as the
+ * agent. The rule, with its reasons, is in `source/hold.ts`.
  */
 export function isUserOverlayAutomationTurn(): boolean {
   return automationHoldCause() !== null;

@@ -60,7 +60,7 @@ import {
 import { turnLinkContract } from "../identity-link/turn-link-copy.js";
 import { isSafeLocalPayloadMessage, looksLikeProviderDump } from "./payload-error-message.js";
 import { projectPublicIssues, sanitizePublicValue } from "./redaction.js";
-import { AUTOMATION_HOLD_SUGGESTED_ACTION, isAutomationHoldCause } from "../permissions/automation-hold.js";
+import { AUTOMATION_HOLD_SUGGESTED_ACTION, isAutomationHoldCause } from "../permissions/source/hold.js";
 import { projectPublicationDetails, publicationFailureHeadline, publicationRecoveryAction } from "../pr/contracts.js";
 
 export { CALLER_CWD_HEADER } from "./caller-cwd.js";

@@ -171,6 +171,11 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   only it can read (the prompt's actor and surface, the stored overlay, the parsed observation grants, the compartment)
   and the relay caller as a thunk, read at the same point as before. It serves every kind of turn, so the source
   already derives the power of a relay, a job and an observation turn even where the runtime still gathers their facts.
+- 1b-1: "is this turn held below the agent?" is answered in one place (`hold.ts`, pure, no imports): a person held below
+  the agent's break-glass, a relay whose caller did not carry the agent's whole authority, a turn narrowed to a contact's
+  chat grants, and the cause automation may not be written for. It replaces `actor-limit.ts`, `automation-hold.ts` and
+  the decision inside `user-overlay-automation.ts`, which keeps only what needs the CLI (the ambient turn and the
+  refusal it throws). `hold.golden.json` keeps the four answers of 148 combinations of marks byte for byte.
 - `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
   authority mode, counts), so it can never disagree with them.
 - Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the

@@ -9,7 +9,7 @@ import { runWithContext } from "../../cli/context.js";
 import { createContact } from "../../contacts.js";
 import { dbCreateCronJob } from "../../cron/cron-db.js";
 import { dbCreateHook } from "../../hooks-runtime/db.js";
-import { isTurnHeldBelowAgent } from "../../permissions/actor-limit.js";
+import { isTurnHeldBelowAgent } from "../../permissions/source/hold.js";
 import { dbEnsureContactChatGrant } from "../../permissions/contact-chat-grants.js";
 import { isActorBreakGlassLimited } from "../../permissions/provider-config-paths.js";
 import { automationHoldCause } from "../../permissions/user-overlay-automation.js";

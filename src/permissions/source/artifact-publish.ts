@@ -1,5 +1,5 @@
 import { CliExpectedError } from "../../cli/expected-error.js";
-import { type ActorLimitContextLike, isTurnHeldBelowAgent } from "../actor-limit.js";
+import { type ActorLimitContextLike, isTurnHeldBelowAgent } from "./hold.js";
 
 /**
  * A held turn (a person below the agent's break-glass, or a held relay) publishes only the artifacts its OWN session

@@ -94,7 +94,7 @@ import {
   restrictedLiteralArgv,
 } from "../apps/restricted-turn.js";
 import { resolveRuntimeContext } from "./context-registry.js";
-import { RAVI_TURN_HELD_BELOW_AGENT_ENV, RAVI_TURN_OWNER_AUTHORITY_ENV } from "../permissions/actor-limit.js";
+import { RAVI_TURN_HELD_BELOW_AGENT_ENV, RAVI_TURN_OWNER_AUTHORITY_ENV } from "../permissions/source/hold.js";
 import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   providerUnavailableTerminalInput,

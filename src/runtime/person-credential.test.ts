@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { accessActorFromTurn } from "../access/actor.js";
 import { blockContact, createContact } from "../contacts.js";
 import { resolveConnectorTurn } from "../link/connector-turn.js";
-import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../permissions/actor-limit.js";
+import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../permissions/source/hold.js";
 import { dbEnsureContactChatGrant } from "../permissions/contact-chat-grants.js";
 import { canWithCapabilities } from "../permissions/provider-runtime.js";
 import type { AgentConfig } from "../router/index.js";

@@ -57,7 +57,11 @@ export function clearInheritedRuntimeContextEnv(): () => void {
     delete process.env[key];
   }
   return () => {
-    for (const [key, value] of saved) process.env[key] = value;
+    for (const key of RAVI_RUNTIME_CONTEXT_ENV_KEYS) {
+      const value = saved.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   };
 }
 

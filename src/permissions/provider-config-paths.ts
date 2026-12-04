@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:p
 import { normalizeRuntimeBuiltinToolName } from "../cli/tool-registry.js";
 import type { CapabilityContextLike } from "./capability-context.js";
 import { getRaviStateDir } from "../utils/paths.js";
-import { type ActorLimitContextLike, isActorBreakGlassLimitedContext } from "./actor-limit.js";
+import { type ActorLimitContextLike, isActorBreakGlassLimitedContext } from "./source/hold.js";
 import { canWithCapabilityContext } from "./provider-runtime.js";
 
 /**

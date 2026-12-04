@@ -1,0 +1,890 @@
+{
+ "no-context": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "context-without-metadata": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:- withheld:- mode:- no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:- withheld:- mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:- mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:- mode:- deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:- withheld:- mode:invoke-only no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:- withheld:- mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:- mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:- mode:invoke-only deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:- withheld:- mode:user-overlay no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:- mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:- mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:- mode:user-overlay deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:empty mode:- no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:- withheld:empty mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:empty mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:empty mode:- deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:- withheld:empty mode:invoke-only no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:- withheld:empty mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:empty mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:empty mode:invoke-only deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:- withheld:empty mode:user-overlay no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:empty mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:empty mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:empty mode:user-overlay deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:- no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:- deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:invoke-only no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:invoke-only deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:user-overlay no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:- withheld:admin:system:* mode:user-overlay deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:- mode:- no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:true withheld:- mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:- mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:- mode:- deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:true withheld:- mode:invoke-only no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:true withheld:- mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:- mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:- mode:invoke-only deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:true withheld:- mode:user-overlay no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:- mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:- mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:- mode:user-overlay deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:empty mode:- no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:true withheld:empty mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:empty mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:empty mode:- deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:true withheld:empty mode:invoke-only no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:true withheld:empty mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:empty mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:empty mode:invoke-only deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:- unrestricted:true withheld:empty mode:user-overlay no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:empty mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:empty mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:empty mode:user-overlay deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:- no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:- deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:invoke-only no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:invoke-only deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "person-without-chat-grant"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:user-overlay no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:- unrestricted:true withheld:admin:system:* mode:user-overlay deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:true unrestricted:- withheld:- mode:- no-capabilities": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:- deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:invoke-only no-capabilities": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:invoke-only deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:user-overlay no-capabilities": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:- mode:user-overlay deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:- no-capabilities": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:- deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:invoke-only no-capabilities": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:invoke-only deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:user-overlay no-capabilities": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:empty mode:user-overlay deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:- no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:- deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:invoke-only no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:invoke-only deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:user-overlay no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:- withheld:admin:system:* mode:user-overlay deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:- mode:- no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:true unrestricted:true withheld:- mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:- mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:- mode:- deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:true unrestricted:true withheld:- mode:invoke-only no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:true unrestricted:true withheld:- mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:- mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:- mode:invoke-only deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:true unrestricted:true withheld:- mode:user-overlay no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:true unrestricted:true withheld:- mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:- mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:- mode:user-overlay deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:true unrestricted:true withheld:empty mode:- no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:true unrestricted:true withheld:empty mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:empty mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:empty mode:- deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:true unrestricted:true withheld:empty mode:invoke-only no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:true unrestricted:true withheld:empty mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:empty mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:empty mode:invoke-only deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "relay:true unrestricted:true withheld:empty mode:user-overlay no-capabilities": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:true unrestricted:true withheld:empty mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:empty mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:empty mode:user-overlay deny-admin-elsewhere": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": "contact-chat-grants"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:- no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:- deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:- deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:- deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:invoke-only no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:invoke-only deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:invoke-only deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:invoke-only deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:user-overlay no-capabilities": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:user-overlay deny-admin-system": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:user-overlay deny-execute-executable": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay:true unrestricted:true withheld:admin:system:* mode:user-overlay deny-admin-elsewhere": {
+  "held": true,
+  "breakGlassLimited": true,
+  "relayHeld": false,
+  "automationHold": "held-relay"
+ },
+ "relay-narrowing-as-string": {
+  "held": false,
+  "breakGlassLimited": false,
+  "relayHeld": false,
+  "automationHold": null
+ },
+ "unrestricted-as-string": {
+  "held": true,
+  "breakGlassLimited": false,
+  "relayHeld": true,
+  "automationHold": "held-relay"
+ }
+}

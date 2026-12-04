@@ -3,7 +3,7 @@ import { PUBLICATION_RECOVERY_CODES, publicationFailureHeadline } from "../pr/co
 import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { enforceRaviAppRunResult } from "../apps/error-contract.js";
-import { AUTOMATION_HOLD_CAUSES, AUTOMATION_HOLD_SUGGESTED_ACTION } from "../permissions/automation-hold.js";
+import { AUTOMATION_HOLD_CAUSES, AUTOMATION_HOLD_SUGGESTED_ACTION } from "../permissions/source/hold.js";
 import { projectAppCliFailure } from "../apps/failure.js";
 import { resolveAccountHome } from "../utils/account-home.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
