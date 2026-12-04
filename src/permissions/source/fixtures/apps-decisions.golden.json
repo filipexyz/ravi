@@ -1,0 +1,429 @@
+{
+  "access|operator-no-context-no-agent|none|use|alpha": true,
+  "access|operator-no-context-no-agent|none|use|beta": true,
+  "access|operator-no-context-no-agent|none|execute|alpha": true,
+  "access|operator-no-context-no-agent|none|execute|beta": true,
+  "access|operator-no-context-no-agent|use-alpha|use|alpha": true,
+  "access|operator-no-context-no-agent|use-alpha|use|beta": true,
+  "access|operator-no-context-no-agent|use-alpha|execute|alpha": true,
+  "access|operator-no-context-no-agent|use-alpha|execute|beta": true,
+  "access|operator-no-context-no-agent|execute-alpha|use|alpha": true,
+  "access|operator-no-context-no-agent|execute-alpha|use|beta": true,
+  "access|operator-no-context-no-agent|execute-alpha|execute|alpha": true,
+  "access|operator-no-context-no-agent|execute-alpha|execute|beta": true,
+  "access|operator-no-context-no-agent|use-any-app|use|alpha": true,
+  "access|operator-no-context-no-agent|use-any-app|use|beta": true,
+  "access|operator-no-context-no-agent|use-any-app|execute|alpha": true,
+  "access|operator-no-context-no-agent|use-any-app|execute|beta": true,
+  "access|operator-no-context-no-agent|execute-any-app|use|alpha": true,
+  "access|operator-no-context-no-agent|execute-any-app|use|beta": true,
+  "access|operator-no-context-no-agent|execute-any-app|execute|alpha": true,
+  "access|operator-no-context-no-agent|execute-any-app|execute|beta": true,
+  "access|operator-no-context-no-agent|admin-system|use|alpha": true,
+  "access|operator-no-context-no-agent|admin-system|use|beta": true,
+  "access|operator-no-context-no-agent|admin-system|execute|alpha": true,
+  "access|operator-no-context-no-agent|admin-system|execute|beta": true,
+  "access|operator-no-context-no-agent|use-and-execute-alpha|use|alpha": true,
+  "access|operator-no-context-no-agent|use-and-execute-alpha|use|beta": true,
+  "access|operator-no-context-no-agent|use-and-execute-alpha|execute|alpha": true,
+  "access|operator-no-context-no-agent|use-and-execute-alpha|execute|beta": true,
+  "access|agent-no-context|none|use|alpha": false,
+  "access|agent-no-context|none|use|beta": false,
+  "access|agent-no-context|none|execute|alpha": false,
+  "access|agent-no-context|none|execute|beta": false,
+  "access|agent-no-context|use-alpha|use|alpha": false,
+  "access|agent-no-context|use-alpha|use|beta": false,
+  "access|agent-no-context|use-alpha|execute|alpha": false,
+  "access|agent-no-context|use-alpha|execute|beta": false,
+  "access|agent-no-context|execute-alpha|use|alpha": false,
+  "access|agent-no-context|execute-alpha|use|beta": false,
+  "access|agent-no-context|execute-alpha|execute|alpha": false,
+  "access|agent-no-context|execute-alpha|execute|beta": false,
+  "access|agent-no-context|use-any-app|use|alpha": false,
+  "access|agent-no-context|use-any-app|use|beta": false,
+  "access|agent-no-context|use-any-app|execute|alpha": false,
+  "access|agent-no-context|use-any-app|execute|beta": false,
+  "access|agent-no-context|execute-any-app|use|alpha": false,
+  "access|agent-no-context|execute-any-app|use|beta": false,
+  "access|agent-no-context|execute-any-app|execute|alpha": false,
+  "access|agent-no-context|execute-any-app|execute|beta": false,
+  "access|agent-no-context|admin-system|use|alpha": false,
+  "access|agent-no-context|admin-system|use|beta": false,
+  "access|agent-no-context|admin-system|execute|alpha": false,
+  "access|agent-no-context|admin-system|execute|beta": false,
+  "access|agent-no-context|use-and-execute-alpha|use|alpha": false,
+  "access|agent-no-context|use-and-execute-alpha|use|beta": false,
+  "access|agent-no-context|use-and-execute-alpha|execute|alpha": false,
+  "access|agent-no-context|use-and-execute-alpha|execute|beta": false,
+  "access|context-with-agent|none|use|alpha": false,
+  "access|context-with-agent|none|use|beta": false,
+  "access|context-with-agent|none|execute|alpha": false,
+  "access|context-with-agent|none|execute|beta": false,
+  "access|context-with-agent|use-alpha|use|alpha": true,
+  "access|context-with-agent|use-alpha|use|beta": false,
+  "access|context-with-agent|use-alpha|execute|alpha": false,
+  "access|context-with-agent|use-alpha|execute|beta": false,
+  "access|context-with-agent|execute-alpha|use|alpha": false,
+  "access|context-with-agent|execute-alpha|use|beta": false,
+  "access|context-with-agent|execute-alpha|execute|alpha": true,
+  "access|context-with-agent|execute-alpha|execute|beta": false,
+  "access|context-with-agent|use-any-app|use|alpha": true,
+  "access|context-with-agent|use-any-app|use|beta": true,
+  "access|context-with-agent|use-any-app|execute|alpha": false,
+  "access|context-with-agent|use-any-app|execute|beta": false,
+  "access|context-with-agent|execute-any-app|use|alpha": false,
+  "access|context-with-agent|execute-any-app|use|beta": false,
+  "access|context-with-agent|execute-any-app|execute|alpha": true,
+  "access|context-with-agent|execute-any-app|execute|beta": true,
+  "access|context-with-agent|admin-system|use|alpha": true,
+  "access|context-with-agent|admin-system|use|beta": true,
+  "access|context-with-agent|admin-system|execute|alpha": true,
+  "access|context-with-agent|admin-system|execute|beta": true,
+  "access|context-with-agent|use-and-execute-alpha|use|alpha": true,
+  "access|context-with-agent|use-and-execute-alpha|use|beta": false,
+  "access|context-with-agent|use-and-execute-alpha|execute|alpha": true,
+  "access|context-with-agent|use-and-execute-alpha|execute|beta": false,
+  "access|context-without-agent|none|use|alpha": true,
+  "access|context-without-agent|none|use|beta": true,
+  "access|context-without-agent|none|execute|alpha": true,
+  "access|context-without-agent|none|execute|beta": true,
+  "access|context-without-agent|use-alpha|use|alpha": true,
+  "access|context-without-agent|use-alpha|use|beta": true,
+  "access|context-without-agent|use-alpha|execute|alpha": true,
+  "access|context-without-agent|use-alpha|execute|beta": true,
+  "access|context-without-agent|execute-alpha|use|alpha": true,
+  "access|context-without-agent|execute-alpha|use|beta": true,
+  "access|context-without-agent|execute-alpha|execute|alpha": true,
+  "access|context-without-agent|execute-alpha|execute|beta": true,
+  "access|context-without-agent|use-any-app|use|alpha": true,
+  "access|context-without-agent|use-any-app|use|beta": true,
+  "access|context-without-agent|use-any-app|execute|alpha": true,
+  "access|context-without-agent|use-any-app|execute|beta": true,
+  "access|context-without-agent|execute-any-app|use|alpha": true,
+  "access|context-without-agent|execute-any-app|use|beta": true,
+  "access|context-without-agent|execute-any-app|execute|alpha": true,
+  "access|context-without-agent|execute-any-app|execute|beta": true,
+  "access|context-without-agent|admin-system|use|alpha": true,
+  "access|context-without-agent|admin-system|use|beta": true,
+  "access|context-without-agent|admin-system|execute|alpha": true,
+  "access|context-without-agent|admin-system|execute|beta": true,
+  "access|context-without-agent|use-and-execute-alpha|use|alpha": true,
+  "access|context-without-agent|use-and-execute-alpha|use|beta": true,
+  "access|context-without-agent|use-and-execute-alpha|execute|alpha": true,
+  "access|context-without-agent|use-and-execute-alpha|execute|beta": true,
+  "composition|holds-nothing|asks-nothing": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-nothing|asks-whoami": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "read:context:whoami"
+        ]
+      }
+    ]
+  },
+  "composition|holds-nothing|asks-pages-group": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "execute:group:pages"
+        ]
+      }
+    ]
+  },
+  "composition|holds-nothing|asks-bases-show": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "read:bases:show"
+        ]
+      }
+    ]
+  },
+  "composition|holds-nothing|asks-bases-and-whoami-and-pages": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "execute:group:pages",
+          "read:context:whoami",
+          "read:bases:show"
+        ]
+      }
+    ]
+  },
+  "composition|holds-nothing|asks-not-a-capability": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "invalid"
+      }
+    ]
+  },
+  "composition|holds-whoami|asks-nothing": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-whoami|asks-whoami": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-whoami|asks-pages-group": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "execute:group:pages"
+        ]
+      }
+    ]
+  },
+  "composition|holds-whoami|asks-bases-show": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "read:bases:show"
+        ]
+      }
+    ]
+  },
+  "composition|holds-whoami|asks-bases-and-whoami-and-pages": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "execute:group:pages",
+          "read:bases:show"
+        ]
+      }
+    ]
+  },
+  "composition|holds-whoami|asks-not-a-capability": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "invalid"
+      }
+    ]
+  },
+  "composition|holds-pages-group|asks-nothing": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-pages-group|asks-whoami": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "read:context:whoami"
+        ]
+      }
+    ]
+  },
+  "composition|holds-pages-group|asks-pages-group": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-pages-group|asks-bases-show": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "read:bases:show"
+        ]
+      }
+    ]
+  },
+  "composition|holds-pages-group|asks-bases-and-whoami-and-pages": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "read:context:whoami",
+          "read:bases:show"
+        ]
+      }
+    ]
+  },
+  "composition|holds-pages-group|asks-not-a-capability": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "invalid"
+      }
+    ]
+  },
+  "composition|holds-bases-wildcard|asks-nothing": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-bases-wildcard|asks-whoami": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "read:context:whoami"
+        ]
+      }
+    ]
+  },
+  "composition|holds-bases-wildcard|asks-pages-group": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "execute:group:pages"
+        ]
+      }
+    ]
+  },
+  "composition|holds-bases-wildcard|asks-bases-show": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-bases-wildcard|asks-bases-and-whoami-and-pages": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "execute:group:pages",
+          "read:context:whoami"
+        ]
+      }
+    ]
+  },
+  "composition|holds-bases-wildcard|asks-not-a-capability": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "invalid"
+      }
+    ]
+  },
+  "composition|holds-admin-system|asks-nothing": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-admin-system|asks-whoami": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-admin-system|asks-pages-group": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-admin-system|asks-bases-show": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-admin-system|asks-bases-and-whoami-and-pages": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-admin-system|asks-not-a-capability": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "invalid"
+      }
+    ]
+  },
+  "composition|holds-whoami-and-bases-show|asks-nothing": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-whoami-and-bases-show|asks-whoami": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-whoami-and-bases-show|asks-pages-group": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "execute:group:pages"
+        ]
+      }
+    ]
+  },
+  "composition|holds-whoami-and-bases-show|asks-bases-show": {
+    "providers": [
+      "md-render"
+    ],
+    "unavailable": []
+  },
+  "composition|holds-whoami-and-bases-show|asks-bases-and-whoami-and-pages": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "insufficient_authority",
+        "missing": [
+          "execute:group:pages"
+        ]
+      }
+    ]
+  },
+  "composition|holds-whoami-and-bases-show|asks-not-a-capability": {
+    "providers": [],
+    "unavailable": [
+      {
+        "reason": "invalid"
+      }
+    ]
+  },
+  "routing|none": null,
+  "routing|run-form": "mutate:apps:run",
+  "routing|run-wildcard": "mutate:apps.run:*",
+  "routing|run-group": "execute:group:apps_run",
+  "routing|apps-group-only": null,
+  "routing|mutate-any-apps": "mutate:apps:run",
+  "routing|admin-system": "mutate:apps:run"
+}
