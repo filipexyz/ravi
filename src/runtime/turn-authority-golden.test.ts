@@ -331,6 +331,31 @@ describe("the authority a direct human turn is issued (golden)", () => {
       getLocalPermissionSource().decide({ kind: "person-turn", agentId: agent.id, contactId, chatId, turn });
     // The turn is Ana's in this chat: asked about her, it answers.
     expect(ask(ana.id, chat.id).issuance?.metadata).toMatchObject({ actorPrincipal: `contact:${ana.id}` });
+    // A turn whose actor is an agent or an automation, with an id equal to the contact asked about, is not that person's.
+    for (const actor of [
+      { actorType: "agent" as const, actorAgentId: ana.id, contactId: undefined },
+      { actorType: "automation" as const, automationId: ana.id, contactId: undefined },
+    ]) {
+      const base = promptInChat(ana.id, chat);
+      const forged = {
+        agentId: agent.id,
+        capabilities: [],
+        prompt: {
+          ...base,
+          source: { ...base.source!, ...actor },
+          context: { ...base.context!, ...actor },
+        },
+      };
+      expect(() =>
+        getLocalPermissionSource().decide({
+          kind: "person-turn",
+          agentId: agent.id,
+          contactId: ana.id,
+          chatId: chat.id,
+          turn: forged,
+        }),
+      ).toThrow(/not the turn of the person and chat that were asked/);
+    }
     // Asked about another person or another chat with that turn, it refuses instead of answering for who was not asked.
     for (const [contactId, chatId] of [
       [bia.id, chat.id],
