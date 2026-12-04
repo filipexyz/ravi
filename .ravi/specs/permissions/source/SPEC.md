@@ -328,7 +328,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   at a time (blocked, pending, the card of another person, a card delivered to nobody, expired, the plans only the owner may
   approve). The only rows that differ are 17, declared in the test (`DECLARED_CHANGES`), all toward NO: a half-asked requirement
   that a wildcard used to cover is covered by nobody (15 rows), and a blocked or pending contact with the owner tag is no
-  owner of an org decision (2 rows).
+  owner of an org decision (2 rows). The same 15 `covers` rows are declared in the golden of the automation and delegation checks (1e-1), which also asks the algebra.
 - `authorizeRuntimeContext` (the approval service on a turn's context) is covered by its own golden,
   `approval-runtime-decisions.golden.json`, taken from the code before the move: 7 surfaces (a Slack turn; a direct chat of a
   requester who may grant, who may not, whose contact is blocked, whose actor is an agent or is unresolved; a group), 6
