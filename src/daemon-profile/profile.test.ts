@@ -1,0 +1,185 @@
+import { build } from "bun";
+import { afterAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createQueryTimeWindow } from "../db/query-time-window.js";
+import { resetFrameResolverForTests, resolveFrame } from "./frames.js";
+import { clampProfileSeconds, formatDaemonProfile, runDaemonProfile, summarizeTraces } from "./run.js";
+import { createJsSampler, type JscSamplingApi, type JscTrace } from "./sampler.js";
+
+const NATIVE = 0xffffffff;
+const dirs: string[] = [];
+
+afterAll(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  resetFrameResolverForTests();
+});
+
+function fakeApi(batches: JscTrace[][]): JscSamplingApi & { started: number } {
+  return {
+    started: 0,
+    startSamplingProfiler() {
+      this.started += 1;
+    },
+    samplingProfilerStackTraces() {
+      return { traces: batches.shift() ?? [], sources: [{ sourceID: 2, url: "/opt/ravi/src/threads/wait.ts" }] };
+    },
+  };
+}
+
+describe("js sampler", () => {
+  it("starts once, and its idle drain drops stacks only while no profile holds them", async () => {
+    const api = fakeApi([[{ timestamp: 1, frames: [] }], [{ timestamp: 2, frames: [] }]]);
+    let idle: (() => void) | null = null;
+    const sampler = createJsSampler({
+      load: () => api,
+      now: () => 42,
+      setTimer: (fn) => {
+        idle = fn;
+        return {};
+      },
+    });
+    expect(sampler.activeSince()).toBeNull();
+    await sampler.ensureStarted();
+    await sampler.ensureStarted();
+    expect(api.started).toBe(1);
+    expect(sampler.activeSince()).toBe(42);
+    const release = sampler.hold();
+    (idle as unknown as () => void)();
+    // Held: the idle drain did not drop the first batch.
+    expect(sampler.read().traces.map((trace) => trace.timestamp)).toEqual([1]);
+    release();
+    (idle as unknown as () => void)();
+    expect(sampler.read().traces).toHaveLength(0);
+  });
+});
+
+describe("summarizeTraces", () => {
+  it("counts the native call on top and the innermost JavaScript frame of every sample", () => {
+    const js = { sourceID: 2, name: "tick", line: 12, column: 3, category: "Baseline" };
+    const open = { sourceID: NATIVE, name: "openSync", line: NATIVE, column: NATIVE, category: "Unknown Executable" };
+    const traces: JscTrace[] = [
+      { timestamp: 1, frames: [open, js] },
+      { timestamp: 2, frames: [open, js] },
+      { timestamp: 3, frames: [js] },
+      {
+        timestamp: 4,
+        frames: [
+          { ...open, name: "readFileSync" },
+          { ...js, line: 40 },
+        ],
+      },
+    ];
+    const summary = summarizeTraces(traces, new Map([[2, "/opt/ravi/src/threads/wait.ts"]]));
+    expect(summary.samples).toBe(4);
+    expect(summary.native).toEqual([
+      { name: "openSync", samples: 2, share: 0.5 },
+      { name: "readFileSync", samples: 1, share: 0.25 },
+    ]);
+    expect(summary.frames[0]).toEqual({ at: "src/threads/wait.ts:12", resolved: true, samples: 3, share: 0.75 });
+    expect(summary.frames[1]).toMatchObject({ at: "src/threads/wait.ts:40", samples: 1 });
+  });
+});
+
+describe("runDaemonProfile", () => {
+  it("reports lag, the window's own database time and the samples, then untaps and releases", async () => {
+    let clock = 0;
+    const router = createQueryTimeWindow(() => clock);
+    router.record("SELECT before", 900);
+    let probe: (() => void) | null = null;
+    let cleared = false;
+    const api = fakeApi([
+      [{ timestamp: 0, frames: [] }],
+      [
+        {
+          timestamp: 1,
+          frames: [{ sourceID: 2, name: "tick", line: 7, column: 1, category: "Baseline" }],
+        },
+      ],
+    ]);
+    const sampler = createJsSampler({ load: () => api, setTimer: () => ({}) });
+    let untapped = 0;
+    const report = await runDaemonProfile(1_000, {
+      sampler,
+      queryTime: {
+        ...router,
+        tap: (window) => {
+          const untap = router.tap(window);
+          return () => {
+            untapped += 1;
+            untap();
+          };
+        },
+      },
+      now: () => clock,
+      cpuUsage: () => ({ user: clock * 500, system: 0 }),
+      setProbe: (fn) => {
+        probe = fn;
+        return 1;
+      },
+      clearProbe: () => {
+        cleared = true;
+      },
+      sleep: async () => {
+        clock += 100;
+        (probe as unknown as () => void)();
+        clock += 700; // the loop was blocked 600 ms past the probe
+        (probe as unknown as () => void)();
+        router.record("SELECT during", 300);
+        clock += 200;
+      },
+    });
+    expect(report.forMs).toBe(1_000);
+    expect(report.loop).toEqual({ maxLagMs: 600, lateTicks: 1, probes: 2 });
+    expect(report.cpuShare).toBe(0.5);
+    expect(report.sql.top.map((entry) => entry.sql)).toEqual(["SELECT during"]);
+    expect(report.js.frames[0]?.at).toBe("src/threads/wait.ts:7");
+    expect(cleared).toBe(true);
+    expect(untapped).toBe(1);
+    router.record("SELECT after", 50);
+    expect(router.report(5).top.map((entry) => entry.sql)).toContain("SELECT after");
+    expect(formatDaemonProfile(report)).toContain("worst loop lag 600 ms");
+  });
+
+  it("bounds the window", () => {
+    expect(clampProfileSeconds(undefined)).toBe(15);
+    expect(clampProfileSeconds(0)).toBe(1);
+    expect(clampProfileSeconds(999)).toBe(60);
+    expect(clampProfileSeconds(Number.NaN)).toBe(15);
+  });
+});
+
+describe("a real minified bundle, sampled by the real sampler", () => {
+  it("names the native call and resolves the minified frame to its source file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-profile-bundle-"));
+    dirs.push(dir);
+    const built = await build({
+      entrypoints: [join(import.meta.dir, "fixtures/hot-opener.ts")],
+      outdir: dir,
+      target: "bun",
+      minify: true,
+      sourcemap: "external",
+    });
+    expect(built.success).toBe(true);
+    const bundle = built.outputs.find((output) => output.path.endsWith(".js"))!.path;
+    const { hotOpenerForProfileTest } = (await import(bundle)) as {
+      hotOpenerForProfileTest: (path: string, rounds: number) => number;
+    };
+    const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
+    const report = await runDaemonProfile(400, {
+      sampler,
+      queryTime: createQueryTimeWindow(),
+      sleep: async (ms) => {
+        const until = Date.now() + ms;
+        while (Date.now() < until) hotOpenerForProfileTest(bundle, 200);
+      },
+    });
+    expect(report.js.samples).toBeGreaterThan(10);
+    expect(report.js.native.map((entry) => entry.name)).toContain("openSync");
+    const top = report.js.frames[0]!;
+    expect(top.resolved).toBe(true);
+    expect(top.at).toMatch(/^src\/daemon-profile\/fixtures\/hot-opener\.ts:\d+$/);
+    expect(resolveFrame({ name: "", line: 3, column: 1 }, bundle).resolved).toBe(false);
+  });
+});

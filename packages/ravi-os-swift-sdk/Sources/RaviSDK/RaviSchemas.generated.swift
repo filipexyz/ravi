@@ -72338,6 +72338,207 @@ public enum RaviSchemas {
   }
   """#
 
+  public static let DaemonProfileInputSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "for": {
+        "description": "How long to sample (default 15, max 60). Starting JavaScript sampling keeps it on until the daemon restarts (about 7% of the main thread)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+  """#
+
+  public static let DaemonProfileReturnSchema = #"""
+  {
+    "additionalProperties": false,
+    "properties": {
+      "cpuShare": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "forMs": {
+        "type": "number"
+      },
+      "js": {
+        "additionalProperties": false,
+        "properties": {
+          "frames": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "resolved": {
+                  "type": "boolean"
+                },
+                "samples": {
+                  "type": "number"
+                },
+                "share": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "at",
+                "resolved",
+                "samples",
+                "share"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "native": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "samples": {
+                  "type": "number"
+                },
+                "share": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "name",
+                "samples",
+                "share"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "samplerActiveSince": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "samples": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "samples",
+          "samplerActiveSince",
+          "native",
+          "frames"
+        ],
+        "type": "object"
+      },
+      "loop": {
+        "additionalProperties": false,
+        "properties": {
+          "lateTicks": {
+            "type": "number"
+          },
+          "maxLagMs": {
+            "type": "number"
+          },
+          "probes": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "maxLagMs",
+          "lateTicks",
+          "probes"
+        ],
+        "type": "object"
+      },
+      "sql": {
+        "additionalProperties": false,
+        "properties": {
+          "top": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "callers": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "ms": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "ms"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "calls": {
+                  "type": "number"
+                },
+                "maxMs": {
+                  "type": "number"
+                },
+                "sql": {
+                  "type": "string"
+                },
+                "totalMs": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "sql",
+                "calls",
+                "totalMs",
+                "maxMs",
+                "callers"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "totalMs": {
+            "type": "number"
+          },
+          "windowMs": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "windowMs",
+          "totalMs",
+          "top"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "forMs",
+      "loop",
+      "cpuShare",
+      "sql",
+      "js"
+    ],
+    "type": "object"
+  }
+  """#
+
   public static let DaemonRestartInputSchema = #"""
   {
     "additionalProperties": false,

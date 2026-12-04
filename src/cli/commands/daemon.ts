@@ -38,6 +38,16 @@ import {
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { Command, CommandAccess, Entrypoint, Group, Option, Returns } from "../decorators.js";
+import { routerQueryTime } from "../../db/query-time-window.js";
+import { isDaemonProcess } from "../../daemon-profile/process-role.js";
+import {
+  PROFILE_DEFAULT_SECONDS,
+  PROFILE_MAX_SECONDS,
+  clampProfileSeconds,
+  formatDaemonProfile,
+  runDaemonProfile,
+} from "../../daemon-profile/run.js";
+import { daemonJsSampler } from "../../daemon-profile/sampler.js";
 import { getContext, hasRuntimeInvocationContext, fail } from "../context.js";
 import { CONTRACT_EXIT_POLICY, CONTRACT_EXIT_USAGE, contractDryRun, contractFail } from "../agent-contract.js";
 import {
@@ -45,6 +55,7 @@ import {
   daemonInitAdminKeyReturnSchema,
   daemonLogsReturnSchema,
   daemonMutationReturnSchema,
+  daemonProfileReturnSchema,
   daemonStatusReturnSchema,
   daemonUpdateReturnSchema,
 } from "./operational-return-schemas.js";
@@ -853,6 +864,47 @@ export class DaemonCommands {
         `${handoff.message} This turn may be cut by the restart; the outcome comes back to session ${handoff.origin.sessionName}. Log: ${handoff.logPath}`,
       );
     return payload;
+  }
+
+  @Command({
+    name: "profile",
+    description:
+      "Profile the daemon's main thread for a few seconds: event-loop lag, database time by statement and caller, and JavaScript sampling (native calls and source files)",
+    remoteTimeoutMs: (PROFILE_MAX_SECONDS + 60) * 1000,
+  })
+  @CommandAccess({ kind: "read", resource: "daemon", action: "profile", risk: "medium" })
+  @Returns(daemonProfileReturnSchema)
+  async profile(
+    @Option({
+      flags: "--for <seconds>",
+      description: `How long to sample (default ${PROFILE_DEFAULT_SECONDS}, max ${PROFILE_MAX_SECONDS}). Starting JavaScript sampling keeps it on until the daemon restarts (about 7% of the main thread)`,
+    })
+    forSeconds?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const op = "daemon profile";
+    if (!isDaemonProcess()) {
+      const message =
+        "ravi daemon profile samples the process it runs in, and this one is not the daemon: the operator's installed CLI runs commands in its own process.";
+      contractFail(op, "NOT_IN_DAEMON", message, {
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: { suggestedAction: "Ask an agent to run it (its turn reaches the daemon through the gateway)." },
+        diagnostic: errorDiagnostic(message, { operation: op }),
+      });
+    }
+    const seconds = clampProfileSeconds(forSeconds === undefined ? undefined : Number(forSeconds));
+    const report = await runDaemonProfile(seconds * 1000, {
+      sampler: daemonJsSampler,
+      queryTime: routerQueryTime,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    });
+    if (asJson) {
+      printJson(report);
+      return report;
+    }
+    console.log(formatDaemonProfile(report));
+    return report;
   }
 
   @Command({ name: "status", description: "Show daemon and infrastructure status" })

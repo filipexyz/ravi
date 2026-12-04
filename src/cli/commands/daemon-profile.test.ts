@@ -1,0 +1,24 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { resetDaemonProcessForTests } from "../../daemon-profile/process-role.js";
+import { DaemonCommands } from "./daemon.js";
+import { daemonProfileReturnSchema } from "./operational-return-schemas.js";
+
+afterEach(() => {
+  resetDaemonProcessForTests(false);
+});
+
+describe("ravi daemon profile", () => {
+  it("refuses outside the daemon, where it would profile the wrong process", async () => {
+    resetDaemonProcessForTests(false);
+    const run = new DaemonCommands().profile("1", true);
+    await expect(run).rejects.toMatchObject({ code: "NOT_IN_DAEMON" });
+  });
+
+  it("inside the daemon, returns a report that matches its declared schema", async () => {
+    resetDaemonProcessForTests(true);
+    const report = await new DaemonCommands().profile("1", true);
+    expect(daemonProfileReturnSchema.safeParse(report).success).toBe(true);
+    expect(report.forMs).toBeGreaterThanOrEqual(900);
+    expect(report.js.samplerActiveSince).not.toBeNull();
+  });
+});

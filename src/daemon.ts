@@ -45,6 +45,7 @@ import {
 import { getMainSession, getSession, getSessionByName } from "./router/sessions.js";
 import { closeAllRaviDbs } from "./db/close-all.js";
 import { routerQueryTime } from "./db/query-time-window.js";
+import { markDaemonProcess } from "./daemon-profile/process-role.js";
 import { startHeartbeatRunner, stopHeartbeatRunner } from "./heartbeat/index.js";
 import { startCronRunner, stopCronRunner } from "./cron/index.js";
 import { revokeOrphanedShellCronContexts } from "./cron/shell-context.js";
@@ -560,6 +561,7 @@ function startNoOwnerClockTick(): void {
 }
 
 export async function startDaemon() {
+  markDaemonProcess();
   assertRuntimeMaintenanceInactive();
   acquireDaemonSchemaOwnership();
   maybeNeuterDaemonStdin();

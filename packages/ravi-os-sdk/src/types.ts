@@ -13592,6 +13592,51 @@ export type DaemonLogsReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `daemon.profile`. */
+export type DaemonProfileInput = {
+  for?: string;
+};
+
+/** Return shape for `daemon.profile`. */
+export type DaemonProfileReturn = {
+  cpuShare: number | null;
+  forMs: number;
+  js: {
+    frames: Array<{
+      at: string;
+      resolved: boolean;
+      samples: number;
+      share: number;
+    }>;
+    native: Array<{
+      name: string;
+      samples: number;
+      share: number;
+    }>;
+    samplerActiveSince: number | null;
+    samples: number;
+  };
+  loop: {
+    lateTicks: number;
+    maxLagMs: number;
+    probes: number;
+  };
+  sql: {
+    top: Array<{
+      callers: Array<{
+        at: string;
+        ms: number;
+      }>;
+      calls: number;
+      maxMs: number;
+      sql: string;
+      totalMs: number;
+    }>;
+    totalMs: number;
+    windowMs: number;
+  };
+};
+
 /** Input shape for `daemon.restart`. */
 export type DaemonRestartInput = {
   build?: boolean;

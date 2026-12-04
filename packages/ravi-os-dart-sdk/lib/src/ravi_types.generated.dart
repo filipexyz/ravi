@@ -14329,6 +14329,44 @@ class DaemonLogsReturn {
 
 DaemonLogsReturn daemonLogsReturnFromJson(Object? json) => DaemonLogsReturn.fromJsonValue(json);
 
+class DaemonProfileOptions {
+  const DaemonProfileOptions({this.for_});
+
+  final String? for_;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (for_ != null) {
+      into["for"] = RaviJson.from(for_);
+    }
+  }
+}
+
+class DaemonProfileReturn {
+  const DaemonProfileReturn({required this.cpuShare, required this.forMs, required this.js, required this.loop, required this.sql});
+
+  final RaviJson cpuShare;
+  final double forMs;
+  final RaviJson js;
+  final RaviJson loop;
+  final RaviJson sql;
+
+  factory DaemonProfileReturn.fromJson(Map<String, Object?> json) {
+    return DaemonProfileReturn(
+      cpuShare: RaviJson.from(json["cpuShare"]),
+      forMs: raviJsonAsDouble(json["forMs"]),
+      js: RaviJson.from(json["js"]),
+      loop: RaviJson.from(json["loop"]),
+      sql: RaviJson.from(json["sql"]),
+    );
+  }
+
+  static DaemonProfileReturn fromJsonValue(Object? json) {
+    return DaemonProfileReturn.fromJson(raviJsonObject(json, "DaemonProfileReturn"));
+  }
+}
+
+DaemonProfileReturn daemonProfileReturnFromJson(Object? json) => DaemonProfileReturn.fromJsonValue(json);
+
 class DaemonRestartOptions {
   const DaemonRestartOptions({this.build, this.message});
 

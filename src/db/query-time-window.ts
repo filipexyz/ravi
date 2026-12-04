@@ -75,11 +75,14 @@ export interface QueryTimeWindow {
   record(sql: string, ms: number, captureStack?: () => string | undefined): void;
   report(limit: number): QueryTimeReport;
   reset(): void;
+  /** Also records into `window` until the returned function is called (e.g. one `daemon profile` run). */
+  tap(window: QueryTimeWindow): () => void;
 }
 
 export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWindow {
   let current: Window = { startedAt: now(), statements: new Map() };
   let previous: Window | null = null;
+  const taps = new Set<QueryTimeWindow>();
 
   const rotateIfOld = (at: number) => {
     if (at - current.startedAt < QUERY_WINDOW_MS) return;
@@ -89,6 +92,7 @@ export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWi
 
   return {
     record(sql, ms, captureStack) {
+      for (const tap of taps) tap.record(sql, ms, captureStack);
       rotateIfOld(now());
       const normalized = normalizeSql(sql);
       let entry = current.statements.get(normalized);
@@ -155,6 +159,12 @@ export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWi
     reset() {
       current = { startedAt: now(), statements: new Map() };
       previous = null;
+    },
+    tap(window) {
+      taps.add(window);
+      return () => {
+        taps.delete(window);
+      };
     },
   };
 }

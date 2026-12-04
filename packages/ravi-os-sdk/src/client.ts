@@ -352,6 +352,7 @@ import type {
   DaemonInitAdminKeyReturn,
   DaemonInstallReturn,
   DaemonLogsReturn,
+  DaemonProfileReturn,
   DaemonRestartReturn,
   DaemonStartReturn,
   DaemonStatusReturn,
@@ -5412,6 +5413,16 @@ export class RaviClient {
       return this.transport.call({
         groupSegments: ["daemon"],
         command: "logs",
+        body: { ...(options ?? {}) },
+      });
+    },
+    /** Profile the daemon's main thread for a few seconds: event-loop lag, database time by statement and caller, and JavaScript sampling (native calls and source files) */
+    profile: async (options?: {
+      for?: string;
+    }): Promise<DaemonProfileReturn> => {
+      return this.transport.call({
+        groupSegments: ["daemon"],
+        command: "profile",
         body: { ...(options ?? {}) },
       });
     },

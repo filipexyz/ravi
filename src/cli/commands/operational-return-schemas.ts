@@ -3995,3 +3995,34 @@ export const agentsRequestsListReturnSchema = z
 export const agentsRequestsCancelReturnSchema = z
   .object({ success: z.literal(true), request: libraryAgentRequestReturnSchema })
   .strict();
+
+const profileShareEntrySchema = z.object({ name: z.string(), samples: z.number(), share: z.number() }).strict();
+const profileFrameEntrySchema = z
+  .object({ at: z.string(), resolved: z.boolean(), samples: z.number(), share: z.number() })
+  .strict();
+const profileStatementSchema = z
+  .object({
+    sql: z.string(),
+    calls: z.number(),
+    totalMs: z.number(),
+    maxMs: z.number(),
+    callers: z.array(z.object({ at: z.string(), ms: z.number() }).strict()),
+  })
+  .strict();
+
+export const daemonProfileReturnSchema = z
+  .object({
+    forMs: z.number(),
+    loop: z.object({ maxLagMs: z.number(), lateTicks: z.number(), probes: z.number() }).strict(),
+    cpuShare: z.number().nullable(),
+    sql: z.object({ windowMs: z.number(), totalMs: z.number(), top: z.array(profileStatementSchema) }).strict(),
+    js: z
+      .object({
+        samples: z.number(),
+        samplerActiveSince: z.number().nullable(),
+        native: z.array(profileShareEntrySchema),
+        frames: z.array(profileFrameEntrySchema),
+      })
+      .strict(),
+  })
+  .strict();
