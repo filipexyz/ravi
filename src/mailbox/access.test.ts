@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { runWithContext } from "../cli/context.js";
-import type { ContextCapability, ContextRecord } from "../router/router-db.js";
+import { dbDeleteSetting, dbSetSetting, type ContextCapability, type ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { getLocalPermissionSource, resetLocalPermissionSourceForTests } from "../permissions/source/local-default.js";
-import { dbDeleteSetting, dbSetSetting } from "../router/router-db.js";
 import { canUseAnyMailbox, canUseMailMailbox, canUseMailProvider, getMailScopeContext } from "./access.js";
 import { createMailAccount, createMailMailbox } from "./index.js";
 
@@ -143,5 +142,30 @@ describe("mailbox Permission Provider Runtime access", () => {
     expect(answers()).toEqual(legacy);
     expect(getLocalPermissionSource().status().reads).toBe(before);
     resetLocalPermissionSourceForTests();
+  });
+
+  it("a context issued without an agent is not the operator: it gets only what it was issued, on both paths", () => {
+    const account = createMailAccount({ provider: "ravi-mail" });
+    const mailbox = createMailMailbox({ accountId: account.id, address: "Luis@Ravi.Bot", isDefault: true });
+    delete process.env.RAVI_AGENT_ID;
+    // The shape of a voice device key: a root context with no agent and a few capabilities.
+    const issued = toolContext([cap("read", "mailbox", mailbox.normalizedAddress)]);
+    const noAgent = { ...issued, agentId: undefined, context: { ...issued.context, agentId: undefined } };
+    for (const flag of ["legacy", "source"]) {
+      dbSetSetting("permissions.source.gateway", flag);
+      runWithContext(noAgent as never, () => {
+        expect(getMailScopeContext().agentId).toBeUndefined();
+        // What it carries (the address) is allowed, through any of the mailbox's names.
+        expect(canUseMailMailbox(getMailScopeContext(), "read", mailbox)).toBe(true);
+        // Before, no agent meant the operator and every one of these was true.
+        expect(canUseMailMailbox(getMailScopeContext(), "send", mailbox)).toBe(false);
+        expect(canUseMailMailbox(getMailScopeContext(), "manage", mailbox)).toBe(false);
+        expect(canUseAnyMailbox(getMailScopeContext(), "manage")).toBe(false);
+        expect(canUseMailProvider(getMailScopeContext(), "sync", "ravi-mail")).toBe(false);
+      });
+      // And the real operator (no context, no agent) is still the operator.
+      expect(canUseMailMailbox(getMailScopeContext(), "send", mailbox)).toBe(true);
+      expect(canUseAnyMailbox(getMailScopeContext(), "manage")).toBe(true);
+    }
   });
 });
