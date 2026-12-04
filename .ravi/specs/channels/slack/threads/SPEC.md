@@ -312,7 +312,11 @@ keeps their message as root; Ravi never edits it.
 - Responses from the child stay inside the Slack thread.
 - Programmatic creation posts exactly one Slack root and starts exactly one
   child turn.
-- The programmatic root is a status card; report, close and reopen update it.
+- The programmatic root is a status card; it is rewritten only when its visible
+  state changes (status, wait kind and ref, open decisions, pending answer,
+  closing result, runtime: `src/threads/card-state.ts`). A progress report alone
+  MUST NOT rewrite it: every edit is a post in the person's DM that clears the
+  native activity indicator (2026-12-04: one card edited 161 times in a morning).
 - The selected model is visible on the child session before the child turn.
 - Internal close is durable and an optional parent return is delivered once.
 

@@ -19,3 +19,4 @@ normative: true
 - Reaction cleanup MUST run on inactive fallback mode even if native status succeeds.
 - Reaction cleanup MUST attempt `reactions.remove` even when local active state was lost.
 - The Slack native runner MUST default to assistant status enabled and reaction fallback mode.
+- Runtime activity on the same anchor with no post since MUST NOT reach the platform again within the refresh window; a delivered post or edit, a new anchor or the end of the window MUST let the next renewal through (`src/gateway-presence-renewal.test.ts`).
