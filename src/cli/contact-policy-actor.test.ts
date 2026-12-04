@@ -1,3 +1,5 @@
+// Registers who counts as the owner for a status write: the terminal test below blocks as the local operator.
+import "../permissions/source/owner-check.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   addContactTag,
@@ -59,12 +61,12 @@ describe("contact policy events name who changed the policy", () => {
     const target = getContact("5511999990001")!;
 
     runWithContext(turn({ actorPrincipal: "contact:person_raphael" }), () => {
-      blockContact(target.id, resolveContactPolicyActor());
+      updateContact(target.id, { status: "pending" }, resolveContactPolicyActor());
       updateContact(target.id, { allowedAgents: [] }, resolveContactPolicyActor());
     });
 
     const [status] = policyEvents(target.id, "policy.status_changed").filter(
-      (event) => (event.payload as { status?: string }).status === "blocked",
+      (event) => (event.payload as { status?: string }).status === "pending",
     );
     expect(status).toMatchObject({
       actorType: "contact",
@@ -108,11 +110,11 @@ describe("contact policy events name who changed the policy", () => {
     const target = getContact("5511999990003")!;
 
     runWithContext(turn({ relayCallerContactId: "person_relay" }), () => {
-      blockContact(target.id, resolveContactPolicyActor());
+      updateContact(target.id, { status: "pending" }, resolveContactPolicyActor());
     });
 
     const events = policyEvents(target.id, "policy.status_changed").filter(
-      (event) => (event.payload as { status?: string }).status === "blocked",
+      (event) => (event.payload as { status?: string }).status === "pending",
     );
     expect(events[0]).toMatchObject({ actorType: "contact", actorId: "person_relay" });
     expect(events[0]!.evidence).toMatchObject({ relayCallerContactId: "person_relay" });
@@ -123,11 +125,11 @@ describe("contact policy events name who changed the policy", () => {
     const target = getContact("5511999990004")!;
 
     runWithContext(turn({}), () => {
-      blockContact(target.id, resolveContactPolicyActor());
+      updateContact(target.id, { status: "pending" }, resolveContactPolicyActor());
     });
 
     const events = policyEvents(target.id, "policy.status_changed").filter(
-      (event) => (event.payload as { status?: string }).status === "blocked",
+      (event) => (event.payload as { status?: string }).status === "pending",
     );
     expect(events[0]).toMatchObject({ actorType: "agent", actorId: "nba-admin" });
   });

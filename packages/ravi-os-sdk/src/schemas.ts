@@ -61124,7 +61124,7 @@ export const ContactsBlockInputSchema = {
       "type": "string"
     },
     "dryRun": {
-      "description": "Show the access the block takes away (with permissions.block.revokes on) and write nothing (exit 3)",
+      "description": "Show the access the block takes away and write nothing (exit 3)",
       "type": "boolean"
     }
   },

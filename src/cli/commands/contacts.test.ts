@@ -318,7 +318,8 @@ mock.module("../../session-trace/session-trace-db.js", () => ({
 
 let scopeAgentForTests: string | undefined;
 mock.module("../../permissions/scope.js", () => ({
-  getScopeContext: () => (scopeAgentForTests ? { agentId: scopeAgentForTests } : undefined),
+  // No agent and no turn is the local operator, who is the owner (a block is the owner's alone).
+  getScopeContext: () => (scopeAgentForTests ? { agentId: scopeAgentForTests } : {}),
   isScopeEnforced: () => false,
   canAccessSession: () => true,
   canModifySession: () => true,

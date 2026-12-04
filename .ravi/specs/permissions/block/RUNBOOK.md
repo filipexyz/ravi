@@ -1,6 +1,6 @@
 # Runbook
 
-- Turn it on: `ravi settings set permissions.block.revokes on` (operator only). Off again: `ravi settings delete permissions.block.revokes`.
+- There is no switch: blocking always revokes. The old setting `permissions.block.revokes` is deleted at boot; writing it does nothing.
 - See what a block would take: `ravi contacts block <contact> --dry-run` (exit 3). Apply: run it without `--dry-run`.
 - A limited turn that must stop a contact revokes only the grant it gave: `ravi permissions deny <profile> --to contact:<id> --chat <chat> --apply`, then asks the owner to block.
 - An unblock is the owner's: `ravi contacts allow <contact>` from a terminal or an owner turn. It does not restore access: grant it again on purpose.

@@ -1,3 +1,5 @@
+// Registers who counts as the owner for a contact status write: these tests block contacts as the local operator.
+import "../permissions/source/owner-check.js";
 import { existsSync } from "node:fs";
 import { sessionCloneSeedPublisher } from "../cli/commands/sessions.js";
 import { buildSessionCloneSeedTurn } from "../sessions/clone-seed-turn.js";

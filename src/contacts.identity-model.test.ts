@@ -1,3 +1,4 @@
+import "./permissions/source/owner-check.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";

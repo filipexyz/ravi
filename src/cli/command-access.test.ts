@@ -1,3 +1,4 @@
+import "../permissions/source/owner-check.js";
 import { generateKeyPairSync, sign as signPayload } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -245,8 +246,11 @@ describe("CLI command access enforcement", () => {
     });
 
     it("refuses a blocked contact even when it carries the owner tag", () => {
-      const owner = seedContact({ owner: true });
+      // The block comes first: a contact that holds the owner tag cannot be blocked, but one that was blocked may
+      // still carry the tag (data from before that rule).
+      const owner = seedContact({ owner: false });
       updateContact(owner.phone, { status: "blocked" });
+      addContactTag(owner.phone, "permission-owner");
 
       expect(ask({ type: "contact", id: owner.id }).allowed).toBe(false);
     });

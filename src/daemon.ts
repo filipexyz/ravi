@@ -1,4 +1,5 @@
 import { noOwnerNotice, observeNoOwner } from "./permissions/source/no-owner.js";
+import { retirePermissionSettings } from "./permissions/source/retired-settings.js";
 import { assertRuntimeMaintenanceInactive } from "./runtime-maintenance.js";
 import { startEventLoopLagMonitor } from "./utils/event-loop-lag.js";
 import { stopRuntimeComponents } from "./runtime/shutdown.js";
@@ -517,6 +518,14 @@ function repairOrphanContactChatGrantsAtBoot(): void {
  * (spec permissions/owner-claim). Say it at every boot, with the way out and how long the grace period still runs,
  * and keep the clock of that period. Never fatal and never changes how a message is handled.
  */
+function retirePermissionSettingsAtBoot(): void {
+  try {
+    retirePermissionSettings();
+  } catch (error) {
+    log.warn("Could not retire the permission settings at boot", { error });
+  }
+}
+
 function noteOwnerPresenceAtBoot(): void {
   try {
     const state = observeNoOwner();
@@ -543,6 +552,7 @@ export async function startDaemon() {
   // Before the trigger runner loads: its subscriptions read the repaired owners.
   repairThreadBoundPageCommentFollowsAtBoot();
   repairOrphanContactChatGrantsAtBoot();
+  retirePermissionSettingsAtBoot();
   noteOwnerPresenceAtBoot();
 
   // Step 1: Connect to NATS (with retry for PM2 parallel startup)
