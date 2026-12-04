@@ -62,12 +62,13 @@ describe("context revocation walks indexes, not the whole table", () => {
 
   it("the child lookup uses idx_contexts_parent", () => {
     const detail = plan(`SELECT * FROM contexts WHERE ${CONTEXT_PARENT_ID_EXPR} = ?`, "ctx_x");
-    expect(detail).toContain("idx_contexts_parent");
+    // SEARCH, not SCAN: a scan of a partial index still walks every child row.
+    expect(detail).toMatch(/SEARCH contexts USING INDEX idx_contexts_parent \(/);
   });
 
   it("the actor projection lookup uses idx_contexts_projection_source", () => {
     const detail = plan(`SELECT * FROM contexts WHERE ${CONTEXT_PROJECTION_SOURCE_EXPR} IN (?, ?)`, "ctx_a", "ctx_b");
-    expect(detail).toContain("idx_contexts_projection_source");
+    expect(detail).toMatch(/SEARCH contexts USING INDEX idx_contexts_projection_source \(/);
   });
 
   it("finds direct children only, live or revoked on request", () => {
